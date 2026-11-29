@@ -116,7 +116,9 @@ pub struct Library {
     /// Categories, as tabs. `category` is the chosen one's order, or None for all.
     shelves: Vec<crate::store::Category>,
     category: Option<i64>,
-    shelf_switch: Segmented,
+    dial: Entity<crate::dial::Dial>,
+    /// Options for the dial, handed over when the controls are drawn.
+    dial_labels: Option<(Vec<String>, usize)>,
     layout_switch: Segmented,
     sort_open: bool,
     sort_closed: Option<std::time::Instant>,
@@ -146,7 +148,13 @@ impl EventEmitter<GoBrowse> for Library {}
 
 impl Library {
     pub fn new(store: Entity<Store>, registry: Entity<Registry>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
+        let dial = gpui::AppContext::new(cx, crate::dial::Dial::new);
         let subs = vec![
+            cx.subscribe(&dial, |this, _, p: &crate::dial::Picked, cx| {
+                this.category = if p.0 == 0 { None } else { this.shelves.get(p.0 - 1).map(|c| c.order) };
+                this.relayout = true;
+                cx.notify();
+            }),
             cx.observe(&store, |this, _, cx| {
                 this.data_gen += 1;
                 cx.notify();
@@ -165,7 +173,8 @@ impl Library {
         Library {
             shelves: vec![],
             category: None,
-            shelf_switch: Segmented::new(&["All"], 0),
+            dial,
+            dial_labels: None,
             filter_switch,
             layout_switch,
             updates_page: false,
@@ -652,28 +661,25 @@ impl Library {
             .child(if self.shelves.is_empty() {
                 Self::section_title("EVERYTHING").into_any_element()
             } else {
-                self.shelf_switch
-                    .render("shelf", cx.listener(|this, i: &usize, _, cx| {
-                        this.shelf_switch.pick(*i);
-                        this.category = if *i == 0 { None } else { this.shelves.get(*i - 1).map(|c| c.order) };
-                        this.relayout = true;
-                        cx.notify();
-                    }))
-                    .into_any_element()
+                if let Some((labels, at)) = self.dial_labels.take() {
+                    self.dial.update(cx, |d, _| d.set(labels, at));
+                }
+                self.dial.clone().into_any_element()
             })
-            .child(div().ml_auto().flex().flex_wrap().gap(u(10.)).child(self.filter_switch.render("filter", cx.listener(|this, i: &usize, _, cx| {
+            .child(self.filter_switch.render("filter", cx.listener(|this, i: &usize, _, cx| {
                 this.filter_switch.pick(*i);
                 this.filter = [Filter::All, Filter::New, Filter::Done][*i];
                 this.relayout = true;
                 cx.notify();
             })))
-            .child(self.sort_menu(cx))
-            .child(self.layout_switch.render("layout", cx.listener(|this, i: &usize, _, cx| {
-                this.layout_switch.pick(*i);
-                this.as_list = *i == 1;
-                this.relayout = true;
-                cx.notify();
-            }))))
+            .child(
+                div().ml_auto().flex().flex_wrap().gap(u(10.)).child(self.sort_menu(cx)).child(self.layout_switch.render("layout", cx.listener(|this, i: &usize, _, cx| {
+                    this.layout_switch.pick(*i);
+                    this.as_list = *i == 1;
+                    this.relayout = true;
+                    cx.notify();
+                }))),
+            )
             .into_any_element()
     }
 
@@ -1034,7 +1040,7 @@ impl Render for Library {
         if self.built_view != Some(view_key) {
             let labels: Vec<String> = std::iter::once("All".to_string()).chain(self.shelves.iter().map(|c| c.name.clone())).collect();
             let at = self.category.and_then(|o| self.shelves.iter().position(|c| c.order == o)).map_or(0, |p| p + 1);
-            self.shelf_switch.set(&labels.iter().map(String::as_str).collect::<Vec<_>>(), at);
+            self.dial_labels = Some((labels, at));
             let mut shown: Vec<usize> = (0..self.library_len)
                 .filter(|&i| self.category.is_none_or(|o| self.series[i].categories.contains(&o)))
                 .filter(|&i| match self.filter {
