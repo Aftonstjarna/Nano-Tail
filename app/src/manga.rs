@@ -60,7 +60,6 @@ pub struct MangaView {
     zoom_seen: f32,
     items: Vec<Item>,
     status: SharedString,
-    /// An update from the source is in flight.
     updating: bool,
     /// Read state of each chapter in `visible`, and the bookmarked urls, from the saved record.
     read: Vec<bool>,
@@ -188,7 +187,6 @@ impl MangaView {
         view
     }
 
-    /// Asks the source for fresh details and chapters.
     fn update(&mut self, cx: &mut Context<Self>) {
         if self.updating || self.local || !self.source.installed {
             return; // extension's gone, so show what was saved
@@ -1038,7 +1036,6 @@ impl MangaView {
     }
 }
 
-/// Fades an element in and out while something loads.
 fn pulse<E: Styled + IntoElement + 'static>(el: E) -> AnyElement {
     el.with_animation("pulse", Animation::new(std::time::Duration::from_millis(900)).repeat(), |d, t| d.opacity(0.4 + 0.6 * (t * std::f32::consts::PI).sin())).into_any_element()
 }
