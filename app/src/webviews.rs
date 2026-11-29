@@ -128,7 +128,7 @@ pub fn start(cx: &mut App, host: Arc<Host>) {
         let mut window: Option<WindowHandle<WebViewHost>> = None;
         while let Some(msg) = requests.next().await {
             #[cfg(target_os = "linux")]
-            let shown_done = linux_host.update(cx, |this, _| this.handle(msg, None)).unwrap_or(false);
+            let shown_done = linux_host.update(cx, |this, _| this.handle(msg, None));
             #[cfg(not(target_os = "linux"))]
             let shown_done = {
                 let handle = match window {
