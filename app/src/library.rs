@@ -666,19 +666,20 @@ impl Library {
                 }
                 self.dial.clone().into_any_element()
             })
-            .child(div().ml_auto().flex().flex_wrap().gap(u(10.)).child(self.filter_switch.render("filter", cx.listener(|this, i: &usize, _, cx| {
+            .child(self.filter_switch.render("filter", cx.listener(|this, i: &usize, _, cx| {
                 this.filter_switch.pick(*i);
                 this.filter = [Filter::All, Filter::New, Filter::Done][*i];
                 this.relayout = true;
                 cx.notify();
             })))
-            .child(self.sort_menu(cx))
-            .child(self.layout_switch.render("layout", cx.listener(|this, i: &usize, _, cx| {
-                this.layout_switch.pick(*i);
-                this.as_list = *i == 1;
-                this.relayout = true;
-                cx.notify();
-            }))))
+            .child(
+                div().ml_auto().flex().flex_wrap().gap(u(10.)).child(self.sort_menu(cx)).child(self.layout_switch.render("layout", cx.listener(|this, i: &usize, _, cx| {
+                    this.layout_switch.pick(*i);
+                    this.as_list = *i == 1;
+                    this.relayout = true;
+                    cx.notify();
+                }))),
+            )
             .into_any_element()
     }
 
