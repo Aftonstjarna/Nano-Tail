@@ -6,9 +6,9 @@ use crate::covers::{Covers, Fetch};
 use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput};
 use crate::store::{Store, default_hidden, now_ms, scanlator_counts, visible_chapters};
-use crate::{ACCENT_TEXT, BODY, FAINT, LINE, MUTED, RULE, SURFACE, Source, TEXT, heading, pill};
+use crate::{ACCENT, ACCENT_TEXT, BODY, FAINT, LINE, MUTED, RULE, SURFACE, Source, TEXT, heading, pill};
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, Corners, Entity, EventEmitter, FocusHandle, FontWeight, Hsla, InteractiveElement,
+    Animation, AnimationExt, AnyElement, App, AppContext, Bounds, Context, Corners, Entity, EventEmitter, FocusHandle, FontWeight, Hsla, InteractiveElement,
     IntoElement, KeyDownEvent, ListAlignment, ListState, ObjectFit, ParentElement, Point, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, canvas, div, fill, img, list, point, prelude::FluentBuilder,
     px, relative, rgb, size,
@@ -60,6 +60,8 @@ pub struct MangaView {
     zoom_seen: f32,
     items: Vec<Item>,
     status: SharedString,
+    /// An update from the source is in flight.
+    updating: bool,
     /// Read state of each chapter in `visible`, and the bookmarked urls, from the saved record.
     read: Vec<bool>,
     bookmarks: std::collections::BTreeSet<String>,
@@ -127,54 +129,18 @@ impl MangaView {
             }),
             cx.observe(&downloads, |this, downloads, cx| this.on_downloads(downloads, cx)),
         ];
-        let call_source = source.clone();
-        let req_manga = saved.as_ref().map_or(&manga, |s| &s.manga);
-        let req_chapters: &[Value] = saved.as_ref().map_or(&[], |s| s.chapters.as_slice());
-        let request = json!({ "manga": req_manga, "chapters": req_chapters });
-        let installed = source.installed && !is_local;
-        cx.spawn(async move |this, cx| {
-            if !installed {
-                return; // extension's gone, so show what was saved
-            }
-            let result = call_source.call(cx, "update", request).await;
-            let _ = this.update(cx, |this, cx| {
-                match result {
-                    Ok(v) => {
-                        this.manga = v["manga"].clone();
-                        this.desc_blocks = this.manga["description"].as_str().filter(|t| !t.trim().is_empty()).map(crate::rich::parse).unwrap_or_default();
-                        this.chapters = Arc::new(v["chapters"].as_array().cloned().unwrap_or_default());
-                        this.groups = scanlator_counts(&this.chapters);
-                        if !this.chosen {
-                            let reading = this.store.read(cx).get(&this.source.id, this.url()).and_then(|s| s.progress.as_ref().map(|p| p.chapter_url.clone()));
-                            this.hidden = default_hidden(&this.chapters, reading.as_deref());
-                        }
-                        this.changed(cx);
-                        this.status = "".into();
-                        this.save(cx, |_| {});
-                        if crate::demo().is_some() && !this.chapters.is_empty() && !crate::demo_mode().starts_with("series") {
-                            cx.emit(MangaEvent::Read { chapters: this.chapters.clone(), index: this.chapters.len() - 1, page: 0 });
-                        }
-                    }
-                    Err(e) => this.status = e.into(),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
         let status = if is_local {
             String::new()
         } else if !source.installed {
             format!("{} isn't installed. Showing what was saved.", source.name)
-        } else if saved.is_some() {
-            String::new()
         } else {
-            "loading chapters…".into()
+            String::new()
         };
         let downloaded = crate::downloads::downloaded(&source, manga["title"].as_str().unwrap_or_default());
         let chapters = local.map(Arc::new).or_else(|| saved.as_ref().map(|s| s.chapters.clone())).unwrap_or_default();
         let groups = scanlator_counts(&chapters);
         let desc_blocks = manga["description"].as_str().filter(|t| !t.trim().is_empty()).map(crate::rich::parse).unwrap_or_default();
-        MangaView {
+        let mut view = MangaView {
             source,
             cache,
             store,
@@ -215,8 +181,51 @@ impl MangaView {
             had_active_downloads,
             to_download: 0,
             to_download_dirty: true,
+            updating: false,
             _subs: subs,
+        };
+        view.update(cx);
+        view
+    }
+
+    /// Asks the source for fresh details and chapters.
+    fn update(&mut self, cx: &mut Context<Self>) {
+        if self.updating || self.local || !self.source.installed {
+            return; // extension's gone, so show what was saved
         }
+        let saved = self.store.read(cx).get(&self.source.id, self.url()).map(|s| s.manga.clone());
+        let request = json!({ "manga": saved.as_ref().unwrap_or(&self.manga), "chapters": &*self.chapters });
+        let source = self.source.clone();
+        self.updating = true;
+        self.status = if self.chapters.is_empty() { "loading chapters…".into() } else { "".into() };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = source.call(cx, "update", request).await;
+            let _ = this.update(cx, |this, cx| {
+                this.updating = false;
+                match result {
+                    Ok(v) => {
+                        this.manga = v["manga"].clone();
+                        this.desc_blocks = this.manga["description"].as_str().filter(|t| !t.trim().is_empty()).map(crate::rich::parse).unwrap_or_default();
+                        this.chapters = Arc::new(v["chapters"].as_array().cloned().unwrap_or_default());
+                        this.groups = scanlator_counts(&this.chapters);
+                        if !this.chosen {
+                            let reading = this.store.read(cx).get(&this.source.id, this.url()).and_then(|s| s.progress.as_ref().map(|p| p.chapter_url.clone()));
+                            this.hidden = default_hidden(&this.chapters, reading.as_deref());
+                        }
+                        this.changed(cx);
+                        this.status = "".into();
+                        this.save(cx, |_| {});
+                        if crate::demo().is_some() && !this.chapters.is_empty() && !crate::demo_mode().starts_with("series") {
+                            cx.emit(MangaEvent::Read { chapters: this.chapters.clone(), index: this.chapters.len() - 1, page: 0 });
+                        }
+                    }
+                    Err(e) => this.status = e.into(),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Saves details, chapters and the filter to the series' record. `force` creates the record.
@@ -866,6 +875,7 @@ impl MangaView {
             Some(6) => "on hiatus",
             _ => "",
         };
+        let updating = self.updating;
         let kicker = [self.source.name.as_str(), status, &self.status].iter().filter(|s| !s.is_empty()).map(|s| s.to_uppercase()).collect::<Vec<_>>().join(" · ");
         let people: SharedString = [self.text("author"), self.text("artist")]
             .into_iter()
@@ -900,6 +910,7 @@ impl MangaView {
         let to_download = self.to_download;
 
         div()
+            .relative()
             .w_full()
             .flex()
             .flex_col()
@@ -907,12 +918,20 @@ impl MangaView {
             .px(u(PAD))
             .pt(u(22.))
             .pb(u(28.))
+            .when(updating, |d| {
+                let bar = div().absolute().top_0().h_full().w(relative(0.3)).bg(rgb(ACCENT)).with_animation(
+                    "update-sweep",
+                    Animation::new(std::time::Duration::from_millis(1100)).repeat(),
+                    |d, t| d.left(relative(t * 1.3 - 0.3)),
+                );
+                d.child(div().absolute().top_0().left_0().w_full().h(u(2.)).overflow_hidden().child(bar))
+            })
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(mono(div()).flex_1().min_w_0().truncate().text_size(u(11.)).text_color(rgb(ACCENT_TEXT)).child(kicker))
+                    .child(mono(div()).flex_1().min_w_0().truncate().text_size(u(11.)).text_color(rgb(ACCENT_TEXT)).child(kicker).when(updating && self.status.is_empty(), |d| d.child(" · UPDATING…")))
                     .child(
                         div()
                             .id("close")
@@ -986,6 +1005,10 @@ impl MangaView {
                                 }))),
                                 None => d,
                             }))
+                            .when(self.source.installed && !self.local, |d| {
+                                let refresh = pill("refresh", if updating { "Refreshing…" } else { "Refresh" }, false).on_click(cx.listener(|this, _, _, cx| this.update(cx)));
+                                d.child(if updating { pulse(refresh.cursor_default()) } else { refresh.into_any_element() })
+                            })
                             .when(installed && has_chapters, |d| d.child(pill("newest", "Newest chapter", false).on_click(cx.listener(|this, _, _, cx| this.read(0, 0, cx)))))
                             .when(installed && to_download > 0, |d| {
                                 d.child(pill("download-unread", format!("Download {to_download} unread"), false).on_click(cx.listener(|this, _, _, cx| {
@@ -1013,6 +1036,11 @@ impl MangaView {
             })
             .into_any_element()
     }
+}
+
+/// Fades an element in and out while something loads.
+fn pulse<E: Styled + IntoElement + 'static>(el: E) -> AnyElement {
+    el.with_animation("pulse", Animation::new(std::time::Duration::from_millis(900)).repeat(), |d, t| d.opacity(0.4 + 0.6 * (t * std::f32::consts::PI).sin())).into_any_element()
 }
 
 fn mono(d: gpui::Div) -> gpui::Div {
