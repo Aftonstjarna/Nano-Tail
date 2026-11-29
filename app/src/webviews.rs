@@ -3,10 +3,9 @@
 
 use crate::host::Host;
 use futures::StreamExt;
-use gpui::{
-    App, AppContext, Bounds, Context, IntoElement, Render, Styled, Window, WindowBounds, WindowHandle, WindowOptions, div,
-    px, size,
-};
+use gpui::{App, AppContext, Context, IntoElement, Render, Styled, Window, div, px, size};
+#[cfg(not(target_os = "linux"))]
+use gpui::{Bounds, WindowBounds, WindowHandle, WindowOptions};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -123,52 +122,60 @@ pub fn start(cx: &mut App, host: Arc<Host>) {
     #[cfg(target_os = "linux")]
     native::start(cx);
     cx.spawn(async move |cx| {
+        #[cfg(target_os = "linux")]
+        let linux_host = cx.update(|cx| cx.new(|_| WebViewHost { host: host.clone(), views: HashMap::new(), presented: None }));
+        #[cfg(not(target_os = "linux"))]
         let mut window: Option<WindowHandle<WebViewHost>> = None;
         while let Some(msg) = requests.next().await {
-            let handle = match window {
-                Some(w) => w,
-                None => {
-                    let host = host.clone();
-                    let opened = cx.update(|cx| {
-                        cx.open_window(
-                            WindowOptions {
-                                window_bounds: Some(WindowBounds::Windowed(Bounds::new(Default::default(), size(px(411.), px(891.))))),
-                                show: false,
-                                focus: false,
-                                ..Default::default()
-                            },
-                            |window, cx| {
-                                cx.new(|cx| {
-                                    // Closing the captcha window means cancel. The window itself stays around.
-                                    let this = cx.entity().downgrade();
-                                    window.on_window_should_close(cx, move |window, cx| {
-                                        if let Some(this) = this.upgrade() {
-                                            this.update(cx, |this: &mut WebViewHost, _| this.cancel_presented(window));
-                                        }
-                                        false
-                                    });
-                                    WebViewHost { host, views: HashMap::new(), presented: None }
-                                })
-                            },
-                        )
-                    });
-                    // Opening a window, even a hidden one, can steal focus. Give it back.
-                    let _ = cx.update(|cx| {
-                        let main = cx.windows().into_iter().find(|w| w.downcast::<WebViewHost>().is_none());
-                        if let Some(main) = main {
-                            let _ = main.update(cx, |_, window, _| window.activate_window());
-                        }
-                    });
-                    match opened {
-                        Ok(w) => *window.insert(w),
-                        Err(e) => {
-                            eprintln!("webview window: {e}");
-                            continue;
+            #[cfg(target_os = "linux")]
+            let shown_done = linux_host.update(cx, |this, _| this.handle(msg, None)).unwrap_or(false);
+            #[cfg(not(target_os = "linux"))]
+            let shown_done = {
+                let handle = match window {
+                    Some(w) => w,
+                    None => {
+                        let host = host.clone();
+                        let opened = cx.update(|cx| {
+                            cx.open_window(
+                                WindowOptions {
+                                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(Default::default(), size(px(411.), px(891.))))),
+                                    show: false,
+                                    focus: false,
+                                    ..Default::default()
+                                },
+                                |window, cx| {
+                                    cx.new(|cx| {
+                                        // Closing the captcha window means cancel. The window itself stays around.
+                                        let this = cx.entity().downgrade();
+                                        window.on_window_should_close(cx, move |_, cx| {
+                                            if let Some(this) = this.upgrade() {
+                                                this.update(cx, |this: &mut WebViewHost, _| this.cancel_presented());
+                                            }
+                                            false
+                                        });
+                                        WebViewHost { host, views: HashMap::new(), presented: None }
+                                    })
+                                },
+                            )
+                        });
+                        // Opening a window, even a hidden one, can steal focus. Give it back.
+                        let _ = cx.update(|cx| {
+                            let main = cx.windows().into_iter().find(|w| w.downcast::<WebViewHost>().is_none());
+                            if let Some(main) = main {
+                                let _ = main.update(cx, |_, window, _| window.activate_window());
+                            }
+                        });
+                        match opened {
+                            Ok(w) => *window.insert(w),
+                            Err(e) => {
+                                eprintln!("webview window: {e}");
+                                continue;
+                            }
                         }
                     }
-                }
+                };
+                handle.update(cx, |this, window, _| this.handle(msg, Some(window))).unwrap_or(false)
             };
-            let shown_done = handle.update(cx, |this, window, _| this.handle(msg, window)).unwrap_or(false);
             if shown_done {
                 // A captcha window just closed, so put the user back in the app's window.
                 let _ = cx.update(|cx| {
@@ -194,14 +201,14 @@ impl WebViewHost {
         self.host.notify(&fields);
     }
 
-    fn cancel_presented(&mut self, window: &mut Window) {
+    fn cancel_presented(&mut self) {
         if let Some(view) = self.presented.take() {
             self.event(view, "presentClosed", json!({}));
         }
-        self.hide_window(window);
+        self.hide_window();
     }
 
-    fn hide_window(&self, _window: &mut Window) {
+    fn hide_window(&self) {
         #[cfg(target_os = "linux")]
         for wv in self.views.values() {
             native::hide_window(wv);
@@ -215,7 +222,7 @@ impl WebViewHost {
         }
     }
 
-    fn handle(&mut self, msg: Value, window: &mut Window) -> bool {
+    fn handle(&mut self, msg: Value, mut window: Option<&mut Window>) -> bool {
         debug("wv>", &msg.to_string());
         let view = msg["view"].as_i64().unwrap_or(-1);
         let s = |k: &str| msg[k].as_str().unwrap_or_default().to_string();
@@ -226,7 +233,7 @@ impl WebViewHost {
                 self.event(view, "gone", json!({ "crashed": false }));
                 return false;
             }
-            match self.build(view, msg["width"].as_f64().unwrap_or(411.), msg["height"].as_f64().unwrap_or(891.), window) {
+            match self.build(view, msg["width"].as_f64().unwrap_or(411.), msg["height"].as_f64().unwrap_or(891.), window.as_deref_mut()) {
                 Ok(wv) => {
                     if self.views.is_empty() && self.presented.is_none() {
                         native::hide_window(&wv);
@@ -268,7 +275,7 @@ impl WebViewHost {
             self.views.remove(&view); // dropping it detaches the view, and WebKit's process exits when idle
             if self.presented == Some(view) {
                 self.presented = None;
-                self.hide_window(window);
+                self.hide_window();
                 return true;
             }
             return false;
@@ -278,7 +285,7 @@ impl WebViewHost {
                 return false;
             }
             self.presented = None;
-            self.hide_window(window);
+            self.hide_window();
             return true;
         }
         if op == "present" {
@@ -286,18 +293,22 @@ impl WebViewHost {
             for (id, other) in &self.views {
                 let _ = other.set_visible(*id == view);
             }
-            if let Ok(b) = wv.bounds() {
-                let s = b.size.to_logical::<f64>(window.scale_factor() as f64);
-                window.resize(size(px(s.width as f32), px(s.height as f32)));
+            if let Some(window) = window.as_deref_mut() {
+                if let Ok(b) = wv.bounds() {
+                    let s = b.size.to_logical::<f64>(window.scale_factor() as f64);
+                    window.resize(size(px(s.width as f32), px(s.height as f32)));
+                }
+                window.set_window_title("Verify to continue");
             }
-            window.set_window_title("Verify to continue");
             native::show_window(wv);
             #[cfg(target_os = "linux")]
             {
                 let host = self.host.clone();
                 native::present(wv, "Verify to continue", move || host.notify(&json!({ "wvEvent": "presentClosed", "view": view })));
             }
-            window.activate_window();
+            if let Some(window) = window {
+                window.activate_window();
+            }
             self.presented = Some(view);
             return false;
         }
@@ -387,7 +398,7 @@ impl WebViewHost {
         native::add_script(wv, js);
     }
 
-    fn build(&self, view: i64, width: f64, height: f64, _window: &mut Window) -> wry::Result<wry::WebView> {
+    fn build(&self, view: i64, width: f64, height: f64, _window: Option<&mut Window>) -> wry::Result<wry::WebView> {
         let ipc_host = self.host.clone();
         let load_host = self.host.clone();
         let b = builder()
@@ -416,7 +427,7 @@ impl WebViewHost {
         #[cfg(target_os = "linux")]
         let wv = native::build(b, width, height)?;
         #[cfg(not(target_os = "linux"))]
-        let wv = b.build_as_child(_window)?;
+        let wv = b.build_as_child(_window.expect("the host window"))?;
         native::keep_running_hidden(&wv);
         native::prepare_image_blocker();
         Ok(wv)
