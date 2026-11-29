@@ -3,6 +3,7 @@ mod catalog;
 mod challenge;
 mod cache_db;
 mod covers;
+mod dial;
 mod downloads;
 mod ext_settings;
 mod extensions;
