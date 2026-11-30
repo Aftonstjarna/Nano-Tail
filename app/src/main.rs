@@ -897,7 +897,22 @@ fn data_dir() -> PathBuf {
     dir
 }
 
+#[cfg(target_os = "linux")]
+fn webkit_flags() {
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some() && std::env::var("GDK_BACKEND").map_or(true, |b| !b.starts_with("x11"));
+    if !wayland {
+        return;
+    }
+    for key in ["WEBKIT_DISABLE_COMPOSITING_MODE", "WEBKIT_DISABLE_DMABUF_RENDERER"] {
+        if std::env::var_os(key).is_none() {
+            unsafe { std::env::set_var(key, "1") };
+        }
+    }
+}
+
 fn main() {
+    #[cfg(target_os = "linux")]
+    webkit_flags();
     let data_dir = data_dir();
     std::fs::create_dir_all(&data_dir).expect("create data dir");
     covers::set_cache_dir(data_dir.join("covers"));
