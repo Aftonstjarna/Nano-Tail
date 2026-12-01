@@ -55,6 +55,9 @@ pub struct MangaView {
     chosen: bool,
     tags_open: bool,
     desc_open: bool,
+    /// Counts toggles so each one restarts the animation, and the text's full height once drawn.
+    desc_moves: usize,
+    desc_full: std::rc::Rc<std::cell::Cell<f32>>,
     /// `menu_closed` stops the click that closed the menu from reopening it.
     menu: bool,
     menu_closed: Option<std::time::Instant>,
@@ -157,6 +160,8 @@ impl MangaView {
             chosen: is_local || saved.as_ref().is_some_and(|s| s.scanlators_chosen),
             tags_open: false,
             desc_open: false,
+            desc_moves: 0,
+            desc_full: Default::default(),
             local: is_local,
             // NANO_DEMO_MODE=series-menu opens with the scanlator menu shown (for testing).
             menu: crate::demo_mode() == "series-menu",
@@ -1071,11 +1076,53 @@ impl MangaView {
             .when(!self.desc_blocks.is_empty(), |d| {
                 // Judged by length, since the real height isn't known until it's drawn
                 let long = self.manga["description"].as_str().is_some_and(|t| t.chars().count() > DESC_FOLD_CHARS || t.lines().count() > 4);
-                let open = self.desc_open;
-                let text = div().text_size(u(14.)).line_height(relative(1.55)).text_color(rgb(BODY)).child(crate::rich::render_blocks(&self.desc_blocks));
+                let (open, moves, full) = (self.desc_open, self.desc_moves, self.desc_full.get());
+                let text = div()
+                    .relative()
+                    .flex_none()
+                    .w_full()
+                    .text_size(u(14.))
+                    .line_height(relative(1.55))
+                    .text_color(rgb(BODY))
+                    .child(crate::rich::render_blocks(&self.desc_blocks))
+                    .child(measure(self.desc_full.clone()));
                 if !long {
                     return d.child(text);
                 }
+                let fold = DESC_FOLD_H.min(if full > 0. { full } else { DESC_FOLD_H });
+                let fade = || {
+                    div().absolute().bottom_0().left_0().right_0().h(u(48.)).bg(gpui::linear_gradient(
+                        180.,
+                        gpui::linear_color_stop(gpui::rgba(crate::PANEL_BG << 8), 0.),
+                        gpui::linear_color_stop(rgb(crate::PANEL_BG), 1.),
+                    ))
+                };
+                let ease = || Animation::new(std::time::Duration::from_millis(260)).with_easing(gpui::ease_out_quint());
+                // Moves only once the full height is known, which it is by the first click
+                let moving = moves > 0 && full > fold;
+                let (from, to) = if open { (fold, full) } else { (full, fold) };
+                let body = div().relative().w_full().overflow_hidden().child(text);
+                let body = match (moving, open) {
+                    (true, _) => body
+                        .child(fade().with_animation(("desc-fade", moves), ease(), move |d, t| d.opacity(if open { 1. - t } else { t })))
+                        .with_animation(("desc-fold", moves), ease(), move |d, t| d.h(u(from + (to - from) * t)))
+                        .into_any_element(),
+                    (false, true) => body.into_any_element(),
+                    (false, false) => body.h(u(fold)).child(fade()).into_any_element(),
+                };
+                let arrow = gpui::svg().path("icons/chevron.svg").flex_none().size(u(14.)).text_color(rgb(FAINT));
+                let arrow = if moving {
+                    arrow
+                        .with_animation(("desc-arrow", moves), ease(), move |s, t| {
+                            let turn = if open { t } else { 1. - t };
+                            s.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI * turn)))
+                        })
+                        .into_any_element()
+                } else if open {
+                    arrow.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI))).into_any_element()
+                } else {
+                    arrow.into_any_element()
+                };
                 let toggle = div()
                     .id("desc-more")
                     .pt(u(4.))
@@ -1086,38 +1133,20 @@ impl MangaView {
                     .text_color(rgb(MUTED))
                     .hover(|s| s.text_color(rgb(TEXT)))
                     .child(div().text_size(u(12.)).child(if open { "Show less" } else { "Show more" }))
-                    .child(
-                        gpui::svg()
-                            .path("icons/chevron.svg")
-                            .flex_none()
-                            .size(u(14.))
-                            .text_color(rgb(FAINT))
-                            .when(open, |s| s.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI)))),
-                    )
+                    .child(arrow)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.desc_open = !this.desc_open;
+                        this.desc_moves += 1;
                         cx.notify();
                     }));
-                let body = if open {
-                    text.into_any_element()
-                } else {
-                    div()
-                        .relative()
-                        .w_full()
-                        .max_h(u(DESC_FOLD_H))
-                        .overflow_hidden()
-                        .child(text)
-                        .child(div().absolute().bottom_0().left_0().right_0().h(u(48.)).bg(gpui::linear_gradient(
-                            180.,
-                            gpui::linear_color_stop(gpui::rgba(crate::PANEL_BG << 8), 0.),
-                            gpui::linear_color_stop(rgb(crate::PANEL_BG), 1.),
-                        )))
-                        .into_any_element()
-                };
                 d.child(div().flex().flex_col().items_center().child(div().w_full().child(body)).child(toggle))
             })
             .into_any_element()
     }
+}
+
+fn measure(into: std::rc::Rc<std::cell::Cell<f32>>) -> impl IntoElement {
+    canvas(move |bounds, _, _| into.set(f32::from(bounds.size.height) / crate::zoom()), |_, _, _, _| {}).absolute().size_full()
 }
 
 fn pulse<E: Styled + IntoElement + 'static>(el: E) -> AnyElement {
