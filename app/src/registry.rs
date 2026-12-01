@@ -27,6 +27,7 @@ pub struct Registry {
     pub installed: HashSet<String>,
     /// Installed version per package, for extensions no added repo lists.
     pub versions: std::collections::HashMap<String, String>,
+    pub icons: std::collections::HashMap<String, String>,
     /// True once every installed extension has been tried.
     pub ready: bool,
     pub busy: HashSet<String>,
@@ -44,6 +45,7 @@ impl Registry {
             sources: vec![],
             installed: HashSet::new(),
             versions: Default::default(),
+            icons: Default::default(),
             ready: false,
             busy: HashSet::new(),
             errors: Default::default(),
@@ -53,7 +55,7 @@ impl Registry {
         };
         cx.spawn(async move |this, cx| {
             let (host, dir) = this.read_with(cx, |r, _| (r.host.clone(), r.data_dir.clone())).ok()?;
-            let prepared: Vec<(String, PathBuf, String, String)> = cx
+            let prepared: Vec<(String, PathBuf, String, String, Option<String>)> = cx
                 .background_executor()
                 .spawn(async move {
                     extensions::installed(&dir)
@@ -61,24 +63,25 @@ impl Registry {
                         .map(|(pkg, jar)| {
                             let key = extensions::key_for(&jar);
                             let version = extensions::version_of(&jar);
-                            (pkg, jar, key, version)
+                            let icon = extensions::icon_for(&jar);
+                            (pkg, jar, key, version, icon)
                         })
                         .collect()
                 })
                 .await;
-            let loaded = futures::future::join_all(prepared.into_iter().map(|(pkg, jar, key, version)| {
+            let loaded = futures::future::join_all(prepared.into_iter().map(|(pkg, jar, key, version, icon)| {
                 let host = host.clone();
                 let cx = cx.clone();
                 async move {
                     let mut cx = cx;
                     let result = call(&host, &mut cx, "load", json!({ "jar": jar, "signingKey": key })).await;
-                    (pkg, version, result)
+                    (pkg, version, icon, result)
                 }
             }))
             .await;
             this.update(cx, |r, cx| {
-                for (pkg, version, result) in loaded {
-                    apply_loaded(r, pkg, version, result);
+                for (pkg, version, icon, result) in loaded {
+                    apply_loaded(r, pkg, version, icon, result);
                 }
                 r.sources.sort_by_cached_key(|s| s.name.to_lowercase());
                 r.ready = true;
@@ -176,14 +179,31 @@ impl Registry {
     }
 
     pub fn install(&mut self, ext: Ext, cx: &mut Context<Self>) {
-        if !self.busy.insert(ext.pkg.clone()) {
+        let pkg = ext.pkg.clone();
+        self.run_install(pkg, move |dir| extensions::install(&ext, dir), cx);
+    }
+
+    pub fn inspect(&self, path: PathBuf, cx: &mut Context<Self>) -> gpui::Task<Result<extensions::Local, String>> {
+        let host = self.host.clone();
+        cx.spawn(async move |_, cx| {
+            let info = call(&host, cx, "inspect", json!({ "jar": path })).await?;
+            extensions::local_from(path, &info)
+        })
+    }
+
+    pub fn install_local(&mut self, local: extensions::Local, icon: String, cx: &mut Context<Self>) {
+        let pkg = local.pkg.clone();
+        self.run_install(pkg, move |dir| extensions::install_local(&local, &icon, dir), cx);
+    }
+
+    fn run_install(&mut self, pkg: String, job: impl FnOnce(&std::path::Path) -> Result<PathBuf, String> + Send + 'static, cx: &mut Context<Self>) {
+        if !self.busy.insert(pkg.clone()) {
             return;
         }
         cx.notify();
         let (host, dir) = (self.host.clone(), self.data_dir.clone());
         cx.spawn(async move |this, cx| {
-            let pkg = ext.pkg.clone();
-            let jar = cx.background_executor().spawn(async move { extensions::install(&ext, &dir) }).await;
+            let jar = cx.background_executor().spawn(async move { job(&dir) }).await;
             match jar {
                 Ok(jar) => load(&this, &host, cx, pkg.clone(), jar).await,
                 Err(e) => {
@@ -203,14 +223,19 @@ impl Registry {
         extensions::uninstall(pkg, &self.data_dir);
         self.installed.remove(pkg);
         self.versions.remove(pkg);
+        self.icons.remove(pkg);
         self.sources.retain(|s| s.pkg != pkg);
         cx.notify();
     }
 }
 
-fn apply_loaded(r: &mut Registry, pkg: String, version: String, result: Result<serde_json::Value, String>) {
+fn apply_loaded(r: &mut Registry, pkg: String, version: String, icon: Option<String>, result: Result<serde_json::Value, String>) {
     r.installed.insert(pkg.clone());
     r.versions.insert(pkg.clone(), version);
+    match icon {
+        Some(icon) => r.icons.insert(pkg.clone(), icon),
+        None => r.icons.remove(&pkg),
+    };
     match result {
         Ok(list) => {
             r.errors.remove(&pkg);
@@ -236,9 +261,10 @@ fn apply_loaded(r: &mut Registry, pkg: String, version: String, result: Result<s
 async fn load(this: &WeakEntity<Registry>, host: &Arc<Host>, cx: &mut AsyncApp, pkg: String, jar: PathBuf) {
     let key = extensions::key_for(&jar);
     let version = extensions::version_of(&jar);
+    let icon = extensions::icon_for(&jar);
     let result = call(host, cx, "load", json!({ "jar": jar, "signingKey": key })).await;
     let _ = this.update(cx, |r, cx| {
-        apply_loaded(r, pkg, version, result);
+        apply_loaded(r, pkg, version, icon, result);
         r.sources.sort_by_cached_key(|s| s.name.to_lowercase());
         cx.notify();
     });
