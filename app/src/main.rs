@@ -61,6 +61,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 pub const BG: u32 = 0x0D0C0B;
+/// The side panel a series opens in.
+pub const PANEL_BG: u32 = 0x11100E;
 pub const SURFACE: u32 = 0x1A1816;
 pub const HOVER: u32 = 0x24211D;
 pub const BORDER: u32 = 0x24211D;
@@ -840,7 +842,7 @@ impl Root {
                 .overflow_hidden()
                 .border_l_1()
                 .border_color(rgb(RULE))
-                .bg(rgb(0x11100E))
+                .bg(rgb(PANEL_BG))
                 // A fixed width pinned to the right, so it slides in whole instead of rewrapping.
                 .child(div().absolute().top_0().bottom_0().right_0().w(u(manga::PANEL)).child(view))
                 .with_animation(("panel", self.panel_moves), Animation::new(SLIDE).with_easing(gpui::ease_out_quint()), move |d, t| {
