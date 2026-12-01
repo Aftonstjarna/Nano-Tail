@@ -6,7 +6,7 @@ use crate::covers::{Covers, Fetch};
 use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput};
 use crate::store::{Store, default_hidden, now_ms, scanlator_counts, visible_chapters};
-use crate::{ACCENT, ACCENT_TEXT, BODY, FAINT, HOVER, LINE, MUTED, RULE, SURFACE, Source, TEXT, heading, pill};
+use crate::{ACCENT, ACCENT_TEXT, BG, BODY, FAINT, HOVER, LINE, MUTED, RULE, SURFACE, Source, TEXT, heading, pill};
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, Bounds, Context, Corners, Entity, EventEmitter, FocusHandle, FontWeight, Hsla, InteractiveElement,
     IntoElement, KeyDownEvent, ListAlignment, ListState, ObjectFit, ParentElement, Point, Render, ScrollHandle, SharedString,
@@ -20,6 +20,9 @@ const DATE_W: f32 = 96.;
 const PAD: f32 = 24.;
 /// Tags shown before the rest are folded away.
 const TAGS_SHOWN: usize = 6;
+/// A description longer than this is folded to DESC_FOLD_H until opened.
+const DESC_FOLD_CHARS: usize = 240;
+const DESC_FOLD_H: f32 = 84.;
 /// The series panel's width beside the grid.
 pub const PANEL: f32 = 440.;
 
@@ -51,6 +54,7 @@ pub struct MangaView {
     hidden: Vec<String>,
     chosen: bool,
     tags_open: bool,
+    desc_open: bool,
     /// `menu_closed` stops the click that closed the menu from reopening it.
     menu: bool,
     menu_closed: Option<std::time::Instant>,
@@ -152,6 +156,7 @@ impl MangaView {
             hidden: if is_local { vec![] } else { saved.as_ref().map(|s| s.hidden()).unwrap_or_default() },
             chosen: is_local || saved.as_ref().is_some_and(|s| s.scanlators_chosen),
             tags_open: false,
+            desc_open: false,
             local: is_local,
             // NANO_DEMO_MODE=series-menu opens with the scanlator menu shown (for testing).
             menu: crate::demo_mode() == "series-menu",
@@ -1064,7 +1069,36 @@ impl MangaView {
                             .when(installed && has_saved, |d| d.child(pill("migrate", "Migrate", false).on_click(cx.listener(|_, _, _, cx| cx.emit(MangaEvent::Migrate))))),
             )
             .when(!self.desc_blocks.is_empty(), |d| {
-                d.child(div().text_size(u(14.)).line_height(relative(1.55)).text_color(rgb(BODY)).child(crate::rich::render_blocks(&self.desc_blocks)))
+                // Judged by length, since the real height isn't known until it's drawn
+                let long = self.manga["description"].as_str().is_some_and(|t| t.chars().count() > DESC_FOLD_CHARS || t.lines().count() > 4);
+                let fold = long && !self.desc_open;
+                let text = div().text_size(u(14.)).line_height(relative(1.55)).text_color(rgb(BODY)).child(crate::rich::render_blocks(&self.desc_blocks));
+                if !fold {
+                    return d.child(text);
+                }
+                d.child(
+                    div().relative().max_h(u(DESC_FOLD_H)).overflow_hidden().child(text).child(
+                        div()
+                            .id("desc-more")
+                            .absolute()
+                            .bottom_0()
+                            .left_0()
+                            .right_0()
+                            .h(u(64.))
+                            .bg(gpui::linear_gradient(180., gpui::linear_color_stop(gpui::rgba(0x0D0C0B00), 0.), gpui::linear_color_stop(rgb(BG), 0.9)))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_end()
+                            .cursor_pointer()
+                            .child(div().text_size(u(12.)).text_color(rgb(MUTED)).child("Show more"))
+                            .child(gpui::svg().path("icons/chevron.svg").flex_none().size(u(14.)).text_color(rgb(FAINT)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.desc_open = true;
+                                cx.notify();
+                            })),
+                    ),
+                )
             })
             .into_any_element()
     }
