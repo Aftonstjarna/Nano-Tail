@@ -118,6 +118,9 @@ class AndroidStubsTest {
             assertNull(js.evaluate("undefined"));
             assertEquals(42, js.execute(js.compile("6 * 7", "x.js")));
             assertThrows(app.cash.quickjs.QuickJsException.class, () -> js.evaluate("nope("));
+            // Modern syntax sites ship, which Rhino couldn't parse
+            assertEquals("ok", js.evaluate("({ m(a, b = 1) { return a } })?.m('o') + 'k'"));
+            assertEquals(3, js.evaluate("({ async f(x = 2) { return x } }).f instanceof Function ? 3 : 0"));
         }
     }
 
