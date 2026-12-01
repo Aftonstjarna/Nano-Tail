@@ -6,7 +6,7 @@ use crate::covers::{Covers, Fetch};
 use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput};
 use crate::store::{Store, default_hidden, now_ms, scanlator_counts, visible_chapters};
-use crate::{ACCENT, ACCENT_TEXT, BG, BODY, FAINT, HOVER, LINE, MUTED, RULE, SURFACE, Source, TEXT, heading, pill};
+use crate::{ACCENT, ACCENT_TEXT, BODY, FAINT, HOVER, LINE, MUTED, RULE, SURFACE, Source, TEXT, heading, pill};
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, Bounds, Context, Corners, Entity, EventEmitter, FocusHandle, FontWeight, Hsla, InteractiveElement,
     IntoElement, KeyDownEvent, ListAlignment, ListState, ObjectFit, ParentElement, Point, Render, ScrollHandle, SharedString,
@@ -1077,27 +1077,36 @@ impl MangaView {
                     return d.child(text);
                 }
                 d.child(
-                    div().relative().max_h(u(DESC_FOLD_H)).overflow_hidden().child(text).child(
-                        div()
-                            .id("desc-more")
-                            .absolute()
-                            .bottom_0()
-                            .left_0()
-                            .right_0()
-                            .h(u(64.))
-                            .bg(gpui::linear_gradient(180., gpui::linear_color_stop(gpui::rgba(0x0D0C0B00), 0.), gpui::linear_color_stop(rgb(BG), 0.9)))
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .justify_end()
-                            .cursor_pointer()
-                            .child(div().text_size(u(12.)).text_color(rgb(MUTED)).child("Show more"))
-                            .child(gpui::svg().path("icons/chevron.svg").flex_none().size(u(14.)).text_color(rgb(FAINT)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.desc_open = true;
-                                cx.notify();
-                            })),
-                    ),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .child(
+                            div().relative().w_full().max_h(u(DESC_FOLD_H)).overflow_hidden().child(text).child(
+                                div().absolute().bottom_0().left_0().right_0().h(u(48.)).bg(gpui::linear_gradient(
+                                    180.,
+                                    gpui::linear_color_stop(gpui::rgba(crate::PANEL_BG << 8), 0.),
+                                    gpui::linear_color_stop(rgb(crate::PANEL_BG), 1.),
+                                )),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .id("desc-more")
+                                .pt(u(4.))
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .cursor_pointer()
+                                .text_color(rgb(MUTED))
+                                .hover(|s| s.text_color(rgb(TEXT)))
+                                .child(div().text_size(u(12.)).child("Show more"))
+                                .child(gpui::svg().path("icons/chevron.svg").flex_none().size(u(14.)).text_color(rgb(FAINT)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.desc_open = true;
+                                    cx.notify();
+                                })),
+                        ),
                 )
             })
             .into_any_element()

@@ -233,7 +233,7 @@ impl Root {
             .flex_none()
             .overflow_hidden()
             .h_full()
-            .bg(rgb(0x11100E))
+            .bg(rgb(crate::PANEL_BG))
             .border_r_1()
             .border_color(rgb(RULE))
             .flex()
