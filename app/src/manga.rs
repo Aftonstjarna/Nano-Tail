@@ -6,7 +6,7 @@ use crate::covers::{Covers, Fetch};
 use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput};
 use crate::store::{Store, default_hidden, now_ms, scanlator_counts, visible_chapters};
-use crate::{ACCENT, ACCENT_TEXT, BODY, FAINT, LINE, MUTED, RULE, SURFACE, Source, TEXT, heading, pill};
+use crate::{ACCENT, ACCENT_TEXT, BODY, FAINT, HOVER, LINE, MUTED, RULE, SURFACE, Source, TEXT, heading, pill};
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, Bounds, Context, Corners, Entity, EventEmitter, FocusHandle, FontWeight, Hsla, InteractiveElement,
     IntoElement, KeyDownEvent, ListAlignment, ListState, ObjectFit, ParentElement, Point, Render, ScrollHandle, SharedString,
@@ -18,6 +18,8 @@ use std::sync::Arc;
 
 const DATE_W: f32 = 96.;
 const PAD: f32 = 24.;
+/// Tags shown before the rest are folded away.
+const TAGS_SHOWN: usize = 6;
 /// The series panel's width beside the grid.
 pub const PANEL: f32 = 440.;
 
@@ -48,6 +50,7 @@ pub struct MangaView {
     /// Hidden scanlators. Until the user picks, only the main group shows.
     hidden: Vec<String>,
     chosen: bool,
+    tags_open: bool,
     /// `menu_closed` stops the click that closed the menu from reopening it.
     menu: bool,
     menu_closed: Option<std::time::Instant>,
@@ -148,6 +151,7 @@ impl MangaView {
             chapters,
             hidden: if is_local { vec![] } else { saved.as_ref().map(|s| s.hidden()).unwrap_or_default() },
             chosen: is_local || saved.as_ref().is_some_and(|s| s.scanlators_chosen),
+            tags_open: false,
             local: is_local,
             // NANO_DEMO_MODE=series-menu opens with the scanlator menu shown (for testing).
             menu: crate::demo_mode() == "series-menu",
@@ -891,6 +895,9 @@ impl MangaView {
             .text("genre")
             .map(|g| g.split(',').map(|t| t.trim().to_string().into()).filter(|t: &SharedString| !t.is_empty()).collect())
             .unwrap_or_default();
+        let shown = if self.tags_open { tags.len() } else { tags.len().min(TAGS_SHOWN) };
+        let more = tags.len() - shown;
+        let tags_open = self.tags_open;
         let title = self.text("title").unwrap_or_default();
         let has_chapters = !self.visible.is_empty();
         if self.to_download_dirty {
@@ -981,9 +988,36 @@ impl MangaView {
                             )
                             .when(!people.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(people)))
                             .when(!tags.is_empty(), |d| {
-                                d.child(div().flex().flex_wrap().gap(u(6.)).mt_1().children(tags.into_iter().map(|t| {
-                                    div().px(u(9.)).py(u(2.)).rounded(u(11.)).border_1().border_color(rgb(LINE)).text_size(u(12.)).text_color(rgb(BODY)).child(t)
-                                })))
+                                let toggle = (more > 0 || tags_open).then(|| {
+                                    let label = if tags_open { "Show less".to_string() } else { format!("+{more} more") };
+                                    div()
+                                        .id("tags-toggle")
+                                        .px(u(9.))
+                                        .py(u(2.))
+                                        .rounded(u(11.))
+                                        .border_1()
+                                        .border_color(rgb(LINE))
+                                        .text_size(u(12.))
+                                        .text_color(rgb(MUTED))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(rgb(HOVER)))
+                                        .child(label)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.tags_open = !this.tags_open;
+                                            cx.notify();
+                                        }))
+                                });
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap(u(6.))
+                                        .mt_1()
+                                        .children(tags.into_iter().take(shown).map(|t| {
+                                            div().px(u(9.)).py(u(2.)).rounded(u(11.)).border_1().border_color(rgb(LINE)).text_size(u(12.)).text_color(rgb(BODY)).child(t)
+                                        }))
+                                        .children(toggle),
+                                )
                             }),
                     ),
             )
