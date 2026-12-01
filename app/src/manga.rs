@@ -20,7 +20,7 @@ const DATE_W: f32 = 96.;
 const PAD: f32 = 24.;
 /// Tags shown before the rest are folded away.
 const TAGS_SHOWN: usize = 6;
-/// A description longer than this is folded to DESC_FOLD_H until opened.
+/// A description longer than this is folded to DESC_FOLD_H until opened, and can be folded again.
 const DESC_FOLD_CHARS: usize = 240;
 const DESC_FOLD_H: f32 = 84.;
 /// The series panel's width beside the grid.
@@ -1071,43 +1071,50 @@ impl MangaView {
             .when(!self.desc_blocks.is_empty(), |d| {
                 // Judged by length, since the real height isn't known until it's drawn
                 let long = self.manga["description"].as_str().is_some_and(|t| t.chars().count() > DESC_FOLD_CHARS || t.lines().count() > 4);
-                let fold = long && !self.desc_open;
+                let open = self.desc_open;
                 let text = div().text_size(u(14.)).line_height(relative(1.55)).text_color(rgb(BODY)).child(crate::rich::render_blocks(&self.desc_blocks));
-                if !fold {
+                if !long {
                     return d.child(text);
                 }
-                d.child(
+                let toggle = div()
+                    .id("desc-more")
+                    .pt(u(4.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_color(rgb(MUTED))
+                    .hover(|s| s.text_color(rgb(TEXT)))
+                    .child(div().text_size(u(12.)).child(if open { "Show less" } else { "Show more" }))
+                    .child(
+                        gpui::svg()
+                            .path("icons/chevron.svg")
+                            .flex_none()
+                            .size(u(14.))
+                            .text_color(rgb(FAINT))
+                            .when(open, |s| s.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI)))),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.desc_open = !this.desc_open;
+                        cx.notify();
+                    }));
+                let body = if open {
+                    text.into_any_element()
+                } else {
                     div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .child(
-                            div().relative().w_full().max_h(u(DESC_FOLD_H)).overflow_hidden().child(text).child(
-                                div().absolute().bottom_0().left_0().right_0().h(u(48.)).bg(gpui::linear_gradient(
-                                    180.,
-                                    gpui::linear_color_stop(gpui::rgba(crate::PANEL_BG << 8), 0.),
-                                    gpui::linear_color_stop(rgb(crate::PANEL_BG), 1.),
-                                )),
-                            ),
-                        )
-                        .child(
-                            div()
-                                .id("desc-more")
-                                .pt(u(4.))
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .cursor_pointer()
-                                .text_color(rgb(MUTED))
-                                .hover(|s| s.text_color(rgb(TEXT)))
-                                .child(div().text_size(u(12.)).child("Show more"))
-                                .child(gpui::svg().path("icons/chevron.svg").flex_none().size(u(14.)).text_color(rgb(FAINT)))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.desc_open = true;
-                                    cx.notify();
-                                })),
-                        ),
-                )
+                        .relative()
+                        .w_full()
+                        .max_h(u(DESC_FOLD_H))
+                        .overflow_hidden()
+                        .child(text)
+                        .child(div().absolute().bottom_0().left_0().right_0().h(u(48.)).bg(gpui::linear_gradient(
+                            180.,
+                            gpui::linear_color_stop(gpui::rgba(crate::PANEL_BG << 8), 0.),
+                            gpui::linear_color_stop(rgb(crate::PANEL_BG), 1.),
+                        )))
+                        .into_any_element()
+                };
+                d.child(div().flex().flex_col().items_center().child(div().w_full().child(body)).child(toggle))
             })
             .into_any_element()
     }
