@@ -224,7 +224,8 @@ pub(crate) fn remove_history_button(
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .when(overlay, |d| d.absolute().top(u(6.)).right(u(6.)))
+        // Over a cover it needs its own backing to show on bright art
+        .when(overlay, |d| d.absolute().top(u(6.)).right(u(6.)).size(u(26.)).rounded(u(13.)).bg(gpui::rgba((BG << 8) | 0xC8)).hover(|s| s.bg(rgb(BG))))
         .invisible()
         .group_hover(group, |s| s.visible())
         .tooltip(|_, cx| cx.new(|_| Tip("Remove from history".into())).into())
@@ -233,7 +234,7 @@ pub(crate) fn remove_history_button(
                 .path("icons/win-close.svg")
                 .flex_none()
                 .size(u(12.))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(if overlay { TEXT } else { MUTED }))
                 .group_hover("rm-btn", |s| s.size(u(15.)).text_color(rgb(TEXT))),
         )
 }
