@@ -9,7 +9,7 @@ use gpui::{
     AnyElement, Bounds, Context, DispatchPhase, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
     KeyDownEvent, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Pixels, Point, Render, ScrollEvent, ScrollStrategy, SharedString, Size, StatefulInteractiveElement, Styled,
-    UniformListScrollHandle, Window, canvas, div, img, list, prelude::FluentBuilder, px, relative, rgb, rgba,
+    UniformListScrollHandle, Window, canvas, div, img, list, point, prelude::FluentBuilder, px, relative, rgb, rgba,
     uniform_list,
 };
 use serde_json::{Value, json};
@@ -22,6 +22,9 @@ use std::time::{Duration, Instant};
 const COLUMN_MAX: f32 = 900.;
 const KEY_STEP: f32 = 120.;
 const WHEEL_STEP: f32 = 80.;
+const ZOOM_MIN: f32 = 0.5;
+const ZOOM_MAX: f32 = 3.;
+const ZOOM_STEP: f32 = 0.25;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mode {
@@ -78,6 +81,15 @@ pub struct Reader {
     entered_fullscreen: bool,
     refit: bool,
     decoded_for: Size<Pixels>,
+    /// Page zoom, apart from the app's own
+    zoom: f32,
+    /// How far the zoomed page's centre sits from the window's centre
+    pan: Point<f32>,
+    shown: (usize, usize),
+    /// The zoom pages are decoded for, and the ones still waiting to be redone for it
+    decoded_zoom: f32,
+    stale: HashSet<usize>,
+    zoom_gen: u64,
 }
 
 impl EventEmitter<ReaderEvent> for Reader {}
@@ -129,6 +141,12 @@ impl Reader {
             entered_fullscreen: false,
             refit: false,
             decoded_for: crate::titlebar::viewport(window),
+            zoom: 1.,
+            pan: point(0., 0.),
+            shown: (usize::MAX, 0),
+            decoded_zoom: 1.,
+            stale: HashSet::new(),
+            zoom_gen: 0,
         };
         if this.store.read(cx).prefs().reader_fullscreen && !window.is_fullscreen() {
             window.toggle_fullscreen();
@@ -154,6 +172,60 @@ impl Reader {
             window.toggle_fullscreen();
         }
         self.entered_fullscreen = false;
+    }
+
+    fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        let zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
+        let ratio = zoom / self.zoom;
+        if ratio == 1. {
+            return;
+        }
+        self.zoom = zoom;
+        self.pan = point(self.pan.x * ratio, self.pan.y * ratio);
+        if self.mode == Mode::Vertical {
+            self.strip.remeasure();
+        }
+        self.chrome = true;
+        self.chrome_until = self.chrome_until.max(Instant::now() + Duration::from_secs(2));
+        self.schedule_hide(cx);
+
+        // Sharpen once the zoom settles, keeping the old pictures up until the new ones arrive
+        self.zoom_gen += 1;
+        let generation = self.zoom_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(300)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.zoom_gen == generation && this.zoom.max(1.) != this.decoded_zoom {
+                    this.decoded_zoom = this.zoom.max(1.);
+                    this.stale = (0..this.pages.len()).collect();
+                    this.inflight.clear();
+                    this.generation += 1;
+                    this.sync(None, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Cmd or Ctrl with the wheel zooms, and otherwise the wheel moves around a zoomed page
+    fn on_wheel(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
+        let delta = ev.delta.pixel_delta(px(WHEEL_STEP));
+        if ev.modifiers.secondary(cx) {
+            cx.stop_propagation();
+            self.set_zoom(self.zoom * (f32::from(delta.y) / 600.).exp(), cx);
+            return;
+        }
+        self.pan.x += f32::from(delta.x);
+        match self.mode {
+            Mode::Paged => self.pan.y += f32::from(delta.y),
+            // GPUI scrolls 20 px per wheel notch, so notches glide and trackpads stay native
+            Mode::Vertical if !ev.delta.precise() => {
+                cx.stop_propagation();
+                self.glide_by(-f32::from(delta.y), cx);
+            }
+            Mode::Vertical => {}
+        }
+        cx.notify();
     }
 
     fn glide_by(&mut self, dy: f32, cx: &mut Context<Self>) {
@@ -353,7 +425,7 @@ impl Reader {
         let lo = self.page.saturating_sub(behind);
         let hi = (self.page + ahead).min(len - 1);
         let mut order = std::iter::once(self.page).chain(self.page + 1..=hi).chain(lo..self.page);
-        if let Some(i) = order.find(|i| !self.failed.contains(i) && !self.cache.read(cx).contains(&self.key(*i))) {
+        if let Some(i) = order.find(|i| !self.failed.contains(i) && (self.stale.contains(i) || !self.cache.read(cx).contains(&self.key(*i)))) {
             self.inflight.insert(i);
             self.fetch_page(i, cx);
         }
@@ -390,8 +462,8 @@ impl Reader {
         let key = self.key(i);
         let mode = self.mode;
         let (w, h) = match mode {
-            Mode::Paged => (f32::from(self.viewport.width) * self.scale, f32::from(self.viewport.height) * self.scale),
-            Mode::Vertical => (self.column_width() * self.scale, 0.),
+            Mode::Paged => (f32::from(self.viewport.width) * self.scale * self.decoded_zoom, f32::from(self.viewport.height) * self.scale * self.decoded_zoom),
+            Mode::Vertical => (self.column_width() * self.scale * self.decoded_zoom, 0.),
         };
         let generation = self.generation;
         cx.spawn(async move |this, cx| {
@@ -446,6 +518,7 @@ impl Reader {
                 let (behind, ahead) = this.mode.window();
                 match result {
                     Ok(picture) if i + behind >= this.page && i <= this.page + ahead => {
+                        this.stale.remove(&i);
                         let evicted = this.cache.update(cx, |c, _| c.insert(key, picture));
                         drop_images(cx, None, evicted);
                         if this.mode == Mode::Vertical {
@@ -647,6 +720,9 @@ impl Reader {
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let screen = f32::from(self.viewport.height) * 0.85;
         match (self.mode, ev.keystroke.key.as_str()) {
+            (_, "=" | "+") => self.set_zoom(self.zoom + ZOOM_STEP, cx),
+            (_, "-") => self.set_zoom(self.zoom - ZOOM_STEP, cx),
+            (_, "0") => self.set_zoom(1., cx),
             (_, "escape") if self.chapter_menu => self.toggle_chapter_menu(cx),
             (_, "escape") => cx.emit(ReaderEvent::Close),
             (_, "v") => self.toggle_mode(window, cx),
@@ -666,7 +742,7 @@ impl Reader {
     }
 
     fn strip_item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
-        let col = self.column_width();
+        let col = self.column_width() * self.zoom;
         if ix >= self.pages.len() {
             let label = if self.chapter > 0 { "Next chapter →" } else { "You're on the latest chapter" };
             let has_prev = self.chapter + 1 < self.chapters.len();
@@ -704,7 +780,7 @@ impl Reader {
                 .child(format!("Page {}", ix + 1))
                 .into_any_element(),
         };
-        div().w_full().flex().justify_center().child(body).into_any_element()
+        div().w_full().flex().justify_center().child(div().relative().flex_none().left(px(self.pan.x)).child(body)).into_any_element()
     }
 
     /// NANO_DEMO reads forward every 700 ms and logs the image cache, to check memory stays flat.
@@ -751,6 +827,12 @@ fn dot_step(length: f32, n: usize) -> usize {
     [1, 2, 5, 10, 20, 50, 100].into_iter().find(|k| *k as f32 * gap >= 7.).unwrap_or(100)
 }
 
+/// Keeps a page that's bigger than the window from being dragged past its edges, and centres a smaller one
+fn clamp_pan(pan: f32, content: f32, view: f32) -> f32 {
+    let room = ((content - view) / 2.).max(0.);
+    pan.clamp(-room, room)
+}
+
 fn fit_width((w, h): (u32, u32), viewport: Size<Pixels>) -> f32 {
     let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
     w as f32 * (vw / w.max(1) as f32).min(vh / h.max(1) as f32)
@@ -795,6 +877,15 @@ impl Render for Reader {
             }
         }
 
+        // A newly turned page starts at its top
+        if self.shown != (self.chapter, self.page) {
+            self.shown = (self.chapter, self.page);
+            self.pan.y = 1e9;
+        }
+        if self.mode == Mode::Vertical {
+            self.pan.x = clamp_pan(self.pan.x, self.column_width() * self.zoom, f32::from(self.viewport.width));
+        }
+
         // In vertical mode the reading position is the page at the top.
         if self.mode == Mode::Vertical && len > 0 {
             let at_end = self.strip.bounds_for_item(len).is_some_and(|b| b.bottom() <= self.strip.viewport_bounds().bottom() + px(1.));
@@ -810,13 +901,17 @@ impl Render for Reader {
                 let picture = if len == 0 { None } else { self.cache.update(cx, |c, _| c.get(&self.key(self.page))) };
                 match picture {
                     Some(picture) => {
-                        let width = fit_width(picture_size(&picture), self.viewport);
+                        let (w, h) = picture_size(&picture);
+                        let width = fit_width((w, h), self.viewport) * self.zoom;
+                        self.pan.x = clamp_pan(self.pan.x, width, f32::from(self.viewport.width));
+                        self.pan.y = clamp_pan(self.pan.y, width * h as f32 / w.max(1) as f32, f32::from(self.viewport.height));
                         div()
                             .size_full()
+                            .overflow_hidden()
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(picture_element(&picture, width))
+                            .child(div().relative().flex_none().left(px(self.pan.x)).top(px(self.pan.y)).child(picture_element(&picture, width)))
                             .into_any_element()
                     }
                     None => div()
@@ -839,26 +934,11 @@ impl Render for Reader {
                 .into_any_element(),
             Mode::Vertical => {
                 let this = cx.entity();
-                let entity = this.downgrade();
-                // GPUI scrolls 20 px per wheel notch, so notches glide and trackpads stay native
-                let wheel = canvas(|_, _, _| (), move |bounds, _, window, _| {
-                    let e = entity.clone();
-                    window.on_mouse_event(move |ev: &ScrollEvent, phase, _, cx| {
-                        if phase == DispatchPhase::Capture && !ev.delta.precise() && bounds.contains(&ev.position) && e.read_with(cx, |r, _| !r.chapter_menu).unwrap_or(false) {
-                            cx.stop_propagation();
-                            let dy = -f32::from(ev.delta.pixel_delta(px(WHEEL_STEP)).y);
-                            let _ = e.update(cx, |r, cx| r.glide_by(dy, cx));
-                        }
-                    });
-                })
-                .absolute()
-                .size_full();
                 div()
                     .id("strip")
                     .size_full()
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_chrome(cx)))
                     .child(list(self.strip.clone(), move |ix, _window, cx| this.update(cx, |this, cx| this.strip_item(ix, cx))).size_full())
-                    .child(wheel)
                     .into_any_element()
             }
         };
@@ -866,19 +946,38 @@ impl Render for Reader {
         let chapter: SharedString = self.chapters[self.chapter]["name"].as_str().unwrap_or("Chapter").to_string().into();
         let position = if len == 0 { String::new() } else { format!("p.{} / {}", self.page + 1, len) };
         let keys = match self.mode {
-            Mode::Paged => "← → turn · V mode · F fullscreen · esc close",
-            Mode::Vertical => "↑ ↓ scroll · ← → chapter · V mode · F fullscreen · esc close",
+            Mode::Paged => "← → turn · + − zoom · V mode · F fullscreen · esc close",
+            Mode::Vertical => "↑ ↓ scroll · ← → chapter · + − zoom · V mode · F fullscreen · esc close",
         };
+        let entity = cx.entity().downgrade();
+        let wheel = canvas(|_, _, _| (), move |bounds, _, window, _| {
+            let e = entity.clone();
+            window.on_mouse_event(move |ev: &ScrollEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture && bounds.contains(&ev.position) && e.read_with(cx, |r, _| !r.chapter_menu).unwrap_or(false) {
+                    let _ = e.update(cx, |r, cx| r.on_wheel(ev, cx));
+                }
+            });
+        })
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
 
         let mut root = div()
             .id("reader")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
+            // The app's zoom shortcuts stop here while reading, so only the page changes size
+            .on_action(cx.listener(|this, _: &crate::ZoomIn, _, cx| this.set_zoom(this.zoom + ZOOM_STEP, cx)))
+            .on_action(cx.listener(|this, _: &crate::ZoomOut, _, cx| this.set_zoom(this.zoom - ZOOM_STEP, cx)))
+            .on_action(cx.listener(|this, _: &crate::ZoomReset, _, cx| this.set_zoom(1., cx)))
+            .on_pinch(cx.listener(|this, ev: &gpui::PinchEvent, _, cx| this.set_zoom(this.zoom * (1. + ev.delta), cx)))
             .size_full()
             .relative()
             .bg(rgb(BG))
             .text_color(rgb(TEXT))
-            .child(body);
+            .child(body)
+            .child(wheel);
         if self.mode == Mode::Paged {
             root = root
                 .child(
@@ -981,6 +1080,20 @@ impl Render for Reader {
                                 }
                             },
                         )))
+                        .child(div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(LINE)))
+                        .child(mode_button("zoom-out", "−", false).when(self.zoom <= ZOOM_MIN, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.set_zoom(this.zoom - ZOOM_STEP, cx)
+                        })))
+                        .child(mode_button("zoom-reset", "", false).child(format!("{:.0}%", self.zoom * 100.)).on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.set_zoom(1., cx)
+                        })))
+                        .child(mode_button("zoom-in", "+", false).when(self.zoom >= ZOOM_MAX, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.set_zoom(this.zoom + ZOOM_STEP, cx)
+                        })))
+                        .child(div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(LINE)))
                         .child(mode_button("close", "Close", false).on_click(cx.listener(|_, _, _, cx| cx.emit(ReaderEvent::Close)))),
                 ),
             )
@@ -1000,6 +1113,14 @@ mod tests {
             frames += 1;
         }
         assert!(left <= 0. && frames < 60);
+    }
+
+    #[test]
+    fn zoomed_pages_pan_only_as_far_as_their_edges() {
+        assert_eq!(super::clamp_pan(500., 800., 1000.), 0.);
+        assert_eq!(super::clamp_pan(500., 1600., 1000.), 300.);
+        assert_eq!(super::clamp_pan(-1e9, 1600., 1000.), -300.);
+        assert_eq!(super::clamp_pan(100., 1600., 1000.), 100.);
     }
 
     #[test]
