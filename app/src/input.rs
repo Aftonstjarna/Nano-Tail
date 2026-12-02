@@ -58,6 +58,13 @@ impl TextInput {
         self.reset_blink(cx);
     }
 
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.text.clear();
+        self.back = 0;
+        self.anchor = None;
+        cx.notify();
+    }
+
     /// Drives the 2 Hz cursor blink with a timer instead of a per-frame display animation.
     fn reset_blink(&mut self, cx: &mut Context<Self>) {
         self.blink_on = true;

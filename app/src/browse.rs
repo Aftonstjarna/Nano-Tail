@@ -123,6 +123,7 @@ impl Browse {
                 return; // wait until every extension has loaded
             }
             if first.is_some() || gone {
+                self.forget_search(cx);
                 self.source = first;
                 self.load_filters(cx);
                 self.show(Listing::Popular, cx);
@@ -135,7 +136,16 @@ impl Browse {
         self.source.as_ref().map(|s| s.id.as_str())
     }
 
+    /// A search belongs to the source it was typed into
+    fn forget_search(&mut self, cx: &mut Context<Self>) {
+        self.query.clear();
+        self.search.update(cx, |s, cx| s.clear(cx));
+    }
+
     pub fn select(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.source_id() != Some(id) {
+            self.forget_search(cx);
+        }
         self.source = self.registry.read(cx).source(id);
         self.load_filters(cx);
         let listing = if self.listing == Listing::Search && self.query.is_empty() { Listing::Popular } else { self.listing };
