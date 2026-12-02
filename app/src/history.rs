@@ -10,7 +10,7 @@ use crate::store::{Series, Store, ago, now_ms};
 use crate::{FAINT, MUTED, heading};
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    MouseButton, MouseDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::FluentBuilder, rgb, uniform_list,
 };
 use std::ops::Range;
@@ -53,6 +53,11 @@ impl History {
         let w = self.card_w;
         div()
             .id(("history", i))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                let s = &this.rows[i];
+                let source = this.registry.read(cx).source_or_saved(&s.source, &s.source_name);
+                crate::menu::show(source, s.manga.clone(), None, ev.position, cx);
+            }))
             .group("history-card")
             .w(u(w))
             .flex()

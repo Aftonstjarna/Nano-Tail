@@ -259,10 +259,14 @@ impl MangaView {
 
     fn toggle_library(&mut self, cx: &mut Context<Self>) {
         let (source, manga) = (self.source.clone(), self.manga.clone());
-        let was = self.store.read(cx).get(&self.source.id, self.url()).is_some_and(|s| s.in_library);
+        if self.store.read(cx).get(&self.source.id, self.url()).is_some_and(|s| s.in_library) {
+            self.save(cx, |_| {});
+            let url = self.url().to_string();
+            return self.store.update(cx, |store, cx| store.remove_from_library(&source.id, &url, cx));
+        }
         self.store.update(cx, |store, cx| store.update(&source.id, &source.name, &manga, cx, |s| s.in_library = true));
         self.save(cx, |s| {
-            s.in_library = !was;
+            s.in_library = true;
             s.added_at = now_ms();
         });
     }

@@ -275,6 +275,11 @@ impl Browse {
         let image = self.covers.get(&self.cache, self.source.clone().map(Fetch::Cover), url.as_deref(), |b: &mut Browse| &mut b.covers, cx);
         div()
             .id(("card", i))
+            .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                if let Some(source) = this.source.clone() {
+                    crate::menu::show(source, this.mangas[i].clone(), None, ev.position, cx);
+                }
+            }))
             .w(u(self.card_w))
             .flex()
             .flex_col()

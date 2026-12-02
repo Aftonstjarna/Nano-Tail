@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 mod db;
 
@@ -477,6 +477,9 @@ pub struct Store {
     path: PathBuf,
     db: Arc<Mutex<db::Db>>,
     history_undo_gen: u64,
+    /// What was just removed from the library, for Undo, and when
+    library_undo: Vec<Series>,
+    library_undo_at: Instant,
     data: Data,
     saving: bool,
     dirty: bool,
@@ -489,6 +492,9 @@ pub struct Store {
     pub update_note: &'static str,
     history_undo: Vec<HistoryEntry>,
 }
+
+/// How long a removal can be undone
+const UNDO_FOR: Duration = Duration::from_secs(8);
 
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -603,6 +609,8 @@ impl Store {
         }
         Store {
             history_undo_gen: 0,
+            library_undo: vec![],
+            library_undo_at: Instant::now(),
             path,
             db: Arc::new(Mutex::new(db)),
             data,
@@ -727,6 +735,44 @@ impl Store {
         out
     }
 
+    pub fn library_undo(&self) -> &[Series] {
+        &self.library_undo
+    }
+
+    pub fn remove_from_library(&mut self, source: &str, url: &str, cx: &mut Context<Self>) {
+        let now = now_ms();
+        let removed = self.edit_series(cx, |series| {
+            let s = series.iter_mut().find(|s| s.source == source && s.url() == url && s.in_library)?;
+            let old = s.clone();
+            s.in_library = false;
+            s.added_at = now;
+            Some(old)
+        });
+        let Some(old) = removed else { return };
+        self.library_undo.push(old);
+        let stamp = Instant::now();
+        self.library_undo_at = stamp;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(UNDO_FOR).await;
+            let _ = this.update(cx, |s, cx| {
+                if s.library_undo_at == stamp {
+                    s.dismiss_library_undo(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn undo_library_removal(&mut self, cx: &mut Context<Self>) {
+        let removed = std::mem::take(&mut self.library_undo);
+        self.edit_series(cx, |series| restore_removed(series, removed));
+    }
+
+    pub fn dismiss_library_undo(&mut self, cx: &mut Context<Self>) {
+        self.library_undo.clear();
+        cx.notify();
+    }
+
     pub fn history_undo(&self) -> &[HistoryEntry] {
         &self.history_undo
     }
@@ -771,7 +817,7 @@ impl Store {
         self.history_undo_gen = self.history_undo_gen.wrapping_add(1);
         let stamp = self.history_undo_gen;
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(8)).await;
+            cx.background_executor().timer(UNDO_FOR).await;
             let _ = this.update(cx, |s, cx| {
                 if s.history_undo_gen == stamp {
                     s.dismiss_history_undo(cx);
@@ -1169,6 +1215,24 @@ pub(crate) fn clear_all_progress(series: &mut [Series], at: i64) -> Vec<HistoryE
         .iter_mut()
         .filter_map(|s| take_history_entry(s, at))
         .collect()
+}
+
+pub(crate) fn restore_removed(series: &mut Vec<Series>, removed: Vec<Series>) {
+    for mut old in removed {
+        match series.iter_mut().find(|s| s.source == old.source && s.url() == old.url()) {
+            Some(s) => {
+                s.in_library = true;
+                s.added_at = old.added_at;
+            }
+            None => {
+                // The removal may already have been synced, so send the series again
+                for meta in [&mut old.sync, &mut old.sync1].into_iter().flatten() {
+                    meta.sent.in_library = false;
+                }
+                series.push(old);
+            }
+        }
+    }
 }
 
 pub(crate) fn restore_progress_entries(series: &mut Vec<Series>, saved: Vec<HistoryEntry>) {
@@ -1676,4 +1740,22 @@ fn with_nothing_left_it_starts_empty_instead_of_failing() {
     std::fs::remove_file(dir.join("library.json.pre-sqlite")).unwrap();
     wreck(&dir);
     assert!(Store::load(json).all_series().is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn undoing_a_removal_brings_the_series_back_and_resends_it() {
+    let mut old = Series::new("1".into(), "A".into(), serde_json::json!({ "url": "/a" }));
+    old.in_library = true;
+    old.added_at = 42;
+    let mut meta = crate::sync::Meta::default();
+    meta.sent.in_library = true;
+    old.sync = Some(meta);
+    let mut kept = vec![old.clone()];
+    kept[0].in_library = false;
+    restore_removed(&mut kept, vec![old.clone()]);
+    assert!(kept.len() == 1 && kept[0].in_library && kept[0].added_at == 42);
+    let mut dropped = vec![];
+    restore_removed(&mut dropped, vec![old]);
+    assert!(dropped[0].in_library && crate::sync::unsent(&dropped[0]));
 }

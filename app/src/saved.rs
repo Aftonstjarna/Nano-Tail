@@ -109,6 +109,10 @@ impl Saved {
         let w = self.card_w;
         div()
             .id(("saved", i))
+            .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                let row = &this.rows[i];
+                crate::menu::show(row.source.clone(), row.manga.clone(), Some(row.chapters.clone()), ev.position, cx);
+            }))
             .w(u(w))
             .flex()
             .flex_col()
