@@ -7,7 +7,7 @@ use crate::images::ImageCache;
 use crate::registry::Registry;
 use crate::store::{Series, Store, ago, now_ms};
 use crate::segmented::Segmented;
-use gpui::{AnimationExt, App, ClickEvent, Div, Task, px};
+use gpui::{AnimationExt, App, Bounds, ClickEvent, Div, MouseButton, MouseDownEvent, Pixels, Point, Task, px};
 use crate::{ACCENT, ACCENT_TEXT, FAINT, LINE, MUTED, RULE, SURFACE, Source, TEXT, heading, pill};
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState,
@@ -18,6 +18,8 @@ use gpui::{
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use std::sync::Arc;
+use std::cell::Cell;
+use std::rc::Rc;
 
 const PAD: f32 = 40.;
 const GAP: f32 = 20.;
@@ -121,6 +123,13 @@ pub struct Library {
     dial_labels: Option<(Vec<String>, usize)>,
     layout_switch: Segmented,
     sort_open: bool,
+    /// The series right-clicked, by source and url, and where
+    menu: Option<(String, String, Point<Pixels>)>,
+    menu_categories: bool,
+    categories_scroll: ScrollHandle,
+    /// Where the Categories row and its list were last drawn
+    categories_row: Rc<Cell<Bounds<Pixels>>>,
+    categories_list: Rc<Cell<Bounds<Pixels>>>,
     sort_closed: Option<std::time::Instant>,
     kept: usize,
     /// Library indexes after the filter and sort.
@@ -202,6 +211,11 @@ impl Library {
             as_list,
             relayout: false,
             sort_open: false,
+            menu: None,
+            menu_categories: false,
+            categories_scroll: ScrollHandle::new(),
+            categories_row: Default::default(),
+            categories_list: Default::default(),
             sort_closed: None,
             kept: 0,
             shown: vec![],
@@ -289,6 +303,152 @@ impl Library {
         let s = &self.series[ix];
         let source = self.registry.read(cx).source_or_saved(&s.source, &s.source_name);
         cx.emit(OpenManga { source, manga: s.manga.clone() });
+    }
+
+    fn open_menu(&mut self, ix: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let s = &self.series[ix];
+        self.menu = Some((s.source.clone(), s.url().to_string(), at));
+        self.menu_categories = false;
+        self.categories_scroll = ScrollHandle::new();
+        cx.notify();
+    }
+
+    /// Changes a saved series from its menu
+    fn edit(&mut self, ix: usize, cx: &mut Context<Self>, f: impl FnOnce(&mut Series)) {
+        let s = &self.series[ix];
+        let (source, name, manga) = (s.source.clone(), s.source_name.clone(), s.manga.clone());
+        self.store.update(cx, |store, cx| store.update(&source, &name, &manga, cx, f));
+        crate::sync::run(self.store.clone(), cx);
+        cx.notify();
+    }
+
+    fn mark_all(&mut self, ix: usize, read: bool, cx: &mut Context<Self>) {
+        let urls: Vec<String> = self.series[ix].chapters.iter().filter_map(|c| c["url"].as_str().map(String::from)).collect();
+        self.menu = None;
+        self.edit(ix, cx, |s| s.mark(&urls, read));
+    }
+
+    fn series_menu(&mut self, window_width: Pixels, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (source, url, at) = self.menu.as_ref()?;
+        let at = *at;
+        let ix = self.series.iter().position(|s| s.source == *source && s.url() == url)?;
+        let s = &self.series[ix];
+        let has_chapters = !s.chapters.is_empty();
+        let started = s.progress.is_some();
+        let unread = self.stats[ix].unread > 0;
+        let any_read = s.read_flags(&s.chapters).contains(&true);
+        let mine = s.categories.clone();
+        let item = |id: &'static str, label: &'static str| {
+            div().id(id).px(u(12.)).py(u(7.)).rounded(u(6.)).text_size(u(13.)).cursor_pointer().hover(|s| s.bg(rgb(crate::HOVER))).child(label)
+        };
+        let rule = || div().my(u(4.)).h(px(1.)).bg(rgb(LINE));
+        let categories: Vec<AnyElement> = self
+            .store
+            .read(cx)
+            .categories()
+            .into_iter()
+            .map(|c| {
+                let (order, on) = (c.order, mine.contains(&c.order));
+                div()
+                    .id(("menu-category", order as usize))
+                    .px(u(12.))
+                    .py(u(7.))
+                    .flex()
+                    .items_center()
+                    .gap(u(10.))
+                    .rounded(u(6.))
+                    .text_size(u(13.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(crate::HOVER)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(u(16.))
+                            .rounded(u(4.))
+                            .border_1()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(on, |d| d.bg(rgb(ACCENT)).border_color(rgb(ACCENT)).child(crate::check(12., crate::BG)))
+                            .when(!on, |d| d.border_color(rgb(LINE))),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(c.name))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.edit(ix, cx, |s| match s.categories.iter().position(|o| *o == order) {
+                            Some(i) => _ = s.categories.remove(i),
+                            None => s.categories.push(order),
+                        })
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        let panel = || div().occlude().p(u(5.)).rounded(u(10.)).border_1().border_color(rgb(LINE)).bg(rgb(SURFACE)).shadow_lg();
+        let any_categories = !categories.is_empty();
+        let categories_row = item("menu-categories", "Categories")
+            .relative()
+            .flex()
+            .justify_between()
+            .when(self.menu_categories, |d| d.bg(rgb(crate::HOVER)))
+            .child(gpui::svg().path("icons/chevron.svg").flex_none().size(u(12.)).text_color(rgb(MUTED)).with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2))))
+            .child(measure(self.categories_row.clone()))
+            .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                if *over && !this.menu_categories {
+                    this.menu_categories = true;
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.menu_categories = true;
+                cx.notify();
+            }));
+        // Beside the menu, on whichever side has room
+        let list = (self.menu_categories && any_categories).then(|| {
+            let (row, z) = (self.categories_row.get(), crate::zoom());
+            let (width, edge) = (px(210. * z), px(5. * z));
+            let right = row.origin.x + row.size.width + edge;
+            let x = if right + width + px(8.) > window_width { row.origin.x - edge - width } else { right };
+            let list = panel()
+                .relative()
+                .w(width)
+                .child(measure(self.categories_list.clone()))
+                .child(div().id("category-list").track_scroll(&self.categories_scroll).max_h(u(280.)).overflow_y_scroll().children(categories))
+                .child(crate::manga::scrollbar(self.categories_scroll.clone()));
+            gpui::deferred(gpui::anchored().position(gpui::point(x, row.origin.y - edge)).snap_to_window_with_margin(u(8.)).child(list)).with_priority(3)
+        });
+        let menu = panel()
+            .id("series-actions")
+            .w(u(230.))
+            .when(has_chapters, |d| {
+                d.child(item("resume", if started { "Continue reading" } else { "Start reading" }).on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = None;
+                    this.resume(ix, None, cx);
+                })))
+            })
+            .child(item("open", "Open series").on_click(cx.listener(move |this, _, _, cx| {
+                this.menu = None;
+                this.open(ix, cx);
+            })))
+            .when(unread || any_read, |d| d.child(rule()))
+            .when(unread, |d| d.child(item("mark-read", "Mark all as read").on_click(cx.listener(move |this, _, _, cx| this.mark_all(ix, true, cx)))))
+            .when(any_read, |d| d.child(item("mark-unread", "Mark all as unread").on_click(cx.listener(move |this, _, _, cx| this.mark_all(ix, false, cx)))))
+            .when(any_categories, |d| d.child(rule()).child(categories_row))
+            .child(rule())
+            .child(item("remove", "Remove from library").text_color(rgb(ACCENT_TEXT)).on_click(cx.listener(move |this, _, _, cx| {
+                this.menu = None;
+                this.edit(ix, cx, |s| {
+                    s.in_library = false;
+                    s.added_at = now_ms();
+                });
+            })))
+            .on_mouse_down_out(cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                // A press in the category list is outside this panel but still in the menu
+                if !(this.menu_categories && this.categories_list.get().contains(&ev.position)) {
+                    this.menu = None;
+                    cx.notify();
+                }
+            }));
+        let menu = gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(u(8.)).child(menu)).with_priority(2);
+        Some(div().child(menu).children(list).into_any_element())
     }
 
     fn cover_of(&mut self, ix: usize, cx: &mut Context<Self>) -> Option<Arc<gpui::RenderImage>> {
@@ -804,6 +964,7 @@ impl Library {
                     .text_color(rgb(ACCENT_TEXT))
                     .map(|d| if unread > 0 { d.child(format!("{unread} new")) } else { d.child(crate::check(16., ACCENT_TEXT)) }),
             )
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.open_menu(i, ev.position, cx)))
             .on_click(cx.listener(move |this, _, _, cx| this.open(i, cx)));
         div().w_full().px(u(PAD)).child(row).into_any_element()
     }
@@ -828,6 +989,7 @@ impl Library {
             .child(card_cover(cover(image, &title, self.card_w, self.card_w * CARD_H / CARD_W, st.unread), st.read_fraction, st.caught_up))
             .child(div().text_size(u(13.5)).font_weight(FontWeight::MEDIUM).truncate().child(title))
             .child(div().mt(u(-5.)).text_size(u(12.)).text_color(rgb(FAINT)).truncate().child(sub))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.open_menu(i, ev.position, cx)))
             .on_click(cx.listener(move |this, _, _, cx| this.open(i, cx)))
             .into_any_element()
     }
@@ -909,6 +1071,10 @@ impl Library {
             .when_some(open, |d, ci| d.on_click(cx.listener(move |this, _, _, cx| this.resume(si, Some(ci), cx))));
         card.h_full().into_any_element()
     }
+}
+
+fn measure(into: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
+    gpui::canvas(move |bounds, _, _| into.set(bounds), |_, _, _, _| {}).absolute().top_0().left_0().size_full()
 }
 
 /// "SUN 16 NOV" for a date in milliseconds.
@@ -1118,10 +1284,13 @@ impl Render for Library {
         }
         self.items = items;
 
+        let menu = self.series_menu(window.viewport_size().width, cx);
         let this = cx.entity();
-        div().size_full().pb(u(24.)).child(
-            list(self.list.clone(), move |ix, _window, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full(),
-        )
+        div()
+            .size_full()
+            .pb(u(24.))
+            .child(list(self.list.clone(), move |ix, _window, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
+            .children(menu)
     }
 }
 
