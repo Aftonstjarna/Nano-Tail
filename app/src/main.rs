@@ -1,3 +1,6 @@
+// No terminal beside the window in Windows release builds
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod browse;
 mod catalog;
 mod challenge;
