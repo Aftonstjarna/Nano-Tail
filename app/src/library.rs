@@ -975,6 +975,7 @@ impl Render for Library {
             self.list.remeasure();
         }
         let width = crate::content_width(window);
+        let (was_width, was_cols) = (self.width, self.cols);
         self.width = width;
         (self.cols, self.card_w) = grid(width, PAD, GAP, CARD_W);
         let undo_count = self.store.read(cx).history_undo().len();
@@ -1124,12 +1125,21 @@ impl Render for Library {
         if self.relayout || items.len() != old {
             self.relayout = false;
             let keep = items.iter().position(|i| matches!(i, Item::Controls)).map_or(0, |c| c + 1);
+            let top = self.list.logical_scroll_top();
             if keep == self.kept && keep <= old {
                 self.list.splice(keep..old, items.len() - keep);
             } else {
                 self.list.reset(items.len());
             }
             self.kept = keep;
+            // A new width reflows the rows, so go back to the row holding the same series
+            if was_width != width && was_width > 0. {
+                let mut item_ix = top.item_ix;
+                if !self.updates_page && !self.as_list && item_ix > keep {
+                    item_ix = keep + (item_ix - keep) * was_cols / self.cols;
+                }
+                self.list.scroll_to(gpui::ListOffset { item_ix, offset_in_item: top.offset_in_item });
+            }
         }
         self.items = items;
 

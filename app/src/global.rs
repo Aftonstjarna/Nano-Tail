@@ -8,6 +8,7 @@ use crate::registry::Registry;
 use crate::store::Store;
 use crate::{FAINT, MUTED, Source, heading, u};
 use gpui::{
+    ScrollHandle,
     AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, rgb,
 };
@@ -29,6 +30,9 @@ pub struct GlobalSearch {
     pub input: Entity<TextInput>,
     query: String,
     rows: Vec<(Source, Results)>,
+    /// Held here so the position survives the reader covering this screen
+    scroll: ScrollHandle,
+    shelves: Vec<ScrollHandle>,
     covers: Covers,
     /// Bumped per search so late answers from the last one are dropped.
     generation: u64,
@@ -44,7 +48,7 @@ impl GlobalSearch {
             let q = input.read(cx).text.trim().to_string();
             this.search(q, cx);
         })];
-        GlobalSearch { registry, store, cache, input, query: String::new(), rows: vec![], covers: Covers::default(), generation: 0, _subs: subs }
+        GlobalSearch { registry, store, cache, input, query: String::new(), rows: vec![], scroll: ScrollHandle::new(), shelves: vec![], covers: Covers::default(), generation: 0, _subs: subs }
     }
 
     pub fn search(&mut self, query: String, cx: &mut Context<Self>) {
@@ -61,6 +65,8 @@ impl GlobalSearch {
         let registry = self.registry.read(cx);
         let sources: Vec<Source> = registry.browsable(self.store.read(cx)).iter().filter_map(|s| registry.source(&s.id)).collect();
         self.rows = sources.iter().map(|s| (s.clone(), Results::Loading)).collect();
+        self.scroll = ScrollHandle::new();
+        self.shelves = sources.iter().map(|_| ScrollHandle::new()).collect();
         // All at once, so slow sites don't hold up the rest.
         for (i, source) in sources.into_iter().enumerate() {
             let query = query.clone();
@@ -115,7 +121,7 @@ impl GlobalSearch {
                             .into_any_element()
                     })
                     .collect();
-                div().id(SharedString::from(format!("g-row-{i}"))).flex().gap(u(14.)).overflow_x_scroll().pb(u(6.)).children(cards).into_any_element()
+                div().id(SharedString::from(format!("g-row-{i}"))).flex().gap(u(14.)).overflow_x_scroll().track_scroll(&self.shelves[i]).pb(u(6.)).children(cards).into_any_element()
             }
         };
         div()
@@ -151,6 +157,7 @@ impl Render for GlobalSearch {
             .id("global-search")
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .px(u(PAD))
             .pt(u(28.))
             .pb(u(40.))

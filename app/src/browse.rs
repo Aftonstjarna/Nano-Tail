@@ -11,6 +11,7 @@ use crate::registry::Registry;
 use crate::store::Store;
 use crate::{BG, HOVER, LINE, MUTED, SURFACE, Source, TEXT, heading};
 use gpui::{
+    UniformListScrollHandle,
     AppContext,
     Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, rgb, uniform_list,
@@ -35,6 +36,8 @@ enum Listing {
 }
 
 pub struct Browse {
+    /// Held here so the position survives the reader covering this screen
+    grid: UniformListScrollHandle,
     registry: Entity<Registry>,
     store: Entity<Store>,
     cache: Entity<ImageCache>,
@@ -80,6 +83,7 @@ impl Browse {
             cx.observe(&store, |this, _, cx| this.check_source(cx)),
         ];
         Browse {
+            grid: UniformListScrollHandle::new(),
             registry,
             store,
             cache,
@@ -214,6 +218,7 @@ impl Browse {
         self.listing = listing;
         self.generation += 1;
         self.mangas.clear();
+        self.grid = UniformListScrollHandle::new(); // new results start at the top
         self.page = 0;
         self.has_next = false;
         self.loading = false;
@@ -491,6 +496,7 @@ impl Render for Browse {
                             .collect::<Vec<_>>()
                     }),
                 )
+                .track_scroll(&self.grid)
                 .flex_1()
                 .into_any_element()
             })
