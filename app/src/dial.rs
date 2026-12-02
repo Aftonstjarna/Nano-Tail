@@ -136,7 +136,10 @@ impl Dial {
         let k = &ev.keystroke;
         match k.key.as_str() {
             "escape" if !self.query.is_empty() => self.query.clear(),
-            "escape" => return self.leave(None, cx),
+            "escape" => {
+                cx.stop_propagation();
+                return self.leave(None, cx);
+            }
             "enter" => return self.leave(Some(self.at), cx),
             "up" => return self.turn(-1, cx),
             "down" => return self.turn(1, cx),

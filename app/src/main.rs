@@ -887,7 +887,8 @@ impl Root {
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom_by(1. - zoom(), cx)))
             .child(self.sidebar(cx))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
-                if ev.keystroke.key == "escape" {
+                if ev.keystroke.key == "escape" && this.manga.is_some() {
+                    cx.stop_propagation(); // or macOS would leave full screen too
                     this.close_manga(cx);
                 }
             }))

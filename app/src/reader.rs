@@ -718,6 +718,10 @@ impl Reader {
     }
 
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // macOS leaves full screen on any Escape the app doesn't claim
+        if ev.keystroke.key == "escape" {
+            cx.stop_propagation();
+        }
         let screen = f32::from(self.viewport.height) * 0.85;
         match (self.mode, ev.keystroke.key.as_str()) {
             (_, "=" | "+") => self.set_zoom(self.zoom + ZOOM_STEP, cx),
