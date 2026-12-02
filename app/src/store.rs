@@ -68,6 +68,8 @@ pub struct Series {
     /// Timestamp of the last explicit history clear, so sync does not resurrect older progress.
     #[serde(default)]
     pub history_cleared_at: i64,
+    #[serde(default)]
+    pub chapter_progress: std::collections::BTreeMap<String, ChapterProgress>,
 }
 
 /// A series on a tracker. Mihon's BackupTracking fields, so sync carries them unchanged.
@@ -113,6 +115,26 @@ pub struct Progress {
     pub at: i64,
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+pub struct ChapterProgress {
+    pub page: usize,
+    pub pages: usize,
+}
+
+impl ChapterProgress {
+    pub fn remaining(&self) -> usize {
+        self.pages.saturating_sub(self.page + 1)
+    }
+
+    pub fn fraction(&self) -> f32 {
+        if self.pages == 0 { 0. } else { ((self.page + 1) as f32 / self.pages as f32).min(1.) }
+    }
+
+    pub fn partial(&self) -> bool {
+        self.pages > 0 && self.page + 1 < self.pages
+    }
+}
+
 impl Series {
     pub fn new(source: String, source_name: String, manga: Value) -> Self {
         Series {
@@ -133,6 +155,7 @@ impl Series {
             tracks: vec![],
             independent_chapters: true,
             history_cleared_at: 0,
+            chapter_progress: Default::default(),
         }
     }
 
@@ -248,6 +271,18 @@ impl Series {
     pub fn mark(&mut self, urls: &[String], read: bool) {
         for url in urls {
             self.marks.insert(url.clone(), read);
+            if !read {
+                self.chapter_progress.remove(url);
+            }
+        }
+    }
+
+    pub fn seed_chapter_progress(&mut self) {
+        if !self.chapter_progress.is_empty() {
+            return;
+        }
+        if let Some(p) = &self.progress {
+            self.chapter_progress.insert(p.chapter_url.clone(), ChapterProgress { page: p.page, pages: p.pages });
         }
     }
 
@@ -504,6 +539,7 @@ impl Store {
         })?;
         for s in &mut data.series {
             s.migrate_read_marks();
+            s.seed_chapter_progress();
         }
         // Built beside the real file and moved in once complete, so a crash can't leave half a library.
         let staging = db_path.with_extension("db.new");
@@ -679,6 +715,13 @@ impl Store {
         let before_progress = self.data.series[ix].progress.clone();
         let out = f(&mut self.data.series[ix]);
         let s = &mut self.data.series[ix];
+        let moved_progress = s.progress.as_ref().map(|p| (&p.chapter_url, p.page, p.at))
+            != before_progress.as_ref().map(|p| (&p.chapter_url, p.page, p.at));
+        if moved_progress {
+            if let Some(p) = &s.progress {
+                s.chapter_progress.insert(p.chapter_url.clone(), ChapterProgress { page: p.page, pages: p.pages });
+            }
+        }
         let after = s.read_number();
         let after_progress = s.progress.clone();
         if after > before {
@@ -1397,6 +1440,7 @@ mod tests {
     }
 
     #[test]
+<<<<<<< HEAD
     fn stats_of_matches_individual_methods() {
         let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
         let assert_parity = |s: &Series| {
@@ -1508,6 +1552,19 @@ mod tests {
             series[1].progress.as_ref().map(|p| p.chapter_url.as_str()),
             Some("/c2")
         );
+    }
+
+    #[test]
+    fn chapter_progress_is_per_chapter() {
+        let p = ChapterProgress { page: 11, pages: 30 };
+        assert_eq!(p.remaining(), 18);
+        assert!(p.partial());
+        assert!(!ChapterProgress { page: 29, pages: 30 }.partial());
+
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
+        s.chapter_progress.insert("/c1".into(), p);
+        s.mark(&["/c1".into()], false);
+        assert!(s.chapter_progress.is_empty());
     }
 }
 
