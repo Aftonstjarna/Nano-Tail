@@ -481,6 +481,8 @@ pub struct Store {
     saving: bool,
     dirty: bool,
     pub sync_status: SyncStatus,
+    /// A sync was asked for while one was running
+    sync_again: bool,
     /// The last tracker update that failed, shown on the series page.
     pub track_error: Option<String>,
     pub update: Option<crate::update::Update>,
@@ -606,6 +608,7 @@ impl Store {
             data,
             saving: false,
             dirty: false,
+            sync_again: false,
             sync_status: SyncStatus::Idle,
             track_error: None,
             update: None,
@@ -811,7 +814,11 @@ impl Store {
 
     pub fn start_sync(&mut self, cx: &mut Context<Self>) -> Option<crate::sync::Config> {
         let c = &mut self.data.sync;
-        if matches!(self.sync_status, SyncStatus::Syncing) || c.host.is_empty() || c.key.is_empty() {
+        if c.host.is_empty() || c.key.is_empty() {
+            return None;
+        }
+        if matches!(self.sync_status, SyncStatus::Syncing) {
+            self.sync_again = true;
             return None;
         }
         if c.device_id.is_empty() {
@@ -822,12 +829,14 @@ impl Store {
         Some(self.data.sync.clone())
     }
 
-    pub fn finish_sync(&mut self, result: Result<usize, String>, cx: &mut Context<Self>) {
+    /// True when another sync was asked for in the meantime
+    pub fn finish_sync(&mut self, result: Result<usize, String>, cx: &mut Context<Self>) -> bool {
         self.sync_status = match result {
             Ok(_) => SyncStatus::Done(now_ms()),
             Err(e) => SyncStatus::Failed(e),
         };
         cx.notify();
+        std::mem::take(&mut self.sync_again)
     }
 
     pub fn zoom(&self) -> f32 {

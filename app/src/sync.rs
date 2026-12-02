@@ -52,6 +52,12 @@ impl Snapshot {
     }
 }
 
+/// The reply's series was changed here after it was sent, so taking the reply would undo that
+fn held(series: &[Series], m: &Msg) -> bool {
+    let (source, url) = ((m.int(M_SOURCE) as u64).to_string(), m.str(M_URL));
+    series.iter().any(|s| s.source == source && s.url() == url && unsent(s))
+}
+
 /// Changed here since the last sync.
 pub fn unsent(s: &Series) -> bool {
     s.sync.as_ref().is_some_and(|m| m.sent != Snapshot::of(s))
@@ -875,7 +881,9 @@ pub fn run(store: Entity<Store>, cx: &mut App) {
             Ok(taken + v1_pass(&store, &mut cfg, cx).await?)
         }
         .await;
-        store.update(cx, |s, cx| s.finish_sync(result, cx));
+        if store.update(cx, |s, cx| s.finish_sync(result, cx)) {
+            cx.update(|cx| run(store, cx));
+        }
     })
     .detach();
 }
@@ -1133,7 +1141,7 @@ impl Store {
         let mut taken = 0;
         self.edit_series(cx, |series| {
             for m in &reply.mangas {
-                if incoming_from(series, m, None, &reply.sources, false, true).is_some() {
+                if !held(series, m) && incoming_from(series, m, None, &reply.sources, false, true).is_some() {
                     taken += 1;
                 }
             }
@@ -1158,9 +1166,19 @@ impl Store {
     fn apply_sync(&mut self, reply: &Reply, cursor: i64, cx: &mut gpui::Context<Self>) -> usize {
         self.take_categories(reply.categories.clone(), false);
         let dir = self.sync_dir();
-        let mut taken = 0;
+        let (mut taken, mut skipped) = (0, false);
         self.edit_series(cx, |series| {
             for m in &reply.mangas {
+                if held(series, m) {
+                    skipped = true;
+                    // Keep the server's version numbers, so the next send counts as newer
+                    let (source, url) = ((m.int(M_SOURCE) as u64).to_string(), m.str(M_URL));
+                    if let Some(mut raw) = Raw::load(&dir, &source, &url) {
+                        raw.update(m);
+                        raw.save(&dir, &source, &url);
+                    }
+                    continue;
+                }
                 let (source, url) = ((m.int(M_SOURCE) as u64).to_string(), m.str(M_URL));
                 let known = series.iter().any(|s| s.source == source && s.url() == url);
                 let raw = if known { Raw::load(&dir, &source, &url) } else { None };
@@ -1170,7 +1188,10 @@ impl Store {
                 }
             }
         });
-        self.set_sync_cursor(cursor, cx);
+        // Staying on the old cursor gets the skipped series again next time
+        if !skipped {
+            self.set_sync_cursor(cursor, cx);
+        }
         taken
     }
 }
@@ -1183,6 +1204,16 @@ mod tests {
         let mut s = Series::new("7537715367149829912".into(), "Comix".into(), json!({ "url": "/m", "title": "T" }));
         s.chapters = Arc::new((0..4).rev().map(|i| json!({ "url": format!("/c{i}"), "name": format!("Ch.{i}") })).collect());
         s
+    }
+
+    #[test]
+    fn a_reply_leaves_alone_a_series_changed_while_it_was_on_the_way() {
+        let mut s = series();
+        s.sync = Some(Meta { sent: Snapshot::of(&s) });
+        let reply = new_manga(&s);
+        assert!(!held(std::slice::from_ref(&s), &reply));
+        s.in_library = !s.in_library;
+        assert!(held(&[s], &reply));
     }
 
     #[test]
