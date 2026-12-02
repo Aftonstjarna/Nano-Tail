@@ -44,6 +44,8 @@ pub struct Catalog {
     adding: bool,
     tabs: Segmented,
     repo_error: Option<String>,
+    local: Vec<extensions::Local>,
+    icon_input: Entity<TextInput>,
     icons: Covers,
     list: ListState,
     /// The list caches row heights, so re-measure after a zoom change.
@@ -79,6 +81,11 @@ impl Catalog {
             i.icon = false;
             i
         });
+        let icon_input = cx.new(|cx| {
+            let mut i = TextInput::new("Icon address or file (optional)", cx);
+            i.icon = false;
+            i
+        });
         let subs = vec![
             cx.observe(&registry, |this, _, cx| {
                 this.data_gen += 1;
@@ -100,6 +107,8 @@ impl Catalog {
             adding: false,
             tabs: Segmented::new(&["Extensions", "Repos"], 0),
             repo_error: None,
+            local: vec![],
+            icon_input,
             icons: Covers::default(),
             zoom_seen: 0.,
             list: ListState::new(0, ListAlignment::Top, u(600.)),
@@ -148,6 +157,153 @@ impl Catalog {
             });
         })
         .detach();
+    }
+
+    fn pick_jar(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Choose".into()) });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let Ok(tasks) = this.update(cx, |this, cx| {
+                this.repo_error = None;
+                let names = paths.iter().map(|p| p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()));
+                let tasks = paths.iter().cloned().map(|p| this.registry.update(cx, |r, cx| r.inspect(p, cx)));
+                names.zip(tasks).collect::<Vec<_>>()
+            }) else { return };
+            let (names, tasks): (Vec<_>, Vec<_>) = tasks.into_iter().unzip();
+            let results = futures::future::join_all(tasks).await;
+            let _ = this.update(cx, |this, cx| {
+                let mut errors = vec![];
+                let mut picked: Vec<extensions::Local> = vec![];
+                for (name, result) in names.into_iter().zip(results) {
+                    match result {
+                        // The same package twice installs the later jar
+                        Ok(local) => {
+                            picked.retain(|l| l.pkg != local.pkg);
+                            picked.push(local);
+                        }
+                        Err(e) => errors.push(format!("{name}: {e}")),
+                    }
+                }
+                this.repo_error = (!errors.is_empty()).then(|| format!("Couldn't read {}", errors.join(" · ")));
+                if !picked.is_empty() {
+                    this.local = picked;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn install_local(&mut self, cx: &mut Context<Self>) {
+        let jars = std::mem::take(&mut self.local);
+        let icon = self.icon_input.update(cx, |i, _| std::mem::take(&mut i.text));
+        // One icon can't fit several extensions
+        let icon = if jars.len() == 1 { icon } else { String::new() };
+        for local in jars {
+            self.registry.update(cx, |r, cx| r.install_local(local, icon.clone(), cx));
+        }
+        cx.notify();
+    }
+
+    /// Asks before installing jars that didn't come from a repo, in the same drawer as an extension's settings.
+    fn local_drawer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.local.is_empty() {
+            return None;
+        }
+        let one = self.local.len() == 1;
+        let rows: Vec<AnyElement> = self
+            .local
+            .iter()
+            .map(|l| {
+                let mono = |t: String| div().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(FAINT)).child(t);
+                div()
+                    .py(u(14.))
+                    .flex()
+                    .gap_4()
+                    .border_b_1()
+                    .border_color(rgb(RULE))
+                    .child(
+                        div()
+                            .size(u(44.))
+                            .flex_none()
+                            .rounded(u(11.))
+                            .bg(rgb(BG))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(MUTED))
+                            .child(l.name.chars().next().unwrap_or('?').to_uppercase().to_string()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(u(2.))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(l.name.clone()))
+                            .child(mono(format!("{} · v{}", l.pkg, l.version)))
+                            .child(mono("signed by".into()))
+                            .child(mono(l.key[..32].to_string()))
+                            .child(mono(l.key[32..].to_string())),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        Some(
+            div()
+                .id("local-drawer")
+                .occlude()
+                .absolute()
+                .top_0()
+                .right_0()
+                .bottom_0()
+                .w(u(460.))
+                .bg(rgb(SURFACE))
+                .border_l_1()
+                .border_color(rgb(LINE))
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .px(u(24.))
+                        .pt(u(24.))
+                        .pb(u(12.))
+                        .flex()
+                        .items_center()
+                        .child(div().flex_1().min_w_0().truncate().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(TEXT)).child(if one { "Install from file".to_string() } else { format!("Install {} extensions", self.local.len()) }))
+                        .child(small_button("local-close", "Close", false).on_click(cx.listener(|this, _, _, cx| {
+                            this.local.clear();
+                            cx.notify();
+                        }))),
+                )
+                .child(div().id("local-scroll").flex_1().min_h_0().overflow_y_scroll().px(u(24.)).pb(u(24.)).children(rows).when(one, |d| d.child(div().py(u(14.)).child(self.icon_input.clone()))))
+                .child(
+                    div()
+                        .px(u(24.))
+                        .pb(u(24.))
+                        .flex()
+                        .flex_col()
+                        .gap(u(12.))
+                        .child(div().text_size(u(13.)).text_color(rgb(ACCENT_TEXT)).child(if one {
+                            "This jar didn't come from a repo you added. Only install it if you built it or trust whoever did, since it runs with full access to your computer."
+                        } else {
+                            "These jars didn't come from a repo you added. Only install them if you built them or trust whoever did, since they run with full access to your computer."
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .gap_3()
+                                .child(small_button("local-install", "Install at your own risk", true).on_click(cx.listener(|this, _, _, cx| this.install_local(cx))))
+                                .child(small_button("local-cancel", "Cancel", false).on_click(cx.listener(|this, _, _, cx| {
+                                    this.local.clear();
+                                    cx.notify();
+                                }))),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -203,7 +359,8 @@ impl Catalog {
                         small_button("add-repo", "Adding…", false).opacity(0.6)
                     } else {
                         small_button("add-repo", "Add repo", true).on_click(cx.listener(|this, _, _, cx| this.add_repo(cx)))
-                    }),
+                    })
+                    .child(small_button("pick-jar", "Install from file…", false).on_click(cx.listener(|this, _, _, cx| this.pick_jar(cx)))),
             )
             .child(div().pt(u(8.)).text_size(u(13.)).text_color(rgb(if self.repo_error.is_some() { ACCENT_TEXT } else { FAINT })).child(
                 self.repo_error.clone().unwrap_or_else(|| "The same repo addresses Mihon uses. Nano only installs extensions signed with the key a repo had when you added it.".into()),
@@ -553,7 +710,8 @@ impl Render for Catalog {
             for pkg in orphans {
                 let name = registry.sources.iter().find(|s| &s.pkg == pkg).map_or_else(|| pkg.rsplit('.').next().unwrap_or(pkg).to_string(), |s| s.name.clone());
                 let langs = registry.languages(pkg);
-                self.installed.push(Ext::orphan(pkg, &name, registry.versions.get(pkg).map_or("", |v| v.as_str()), langs));
+                let icon_url = registry.icons.get(pkg).cloned().unwrap_or_default();
+                self.installed.push(Ext::orphan(pkg, &name, registry.versions.get(pkg).map_or("", |v| v.as_str()), langs, icon_url));
             }
             self.built_list = Some(list_key);
         }
@@ -652,5 +810,6 @@ impl Render for Catalog {
             )
             .child(body)
             .children(self.settings.as_ref().map(|(v, _)| v.clone()))
+            .children(self.local_drawer(cx))
     }
 }
