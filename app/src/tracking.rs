@@ -1,6 +1,8 @@
 //! The tracking drawer: find a series on a tracker, then set its status, chapters and score.
 
 use crate::catalog::{chip, small_button};
+use crate::covers::{Covers, Fetch, cover};
+use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput};
 use crate::store::{Store, Track};
 use crate::track::{self, Found};
@@ -23,6 +25,8 @@ pub struct Tracking {
     /// The tracker being searched, and what it found.
     searching: Option<i64>,
     results: Vec<Found>,
+    cache: Entity<ImageCache>,
+    covers: Covers,
     status: SharedString,
     _subs: Vec<Subscription>,
 }
@@ -30,7 +34,7 @@ pub struct Tracking {
 impl EventEmitter<Close> for Tracking {}
 
 impl Tracking {
-    pub fn new(store: Entity<Store>, key: (String, String), title: String, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<Store>, cache: Entity<ImageCache>, key: (String, String), title: String, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| {
             let mut i = TextInput::new("Search by title", cx);
             i.text = title.clone();
@@ -45,7 +49,7 @@ impl Tracking {
             }),
         ];
         store.update(cx, |s, _| s.track_error = None);
-        Tracking { store, key, title, query, chapters: HashMap::new(), searching: None, results: vec![], status: "".into(), _subs: subs }
+        Tracking { store, key, title, query, chapters: HashMap::new(), searching: None, results: vec![], cache, covers: Covers::default(), status: "".into(), _subs: subs }
     }
 
     fn track(&self, tracker: i64, cx: &Context<Self>) -> Option<Track> {
@@ -230,25 +234,38 @@ impl Tracking {
             .into_any_element()
     }
 
-    fn results(&self, tracker: i64, cx: &mut Context<Self>) -> AnyElement {
-        let rows = self.results.iter().enumerate().map(|(i, f)| {
+    fn results(&mut self, tracker: i64, cx: &mut Context<Self>) -> AnyElement {
+        let mut rows = vec![];
+        for (i, f) in self.results.clone().into_iter().enumerate() {
+            // Only web addresses, since the fetch would also read a local path
+            let url = Some(f.cover.as_str()).filter(|u| u.starts_with("https://"));
+            let image = self.covers.get(&self.cache, Some(Fetch::Thumb), url, |t: &mut Tracking| &mut t.covers, cx);
             let found = f.clone();
             let detail = [f.kind.clone(), f.year.clone(), if f.chapters > 0 { format!("{} chapters", f.chapters) } else { String::new() }]
                 .into_iter()
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>()
                 .join(" · ");
-            div()
+            rows.push(div()
                 .id(SharedString::from(format!("found-{tracker}-{i}")))
+                .flex()
+                .items_center()
+                .gap(u(12.))
                 .py(u(9.))
                 .px(u(10.))
                 .rounded(u(6.))
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(crate::HOVER)))
-                .child(div().text_size(u(14.)).font_weight(FontWeight::MEDIUM).line_clamp(2).child(f.title.clone()))
-                .child(div().text_size(u(12.)).text_color(rgb(MUTED)).child(detail))
-                .on_click(cx.listener(move |this, _, _, cx| this.bind(tracker, found.clone(), cx)))
-        });
+                .child(div().flex_none().rounded(u(5.)).border_1().border_color(rgb(LINE)).child(cover(image, "", 44., 64., 0)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().text_size(u(14.)).font_weight(FontWeight::MEDIUM).line_clamp(2).child(f.title.clone()))
+                        .child(div().text_size(u(12.)).text_color(rgb(MUTED)).child(detail)),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.bind(tracker, found.clone(), cx))));
+        }
         div()
             .flex()
             .flex_col()

@@ -51,6 +51,8 @@ pub struct Found {
     pub year: String,
     pub chapters: i64,
     pub url: String,
+    /// A small cover's address, empty when the site has none
+    pub cover: String,
 }
 
 pub fn name(tracker: i64) -> &'static str {
@@ -385,7 +387,7 @@ pub fn search(tracker: i64, login: &Login, query: &str) -> Result<Vec<Found>, St
             ("q", &q),
             ("limit", "30"),
             ("nsfw", "true"),
-            ("fields", "id,title,num_chapters,media_type,start_date"),
+            ("fields", "id,title,num_chapters,media_type,start_date,main_picture"),
         ])?;
         Ok(v["data"]
             .as_array()
@@ -402,6 +404,7 @@ pub fn search(tracker: i64, login: &Login, query: &str) -> Result<Vec<Found>, St
                     year: n["start_date"].as_str().unwrap_or_default().chars().take(4).collect(),
                     chapters: n["num_chapters"].as_i64().unwrap_or(0),
                     url: format!("https://myanimelist.net/manga/{id}"),
+                    cover: n["main_picture"]["medium"].as_str().unwrap_or_default().to_string(),
                 }
             })
             .collect())
@@ -409,7 +412,7 @@ pub fn search(tracker: i64, login: &Login, query: &str) -> Result<Vec<Found>, St
         let v = graphql(
             ANILIST_GRAPHQL,
             login,
-            "query ($q: String) { Page(perPage: 30) { media(search: $q, type: MANGA, format_not_in: [NOVEL]) { id title { userPreferred } format chapters startDate { year } siteUrl } } }",
+            "query ($q: String) { Page(perPage: 30) { media(search: $q, type: MANGA, format_not_in: [NOVEL]) { id title { userPreferred } format chapters startDate { year } siteUrl coverImage { medium } } } }",
             json!({ "q": query }),
         )?;
         Ok(v["Page"]["media"]
@@ -423,6 +426,7 @@ pub fn search(tracker: i64, login: &Login, query: &str) -> Result<Vec<Found>, St
                 year: m["startDate"]["year"].as_i64().map(|y| y.to_string()).unwrap_or_default(),
                 chapters: m["chapters"].as_i64().unwrap_or(0),
                 url: m["siteUrl"].as_str().unwrap_or_default().to_string(),
+                cover: m["coverImage"]["medium"].as_str().unwrap_or_default().to_string(),
             })
             .collect())
     }
@@ -530,7 +534,7 @@ fn kitsu_search(login: &Login, query: &str) -> Result<Vec<Found>, String> {
     let v = graphql(
         KITSU_GRAPHQL,
         login,
-        "query ($q: String!) { searchMangaByTitle(title: $q, first: 20) { nodes { id titles { preferred } chapterCount subtype startDate slug } } }",
+        "query ($q: String!) { searchMangaByTitle(title: $q, first: 20) { nodes { id titles { preferred } chapterCount subtype startDate slug posterImage { views(names: \"small\") { url } original { url } } } } }",
         json!({ "q": query }),
     )?;
     Ok(v["searchMangaByTitle"]["nodes"]
@@ -545,6 +549,7 @@ fn kitsu_search(login: &Login, query: &str) -> Result<Vec<Found>, String> {
             year: m["startDate"].as_str().unwrap_or_default().chars().take(4).collect(),
             chapters: m["chapterCount"].as_i64().unwrap_or(0),
             url: format!("https://kitsu.app/manga/{}", m["slug"].as_str().unwrap_or_default()),
+            cover: m["posterImage"]["views"][0]["url"].as_str().or(m["posterImage"]["original"]["url"].as_str()).unwrap_or_default().to_string(),
         })
         .collect())
 }
@@ -613,6 +618,7 @@ fn mu_search(login: &Login, query: &str) -> Result<Vec<Found>, String> {
             // MangaUpdates has no chapter total, like in Mihon.
             chapters: 0,
             url: r["url"].as_str().unwrap_or_default().to_string(),
+            cover: r["image"]["url"]["thumb"].as_str().unwrap_or_default().to_string(),
         })
         .collect())
 }

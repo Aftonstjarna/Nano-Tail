@@ -361,8 +361,8 @@ impl MangaView {
 
     fn open_tracking(&mut self, cx: &mut Context<Self>) {
         let key = (self.source.id.clone(), self.url().to_string());
-        let (store, title) = (self.store.clone(), self.title());
-        let view = cx.new(|cx| crate::tracking::Tracking::new(store, key, title, cx));
+        let (store, cache, title) = (self.store.clone(), self.cache.clone(), self.title());
+        let view = cx.new(|cx| crate::tracking::Tracking::new(store, cache, key, title, cx));
         self._subs.push(cx.subscribe(&view, |this, _, _: &crate::tracking::Close, cx| {
             this.tracking = None;
             cx.notify();
