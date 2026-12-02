@@ -946,7 +946,35 @@ impl MangaView {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(mono(div()).flex_1().min_w_0().truncate().text_size(u(11.)).text_color(rgb(ACCENT_TEXT)).child(kicker).when(updating && self.status.is_empty(), |d| d.child(" · UPDATING…")))
+                    .child(mono(div()).flex_1().min_w_0().truncate().text_size(u(11.)).text_color(rgb(ACCENT_TEXT)).child(kicker))
+                    .when(self.source.installed && !self.local, |d| {
+                        let icon = gpui::svg().path("icons/refresh.svg").size(u(15.)).text_color(rgb(MUTED)).group_hover("refresh", |s| s.text_color(rgb(TEXT)));
+                        let icon = if updating {
+                            icon.with_animation("refresh-spin", Animation::new(std::time::Duration::from_millis(900)).repeat(), |s, t| {
+                                s.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::TAU * t)))
+                            })
+                            .into_any_element()
+                        } else {
+                            icon.into_any_element()
+                        };
+                        d.child(
+                            div()
+                                .id("refresh")
+                                .group("refresh")
+                                .flex_none()
+                                .size(u(30.))
+                                .rounded(u(15.))
+                                .border_1()
+                                .border_color(rgb(LINE))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when(!updating, |d| d.cursor_pointer().hover(|s| s.bg(rgb(SURFACE))))
+                                .child(icon)
+                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(if updating { "Refreshing…" } else { "Refresh" }.into())).into())
+                                .on_click(cx.listener(|this, _, _, cx| this.update(cx))),
+                        )
+                    })
                     .child(
                         div()
                             .id("close")
@@ -1047,10 +1075,6 @@ impl MangaView {
                                 }))),
                                 None => d,
                             }))
-                            .when(self.source.installed && !self.local, |d| {
-                                let refresh = pill("refresh", if updating { "Refreshing…" } else { "Refresh" }, false).on_click(cx.listener(|this, _, _, cx| this.update(cx)));
-                                d.child(if updating { pulse(refresh.cursor_default()) } else { refresh.into_any_element() })
-                            })
                             .when(installed && has_chapters, |d| d.child(pill("newest", "Newest chapter", false).on_click(cx.listener(|this, _, _, cx| this.read(0, 0, cx)))))
                             .when(installed && to_download > 0, |d| {
                                 d.child(pill("download-unread", format!("Download {to_download} unread"), false).on_click(cx.listener(|this, _, _, cx| {
@@ -1147,10 +1171,6 @@ impl MangaView {
 
 fn measure(into: std::rc::Rc<std::cell::Cell<f32>>) -> impl IntoElement {
     canvas(move |bounds, _, _| into.set(f32::from(bounds.size.height) / crate::zoom()), |_, _, _, _| {}).absolute().size_full()
-}
-
-fn pulse<E: Styled + IntoElement + 'static>(el: E) -> AnyElement {
-    el.with_animation("pulse", Animation::new(std::time::Duration::from_millis(900)).repeat(), |d, t| d.opacity(0.4 + 0.6 * (t * std::f32::consts::PI).sin())).into_any_element()
 }
 
 fn mono(d: gpui::Div) -> gpui::Div {
