@@ -100,6 +100,8 @@ pub struct MangaView {
     had_active_downloads: bool,
     to_download: usize,
     to_download_dirty: bool,
+    /// How far each tracker icon's colour has filled, for the ones that have been hovered
+    link_fills: std::collections::HashMap<i64, Fill>,
     _subs: Vec<Subscription>,
 }
 
@@ -194,6 +196,7 @@ impl MangaView {
             had_active_downloads,
             to_download: 0,
             to_download_dirty: true,
+            link_fills: Default::default(),
             updating: false,
             _subs: subs,
         };
@@ -425,6 +428,50 @@ impl MangaView {
         }
         cx.stop_propagation();
         cx.notify();
+    }
+
+    /// An icon per tracker, opening the linked entry, or else a search for the title
+    fn tracker_links(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let tracks = self.store.read(cx).get(&self.source.id, self.url()).map(|s| s.tracks.clone()).unwrap_or_default();
+        let title = self.title();
+        div().w_full().flex().justify_center().gap(u(18.)).children(crate::track::TRACKERS.map(|tracker| {
+            // Synced entries can come from elsewhere, so only web addresses are opened
+            let entry = tracks.iter().find(|t| t.tracker == tracker && t.url.starts_with("http")).map(|t| t.url.clone());
+            let linked = entry.is_some();
+            let url = entry.unwrap_or_else(|| crate::track::search_url(tracker, &title));
+            let tip = format!("{} {}", if linked { "Open on" } else { "Search" }, crate::track::name(tracker));
+            let (plain, colour) = crate::track::icons(tracker);
+            let fill = self.link_fills.get(&tracker).copied();
+            let layer = div().absolute().top_0().left_0().size_full();
+            let colour = match fill {
+                None => layer.into_any_element(),
+                Some(f) => layer
+                    .with_animation(("tracker-fill", tracker as usize * 100_000 + f.moves), gpui::Animation::new(FILL).with_easing(gpui::ease_in_out), move |d, t| d.child(ink(colour, f.from + (f.target() - f.from) * t)))
+                    .into_any_element(),
+            };
+            div()
+                .id(("tracker-link", tracker as usize))
+                .relative()
+                .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                    let last = this.link_fills.get(&tracker).copied();
+                    let next = Fill { over: *over, moves: last.map_or(0, |f| f.moves + 1), from: last.map_or(0., |f| f.now()), since: std::time::Instant::now() };
+                    this.link_fills.insert(tracker, next);
+                    cx.notify();
+                }))
+                .flex_none()
+                .size(u(28.))
+                .rounded(u(8.))
+                .bg(rgb(0xB5AD9F))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .child(gpui::svg().path(plain).size(u(24.)).text_color(rgb(crate::BG)))
+                .child(colour)
+                .when(linked, |d| d.child(div().absolute().bottom(u(-3.)).right(u(-3.)).size(u(10.)).rounded(u(5.)).border_2().border_color(rgb(crate::PANEL_BG)).bg(rgb(crate::ACCENT))))
+                .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone().into())).into())
+                .on_click(move |_, _, cx| cx.open_url(&url))
+        }))
     }
 
     fn categories_button(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -1086,6 +1133,7 @@ impl MangaView {
                             })
                             .when(installed && has_saved, |d| d.child(pill("migrate", "Migrate", false).on_click(cx.listener(|_, _, _, cx| cx.emit(MangaEvent::Migrate))))),
             )
+            .child(self.tracker_links(cx))
             .when(!self.desc_blocks.is_empty(), |d| {
                 // Judged by length, since the real height isn't known until it's drawn
                 let long = self.manga["description"].as_str().is_some_and(|t| t.chars().count() > DESC_FOLD_CHARS || t.lines().count() > 4);
@@ -1175,6 +1223,45 @@ pub(crate) fn scrollbar(scroll: ScrollHandle) -> impl IntoElement {
     })
     .absolute()
     .size_full()
+}
+
+const FILL: std::time::Duration = std::time::Duration::from_millis(550);
+
+/// One icon's colour on its way up or back down
+#[derive(Clone, Copy)]
+struct Fill {
+    over: bool,
+    /// Counts hover changes, so each one starts its own animation
+    moves: usize,
+    from: f32,
+    since: std::time::Instant,
+}
+
+impl Fill {
+    fn target(self) -> f32 {
+        if self.over { 1. } else { 0. }
+    }
+
+    /// Where the fill is, so turning back midway carries on from there
+    fn now(self) -> f32 {
+        let t = (self.since.elapsed().as_secs_f32() / FILL.as_secs_f32()).min(1.);
+        self.from + (self.target() - self.from) * gpui::ease_in_out(t)
+    }
+}
+
+/// The colour logo seeping in from all four edges, `fill` of the way to the middle, with a faint wet edge ahead
+fn ink(logo: &'static str, fill: f32) -> impl IntoElement {
+    const SIZE: f32 = 28.;
+    let frame = |depth: f32, strength: f32| {
+        let side = SIZE - 2. * depth;
+        [(0., 0., SIZE, depth), (0., SIZE - depth, SIZE, depth), (0., depth, depth, side), (SIZE - depth, depth, depth, side)].map(|(x, y, w, h)| {
+            // Each strip is a window onto the whole logo, so the strips line up
+            div().absolute().left(u(x)).top(u(y)).w(u(w)).h(u(h.max(0.))).overflow_hidden().opacity(strength).child(img(logo).absolute().left(u(-x)).top(u(-y)).size(u(SIZE)).rounded(u(8.)))
+        })
+    };
+    let depth = fill * SIZE / 2.;
+    let wet = (depth + 3. * (fill * 4.).min(1.)).min(SIZE / 2.);
+    div().size_full().relative().when(fill > 0., |d| d.children(frame(wet, 0.35)).children(frame(depth, 1.)))
 }
 
 fn measure(into: std::rc::Rc<std::cell::Cell<f32>>) -> impl IntoElement {

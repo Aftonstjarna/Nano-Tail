@@ -159,6 +159,36 @@ fn encode(s: &str) -> String {
         .collect()
 }
 
+/// The site's own search page for a title, which needs no sign-in
+pub fn search_url(tracker: i64, title: &str) -> String {
+    let page = match tracker {
+        MAL => "https://myanimelist.net/manga.php?q=",
+        ANILIST => "https://anilist.co/search/manga?search=",
+        KITSU => "https://kitsu.app/manga?text=",
+        _ => "https://www.mangaupdates.com/site/search/result?search=",
+    };
+    // MyAnimeList refuses queries over 64 characters
+    let title: String = title.chars().take(if tracker == MAL { 64 } else { usize::MAX }).collect();
+    format!("{page}{}", encode(&title))
+}
+
+/// The one-colour logo, and the site's own colours for hover
+pub fn icons(tracker: i64) -> (&'static str, &'static str) {
+    match tracker {
+        MAL => ("icons/tracker-myanimelist.svg", "icons/tracker-myanimelist-color.svg"),
+        ANILIST => ("icons/tracker-anilist.svg", "icons/tracker-anilist-color.svg"),
+        KITSU => ("icons/tracker-kitsu.svg", "icons/tracker-kitsu-color.svg"),
+        _ => ("icons/tracker-mangaupdates.svg", "icons/tracker-mangaupdates-color.svg"),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn search_pages_take_an_encoded_title() {
+    assert_eq!(search_url(ANILIST, "A & B?"), "https://anilist.co/search/manga?search=A%20%26%20B%3F");
+    assert!(search_url(MAL, &"a".repeat(90)).ends_with(&format!("q={}", "a".repeat(64))));
+}
+
 fn redirect(tracker: i64) -> String {
     format!("http://localhost:{PORT}/{}", if tracker == MAL { "mal" } else { "anilist" })
 }
