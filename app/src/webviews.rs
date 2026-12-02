@@ -667,7 +667,11 @@ pub(crate) mod native {
     pub const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion \
         --disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-renderer-backgrounding";
 
+    /// The host claims Mac Safari by default, which Turnstile rejects next to Chromium's real platform.
     pub fn set_user_agent(wv: &WebView, ua: &str) {
+        if ua.contains("Macintosh") {
+            return;
+        }
         unsafe {
             if let Ok(settings) = wv.webview().Settings().and_then(|s| s.cast::<ICoreWebView2Settings2>()) {
                 let _ = settings.SetUserAgent(&HSTRING::from(ua));
