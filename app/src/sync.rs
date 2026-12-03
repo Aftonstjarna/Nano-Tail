@@ -648,7 +648,7 @@ fn incoming_from(
     if let Some(p) = server {
         meta.sent.progress = Some((p.chapter_url.clone(), p.page, p.at));
         if p.at > s.history_cleared_at && s.progress.as_ref().is_none_or(|l| p.at >= l.at) {
-            s.progress = Some(p);
+            s.set_progress(p);
         }
     }
     Some((ix, raw))
@@ -1518,6 +1518,14 @@ mod tests {
         let c1 = mine.all(M_CHAPTERS).filter_map(Msg::parse).find(|c| c.str(C_URL) == "/c1").unwrap();
         assert_eq!(c1.bool(C_READ), Some(true), "read before /c2");
         assert_eq!(mine.all(M_HISTORY).count(), 1);
+    }
+
+    #[test]
+    fn sync_updates_chapter_page_and_keeps_total_pages() {
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
+        s.set_progress(Progress { chapter_url: "/c1".into(), chapter_name: "Ch. 1".into(), page: 11, pages: 30, at: 100 });
+        s.set_progress(Progress { chapter_url: "/c1".into(), chapter_name: "Ch. 1".into(), page: 20, pages: 0, at: 200 });
+        assert_eq!(s.chapter_progress.get("/c1"), Some(&crate::store::ChapterProgress { page: 20, pages: 30 }));
     }
 
 }
