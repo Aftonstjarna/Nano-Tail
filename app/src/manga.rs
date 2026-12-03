@@ -688,23 +688,20 @@ impl MangaView {
                                     )
                                     .when(!group.is_empty(), |d| d.child(div().truncate().text_size(u(12.)).text_color(rgb(FAINT)).child(group)))
                                     .when_some(partial, |d, p| {
+                                        let pct = (p.fraction() * 100.).round() as usize;
                                         d.child(
                                             mono(div())
                                                 .mt(u(2.))
                                                 .text_size(u(11.))
                                                 .text_color(rgb(FAINT))
-                                                .child(format!("Page {} of {} · {} left", p.page + 1, p.pages, p.remaining())),
-                                        )
-                                        .child(
-                                            div()
-                                                .mt(u(5.))
-                                                .h(u(3.))
-                                                .rounded(u(2.))
-                                                .bg(rgb(LINE))
-                                                .child(div().h_full().rounded(u(2.)).w(relative(p.fraction())).bg(rgb(crate::ACCENT))),
+                                                .flex()
+                                                .items_center()
+                                                .gap(u(4.))
+                                                .child(format!("Page {} of {} ·", p.page + 1, p.pages))
+                                                .child(div().text_color(rgb(crate::ACCENT)).child(format!("{pct}%"))),
                                         )
                                     }),
-                            )
+                )
                             .children(self.download_badge(i, cx))
                             .child(mono(div()).flex_none().w(u(DATE_W)).text_color(rgb(if read { FAINT } else { MUTED })).child(date))
                             .child(
