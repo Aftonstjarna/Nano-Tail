@@ -12,7 +12,7 @@ use crate::store::Store;
 use crate::{BG, HOVER, LINE, MUTED, SURFACE, Source, TEXT, heading};
 use gpui::{
     UniformListScrollHandle,
-    AppContext,
+    Animation, AnimationExt, AppContext,
     Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, rgb, uniform_list,
 };
@@ -384,6 +384,35 @@ impl Render for Browse {
                 )
         });
 
+        let refresh = self.source.is_some().then(|| {
+            let icon = gpui::svg().path("icons/refresh.svg").size(u(16.)).text_color(rgb(MUTED)).group_hover("browse-refresh", |s| s.text_color(rgb(TEXT)));
+            let icon = if self.loading {
+                icon.with_animation("browse-refresh-spin", Animation::new(std::time::Duration::from_millis(900)).repeat(), |s, t| {
+                    s.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::TAU * t)))
+                })
+                .into_any_element()
+            } else {
+                icon.into_any_element()
+            };
+            div()
+                .id("browse-refresh")
+                .group("browse-refresh")
+                .flex_none()
+                .w(u(30.))
+                .h(u(42.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .child(icon)
+                .tooltip(|_, cx| cx.new(|_| crate::Tip("Refresh".into())).into())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    // Covers that failed get another try too.
+                    this.covers = Default::default();
+                    this.show(this.listing, cx);
+                }))
+        });
+
         let empty = self.source.is_some() && !self.loading && !self.failed && self.page > 0 && self.mangas.is_empty();
         let hint = if listing == Listing::Search && !self.query.is_empty() {
             format!("No results for “{}”. Try fewer words.", self.query)
@@ -440,7 +469,7 @@ impl Render for Browse {
                     .items_end()
                     .gap_4()
                     .child(div().flex_none().max_w_full().child(heading(&title, note)))
-                    .child(div().ml_auto().flex().gap_2().child(self.listing_switch.render("listing", cx.listener(|this, i: &usize, _, cx| {
+                    .child(div().ml_auto().flex().gap_2().children(refresh).child(self.listing_switch.render("listing", cx.listener(|this, i: &usize, _, cx| {
                         this.listing_switch.pick(*i);
                         if let Some(&listing) = this.listings.get(*i)
                             && listing != Listing::Search
