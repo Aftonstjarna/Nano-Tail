@@ -170,7 +170,7 @@ fn settings(d: &Data) -> Settings {
     };
     let strings = |v: &[String]| v.iter().map(|s| text(s)).collect::<Vec<_>>();
     // A plain list that is empty needs no marker, only the entries of a map do.
-    for (key, values) in [("source_order", strings(&p.source_order)), ("nsfw_sources", strings(&p.nsfw_sources)), ("mixed_sources", strings(&p.mixed_sources)), ("deleted_categories", strings(&d.deleted_categories))] {
+    for (key, values) in [("source_order", strings(&p.source_order)), ("pinned", strings(&p.pinned)), ("nsfw_sources", strings(&p.nsfw_sources)), ("mixed_sources", strings(&p.mixed_sources)), ("deleted_categories", strings(&d.deleted_categories))] {
         if !values.is_empty() {
             list(key, "", values);
         }
@@ -252,6 +252,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
         let word = || if let Sql::Text(t) = &value { Some(t.clone()) } else { None };
         match key.as_str() {
             "source_order" => d.prefs.source_order.extend(word()),
+            "pinned" => d.prefs.pinned.extend(word()),
             "nsfw_sources" => d.prefs.nsfw_sources.extend(word()),
             "mixed_sources" => d.prefs.mixed_sources.extend(word()),
             "deleted_categories" => d.deleted_categories.extend(word()),
@@ -780,6 +781,7 @@ mod tests {
                 last_update_check: 14,
                 dismissed_update: "0.9.9".into(),
                 source_order: vec!["2".into(), "1".into()],
+                pinned: vec!["p.two".into(), "p.one".into()],
                 download_dir: "/dl".into(),
                 download_format: Format::Cbz,
                 nsfw: Nsfw { all: true, mixed: true, library: true, updates: true, history: true, downloaded: true, sources: true, extensions: true },
@@ -897,7 +899,10 @@ mod tests {
         let path = layout_2();
         let mut db = Db::new(path.clone());
         let back = db.load().expect("add an upgrade step to MIGRATIONS for the change to the tables").unwrap();
-        assert_eq!(json_of(&back), json_of(&full()), "layout 2 holds the library full() built then, update this if full() grew a field the old file can't have");
+        let mut expected = full();
+        // Settings added since the file was written
+        expected.prefs.pinned.clear();
+        assert_eq!(json_of(&back), json_of(&expected), "layout 2 holds the library full() built then, update this if full() grew a field the old file can't have");
         assert_eq!(db.save(back).unwrap(), 0, "a loaded library saves nothing");
         let version: i64 = Connection::open(&path).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(version, FIRST + MIGRATIONS.len() as i64, "the file is marked as upgraded");

@@ -358,6 +358,9 @@ pub struct Prefs {
     pub dismissed_update: String,
     #[serde(default)]
     pub source_order: Vec<String>,
+    /// Packages of the extensions kept at the top of the sidebar and the installed list
+    #[serde(default)]
+    pub pinned: Vec<String>,
     /// Empty means the default folder inside Nano's data.
     #[serde(default)]
     pub download_dir: String,
@@ -375,6 +378,15 @@ pub struct Prefs {
     /// Categories marked NSFW, by their `order`.
     #[serde(default)]
     pub nsfw_categories: Vec<i64>,
+}
+
+impl Prefs {
+    pub fn toggle_pin(&mut self, pkg: &str) {
+        match self.pinned.iter().position(|p| p == pkg) {
+            Some(i) => _ = self.pinned.remove(i),
+            None => self.pinned.push(pkg.into()),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
