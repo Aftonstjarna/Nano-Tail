@@ -158,6 +158,29 @@ impl SeriesMenu {
     }
 }
 
+/// Watches the whole window, since the pointer can leave the Categories row and its list for anywhere
+fn on_leave(row: Rc<Cell<Bounds<Pixels>>>, list: Rc<Cell<Bounds<Pixels>>>, menu: Entity<SeriesMenu>) -> impl IntoElement {
+    gpui::canvas(|_, _, _| {}, move |_, _, window, _| {
+        window.on_mouse_event(move |ev: &gpui::MouseMoveEvent, phase, _, cx| {
+            // A held button means the list's scrollbar is being dragged
+            if phase != gpui::DispatchPhase::Bubble || ev.pressed_button.is_some() {
+                return;
+            }
+            // Widened to cover the gap between the row and the list
+            let (mut row, bridge) = (row.get(), px(7. * crate::zoom()));
+            row.origin.x -= bridge;
+            row.size.width += bridge * 2.;
+            if !row.contains(&ev.position) && !list.get().contains(&ev.position) {
+                menu.update(cx, |m, cx| {
+                    m.menu_categories = false;
+                    cx.notify();
+                });
+            }
+        });
+    })
+    .absolute()
+}
+
 fn measure(into: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
     gpui::canvas(move |bounds, _, _| into.set(bounds), |_, _, _, _| {}).absolute().top_0().left_0().size_full()
 }
@@ -374,6 +397,7 @@ impl SeriesMenu {
                 }
             }));
         let menu = gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(u(8.)).child(menu)).with_priority(2);
-        Some(div().absolute().child(menu).children(list).into_any_element())
+        let watch = self.menu_categories.then(|| on_leave(self.categories_row.clone(), self.categories_list.clone(), cx.entity()));
+        Some(div().absolute().child(menu).children(list).children(watch).into_any_element())
     }
 }
