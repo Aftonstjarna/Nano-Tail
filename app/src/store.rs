@@ -1440,7 +1440,6 @@ mod tests {
     }
 
     #[test]
-<<<<<<< HEAD
     fn stats_of_matches_individual_methods() {
         let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
         let assert_parity = |s: &Series| {
