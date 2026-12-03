@@ -23,7 +23,11 @@ type Chapters = Arc<Vec<Value>>;
 const FIRST: i64 = 2;
 
 const MIGRATIONS: &[&str] = &[
-    "CREATE TABLE IF NOT EXISTS chapter_progress (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, chapter TEXT NOT NULL, page INTEGER NOT NULL, pages INTEGER NOT NULL, PRIMARY KEY (key, chapter)) WITHOUT ROWID;",
+    "CREATE TABLE IF NOT EXISTS chapter_progress (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, chapter TEXT NOT NULL, page INTEGER NOT NULL, pages INTEGER NOT NULL, PRIMARY KEY (key, chapter)) WITHOUT ROWID;
+     INSERT OR IGNORE INTO chapter_progress(key, chapter, page, pages)
+     SELECT s.key, s.read_url, s.read_page, s.read_pages FROM series s
+     WHERE s.read_url IS NOT NULL AND s.read_page IS NOT NULL AND s.read_pages IS NOT NULL AND s.read_pages > 0
+       AND NOT EXISTS (SELECT 1 FROM marks m WHERE m.key = s.key AND m.kind = 0 AND m.chapter = s.read_url AND m.read = 0);",
 ];
 
 const SCHEMA: &str = "
@@ -914,7 +918,11 @@ mod tests {
         let mut db = Db::new(path.clone());
         let back = db.load().expect("add an upgrade step to MIGRATIONS for the change to the tables").unwrap();
         let mut expected = full();
-        expected.series[0].chapter_progress.clear();
+        let s = &mut expected.series[0];
+        s.chapter_progress.clear();
+        if let Some(p) = &s.progress {
+            s.chapter_progress.insert(p.chapter_url.clone(), ChapterProgress { page: p.page, pages: p.pages });
+        }
         assert_eq!(json_of(&back), json_of(&expected), "layout 2 holds the library full() built then, update this if full() grew a field the old file can't have");
         assert_eq!(db.save(back).unwrap(), 0, "a loaded library saves nothing");
         let version: i64 = Connection::open(&path).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
