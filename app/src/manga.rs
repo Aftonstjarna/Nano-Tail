@@ -371,6 +371,28 @@ impl MangaView {
         cx.notify();
     }
 
+    pub fn close_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.tracking.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if self.dl_menu {
+            self.dl_menu = false;
+            cx.notify();
+            return true;
+        }
+        if self.menu {
+            self.menu = false;
+            cx.notify();
+            return true;
+        }
+        if self.row_menu.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
     fn url_of(&self, i: usize) -> String {
         self.visible[i]["url"].as_str().unwrap_or_default().to_string()
     }

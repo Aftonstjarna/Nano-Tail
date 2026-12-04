@@ -75,6 +75,10 @@ pub fn show(source: Source, manga: Value, local: Option<Vec<Value>>, at: Point<P
 }
 
 impl SeriesMenu {
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.open = None;
         cx.notify();

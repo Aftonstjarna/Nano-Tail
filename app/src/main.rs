@@ -891,9 +891,20 @@ impl Root {
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom_by(1. - zoom(), cx)))
             .child(self.sidebar(cx))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
-                if ev.keystroke.key == "escape" && this.manga.is_some() {
+                if ev.keystroke.key != "escape" {
+                    return;
+                }
+                if this.menu.read(cx).is_open() {
+                    cx.stop_propagation();
+                    this.menu.update(cx, |m, cx| m.close(cx));
+                } else if this.pin_menu.take().is_some() {
+                    cx.stop_propagation();
+                    cx.notify();
+                } else if let Some(manga) = this.manga.as_ref().map(|(m, _)| m.clone()) {
                     cx.stop_propagation(); // or macOS would leave full screen too
-                    this.close_manga(cx);
+                    if !manga.update(cx, |m, cx| m.close_overlay(cx)) {
+                        this.close_manga(cx);
+                    }
                 }
             }))
             .child(div().flex_1().min_w_0().h_full().child(screen))
