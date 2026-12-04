@@ -433,7 +433,10 @@ impl MangaView {
         let title = self.title();
         div().w_full().flex().justify_center().gap(u(18.)).children(crate::track::TRACKERS.map(|tracker| {
             // Synced entries can come from elsewhere, so only web addresses are opened
-            let entry = tracks.iter().find(|t| t.tracker == tracker && t.url.starts_with("http")).map(|t| t.url.clone());
+            let entry = tracks
+                .iter()
+                .find(|t| t.tracker == tracker && (t.url.starts_with("https://") || t.url.starts_with("http://")))
+                .map(|t| t.url.clone());
             let linked = entry.is_some();
             let url = entry.unwrap_or_else(|| crate::track::search_url(tracker, &title));
             let tip = format!("{} {}", if linked { "Open on" } else { "Search" }, crate::track::name(tracker));
