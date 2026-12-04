@@ -697,7 +697,7 @@ impl MangaView {
                                     )
                                     .when(!group.is_empty(), |d| d.child(div().truncate().text_size(u(12.)).text_color(rgb(FAINT)).child(group)))
                                     .when_some(partial, |d, p| {
-                                        let pct = (p.fraction() * 100.).round() as usize;
+                                        let pct = ((p.fraction() * 100.).round() as usize).clamp(1, 99);
                                         d.child(
                                             mono(div())
                                                 .mt(u(2.))
@@ -707,7 +707,7 @@ impl MangaView {
                                                 .items_center()
                                                 .gap(u(4.))
                                                 .child(format!("Page {} of {} ·", p.page + 1, p.pages))
-                                                .child(div().text_color(rgb(crate::ACCENT)).child(format!("{pct}%"))),
+                                                .child(div().text_color(rgb(ACCENT_TEXT)).child(format!("{pct}%"))),
                                         )
                                     }),
                 )

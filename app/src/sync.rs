@@ -600,11 +600,12 @@ fn incoming_from(
         let ch = raw.chapters.get(&url);
         let page = ch.map_or(0, |c| c.int(C_PAGE).max(0) as usize);
         let name = ch.map(|c| c.str(C_NAME)).unwrap_or_default();
+        let pages = s.chapter_progress.get(&url).map_or(0, |p| p.pages);
         Progress {
             chapter_url: url,
             chapter_name: name,
             page,
-            pages: page + 1,
+            pages,
             at: h.int(H_READ_AT),
         }
     });
@@ -1522,10 +1523,22 @@ mod tests {
 
     #[test]
     fn sync_updates_chapter_page_and_keeps_total_pages() {
-        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
-        s.set_progress(Progress { chapter_url: "/c1".into(), chapter_name: "Ch. 1".into(), page: 11, pages: 30, at: 100 });
-        s.set_progress(Progress { chapter_url: "/c1".into(), chapter_name: "Ch. 1".into(), page: 20, pages: 0, at: 200 });
-        assert_eq!(s.chapter_progress.get("/c1"), Some(&crate::store::ChapterProgress { page: 20, pages: 30 }));
-    }
+        let mut s = series();
+        s.set_progress(Progress { chapter_url: "/c1".into(), chapter_name: "Ch.1".into(), page: 11, pages: 30, at: 100 });
+        let mut list = vec![s];
 
+        let mut ch1 = Msg::default();
+        ch1.set_str(C_URL, "/c1");
+        ch1.set_str(C_NAME, "Ch.1");
+        ch1.set_int(C_PAGE, 20);
+        let mut h = Msg::default();
+        h.set_str(H_URL, "/c1");
+        h.set_int(H_READ_AT, 200);
+        let mut m = new_manga(&series());
+        m.push(M_CHAPTERS, &ch1);
+        m.push(M_HISTORY, &h);
+
+        incoming(&mut list, &m, None, &HashMap::new(), false).unwrap();
+        assert_eq!(list[0].chapter_progress.get("/c1"), Some(&crate::store::ChapterProgress { page: 20, pages: 30 }));
+    }
 }
