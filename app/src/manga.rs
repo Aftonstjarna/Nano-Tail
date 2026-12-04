@@ -445,6 +445,7 @@ impl MangaView {
             let layer = div().absolute().top_0().left_0().size_full();
             let colour = match fill {
                 None => layer.into_any_element(),
+                Some(f) if f.since.elapsed() >= FILL => layer.when(f.over, |d| d.child(ink(colour, 1.))).into_any_element(),
                 Some(f) => layer
                     .with_animation(("tracker-fill", tracker as usize * 100_000 + f.moves), gpui::Animation::new(FILL).with_easing(gpui::ease_in_out), move |d, t| d.child(ink(colour, f.from + (f.target() - f.from) * t)))
                     .into_any_element(),
