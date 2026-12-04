@@ -233,7 +233,7 @@ impl SeriesMenu {
                         .cursor_pointer()
                         .text_color(rgb(MUTED))
                         .hover(|s| s.bg(rgb(crate::HOVER)).text_color(rgb(crate::TEXT)))
-                        .child(gpui::svg().path("icons/win-close.svg").size(u(12.)).text_color(rgb(MUTED)))
+                        .child(gpui::svg().path("icons/win-close.svg").size(u(12.)))
                         .on_click(move |_, _, cx| dismiss.update(cx, |s, cx| s.dismiss_library_undo(cx))),
                 )
                 .into_any_element(),
