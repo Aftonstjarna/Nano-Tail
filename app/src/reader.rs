@@ -197,10 +197,12 @@ impl Reader {
             let _ = this.update(cx, |this, cx| {
                 if this.zoom_gen == generation && this.zoom.max(1.) != this.decoded_zoom {
                     this.decoded_zoom = this.zoom.max(1.);
-                    this.stale = (0..this.pages.len()).collect();
-                    this.inflight.clear();
-                    this.generation += 1;
-                    this.sync(None, cx);
+                    if !this.pages.is_empty() {
+                        this.stale = (0..this.pages.len()).collect();
+                        this.inflight.clear();
+                        this.generation += 1;
+                        this.sync(None, cx);
+                    }
                 }
             });
         })
@@ -283,6 +285,7 @@ impl Reader {
         self.chapter = index;
         self.pages.clear();
         self.page = 0;
+        self.stale.clear();
         self.inflight.clear();
         self.generation += 1;
         self.glide = 0.;
@@ -386,6 +389,7 @@ impl Reader {
         self.mode = if self.mode == Mode::Paged { Mode::Vertical } else { Mode::Paged };
         let vertical = self.mode == Mode::Vertical;
         self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.vertical_reader = vertical));
+        self.stale.clear();
         self.inflight.clear();
         self.generation += 1;
         self.glide = 0.;
