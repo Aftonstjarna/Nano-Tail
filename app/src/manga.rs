@@ -231,10 +231,10 @@ impl MangaView {
                         this.status = "".into();
                         this.save(cx, |_| {});
                         if crate::demo().is_some() && !this.chapters.is_empty() && !crate::demo_mode().starts_with("series") {
-                         let last = this.chapters.len() - 1;
-                         let url = this.chapters[last]["url"].as_str().unwrap_or_default();
-                         let page = this.store.read(cx).get(&this.source.id, this.url()).map_or(0, |s| s.resume_page(url));
-                         cx.emit(MangaEvent::Read { chapters: this.chapters.clone(), index: last, page });
+                            let last = this.chapters.len() - 1;
+                            let url = this.chapters[last]["url"].as_str().unwrap_or_default();
+                            let page = this.store.read(cx).get(&this.source.id, this.url()).map_or(0, |s| s.resume_page(url));
+                            cx.emit(MangaEvent::Read { chapters: this.chapters.clone(), index: last, page });
                         }
                     }
                     Err(e) => this.status = e.into(),
@@ -614,13 +614,13 @@ impl MangaView {
     }
 
     fn read(&mut self, index: usize, page: usize, cx: &mut Context<Self>) {
-     let page = if page > 0 {
-         page
-     } else {
-         let url = self.visible.get(index).and_then(|c| c["url"].as_str()).unwrap_or_default();
-         self.store.read(cx).get(&self.source.id, self.url()).map_or(0, |s| s.resume_page(url))
-     };
-     cx.emit(MangaEvent::Read { chapters: self.visible.clone(), index, page });
+        let page = if page > 0 {
+            page
+        } else {
+            let url = self.visible.get(index).and_then(|c| c["url"].as_str()).unwrap_or_default();
+            self.store.read(cx).get(&self.source.id, self.url()).map_or(0, |s| s.resume_page(url))
+        };
+        cx.emit(MangaEvent::Read { chapters: self.visible.clone(), index, page });
     }
 
     fn url(&self) -> &str {
@@ -710,7 +710,7 @@ impl MangaView {
                                                 .child(div().text_color(rgb(ACCENT_TEXT)).child(format!("{pct}%"))),
                                         )
                                     }),
-                )
+                            )
                             .children(self.download_badge(i, cx))
                             .child(mono(div()).flex_none().w(u(DATE_W)).text_color(rgb(if read { FAINT } else { MUTED })).child(date))
                             .child(

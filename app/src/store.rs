@@ -267,9 +267,7 @@ impl Series {
     pub fn mark(&mut self, urls: &[String], read: bool) {
         for url in urls {
             self.marks.insert(url.clone(), read);
-            if !read {
-                self.chapter_progress.remove(url);
-            }
+            self.chapter_progress.remove(url);
         }
     }
 
