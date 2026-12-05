@@ -25,6 +25,7 @@ const WHEEL_STEP: f32 = 80.;
 const ZOOM_MIN: f32 = 0.5;
 const ZOOM_MAX: f32 = 3.;
 const ZOOM_STEP: f32 = 0.25;
+pub const PAGE_GAPS: [(u32, &str); 4] = [(0, "None"), (8, "Small"), (16, "Medium"), (24, "Large")];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mode {
@@ -51,6 +52,8 @@ pub struct Reader {
     rtl: bool,
     /// Paged mode shows two portrait pages side by side when available.
     double_page: bool,
+    /// Space in px between side-by-side pages (double mode) and stacked pages (vertical mode).
+    page_gap: u32,
     strip: ListState,
     inflight: HashSet<usize>,
     /// Pages that failed. They're retried when the reader moves.
@@ -104,6 +107,7 @@ impl Reader {
         let mode = if vertical { Mode::Vertical } else { Mode::Paged };
         let rtl = store.read(cx).prefs().right_to_left;
         let double_page = store.read(cx).prefs().double_page;
+        let page_gap = store.read(cx).prefs().page_gap;
         let mut this = Reader {
             source,
             cache,
@@ -116,6 +120,7 @@ impl Reader {
             mode,
             rtl,
             double_page,
+            page_gap,
             strip: ListState::new(0, ListAlignment::Top, px(1500.)),
             inflight: HashSet::new(),
             failed: HashSet::new(),
@@ -434,6 +439,24 @@ impl Reader {
         self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.double_page = double));
         self.sync(Some(window), cx);
         cx.notify();
+    }
+
+    fn set_page_gap(&mut self, gap: u32, cx: &mut Context<Self>) {
+        if self.page_gap == gap {
+            return;
+        }
+        self.page_gap = gap;
+        self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.page_gap = gap));
+        if self.mode == Mode::Vertical {
+            self.strip.remeasure();
+        }
+        self.chrome = true;
+        self.chrome_until = self.chrome_until.max(Instant::now() + Duration::from_secs(2));
+        self.schedule_hide(cx);
+    }
+
+    fn cycle_page_gap(&mut self, cx: &mut Context<Self>) {
+        self.set_page_gap(next_page_gap(self.page_gap), cx);
     }
 
     /// Which way the right arrow and the right side of the page turn.
@@ -809,6 +832,7 @@ impl Reader {
             (_, "escape") if self.chapter_menu => self.toggle_chapter_menu(cx),
             (_, "escape") => cx.emit(ReaderEvent::Close),
             (_, "v") => self.toggle_mode(window, cx),
+            (_, "g") if self.mode == Mode::Vertical || self.double_page => self.cycle_page_gap(cx),
             (_, "f") => window.toggle_fullscreen(),
             (Mode::Paged, "d") => self.set_double_page(!self.double_page, window, cx),
             (Mode::Paged, "right") if ev.keystroke.modifiers.shift => self.step_single(self.forward(), window, cx),
@@ -866,7 +890,14 @@ impl Reader {
                 .child(format!("Page {}", ix + 1))
                 .into_any_element(),
         };
-        div().w_full().flex().justify_center().child(div().relative().flex_none().left(px(self.pan.x)).child(body)).into_any_element()
+        let gap = if ix + 1 < self.pages.len() { self.page_gap as f32 * self.zoom } else { 0. };
+        div()
+            .w_full()
+            .when(gap > 0., |d| d.pb(px(gap)))
+            .flex()
+            .justify_center()
+            .child(div().relative().flex_none().left(px(self.pan.x)).child(body))
+            .into_any_element()
     }
 
     /// NANO_DEMO reads forward every 700 ms and logs the image cache, to check memory stays flat.
@@ -949,12 +980,17 @@ fn fit_width((w, h): (u32, u32), viewport: Size<Pixels>) -> f32 {
     w as f32 * (vw / w.max(1) as f32).min(vh / h.max(1) as f32)
 }
 
-/// Fits two pages flush side by side at a shared height inside `viewport`. Returns `(left_w, right_w, height)`.
-fn fit_pair((lw, lh): (u32, u32), (rw, rh): (u32, u32), viewport: Size<Pixels>) -> (f32, f32, f32) {
+fn next_page_gap(current: u32) -> u32 {
+    PAGE_GAPS.iter().map(|(g, _)| *g).find(|&g| g > current).unwrap_or(0)
+}
+
+/// Fits two pages side by side with `gap` px between them at a shared height inside `viewport`. Returns `(left_w, right_w, height)`.
+fn fit_pair((lw, lh): (u32, u32), (rw, rh): (u32, u32), gap: f32, viewport: Size<Pixels>) -> (f32, f32, f32) {
     let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
     let lr = lw as f32 / lh.max(1) as f32;
     let rr = rw as f32 / rh.max(1) as f32;
-    let h = vh.min(vw / (lr + rr).max(1e-4));
+    let avail_w = (vw - gap.max(0.)).max(1.);
+    let h = vh.min(avail_w / (lr + rr).max(1e-4));
     (h * lr, h * rr, h)
 }
 
@@ -1027,9 +1063,10 @@ impl Render for Reader {
                 match (first, second) {
                     (Some(a), Some(b)) => {
                         let (left_pic, right_pic) = if self.rtl { (b, a) } else { (a, b) };
-                        let (lw, rw, h) = fit_pair(picture_size(&left_pic), picture_size(&right_pic), self.viewport);
-                        let (lw, rw, h) = (lw * self.zoom, rw * self.zoom, h * self.zoom);
-                        self.pan.x = clamp_pan(self.pan.x, lw + rw, f32::from(self.viewport.width));
+                        let base_gap = self.page_gap as f32;
+                        let (lw, rw, h) = fit_pair(picture_size(&left_pic), picture_size(&right_pic), base_gap, self.viewport);
+                        let (lw, rw, h, gap) = (lw * self.zoom, rw * self.zoom, h * self.zoom, base_gap * self.zoom);
+                        self.pan.x = clamp_pan(self.pan.x, lw + rw + gap, f32::from(self.viewport.width));
                         self.pan.y = clamp_pan(self.pan.y, h, f32::from(self.viewport.height));
                         div()
                             .size_full()
@@ -1043,6 +1080,7 @@ impl Render for Reader {
                                     .flex_none()
                                     .flex()
                                     .items_center()
+                                    .when(gap > 0., |d| d.gap(px(gap)))
                                     .left(px(self.pan.x))
                                     .top(px(self.pan.y))
                                     .child(picture_element(&left_pic, lw))
@@ -1103,8 +1141,9 @@ impl Render for Reader {
             format!("p.{} / {}", self.page + 1, len)
         };
         let keys = match self.mode {
+            Mode::Paged if self.double_page => "← → turn · + − zoom · D double · G gap · V mode · F fullscreen · esc close",
             Mode::Paged => "← → turn · + − zoom · D double · V mode · F fullscreen · esc close",
-            Mode::Vertical => "↑ ↓ scroll · ← → chapter · + − zoom · V mode · F fullscreen · esc close",
+            Mode::Vertical => "↑ ↓ scroll · ← → chapter · + − zoom · G gap · V mode · F fullscreen · esc close",
         };
         let entity = cx.entity().downgrade();
         let wheel = canvas(|_, _, _| (), move |bounds, _, window, _| {
@@ -1192,6 +1231,8 @@ impl Render for Reader {
         };
         let (has_prev, has_next) = (self.chapter + 1 < self.chapters.len(), self.chapter > 0);
         let paged = self.mode == Mode::Paged;
+        let show_gap = !paged || self.double_page;
+        let gap_label = if self.page_gap == 0 { "Gap".to_string() } else { format!("Gap {}", self.page_gap) };
         let corner = |id: &'static str| div().id(id).absolute().bottom(crate::u(28.)).flex().flex_col().gap_1().font_family(crate::fonts::mono()).text_size(crate::u(12.)).text_color(rgb(FAINT)).bg(rgba(0x0D0C0BB0)).px_2().py_1().rounded(crate::u(4.));
         let hover = |this: &mut Self, hovered: &bool, _: &mut Window, cx: &mut Context<Self>| {
             if *hovered {
@@ -1246,6 +1287,13 @@ impl Render for Reader {
                                 .child(mode_button("double", "Double", self.double_page).on_click(cx.listener(|this, _, window, cx| {
                                     cx.stop_propagation();
                                     this.set_double_page(true, window, cx)
+                                })))
+                        })
+                        .when(show_gap, |d| {
+                            d.when(!paged, |d| d.child(div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(LINE))))
+                                .child(mode_button("page-gap", "", self.page_gap > 0).child(gap_label).on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.cycle_page_gap(cx)
                                 })))
                         })
                         .child(div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(LINE)))
@@ -1351,11 +1399,21 @@ mod tests {
         assert_eq!(super::double_step_back(1, portrait, None), 0);
 
         // Height-constrained pair on a wide window: both share full height.
-        let (lw, rw, h) = super::fit_pair((1000, 1500), (1000, 1500), size(px(1440.), px(900.)));
+        let (lw, rw, h) = super::fit_pair((1000, 1500), (1000, 1500), 0., size(px(1440.), px(900.)));
         assert!((h - 900.).abs() < 0.01 && (lw - 600.).abs() < 0.01 && (rw - 600.).abs() < 0.01);
 
         // Width-constrained pair on a narrow window: combined width equals viewport width.
-        let (lw, rw, h) = super::fit_pair((1000, 1500), (1000, 1500), size(px(1000.), px(900.)));
+        let (lw, rw, h) = super::fit_pair((1000, 1500), (1000, 1500), 0., size(px(1000.), px(900.)));
         assert!((lw + rw - 1000.).abs() < 0.01 && (h - 750.).abs() < 0.01);
+
+        // Width-constrained pair with a 20px gap: pages + gap fit inside the viewport width.
+        let (lw, rw, h) = super::fit_pair((1000, 1500), (1000, 1500), 20., size(px(1000.), px(900.)));
+        assert!((lw + rw + 20. - 1000.).abs() < 0.01 && (h - 735.).abs() < 0.01);
+
+        // Page gap cycles through presets and wraps back to 0.
+        assert_eq!(super::next_page_gap(0), 8);
+        assert_eq!(super::next_page_gap(8), 16);
+        assert_eq!(super::next_page_gap(16), 24);
+        assert_eq!(super::next_page_gap(24), 0);
     }
 }

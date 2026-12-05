@@ -392,6 +392,9 @@ pub struct Prefs {
     /// Paged mode shows two pages side by side when neither is a wide spread.
     #[serde(default)]
     pub double_page: bool,
+    /// Space in px between side-by-side pages (double mode) and stacked pages (vertical mode).
+    #[serde(default)]
+    pub page_gap: u32,
     #[serde(default)]
     pub sidebar_collapsed: bool,
     #[serde(default)]
