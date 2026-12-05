@@ -181,6 +181,7 @@ pub fn search_url(tracker: i64, title: &str) -> String {
         MAL => "https://myanimelist.net/manga.php?q=",
         ANILIST => "https://anilist.co/search/manga?search=",
         KITSU => "https://kitsu.app/manga?text=",
+        MANGABAKA => "https://mangabaka.org/search?q=",
         _ => "https://www.mangaupdates.com/site/search/result?search=",
     };
     // MyAnimeList refuses queries over 64 characters
@@ -194,6 +195,7 @@ pub fn icons(tracker: i64) -> (&'static str, &'static str) {
         MAL => ("icons/tracker-myanimelist.svg", "icons/tracker-myanimelist-color.svg"),
         ANILIST => ("icons/tracker-anilist.svg", "icons/tracker-anilist-color.svg"),
         KITSU => ("icons/tracker-kitsu.svg", "icons/tracker-kitsu-color.svg"),
+        MANGABAKA => ("icons/tracker-mangabaka.png", "icons/tracker-mangabaka-color.png"),
         _ => ("icons/tracker-mangaupdates.svg", "icons/tracker-mangaupdates-color.svg"),
     }
 }
@@ -829,6 +831,11 @@ fn mb_found(m: &Value) -> Found {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| format!("https://mangabaka.org/{id}")),
+        cover: m["cover"]["x250"]["x1"]
+            .as_str()
+            .or(m["cover"]["x150"]["x1"].as_str())
+            .unwrap_or_default()
+            .to_string(),
     }
 }
 

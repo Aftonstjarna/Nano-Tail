@@ -494,7 +494,11 @@ impl MangaView {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .child(gpui::svg().path(plain).size(u(24.)).text_color(rgb(crate::BG)))
+                .child(if plain.ends_with(".svg") {
+                    gpui::svg().path(plain).size(u(24.)).text_color(rgb(crate::BG)).into_any_element()
+                } else {
+                    img(plain).size(u(28.)).rounded(u(8.)).into_any_element()
+                })
                 .child(colour)
                 .when(linked, |d| d.child(div().absolute().bottom(u(-3.)).right(u(-3.)).size(u(10.)).rounded(u(5.)).border_2().border_color(rgb(crate::PANEL_BG)).bg(rgb(crate::ACCENT))))
                 .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone().into())).into())
