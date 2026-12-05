@@ -68,6 +68,8 @@ pub struct Series {
     /// Timestamp of the last explicit history clear, so sync does not resurrect older progress.
     #[serde(default)]
     pub history_cleared_at: i64,
+    #[serde(default)]
+    pub chapter_progress: std::collections::BTreeMap<String, ChapterProgress>,
 }
 
 /// A series on a tracker. Mihon's BackupTracking fields, so sync carries them unchanged.
@@ -113,6 +115,22 @@ pub struct Progress {
     pub at: i64,
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+pub struct ChapterProgress {
+    pub page: usize,
+    pub pages: usize,
+}
+
+impl ChapterProgress {
+    pub fn fraction(&self) -> f32 {
+        if self.pages == 0 { 0. } else { ((self.page + 1) as f32 / self.pages as f32).min(1.) }
+    }
+
+    pub fn partial(&self) -> bool {
+        self.pages > 0 && self.page + 1 < self.pages
+    }
+}
+
 impl Series {
     pub fn new(source: String, source_name: String, manga: Value) -> Self {
         Series {
@@ -133,6 +151,7 @@ impl Series {
             tracks: vec![],
             independent_chapters: true,
             history_cleared_at: 0,
+            chapter_progress: Default::default(),
         }
     }
 
@@ -248,6 +267,36 @@ impl Series {
     pub fn mark(&mut self, urls: &[String], read: bool) {
         for url in urls {
             self.marks.insert(url.clone(), read);
+            self.chapter_progress.remove(url);
+        }
+    }
+
+    pub fn set_progress(&mut self, p: Progress) {
+        let pages = if p.pages > 0 { p.pages } else { self.chapter_progress.get(&p.chapter_url).map_or(0, |old| old.pages) };
+        self.chapter_progress.insert(p.chapter_url.clone(), ChapterProgress { page: p.page, pages });
+        self.progress = Some(p);
+    }
+
+    pub fn clear_progress(&mut self) {
+        self.progress = None;
+        self.chapter_progress.clear();
+    }
+
+    pub fn resume_page(&self, url: &str) -> usize {
+        if self.marks.get(url) == Some(&true) {
+            return 0;
+        }
+        self.chapter_progress.get(url).filter(|p| p.partial()).map_or(0, |p| p.page)
+    }
+
+    pub fn seed_chapter_progress(&mut self) {
+        if !self.chapter_progress.is_empty() {
+            return;
+        }
+        if let Some(p) = &self.progress
+            && self.marks.get(&p.chapter_url) != Some(&false)
+        {
+            self.chapter_progress.insert(p.chapter_url.clone(), ChapterProgress { page: p.page, pages: p.pages });
         }
     }
 
@@ -524,6 +573,7 @@ impl Store {
         })?;
         for s in &mut data.series {
             s.migrate_read_marks();
+            s.seed_chapter_progress();
         }
         // Built beside the real file and moved in once complete, so a crash can't leave half a library.
         let staging = db_path.with_extension("db.new");
@@ -702,6 +752,11 @@ impl Store {
         let before_progress = self.data.series[ix].progress.clone();
         let out = f(&mut self.data.series[ix]);
         let s = &mut self.data.series[ix];
+        if s.progress.as_ref().map(|p| (&p.chapter_url, p.page, p.at)) != before_progress.as_ref().map(|p| (&p.chapter_url, p.page, p.at))
+            && let Some(p) = s.progress.clone()
+        {
+            s.set_progress(p);
+        }
         let after = s.read_number();
         let after_progress = s.progress.clone();
         if after > before {
@@ -1185,6 +1240,7 @@ pub enum HistoryEntry {
         source: String,
         url: String,
         progress: Progress,
+        chapter_progress: std::collections::BTreeMap<String, ChapterProgress>,
         cleared_at: i64,
     },
     /// Series will be dropped by `Series::kept`, so keep the full record to re-insert on Undo.
@@ -1192,19 +1248,23 @@ pub enum HistoryEntry {
 }
 
 fn take_history_entry(s: &mut Series, at: i64) -> Option<HistoryEntry> {
-    let progress = s.progress.take()?;
+    let progress = s.progress.clone()?;
+    let chapter_progress = s.chapter_progress.clone();
     let prev_cleared_at = s.history_cleared_at;
+    s.clear_progress();
     s.history_cleared_at = prev_cleared_at.max(at).max(progress.at);
     if s.kept() {
         Some(HistoryEntry::Progress {
             source: s.source.clone(),
             url: s.url().to_string(),
             progress,
+            chapter_progress,
             cleared_at: prev_cleared_at,
         })
     } else {
         let mut snapshot = s.clone();
         snapshot.progress = Some(progress);
+        snapshot.chapter_progress = chapter_progress;
         snapshot.history_cleared_at = prev_cleared_at;
         Some(HistoryEntry::Dropped(Box::new(snapshot)))
     }
@@ -1249,22 +1309,25 @@ pub(crate) fn restore_removed(series: &mut Vec<Series>, removed: Vec<Series>) {
 
 pub(crate) fn restore_progress_entries(series: &mut Vec<Series>, saved: Vec<HistoryEntry>) {
     for entry in saved {
-        let (source, url, progress, cleared_at, dropped) = match entry {
+        let (source, url, progress, chapter_progress, cleared_at, dropped) = match entry {
             HistoryEntry::Progress {
                 source,
                 url,
                 progress,
+                chapter_progress,
                 cleared_at,
-            } => (source, url, progress, cleared_at, None),
+            } => (source, url, progress, chapter_progress, cleared_at, None),
             HistoryEntry::Dropped(mut old) => {
                 let Some(progress) = old.progress.take() else {
                     continue;
                 };
+                let chapter_progress = std::mem::take(&mut old.chapter_progress);
                 let cleared_at = old.history_cleared_at;
                 (
                     old.source.clone(),
                     old.url().to_string(),
                     progress,
+                    chapter_progress,
                     cleared_at,
                     Some(old),
                 )
@@ -1276,12 +1339,14 @@ pub(crate) fn restore_progress_entries(series: &mut Vec<Series>, saved: Vec<Hist
         {
             Some(s) if s.progress.is_none() => {
                 s.progress = Some(progress);
+                s.chapter_progress = chapter_progress;
                 s.history_cleared_at = cleared_at;
             }
             Some(_) => {} // read again after clearing; keep the newer progress
             None => {
                 if let Some(mut old) = dropped {
                     old.progress = Some(progress);
+                    old.chapter_progress = chapter_progress;
                     old.history_cleared_at = cleared_at;
                     series.push(*old);
                 }
@@ -1593,6 +1658,25 @@ mod tests {
             series[1].progress.as_ref().map(|p| p.chapter_url.as_str()),
             Some("/c2")
         );
+    }
+
+    #[test]
+    fn chapter_progress_is_per_chapter() {
+        let p = ChapterProgress { page: 11, pages: 30 };
+        assert!(p.partial());
+        assert!(!ChapterProgress { page: 29, pages: 30 }.partial());
+
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
+        s.set_progress(Progress { chapter_url: "/c1".into(), chapter_name: "Ch. 1".into(), page: 11, pages: 30, at: 100 });
+        assert_eq!(s.resume_page("/c1"), 11);
+        s.mark(&["/c1".into()], false);
+        assert!(s.chapter_progress.is_empty());
+        assert_eq!(s.resume_page("/c1"), 0);
+
+        s.set_progress(Progress { chapter_url: "/c2".into(), chapter_name: "Ch. 2".into(), page: 5, pages: 20, at: 200 });
+        let mut list = vec![s];
+        clear_all_progress(&mut list, 300);
+        assert!(list[0].chapter_progress.is_empty());
     }
 }
 

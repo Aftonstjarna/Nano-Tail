@@ -558,12 +558,11 @@ impl Library {
                                     .text_size(u(13.))
                                     .text_color(rgb(MUTED))
                                     .truncate()
-                                    .child(format!(
-                                        "{} · page {} of {}",
-                                        p.chapter_name,
-                                        p.page + 1,
-                                        p.pages
-                                    )),
+                                    .child(if p.pages > 0 {
+                                        format!("{} · page {} of {}", p.chapter_name, p.page + 1, p.pages)
+                                    } else {
+                                        format!("{} · page {}", p.chapter_name, p.page + 1)
+                                    }),
                         )
                         .child(div().flex_1())
                             .child(

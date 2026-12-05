@@ -3,7 +3,7 @@
 //! A field added to `Data`, `Series` or anything inside them has to be added here as well, or it is lost on restart.
 //! The round trip test builds every struct without `..Default::default()`, so a new field stops it compiling until it is filled in, and then it fails until it is saved.
 
-use super::{Category, Data, Progress, Series, Track};
+use super::{Category, ChapterProgress, Data, Progress, Series, Track};
 use crate::downloads::Format;
 use crate::extensions::Repo;
 use crate::sync::{Meta, Snapshot};
@@ -22,7 +22,13 @@ type Chapters = Arc<Vec<Value>>;
 /// The first layout, which is what `SCHEMA` creates for a new file.
 const FIRST: i64 = 2;
 
-const MIGRATIONS: &[&str] = &[];
+const MIGRATIONS: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS chapter_progress (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, chapter TEXT NOT NULL, page INTEGER NOT NULL, pages INTEGER NOT NULL, PRIMARY KEY (key, chapter)) WITHOUT ROWID;
+     INSERT OR IGNORE INTO chapter_progress(key, chapter, page, pages)
+     SELECT s.key, s.read_url, s.read_page, s.read_pages FROM series s
+     WHERE s.read_url IS NOT NULL AND s.read_page IS NOT NULL AND s.read_pages IS NOT NULL AND s.read_pages > 0
+       AND NOT EXISTS (SELECT 1 FROM marks m WHERE m.key = s.key AND m.kind = 0 AND m.chapter = s.read_url AND m.read = 0);",
+];
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value);
@@ -42,6 +48,7 @@ CREATE TABLE IF NOT EXISTS hidden_scanlators (key TEXT NOT NULL REFERENCES serie
 CREATE TABLE IF NOT EXISTS sent (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, in_library INTEGER NOT NULL, read_url TEXT, read_page INTEGER, read_at INTEGER, PRIMARY KEY (key, kind)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS marks (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, chapter TEXT NOT NULL, read INTEGER NOT NULL, PRIMARY KEY (key, kind, chapter)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS bookmarks (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, chapter TEXT NOT NULL, PRIMARY KEY (key, kind, chapter)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS chapter_progress (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, chapter TEXT NOT NULL, page INTEGER NOT NULL, pages INTEGER NOT NULL, PRIMARY KEY (key, chapter)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS series_categories (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, pos INTEGER NOT NULL, category INTEGER NOT NULL, PRIMARY KEY (key, kind, pos)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS tracks (
     key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, pos INTEGER NOT NULL, tracker INTEGER NOT NULL, library_id INTEGER NOT NULL,
@@ -344,7 +351,7 @@ fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<()> 
         read.map(|p| p.pages as i64),
         read.map(|p| p.at),
     ])?;
-    for table in ["hidden_scanlators", "sent", "marks", "bookmarks", "series_categories", "tracks"] {
+    for table in ["hidden_scanlators", "sent", "marks", "bookmarks", "chapter_progress", "series_categories", "tracks"] {
         tx.prepare_cached(&format!("DELETE FROM {table} WHERE key = ?1"))?.execute([key])?;
     }
     let mut hidden = tx.prepare_cached("INSERT INTO hidden_scanlators(key, pos, name) VALUES(?1, ?2, ?3)")?;
@@ -376,6 +383,10 @@ fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<()> 
         for (i, t) in v.tracks.iter().enumerate() {
             track.execute(params![key, v.kind, i as i64, t.tracker, t.library_id, t.media_id, t.url, t.title, t.last_read as f64, t.total, t.score as f64, t.status, t.started, t.finished, t.private])?;
         }
+    }
+    let mut cp = tx.prepare_cached("INSERT INTO chapter_progress(key, chapter, page, pages) VALUES(?1, ?2, ?3, ?4)")?;
+    for (chapter, p) in &s.chapter_progress {
+        cp.execute(params![key, chapter, p.page as i64, p.pages as i64])?;
     }
     Ok(())
 }
@@ -574,6 +585,14 @@ impl Db {
                 p.bookmarks.insert(chapter);
             }
         }
+        for row in conn.prepare("SELECT key, chapter, page, pages FROM chapter_progress")?.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
+        })? {
+            let (key, chapter, page, pages) = row?;
+            if let Some(&i) = index.get(key.as_str()) {
+                data.series[i].chapter_progress.insert(chapter, ChapterProgress { page: page.max(0) as usize, pages: pages.max(0) as usize });
+            }
+        }
         for row in conn.prepare("SELECT key, kind, category FROM series_categories ORDER BY key, kind, pos")?.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))? {
             let (key, kind, category) = row?;
             if let Some(p) = index.get(key.as_str()).and_then(|&i| part(&mut data.series[i], kind)) {
@@ -760,6 +779,7 @@ mod tests {
             tracks: vec![track(1), track(2)],
             independent_chapters: false,
             history_cleared_at: 13,
+            chapter_progress: [("/full/c1".to_string(), ChapterProgress { page: 4, pages: 20 })].into(),
         };
         Data {
             series: vec![series],
@@ -902,6 +922,11 @@ mod tests {
         let mut expected = full();
         // Settings added since the file was written
         expected.prefs.pinned.clear();
+        let s = &mut expected.series[0];
+        s.chapter_progress.clear();
+        if let Some(p) = &s.progress {
+            s.chapter_progress.insert(p.chapter_url.clone(), ChapterProgress { page: p.page, pages: p.pages });
+        }
         assert_eq!(json_of(&back), json_of(&expected), "layout 2 holds the library full() built then, update this if full() grew a field the old file can't have");
         assert_eq!(db.save(back).unwrap(), 0, "a loaded library saves nothing");
         let version: i64 = Connection::open(&path).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
@@ -924,6 +949,7 @@ mod tests {
         Db::new(path.clone()).save(full()).unwrap();
         let steps = ["ALTER TABLE series ADD COLUMN note TEXT NOT NULL DEFAULT 'none'", "CREATE INDEX series_source ON series(source)"];
         let mut conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "user_version", FIRST).unwrap();
         prepare(&mut conn, &steps).unwrap();
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(version, FIRST + 2);
@@ -940,6 +966,7 @@ mod tests {
         let path = dir("failing").join("library.db");
         Db::new(path.clone()).save(full()).unwrap();
         let mut conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "user_version", FIRST).unwrap();
         let steps = ["ALTER TABLE series ADD COLUMN half TEXT; ALTER TABLE nothing_here ADD COLUMN x TEXT"];
         assert!(prepare(&mut conn, &steps).is_err());
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
