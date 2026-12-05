@@ -101,7 +101,11 @@ impl History {
                     .text_size(u(12.))
                     .text_color(rgb(FAINT))
                     .truncate()
-                    .child(format!("p.{} / {} · {}", p.page + 1, p.pages, ago(p.at, now))),
+                    .child(if p.pages > 0 {
+                        format!("p.{} / {} · {}", p.page + 1, p.pages, ago(p.at, now))
+                    } else {
+                        format!("p.{} · {}", p.page + 1, ago(p.at, now))
+                    }),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 let s = &this.rows[i];

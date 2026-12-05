@@ -611,14 +611,14 @@ impl Reader {
                             .when(!on, |d| d.text_color(rgb(MUTED)).hover(|s| s.bg(rgb(HOVER)).text_color(rgb(TEXT))))
                             .child(div().truncate().child(name))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                             cx.stop_propagation();
-                             this.chapter_menu = false;
-                             let url = this.chapters[i]["url"].as_str().unwrap_or_default();
-                             let page = this.store.read(cx)
-                                 .get(&this.source.id, this.manga["url"].as_str().unwrap_or_default())
-                                 .map_or(0, |s| s.resume_page(url));
-                             this.open_chapter(i, page, cx);
-                             this.show_chrome(Duration::from_secs(3), cx);
+                                cx.stop_propagation();
+                                this.chapter_menu = false;
+                                let url = this.chapters[i]["url"].as_str().unwrap_or_default();
+                                let page = this.store.read(cx)
+                                    .get(&this.source.id, this.manga["url"].as_str().unwrap_or_default())
+                                    .map_or(0, |s| s.resume_page(url));
+                                this.open_chapter(i, page, cx);
+                                this.show_chrome(Duration::from_secs(3), cx);
                             }))
                     })
                     .collect::<Vec<_>>()
