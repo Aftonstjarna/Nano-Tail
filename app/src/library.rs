@@ -371,15 +371,15 @@ impl Library {
     fn resume(&mut self, ix: usize, chapter: Option<usize>, cx: &mut Context<Self>) {
         let s = &self.series[ix];
         let source = self.registry.read(cx).source_or_saved(&s.source, &s.source_name);
-        let (index, page) = match (chapter, s.reading_index()) {
-            (Some(c), _) => (c, 0),
-            (None, Some(c)) => (c, s.progress.as_ref().map_or(0, |p| p.page)),
-            (None, None) => (s.chapters.len().saturating_sub(1), 0),
+        let target = match chapter {
+            Some(c) => Some((c, 0)),
+            // These chapters are filtered, so the saved series is needed to know what comes next
+            None => self.store.read(cx).get(&s.source, s.url()).and_then(|full| full.resume_at(&s.chapters)),
         };
-        // No extension means nothing to read, so open the series page where it can be migrated.
-        if s.chapters.is_empty() || !source.installed {
+        // With nothing to read next, or no extension to read it with, the series page is the place to go
+        let Some((index, page)) = target.filter(|_| !s.chapters.is_empty() && source.installed) else {
             return cx.emit(OpenManga { source, manga: s.manga.clone() });
-        }
+        };
         cx.emit(Resume { source, manga: s.manga.clone(), chapters: s.chapters.clone(), index, page });
     }
 

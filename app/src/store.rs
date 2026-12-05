@@ -290,6 +290,23 @@ impl Series {
         self.chapter_progress.get(url).filter(|p| p.partial()).map_or(0, |p| p.page)
     }
 
+    /// Where Continue reading lands in `list`, which is newest first
+    pub fn resume_at(&self, list: &[Value]) -> Option<(usize, usize)> {
+        let Some(p) = &self.progress else { return Some((list.len().checked_sub(1)?, 0)) };
+        let url = |c: &Value| c["url"].as_str().unwrap_or_default().to_string();
+        if let Some(i) = list.iter().position(|c| url(c) == p.chapter_url) {
+            return Some((i, p.page));
+        }
+        // The saved chapter isn't listed, so go on to the next unread one after it and never back
+        let at = self.chapters.iter().position(|c| url(c) == p.chapter_url)?;
+        self.chapters[..at]
+            .iter()
+            .rev()
+            .filter(|c| self.marks.get(&url(c)) != Some(&true))
+            .find_map(|c| list.iter().position(|l| url(l) == url(c)))
+            .map(|i| (i, 0))
+    }
+
     pub fn seed_chapter_progress(&mut self) {
         if !self.chapter_progress.is_empty() {
             return;
@@ -1395,6 +1412,21 @@ mod tests {
         assert_eq!(ago(now - 30 * 3_600_000, now), "Yesterday");
         assert_eq!(ago(now - 4 * 86_400_000, now), "4 days ago");
         assert_eq!(ago(now - 40 * 86_400_000, now), "2025-10-08");
+    }
+
+    #[test]
+    fn continue_reading_never_falls_back_to_an_older_chapter() {
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
+        s.chapters = Arc::new((0..4).rev().map(|i| json!({ "url": format!("/c{i}") })).collect());
+        let all = s.chapters.to_vec();
+        let some = vec![all[0].clone(), all[3].clone()]; // c3 and c0
+        assert_eq!(s.resume_at(&all), Some((3, 0)));
+        s.progress = Some(Progress { chapter_url: "/c1".into(), chapter_name: "".into(), page: 5, pages: 9, at: 0 });
+        assert_eq!(s.resume_at(&all), Some((2, 5)));
+        assert_eq!(s.resume_at(&some), Some((0, 0)));
+        assert_eq!(s.resume_at(&all[3..]), None);
+        s.mark(&["/c3".into()], true);
+        assert_eq!(s.resume_at(&some), None);
     }
 
     #[test]

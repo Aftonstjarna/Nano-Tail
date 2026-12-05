@@ -120,20 +120,19 @@ impl SeriesMenu {
     }
 
     fn resume(&mut self, cx: &mut Context<Self>) {
-        let Some((t, _)) = self.open.take() else { return };
-        cx.notify();
+        let Some((t, _)) = self.open.clone() else { return };
         let saved = self.store.read(cx).get(&t.source.id, t.url());
         let chapters = t.local.clone().unwrap_or_else(|| saved.map(Series::visible).unwrap_or_default());
-        let progress = saved.and_then(|s| s.progress.as_ref());
-        let reading = progress.and_then(|p| chapters.iter().position(|c| c["url"] == p.chapter_url.as_str()));
-        let (index, page) = match reading {
-            Some(i) => (i, progress.map_or(0, |p| p.page)),
-            None => (chapters.len().saturating_sub(1), 0),
+        let target = match saved {
+            Some(s) => s.resume_at(&chapters),
+            None => chapters.len().checked_sub(1).map(|i| (i, 0)),
         };
-        // No extension means nothing to read online, so open the series page where it can be migrated
-        if t.local.is_none() && !t.source.installed {
-            return cx.emit(OpenManga { source: t.source, manga: t.manga });
-        }
+        // With nothing to read next, or no extension to read it with, the series page is the place to go
+        let Some((index, page)) = target.filter(|_| t.local.is_some() || t.source.installed) else {
+            return self.open_series(cx);
+        };
+        self.open = None;
+        cx.notify();
         cx.emit(Resume { source: t.source, manga: t.manga, chapters: Arc::new(chapters), index, page });
     }
 
