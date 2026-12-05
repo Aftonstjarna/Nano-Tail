@@ -10,7 +10,7 @@ use crate::segmented::Segmented;
 use gpui::{AnimationExt, App, ClickEvent, Div, MouseButton, MouseDownEvent, Pixels, Point, Task, px};
 use crate::{ACCENT, ACCENT_TEXT, FAINT, LINE, MUTED, RULE, SURFACE, Source, TEXT, heading, pill};
 use gpui::{
-    AnyElement, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState,
+    AnyElement, Context, Entity, EventEmitter, SharedString, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState,
     ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div, list,
     prelude::FluentBuilder, relative, rgb,
     ScrollHandle, point
@@ -147,6 +147,102 @@ pub struct Library {
 impl EventEmitter<OpenManga> for Library {}
 impl EventEmitter<Resume> for Library {}
 impl EventEmitter<GoBrowse> for Library {}
+
+/// Slides a sideways row of cards by one card. Dropping the task stops the slide.
+pub(crate) fn page_shelf<V: 'static>(handle: ScrollHandle, dir: i32, cx: &mut Context<V>) -> Option<Task<()>> {
+    const EPS: f32 = 1.0;
+    const ANIMATION_DURATION: u64 = 16;
+
+    // Jump calculation starts here
+    let from = handle.offset().x;
+    let max_x = handle.max_offset().x;
+    let viewport_left = handle.bounds().left();
+
+    let scrolled = -f32::from(from);
+
+    // Each card's left edge in content coordinates in ascending order (0 for the first card).
+    // These don't change as you scroll, so they compare directly with `scrolled`.
+    let lefts = (0..handle.children_count())
+        .filter_map(|ix| handle.bounds_for_item(ix))
+        .map(|b| f32::from(b.left() - viewport_left));
+
+    let target = if dir > 0 {
+        // Find the next card to the right
+        lefts.clone().find(|l| *l > scrolled + EPS)
+    } else {
+        // Find the next card to the left
+        lefts.filter(|l| *l < scrolled - EPS).max_by(f32::total_cmp)
+    };
+
+    let target = target?;
+    let to = px(-target).clamp(-max_x, px(0.));
+
+    // If distance to move is less than a pixel, skip animation
+    if f32::from(to - from).abs() < 0.5 {
+        return None;
+    }
+
+    // Animation handling starts here
+    let y = handle.offset().y;
+    let start = Instant::now();
+    let duration = Duration::from_millis(280);
+
+    Some(cx.spawn(async move |this, cx| {
+        loop {
+            let t = (start.elapsed().as_secs_f32() / duration.as_secs_f32()).min(1.);
+            let eased = 1. - (1. - t).powi(3);
+            let x = from + (to - from) * eased;
+
+            let alive = this
+                .update(cx, |_, cx| {
+                    handle.set_offset(point(x, y));
+                    cx.notify();
+                })
+                .is_ok();
+
+            if !alive || t >= 1. {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(ANIMATION_DURATION))
+                .await;
+        }
+    }))
+}
+
+/// The arrow at one end of a sideways row, shown while the pointer is over the row's group
+pub(crate) fn shelf_arrow(
+    id: impl Into<gpui::ElementId>,
+    glyph: &'static str,
+    left: bool,
+    group: impl Into<SharedString>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    div()
+        .absolute()
+        .when(left, |d| d.left(u(7.)))
+        .when(!left, |d| d.right(u(7.)))
+        .top_0()
+        .bottom(u(6.))
+        .flex()
+        .flex_col()
+        .justify_center()
+        .child(
+            div()
+                .id(id)
+                .size(u(28.))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .invisible()
+                .group_hover(group, |s| s.visible())
+                .hover(|s| s.bg(rgb(SURFACE)))
+                .child(div().text_size(u(22.)).text_color(rgb(TEXT)).child(glyph))
+                .on_click(on_click),
+        )
+}
 
 impl Library {
     pub fn new(store: Entity<Store>, registry: Entity<Registry>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
@@ -373,98 +469,10 @@ impl Library {
     }
 
     fn page_continue_read(&mut self, dir: i32, cx: &mut Context<Self>) {
-        const EPS: f32 = 1.0;
-        const ANIMATION_DURATION: u64 = 16;
-
-        // Jump calculation starts here
-        let handle = self.shelf_scroll.clone();
-        let from = handle.offset().x;
-        let max_x = handle.max_offset().x;
-        let viewport_left = handle.bounds().left();
-
-        let scrolled = -f32::from(from);
-
-        // Each card's left edge in content coordinates in ascending order (0 for the first card).
-        // These don't change as you scroll, so they compare directly with `scrolled`.
-        let lefts = (0..handle.children_count())
-            .filter_map(|ix| handle.bounds_for_item(ix))
-            .map(|b| f32::from(b.left() - viewport_left));
-
-        let target = if dir > 0 {
-            // Find the next card to the right
-            lefts.clone().find(|l| *l > scrolled + EPS)
-        } else {
-            // Find the next card to the left
-            lefts.filter(|l| *l < scrolled - EPS).max_by(f32::total_cmp)
-        };
-
-        let Some(target) = target else { return };
-        let to = px(-target).clamp(-max_x, px(0.));
-
-        // If distance to move is less than a pixel, skip animation
-        if f32::from(to - from).abs() < 0.5 {
-            return;
-        }
-
-        // Animation handling starts here
-        let y = handle.offset().y;
-        let start = Instant::now();
-        let duration = Duration::from_millis(280);
-
         // Assigning a new task drops (cancels) any animation still running
-        self.shelf_anim = Some(cx.spawn(async move |this, cx| {
-            loop {
-                let t = (start.elapsed().as_secs_f32() / duration.as_secs_f32()).min(1.);
-                let eased = 1. - (1. - t).powi(3);
-                let x = from + (to - from) * eased;
-
-                let alive = this
-                    .update(cx, |this, cx| {
-                        this.shelf_scroll.set_offset(point(x, y));
-                        cx.notify();
-                    })
-                    .is_ok();
-
-                if !alive || t >= 1. {
-                    break;
-                }
-                cx.background_executor()
-                    .timer(Duration::from_millis(ANIMATION_DURATION))
-                    .await;
-            }
-        }));
-    }
-
-    fn continue_read_arrows(
-        id: &'static str,
-        glyph: &'static str,
-        left: bool,
-        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Div {
-        div()
-            .absolute()
-            .when(left, |d| d.left(u(7.)))
-            .when(!left, |d| d.right(u(7.)))
-            .top_0()
-            .bottom(u(6.))
-            .flex()
-            .flex_col()
-            .justify_center()
-            .child(
-                div()
-                    .id(id)
-                    .size(u(28.))
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .invisible()
-                    .group_hover("continue-reading", |s| s.visible())
-                    .hover(|s| s.bg(rgb(SURFACE)))
-                    .child(div().text_size(u(22.)).text_color(rgb(TEXT)).child(glyph))
-                    .on_click(on_click),
-            )
+        if let Some(slide) = page_shelf(self.shelf_scroll.clone(), dir, cx) {
+            self.shelf_anim = Some(slide);
+        }
     }
 
     fn shelf(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -625,8 +633,8 @@ impl Library {
                             )
                             .child(
                                 // Left arrow key
-                                Self::continue_read_arrows(
-                                    "continue-reading-prev", "‹", true,
+                                shelf_arrow(
+                                    "continue-reading-prev", "‹", true, "continue-reading",
                                         cx.listener(move |this, _, _, cx| {
                                             this.page_continue_read(-1, cx);
                                             cx.notify();
@@ -636,8 +644,8 @@ impl Library {
                             )
                             .child(
                                 // Right arrow key
-                                Self::continue_read_arrows(
-                                    "continue-reading-next", "›", false,
+                                shelf_arrow(
+                                    "continue-reading-next", "›", false, "continue-reading",
                                         cx.listener(move |this, _, _, cx| {
                                             this.page_continue_read(1, cx);
                                             cx.notify();

@@ -611,6 +611,10 @@ impl Root {
             cx.observe(&registry, |this, _, cx| this.sync_nsfw(cx)),
             cx.subscribe_in(&browse, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
             cx.subscribe_in(&global, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
+            cx.subscribe_in(&global, window, |this, _, ev: &global::SeeAll, window, cx| {
+                this.show(Tab::Browse, window, cx);
+                this.browse.update(cx, |b, cx| b.search_for(&ev.source_id, ev.query.clone(), cx));
+            }),
             cx.subscribe_in(&library, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
             cx.subscribe_in(&library, window, |this, _, ev: &Resume, window, cx| this.resume(ev, window, cx)),
             cx.subscribe_in(&library, window, |this, _, _: &GoBrowse, window, cx| this.show(Tab::Browse, window, cx)),

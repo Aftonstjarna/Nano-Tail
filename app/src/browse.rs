@@ -156,6 +156,18 @@ impl Browse {
         self.show(listing, cx);
     }
 
+    /// Opens a source already searching, as See all does from the search of every source
+    pub fn search_for(&mut self, id: &str, query: String, cx: &mut Context<Self>) {
+        self.search.update(cx, |s, cx| {
+            s.clear(cx);
+            s.text = query.clone();
+        });
+        self.query = query;
+        self.source = self.registry.read(cx).source(id);
+        self.load_filters(cx);
+        self.show(Listing::Search, cx);
+    }
+
     /// Searches before the filters arrive just go out unfiltered.
     fn load_filters(&mut self, cx: &mut Context<Self>) {
         self.filters.clear();
