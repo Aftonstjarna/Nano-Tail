@@ -53,6 +53,14 @@ impl ImageCache {
         self.entries.contains_key(key)
     }
 
+    pub fn bytes_of(&self, key: &str) -> Option<usize> {
+        self.entries.get(key).map(|e| e.bytes)
+    }
+
+    pub fn budget(&self) -> usize {
+        self.budget
+    }
+
     pub fn size_of(&self, key: &str) -> Option<(u32, u32)> {
         self.entries.get(key).map(|e| picture_size(&e.picture))
     }

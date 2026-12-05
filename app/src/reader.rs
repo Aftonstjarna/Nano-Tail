@@ -14,6 +14,7 @@ use gpui::{
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -58,6 +59,8 @@ pub struct Reader {
     inflight: HashSet<usize>,
     /// Pages that failed. They're retried when the reader moves.
     failed: HashSet<usize>,
+    /// Pages already fetched since the reader last moved
+    fetched: HashSet<usize>,
     /// Bumped on chapter or mode change so late results get dropped.
     generation: u64,
     viewport: Size<Pixels>,
@@ -124,6 +127,7 @@ impl Reader {
             strip: ListState::new(0, ListAlignment::Top, px(1500.)),
             inflight: HashSet::new(),
             failed: HashSet::new(),
+            fetched: HashSet::new(),
             generation: 0,
             viewport: crate::titlebar::viewport(window),
             scale: window.scale_factor(),
@@ -506,6 +510,7 @@ impl Reader {
         drop_images(cx, window, released);
 
         self.failed.clear();
+        self.fetched.clear();
         self.load_next(cx);
     }
 
@@ -518,9 +523,11 @@ impl Reader {
         let (behind, ahead) = self.window();
         let lo = self.page.saturating_sub(behind);
         let hi = (self.page + ahead).min(len - 1);
-        let mut order = std::iter::once(self.page).chain(self.page + 1..=hi).chain(lo..self.page);
-        if let Some(i) = order.find(|i| !self.failed.contains(i) && (self.stale.contains(i) || !self.cache.read(cx).contains(&self.key(*i)))) {
+        // Only the page on screen is fetched twice, so pages pushing each other out can't loop forever
+        let skip = |i: usize| self.failed.contains(&i) || (i != self.page && self.fetched.contains(&i));
+        if let Some(i) = next_fetch(self.cache.read(cx), self.page, lo..=hi, |i| self.key(i), |i| !skip(i), &self.stale) {
             self.inflight.insert(i);
+            self.fetched.insert(i);
             self.fetch_page(i, cx);
         }
     }
@@ -955,6 +962,25 @@ fn clamp_pan(pan: f32, content: f32, view: f32) -> f32 {
     pan.clamp(-room, room)
 }
 
+/// The next page to fetch, the one on screen first and then ahead before behind
+fn next_fetch(
+    cache: &ImageCache,
+    page: usize,
+    window: RangeInclusive<usize>,
+    key: impl Fn(usize) -> String,
+    allowed: impl Fn(usize) -> bool,
+    stale: &HashSet<usize>,
+) -> Option<usize> {
+    let held: Vec<usize> = window.clone().filter_map(|i| cache.bytes_of(&key(i))).collect();
+    // Preloading into a full cache would push out other pages of this window
+    let full = held.iter().sum::<usize>() + held.iter().max().copied().unwrap_or(0) > cache.budget();
+    std::iter::once(page)
+        .chain(page + 1..=*window.end())
+        .chain(*window.start()..page)
+        .filter(|&i| !full || i == page || i == page + 1)
+        .find(|&i| allowed(i) && (stale.contains(&i) || !cache.contains(&key(i))))
+}
+
 fn is_wide((w, h): (u32, u32)) -> bool {
     w > h
 }
@@ -1381,6 +1407,21 @@ mod tests {
         assert!((w - 266.666).abs() < 0.01 && w * 3. <= 800.01);
         assert_eq!(super::fit_width((3000, 1000), window), 1280.);
         assert!((super::fit_width((400, 600), window) * 1.5 - 800.).abs() < 0.01);
+    }
+
+    #[test]
+    fn preloading_stops_when_the_window_does_not_fit_the_cache() {
+        let picture = || std::sync::Arc::new(vec![std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(10, 10))]))]);
+        // Room for five of the eight pages in the window
+        let mut cache = crate::images::ImageCache::new(5 * 400);
+        let (key, none) = (|i: usize| i.to_string(), std::collections::HashSet::new());
+        let mut loads = 0;
+        while let Some(i) = super::next_fetch(&cache, 2, 0..=7, key, |_| true, &none) {
+            cache.insert(key(i), picture());
+            loads += 1;
+            assert!(loads <= 5, "page {i} pushed another page of the window out");
+        }
+        assert!((2..=6).all(|i| cache.contains(&key(i))));
     }
 
     #[test]
