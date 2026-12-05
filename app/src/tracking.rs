@@ -52,34 +52,30 @@ impl Tracking {
         store.update(cx, |s, _| s.track_error = None);
         // Sync each configurable tracker's rating scale from the user's account in the background.
         for tracker in [track::ANILIST, track::KITSU, track::MANGABAKA] {
-            let Some(mut login) = store.read(cx).login(tracker).cloned() else { continue };
+            let Some(login) = store.read(cx).login(tracker).cloned() else { continue };
             cx.spawn(async move |this, cx| {
-                let result = cx
+                let (fresh, format) = cx
                     .background_executor()
-                    .spawn(async move {
-                        let refreshed = track::refresh(tracker, &mut login)?;
-                        let format = track::fetch_score_format(tracker, &login)?;
-                        Ok::<_, String>((refreshed, format, login))
-                    })
+                    .spawn(async move { track::signed_in(tracker, login, |l| track::fetch_score_format(tracker, l)) })
                     .await;
-                if let Ok((refreshed, format, login)) = result {
-                    let _ = this.update(cx, |this, cx| {
-                        this.store.update(cx, |s, cx| {
-                            let Some(mut current) = s.login(tracker).cloned() else { return };
-                            if refreshed {
-                                current.access = login.access;
-                                current.refresh = login.refresh;
-                                current.expires = login.expires;
-                            }
-                            if !format.is_empty() {
-                                current.score_format = format;
-                            }
-                            if s.login(tracker) != Some(&current) {
-                                s.set_login(tracker, Some(current), cx);
-                            }
-                        });
+                let _ = this.update(cx, |this, cx| {
+                    this.store.update(cx, |s, cx| {
+                        let Some(mut current) = s.login(tracker).cloned() else { return };
+                        if let Some(fresh) = fresh {
+                            current.access = fresh.access;
+                            current.refresh = fresh.refresh;
+                            current.expires = fresh.expires;
+                        }
+                        if let Ok(format) = format
+                            && !format.is_empty()
+                        {
+                            current.score_format = format;
+                        }
+                        if s.login(tracker) != Some(&current) {
+                            s.set_login(tracker, Some(current), cx);
+                        }
                     });
-                }
+                });
             })
             .detach();
         }
@@ -92,26 +88,23 @@ impl Tracking {
     }
 
     fn search(&mut self, tracker: i64, cx: &mut Context<Self>) {
-        let Some(mut login) = self.store.read(cx).login(tracker).cloned() else { return };
+        let Some(login) = self.store.read(cx).login(tracker).cloned() else { return };
         let query = self.query.read(cx).text.trim().to_string();
         self.searching = Some(tracker);
         self.results.clear();
         self.status = "Searching…".into();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = cx
+            let (fresh, result) = cx
                 .background_executor()
-                .spawn(async move {
-                    let refreshed = track::refresh(tracker, &mut login)?;
-                    track::search(tracker, &login, &query).map(|r| (r, refreshed.then_some(login)))
-                })
+                .spawn(async move { track::signed_in(tracker, login, |l| track::search(tracker, l, &query)) })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                if let Some(l) = fresh {
+                    this.store.update(cx, |s, cx| s.set_login(tracker, Some(l), cx));
+                }
                 match result {
-                    Ok((found, login)) => {
-                        if let Some(l) = login {
-                            this.store.update(cx, |s, cx| s.set_login(tracker, Some(l), cx));
-                        }
+                    Ok(found) => {
                         this.status = if found.is_empty() { "Nothing found. Try another title.".into() } else { "".into() };
                         this.results = found;
                     }
@@ -124,28 +117,23 @@ impl Tracking {
     }
 
     fn bind(&mut self, tracker: i64, found: Found, cx: &mut Context<Self>) {
-        let Some(mut login) = self.store.read(cx).login(tracker).cloned() else { return };
+        let Some(login) = self.store.read(cx).login(tracker).cloned() else { return };
         let read = self.store.read(cx).get(&self.key.0, &self.key.1).map_or(0., |s| s.read_number());
         self.status = "Adding…".into();
         cx.notify();
         let key = self.key.clone();
         cx.spawn(async move |this, cx| {
-            let result = cx
+            let (fresh, result) = cx
                 .background_executor()
-                .spawn(async move {
-                    let refreshed = track::refresh(tracker, &mut login)?;
-                    track::bind(tracker, &login, &found, read).map(|t| (t, refreshed.then_some(login)))
-                })
+                .spawn(async move { track::signed_in(tracker, login, |l| track::bind(tracker, l, &found, read)) })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                if let Some(l) = fresh {
+                    this.store.update(cx, |s, cx| s.set_login(tracker, Some(l), cx));
+                }
                 match result {
-                    Ok((t, login)) => {
-                        this.store.update(cx, |s, cx| {
-                            if let Some(l) = login {
-                                s.set_login(tracker, Some(l), cx);
-                            }
-                            s.put_track(&key, t, cx);
-                        });
+                    Ok(t) => {
+                        this.store.update(cx, |s, cx| s.put_track(&key, t, cx));
                         this.searching = None;
                         this.results.clear();
                         this.status = "".into();

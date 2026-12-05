@@ -1120,30 +1120,33 @@ impl Store {
 
     /// Saves a track and sends it, refreshing the sign-in first if needed.
     pub fn push_track(&mut self, key: (String, String), mut t: Track, cx: &mut Context<Self>) {
-        let Some(mut login) = self.login(t.tracker).cloned() else { return };
+        let Some(login) = self.login(t.tracker).cloned() else { return };
         self.put_track(&key, t.clone(), cx);
         cx.spawn(async move |this, cx| {
             let tracker = t.tracker;
-            let result = cx
+            let (fresh, result) = cx
                 .background_executor()
                 .spawn(async move {
-                    let refreshed = crate::track::refresh(tracker, &mut login)?;
-                    crate::track::push(&login, &mut t)?;
-                    Ok::<_, String>((t, refreshed.then_some(login)))
+                    crate::track::signed_in(tracker, login, move |l| {
+                        crate::track::push(l, &mut t)?;
+                        Ok(t)
+                    })
                 })
                 .await;
-            let _ = this.update(cx, |store, cx| match result {
-                Ok((t, login)) => {
-                    if let Some(l) = login {
-                        store.set_login(tracker, Some(l), cx);
-                    }
-                    store.put_track(&key, t, cx);
-                    store.track_error = None;
+            let _ = this.update(cx, |store, cx| {
+                if let Some(l) = fresh {
+                    store.set_login(tracker, Some(l), cx);
                 }
-                Err(e) => {
-                    eprintln!("{}: {e}", crate::track::name(tracker));
-                    store.track_error = Some(format!("{}: {e}", crate::track::name(tracker)));
-                    cx.notify();
+                match result {
+                    Ok(t) => {
+                        store.put_track(&key, t, cx);
+                        store.track_error = None;
+                    }
+                    Err(e) => {
+                        eprintln!("{}: {e}", crate::track::name(tracker));
+                        store.track_error = Some(format!("{}: {e}", crate::track::name(tracker)));
+                        cx.notify();
+                    }
                 }
             });
         })

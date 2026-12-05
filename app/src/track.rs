@@ -557,6 +557,17 @@ pub fn refresh(tracker: i64, login: &mut Login) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Runs `f` with a fresh sign-in, and hands back any new tokens even when `f` fails
+pub fn signed_in<T>(tracker: i64, mut login: Login, f: impl FnOnce(&Login) -> Result<T, String>) -> (Option<Login>, Result<T, String>) {
+    match refresh(tracker, &mut login) {
+        Err(e) => (None, Err(e)),
+        Ok(refreshed) => {
+            let out = f(&login);
+            (refreshed.then_some(login), out)
+        }
+    }
+}
+
 /// Best-effort revocation when signing out.
 pub fn revoke(tracker: i64, login: &Login) {
     if tracker == MANGABAKA && !login.refresh.is_empty() && !MANGABAKA_CLIENT.is_empty() {
