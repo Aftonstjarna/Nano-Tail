@@ -110,7 +110,8 @@ impl Migrate {
         let (source, manga, from) = (self.targets[t].0.clone(), results[r].clone(), self.from.clone());
         let prefs = self.store.read(cx).prefs();
         let (with_chapters, with_categories) = (!prefs.migrate_skip_chapters, !prefs.migrate_skip_categories);
-        let delete = prefs.migrate_delete_downloads && self.downloaded > 0;
+        // A copy keeps the old series, so it keeps its downloads too
+        let delete = !keep_old && prefs.migrate_delete_downloads && self.downloaded > 0;
         self.busy = true;
         self.status = format!("Fetching chapters from {}…", source.name).into();
         cx.notify();
