@@ -138,6 +138,7 @@ impl TextInput {
                 None => self.text.contains('.'),
             };
             s.chars()
+                .map(|c| if c == ',' { '.' } else { c })
                 .filter(|&c| {
                     if c.is_ascii_digit() {
                         true
