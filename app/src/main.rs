@@ -23,6 +23,7 @@ mod menu;
 mod migrate;
 mod page_cache;
 mod palette;
+mod portable;
 mod reader;
 mod registry;
 mod rich;
@@ -926,6 +927,9 @@ fn data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("NANO_DATA") {
         return dir.into();
     }
+    if let Some(dir) = portable::data() {
+        return dir;
+    }
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     let (dir, old) = if cfg!(target_os = "macos") {
         (home.join("Library/Application Support/Nano"), home.join("Library/Application Support/Yomi"))
@@ -958,6 +962,7 @@ fn webkit_flags() {
 fn main() {
     #[cfg(target_os = "linux")]
     webkit_flags();
+    portable::check();
     let data_dir = data_dir();
     std::fs::create_dir_all(&data_dir).expect("create data dir");
     covers::set_cache_dir(data_dir.join("covers"));

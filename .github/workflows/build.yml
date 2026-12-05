@@ -190,3 +190,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$GITHUB_REF_NAME" nano-${{ matrix.name }}.* --clobber --repo "$GITHUB_REPOSITORY"
+
+      # The same files marked as portable. Packed after the installers are up, so a failure here can't hold them back.
+      - name: Portable archive
+        shell: bash
+        run: packaging/portable.sh ${{ matrix.name }}
+
+      - name: Upload the portable download
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" nano-${{ matrix.name }}-portable.* --clobber --repo "$GITHUB_REPOSITORY"

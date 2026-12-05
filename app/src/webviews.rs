@@ -401,7 +401,8 @@ impl WebViewHost {
     fn build(&self, view: i64, width: f64, height: f64, _window: Option<&mut Window>) -> wry::Result<wry::WebView> {
         let ipc_host = self.host.clone();
         let load_host = self.host.clone();
-        let b = builder()
+        let mut context = context();
+        let b = builder(&mut context)
             .with_bounds(rect(width, height))
             .with_initialization_script_for_main_only(BOOTSTRAP, false)
             .with_ipc_handler(move |req| {
@@ -958,9 +959,14 @@ pub(crate) mod native {
     }
 }
 
+/// Where web views keep site data. A portable copy keeps it in its own folder, though macOS ignores that.
+pub fn context() -> wry::WebContext {
+    wry::WebContext::new(crate::portable::data().map(|d| d.join("webview")))
+}
+
 /// Every WebView Nano makes starts here. WebView2 refuses a second view whose browser options differ.
-pub fn builder() -> wry::WebViewBuilder<'static> {
-    let builder = wry::WebViewBuilder::new();
+pub fn builder(context: &mut wry::WebContext) -> wry::WebViewBuilder<'_> {
+    let builder = wry::WebViewBuilder::new_with_web_context(context);
     #[cfg(windows)]
     let builder = wry::WebViewBuilderExtWindows::with_additional_browser_args(builder, native::BROWSER_ARGS);
     builder
