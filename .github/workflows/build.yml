@@ -184,9 +184,14 @@ jobs:
           flatpak build-bundle --arch=$arch --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo repo "nano-${{ matrix.name }}.flatpak" app.nano.Reader
           ls -lh nano-${{ matrix.name }}.flatpak
 
+      # The same files marked as portable, so they keep their data in the folder they're unpacked to
+      - name: Portable archive
+        shell: bash
+        run: packaging/portable.sh ${{ matrix.name }}
+
       # Each installer goes up as-is, without a zip around it
       - name: Upload to the release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" nano-${{ matrix.name }}.* --clobber --repo "$GITHUB_REPOSITORY"
+        run: gh release upload "$GITHUB_REF_NAME" nano-${{ matrix.name }}.* nano-${{ matrix.name }}-portable.* --clobber --repo "$GITHUB_REPOSITORY"

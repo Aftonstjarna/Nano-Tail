@@ -180,7 +180,7 @@ impl Settings {
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
-            let _ = this.update(cx, |this, cx| set_downloads(&this.store, cx, |p| p.download_dir = path.display().to_string()));
+            let _ = this.update(cx, |this, cx| set_downloads(&this.store, cx, |p| p.download_dir = crate::portable::stored(&path)));
         })
         .detach();
     }

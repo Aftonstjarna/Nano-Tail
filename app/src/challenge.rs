@@ -79,7 +79,8 @@ pub fn browse(cx: &mut App, host: Arc<Host>, url: String, user_agent: String) {
 fn open(cx: &mut App, host: Arc<Host>, url: String, user_agent: String, title: &'static str, mode: Mode) {
     let Some(main) = main_window(cx) else { return };
     let _ = main.update(cx, |root, window, cx| {
-        let mut builder = crate::webviews::builder().with_url(&url).with_bounds(rect(crate::titlebar::viewport(window)));
+        let mut context = crate::webviews::context();
+        let mut builder = crate::webviews::builder(&mut context).with_url(&url).with_bounds(rect(crate::titlebar::viewport(window)));
         if !user_agent.is_empty() {
             builder = builder.with_user_agent(&user_agent);
         }

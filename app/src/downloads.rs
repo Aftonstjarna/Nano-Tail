@@ -38,7 +38,7 @@ pub fn default_dir() -> Option<PathBuf> {
 
 /// Applies the saved settings. An empty folder means the default one.
 pub fn apply(folder: &str, format: Format) {
-    *DIR.write().unwrap() = if folder.is_empty() { default_dir() } else { Some(PathBuf::from(folder)) };
+    *DIR.write().unwrap() = if folder.is_empty() { default_dir() } else { Some(crate::portable::resolve(folder)) };
     CBZ.store(format == Format::Cbz, Ordering::Relaxed);
 }
 
@@ -135,7 +135,8 @@ fn is_image(p: &Path) -> bool {
 }
 
 fn extract_root() -> PathBuf {
-    std::env::temp_dir().join("nano-cbz")
+    // A portable copy leaves no unpacked pages behind on the computer it visits
+    crate::portable::data().map_or_else(std::env::temp_dir, |d| d.join("tmp")).join("nano-cbz")
 }
 
 /// Unpacks an archive's pages to a scratch folder, since pages are read from files. Cleared at launch.
