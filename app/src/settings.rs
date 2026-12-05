@@ -519,6 +519,32 @@ impl Render for Settings {
                     )),
             )
             .child(div().flex_none().flex().gap(u(6.)).child(mode_chip("mode-ltr", "Left to right", (false, false), self.store.clone())).child(mode_chip("mode-rtl", "Right to left", (false, true), self.store.clone())).child(mode_chip("mode-vertical", "Vertical", (true, false), self.store.clone())));
+        let paged_mode = !prefs.vertical_reader;
+        let double = prefs.double_page;
+        let layout_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
+            small_button(id, label, double == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.double_page = value)))
+        };
+        let page_layout = div()
+            .w_full()
+            .py(u(14.))
+            .border_b_1()
+            .border_color(rgb(RULE))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Page layout"))
+                    .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(
+                        "Show one page or two pages side by side in paged mode. Press D in the reader to toggle.",
+                    )),
+            )
+            .child(div().flex_none().flex().gap(u(6.)).child(layout_chip("layout-single", "Single", false, self.store.clone())).child(layout_chip("layout-double", "Double", true, self.store.clone())));
         let full = self.store.read(cx).prefs().reader_fullscreen;
         let full_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
             small_button(id, label, full == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_fullscreen = value)))
@@ -923,6 +949,7 @@ impl Render for Settings {
             .child(heading("Settings", ""))
             .child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("READING"))
             .child(reading)
+            .when(paged_mode, |d| d.child(page_layout))
             .child(fullscreen)
             .child(div().pt(u(24.)).pb(u(10.)).font_family(fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("FONTS"))
             .child(div().w_full().border_t_1().border_color(rgb(RULE)).children(font_rows))

@@ -32,16 +32,6 @@ pub enum Mode {
     Vertical,
 }
 
-impl Mode {
-    /// How many pages to keep decoded behind and ahead.
-    fn window(self) -> (usize, usize) {
-        match self {
-            Mode::Paged => (1, 3),
-            Mode::Vertical => (2, 5), // strips are shorter than pages and scroll faster
-        }
-    }
-}
-
 pub enum ReaderEvent {
     Close,
 }
@@ -59,6 +49,8 @@ pub struct Reader {
     mode: Mode,
     /// Paged mode turns right to left: the left arrow and left side go forward.
     rtl: bool,
+    /// Paged mode shows two portrait pages side by side when available.
+    double_page: bool,
     strip: ListState,
     inflight: HashSet<usize>,
     /// Pages that failed. They're retried when the reader moves.
@@ -111,6 +103,7 @@ impl Reader {
         let vertical = crate::demo_mode() == "vertical" || store.read(cx).prefs().vertical_reader;
         let mode = if vertical { Mode::Vertical } else { Mode::Paged };
         let rtl = store.read(cx).prefs().right_to_left;
+        let double_page = store.read(cx).prefs().double_page;
         let mut this = Reader {
             source,
             cache,
@@ -122,6 +115,7 @@ impl Reader {
             page: 0,
             mode,
             rtl,
+            double_page,
             strip: ListState::new(0, ListAlignment::Top, px(1500.)),
             inflight: HashSet::new(),
             failed: HashSet::new(),
@@ -351,7 +345,34 @@ impl Reader {
         }
     }
 
-    fn go(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+    fn window(&self) -> (usize, usize) {
+        match self.mode {
+            Mode::Paged if self.double_page => (2, 5),
+            Mode::Paged => (1, 3),
+            Mode::Vertical => (2, 5), // strips are shorter than pages and scroll faster
+        }
+    }
+
+    fn page_size(&self, i: usize, cx: &Context<Self>) -> Option<(u32, u32)> {
+        if i >= self.pages.len() {
+            return None;
+        }
+        self.cache.read(cx).size_of(&self.key(i))
+    }
+
+    /// Whether `self.page` is paired side by side with `self.page + 1`.
+    fn showing_pair(&self, cx: &Context<Self>) -> bool {
+        self.mode == Mode::Paged
+            && self.double_page
+            && self.page + 1 < self.pages.len()
+            && can_pair(self.page_size(self.page, cx), self.page_size(self.page + 1, cx))
+    }
+
+    fn last_visible(&self, cx: &Context<Self>) -> usize {
+        if self.showing_pair(cx) { self.page + 1 } else { self.page }
+    }
+
+    fn step_single(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
         if self.pages.is_empty() {
             return;
         }
@@ -368,6 +389,51 @@ impl Reader {
             self.sync(Some(window), cx);
             cx.notify();
         }
+    }
+
+    fn go(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pages.is_empty() {
+            return;
+        }
+        if self.mode != Mode::Paged || !self.double_page {
+            self.step_single(delta, window, cx);
+            return;
+        }
+        if delta > 0 {
+            let step = if self.showing_pair(cx) { 2 } else { 1 };
+            let next = self.page + step;
+            if next >= self.pages.len() {
+                self.next_chapter(cx);
+            } else {
+                self.page = next;
+                self.status = "Loading page…".into();
+                self.sync(Some(window), cx);
+                cx.notify();
+            }
+        } else if delta < 0 {
+            if self.page == 0 {
+                if self.chapter + 1 < self.chapters.len() {
+                    self.open_chapter(self.chapter + 1, usize::MAX, cx);
+                }
+            } else {
+                let prev = self.page_size(self.page - 1, cx);
+                let prev2 = self.page.checked_sub(2).and_then(|i| self.page_size(i, cx));
+                self.page = double_step_back(self.page, prev, prev2);
+                self.status = "Loading page…".into();
+                self.sync(Some(window), cx);
+                cx.notify();
+            }
+        }
+    }
+
+    fn set_double_page(&mut self, double: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.double_page == double {
+            return;
+        }
+        self.double_page = double;
+        self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.double_page = double));
+        self.sync(Some(window), cx);
+        cx.notify();
     }
 
     /// Which way the right arrow and the right side of the page turn.
@@ -408,7 +474,7 @@ impl Reader {
             return;
         }
         self.save_progress(cx);
-        let (behind, ahead) = self.mode.window();
+        let (behind, ahead) = self.window();
         let lo = self.page.saturating_sub(behind);
         let hi = (self.page + ahead).min(len - 1);
         let outside: Vec<String> = (0..len).filter(|i| *i < lo || *i > hi).map(|i| self.key(i)).collect();
@@ -426,7 +492,7 @@ impl Reader {
         if len == 0 || !self.inflight.is_empty() {
             return;
         }
-        let (behind, ahead) = self.mode.window();
+        let (behind, ahead) = self.window();
         let lo = self.page.saturating_sub(behind);
         let hi = (self.page + ahead).min(len - 1);
         let mut order = std::iter::once(self.page).chain(self.page + 1..=hi).chain(lo..self.page);
@@ -439,7 +505,7 @@ impl Reader {
     /// Saving the position also puts the series in History.
     fn save_progress(&mut self, cx: &mut Context<Self>) {
         let ch = &self.chapters[self.chapter];
-        let finished = !self.pages.is_empty() && self.page + 1 >= self.pages.len();
+        let finished = !self.pages.is_empty() && self.last_visible(cx) + 1 >= self.pages.len();
         let progress = Progress {
             chapter_url: ch["url"].as_str().unwrap_or_default().to_string(),
             chapter_name: ch["name"].as_str().unwrap_or("Chapter").to_string(),
@@ -520,7 +586,7 @@ impl Reader {
                     return; // the chapter or mode changed, so this page was never shown
                 }
                 this.inflight.remove(&i);
-                let (behind, ahead) = this.mode.window();
+                let (behind, ahead) = this.window();
                 match result {
                     Ok(picture) if i + behind >= this.page && i <= this.page + ahead => {
                         this.stale.remove(&i);
@@ -528,6 +594,8 @@ impl Reader {
                         drop_images(cx, None, evicted);
                         if this.mode == Mode::Vertical {
                             this.strip.remeasure_items(i..i + 1);
+                        } else if this.double_page && i == this.page + 1 && this.last_visible(cx) + 1 >= this.pages.len() {
+                            this.save_progress(cx);
                         }
                     }
                     Ok(_) => {}
@@ -594,9 +662,11 @@ impl Reader {
         };
         let rail = div().absolute().bg(rgb(LINE));
         let rail = if vertical { rail.top_0().bottom_0().left(relative(0.5)).w(px(2.)).ml(px(-1.)) } else { rail.left_0().right_0().top(relative(0.5)).h(px(2.)).mt(px(-1.)) };
-        let dots = (0..n).filter(|i| i % step == 0 || *i == n - 1).map(|i| dot(i, 5., if i <= self.page { MUTED } else { LINE }));
+        let last_shown = self.last_visible(cx);
+        let dots = (0..n).filter(|i| i % step == 0 || *i == n - 1).map(|i| dot(i, 5., if i <= last_shown { MUTED } else { LINE }));
         let label = self.scrubbing.then(|| {
-            let l = div().absolute().font_family(crate::fonts::mono()).text_size(crate::u(12.)).text_color(rgb(TEXT)).bg(rgb(SURFACE)).px_1().rounded(crate::u(4.)).whitespace_nowrap().child(format!("{}", self.page + 1));
+            let text = if last_shown > self.page { format!("{}–{}", self.page + 1, last_shown + 1) } else { format!("{}", self.page + 1) };
+            let l = div().absolute().font_family(crate::fonts::mono()).text_size(crate::u(12.)).text_color(rgb(TEXT)).bg(rgb(SURFACE)).px_1().rounded(crate::u(4.)).whitespace_nowrap().child(text);
             if vertical { l.right(crate::u(30.)).top(at(self.page)).mt(crate::u(-9.)) } else { l.bottom(crate::u(22.)).left(at(self.page)).ml(crate::u(-12.)) }
         });
 
@@ -740,6 +810,9 @@ impl Reader {
             (_, "escape") => cx.emit(ReaderEvent::Close),
             (_, "v") => self.toggle_mode(window, cx),
             (_, "f") => window.toggle_fullscreen(),
+            (Mode::Paged, "d") => self.set_double_page(!self.double_page, window, cx),
+            (Mode::Paged, "right") if ev.keystroke.modifiers.shift => self.step_single(self.forward(), window, cx),
+            (Mode::Paged, "left") if ev.keystroke.modifiers.shift => self.step_single(-self.forward(), window, cx),
             (Mode::Paged, "right") => self.go(self.forward(), window, cx),
             (Mode::Paged, "left") => self.go(-self.forward(), window, cx),
             (Mode::Paged, "space" | "pagedown" | "down") => self.go(1, window, cx),
@@ -851,9 +924,38 @@ fn clamp_pan(pan: f32, content: f32, view: f32) -> f32 {
     pan.clamp(-room, room)
 }
 
+fn is_wide((w, h): (u32, u32)) -> bool {
+    w > h
+}
+
+/// Two pages pair side by side only when both are decoded and neither is a landscape spread.
+fn can_pair(first: Option<(u32, u32)>, second: Option<(u32, u32)>) -> bool {
+    matches!((first, second), (Some(a), Some(b)) if !is_wide(a) && !is_wide(b))
+}
+
+/// Which page turning backward lands on in double-page mode, without skipping a solo wide spread.
+fn double_step_back(page: usize, prev: Option<(u32, u32)>, prev2: Option<(u32, u32)>) -> usize {
+    if page <= 1 {
+        0
+    } else if prev.is_some_and(is_wide) || prev2.is_some_and(is_wide) {
+        page - 1
+    } else {
+        page - 2
+    }
+}
+
 fn fit_width((w, h): (u32, u32), viewport: Size<Pixels>) -> f32 {
     let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
     w as f32 * (vw / w.max(1) as f32).min(vh / h.max(1) as f32)
+}
+
+/// Fits two pages flush side by side at a shared height inside `viewport`. Returns `(left_w, right_w, height)`.
+fn fit_pair((lw, lh): (u32, u32), (rw, rh): (u32, u32), viewport: Size<Pixels>) -> (f32, f32, f32) {
+    let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
+    let lr = lw as f32 / lh.max(1) as f32;
+    let rr = rw as f32 / rh.max(1) as f32;
+    let h = vh.min(vw / (lr + rr).max(1e-4));
+    (h * lr, h * rr, h)
 }
 
 /// Sizes every tile explicitly. GPUI's own aspect ratio let tall pages run past the window.
@@ -916,9 +1018,39 @@ impl Render for Reader {
 
         let body: AnyElement = match self.mode {
             Mode::Paged => {
-                let picture = if len == 0 { None } else { self.cache.update(cx, |c, _| c.get(&self.key(self.page))) };
-                match picture {
-                    Some(picture) => {
+                let first = if len == 0 { None } else { self.cache.update(cx, |c, _| c.get(&self.key(self.page))) };
+                let second = if first.is_some() && self.showing_pair(cx) {
+                    self.cache.update(cx, |c, _| c.get(&self.key(self.page + 1)))
+                } else {
+                    None
+                };
+                match (first, second) {
+                    (Some(a), Some(b)) => {
+                        let (left_pic, right_pic) = if self.rtl { (b, a) } else { (a, b) };
+                        let (lw, rw, h) = fit_pair(picture_size(&left_pic), picture_size(&right_pic), self.viewport);
+                        let (lw, rw, h) = (lw * self.zoom, rw * self.zoom, h * self.zoom);
+                        self.pan.x = clamp_pan(self.pan.x, lw + rw, f32::from(self.viewport.width));
+                        self.pan.y = clamp_pan(self.pan.y, h, f32::from(self.viewport.height));
+                        div()
+                            .size_full()
+                            .overflow_hidden()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .left(px(self.pan.x))
+                                    .top(px(self.pan.y))
+                                    .child(picture_element(&left_pic, lw))
+                                    .child(picture_element(&right_pic, rw)),
+                            )
+                            .into_any_element()
+                    }
+                    (Some(picture), None) => {
                         let (w, h) = picture_size(&picture);
                         let width = fit_width((w, h), self.viewport) * self.zoom;
                         self.pan.x = clamp_pan(self.pan.x, width, f32::from(self.viewport.width));
@@ -932,7 +1064,7 @@ impl Render for Reader {
                             .child(div().relative().flex_none().left(px(self.pan.x)).top(px(self.pan.y)).child(picture_element(&picture, width)))
                             .into_any_element()
                     }
-                    None => div()
+                    _ => div()
                         .size_full()
                         .flex()
                         .items_center()
@@ -962,9 +1094,16 @@ impl Render for Reader {
         };
 
         let chapter: SharedString = self.chapters[self.chapter]["name"].as_str().unwrap_or("Chapter").to_string().into();
-        let position = if len == 0 { String::new() } else { format!("p.{} / {}", self.page + 1, len) };
+        let last_shown = self.last_visible(cx);
+        let position = if len == 0 {
+            String::new()
+        } else if last_shown > self.page {
+            format!("p.{}–{} / {}", self.page + 1, last_shown + 1, len)
+        } else {
+            format!("p.{} / {}", self.page + 1, len)
+        };
         let keys = match self.mode {
-            Mode::Paged => "← → turn · + − zoom · V mode · F fullscreen · esc close",
+            Mode::Paged => "← → turn · + − zoom · D double · V mode · F fullscreen · esc close",
             Mode::Vertical => "↑ ↓ scroll · ← → chapter · + − zoom · V mode · F fullscreen · esc close",
         };
         let entity = cx.entity().downgrade();
@@ -1098,6 +1237,17 @@ impl Render for Reader {
                                 }
                             },
                         )))
+                        .when(paged, |d| {
+                            d.child(div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(LINE)))
+                                .child(mode_button("single", "Single", !self.double_page).on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.set_double_page(false, window, cx)
+                                })))
+                                .child(mode_button("double", "Double", self.double_page).on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.set_double_page(true, window, cx)
+                                })))
+                        })
                         .child(div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(LINE)))
                         .child(mode_button("zoom-out", "−", false).when(self.zoom <= ZOOM_MIN, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
@@ -1183,5 +1333,29 @@ mod tests {
         assert!((w - 266.666).abs() < 0.01 && w * 3. <= 800.01);
         assert_eq!(super::fit_width((3000, 1000), window), 1280.);
         assert!((super::fit_width((400, 600), window) * 1.5 - 800.).abs() < 0.01);
+    }
+
+    #[test]
+    fn double_pages_pair_fit_and_step_around_wide_spreads() {
+        let portrait = Some((1000, 1500));
+        let wide = Some((2000, 1400));
+        assert!(super::can_pair(portrait, portrait));
+        assert!(!super::can_pair(wide, portrait));
+        assert!(!super::can_pair(portrait, wide));
+        assert!(!super::can_pair(portrait, None));
+
+        // Stepping backward skips two portrait pages, or lands on a solo wide spread.
+        assert_eq!(super::double_step_back(4, portrait, portrait), 2);
+        assert_eq!(super::double_step_back(3, wide, portrait), 2);
+        assert_eq!(super::double_step_back(3, portrait, wide), 2);
+        assert_eq!(super::double_step_back(1, portrait, None), 0);
+
+        // Height-constrained pair on a wide window: both share full height.
+        let (lw, rw, h) = super::fit_pair((1000, 1500), (1000, 1500), size(px(1440.), px(900.)));
+        assert!((h - 900.).abs() < 0.01 && (lw - 600.).abs() < 0.01 && (rw - 600.).abs() < 0.01);
+
+        // Width-constrained pair on a narrow window: combined width equals viewport width.
+        let (lw, rw, h) = super::fit_pair((1000, 1500), (1000, 1500), size(px(1000.), px(900.)));
+        assert!((lw + rw - 1000.).abs() < 0.01 && (h - 750.).abs() < 0.01);
     }
 }

@@ -141,6 +141,7 @@ fn settings(d: &Data) -> Settings {
             ("host_heap_mb", opt(p.host_heap_mb)),
             ("vertical_reader", flag(p.vertical_reader)),
             ("right_to_left", flag(p.right_to_left)),
+            ("double_page", flag(p.double_page)),
             ("sidebar_collapsed", flag(p.sidebar_collapsed)),
             ("auto_download", flag(p.auto_download)),
             ("reader_fullscreen", flag(p.reader_fullscreen)),
@@ -223,6 +224,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.host_heap_mb = opt("host_heap_mb", p.host_heap_mb);
     p.vertical_reader = on("vertical_reader", p.vertical_reader);
     p.right_to_left = on("right_to_left", p.right_to_left);
+    p.double_page = on("double_page", p.double_page);
     p.sidebar_collapsed = on("sidebar_collapsed", p.sidebar_collapsed);
     p.auto_download = on("auto_download", p.auto_download);
     p.reader_fullscreen = on("reader_fullscreen", p.reader_fullscreen);
@@ -799,6 +801,7 @@ mod tests {
                 host_heap_mb: Some(2048),
                 vertical_reader: true,
                 right_to_left: true,
+                double_page: true,
                 sidebar_collapsed: true,
                 auto_download: true,
                 fonts: [("ui".to_string(), "Inter".to_string())].into(),
@@ -932,6 +935,7 @@ mod tests {
         let mut expected = full();
         // Settings added since the file was written
         expected.prefs.pinned.clear();
+        expected.prefs.double_page = false;
         (expected.prefs.migrate_skip_chapters, expected.prefs.migrate_skip_categories, expected.prefs.migrate_delete_downloads) = (false, false, false);
         for l in expected.trackers.values_mut() {
             l.score_format.clear();

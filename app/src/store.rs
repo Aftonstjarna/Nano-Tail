@@ -389,6 +389,9 @@ pub struct Prefs {
     /// Paged mode turns pages right to left, as most manga reads.
     #[serde(default)]
     pub right_to_left: bool,
+    /// Paged mode shows two pages side by side when neither is a wide spread.
+    #[serde(default)]
+    pub double_page: bool,
     #[serde(default)]
     pub sidebar_collapsed: bool,
     #[serde(default)]
