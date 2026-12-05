@@ -230,6 +230,10 @@ impl Tracking {
     }
 
     fn commit_score(&mut self, tracker: i64, cx: &mut Context<Self>) {
+        // An untouched box holds a rounded score, so committing it would change the real one
+        if self.scores.get(&tracker).is_some_and(|(i, synced)| i.read(cx).text == *synced) {
+            return;
+        }
         let (Some(t), Some(input)) = (self.track(tracker, cx), self.scores.get(&tracker).map(|(i, _)| i.clone())) else { return };
         let scale = self.score_scale(tracker, cx);
         if !matches!(scale, track::ScoreScale::Range { .. }) {
