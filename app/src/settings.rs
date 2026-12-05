@@ -850,7 +850,11 @@ impl Render for Settings {
             };
             let button = match user {
                 Some(_) => small_button(("tracker-out", tracker as usize), "Sign out", false).on_click(cx.listener(move |this, _, _, cx| {
-                    this.store.update(cx, |s, cx| s.set_login(tracker, None, cx))
+                    let old = this.store.read(cx).login(tracker).cloned();
+                    this.store.update(cx, |s, cx| s.set_login(tracker, None, cx));
+                    if let Some(login) = old {
+                        std::thread::spawn(move || crate::track::revoke(tracker, &login));
+                    }
                 })),
                 None => small_button(("tracker-in", tracker as usize), "Sign in", true).on_click(cx.listener(move |this, _, window, cx| {
                     if crate::track::uses_password(tracker) {
