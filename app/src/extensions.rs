@@ -412,9 +412,15 @@ mod tests {
         }
     }
 
+    /// Opened once, since opening it again while another test is using it loses what that test saved
+    fn open_test_cache() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| crate::cache_db::open(&std::env::temp_dir().join(format!("nano-cache-{}-exts.db", std::process::id()))));
+    }
+
     #[test]
     fn a_saved_list_reads_back_whole_and_in_order() {
-        crate::cache_db::open(&std::env::temp_dir().join(format!("nano-cache-{}-exts.db", std::process::id())));
+        open_test_cache();
         let list = vec![ext(2), ext(1), Ext { langs: vec![], source_ids: vec![], sites: vec![], site: None, nsfw: false, mixed: false, ..ext(3) }];
         save_index(&repo().url, &list);
         let back = load_index(&repo().url, &repo().key);
@@ -435,7 +441,7 @@ mod tests {
             "sources": [{ "id": "5", "language": "en", "name": "Old" }], "resources": { "jarUrl": "https://j.example/old.jar" } }] } });
         let file = legacy_file(&dir, &repo);
         std::fs::write(&file, index.to_string()).unwrap();
-        crate::cache_db::open(&std::env::temp_dir().join(format!("nano-cache-{}-exts.db", std::process::id())));
+        open_test_cache();
         assert_eq!(cached(&repo, &dir).iter().map(|e| e.pkg.as_str()).collect::<Vec<_>>(), ["pkg.old"]);
         assert!(!file.exists(), "the old file is gone once it's imported");
         assert_eq!(cached(&repo, &dir).len(), 1, "and the list now comes from the database");
