@@ -76,7 +76,7 @@ pub struct Series {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 #[serde(default)]
 pub struct Track {
-    /// Mihon's tracker id: 1 MyAnimeList, 2 AniList, 3 Kitsu, 7 MangaUpdates.
+    /// Mihon's tracker id: 1 MyAnimeList, 2 AniList, 3 Kitsu, 7 MangaUpdates, 11 MangaBaka.
     pub tracker: i64,
     /// AniList's or Kitsu's list entry id. The others have none.
     pub library_id: i64,
@@ -85,7 +85,7 @@ pub struct Track {
     pub title: String,
     pub last_read: f32,
     pub total: i64,
-    /// 0 to 10 on MyAnimeList and MangaUpdates, 2 to 20 on Kitsu, 0 to 100 on AniList.
+    /// 0 to 10 on MyAnimeList and MangaUpdates, 2 to 20 on Kitsu, 0 to 100 on AniList and MangaBaka.
     pub score: f32,
     pub status: i64,
     pub started: i64,

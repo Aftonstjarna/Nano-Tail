@@ -1,20 +1,31 @@
-//! MyAnimeList, AniList, Kitsu and MangaUpdates tracking, with Mihon's tracker ids, statuses and scores so phones read the entries as their own.
+//! MyAnimeList, AniList, Kitsu, MangaUpdates and MangaBaka tracking, with Mihon's tracker ids, statuses and scores so phones read the entries as their own.
 
 use crate::store::{Track, now_ms};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const MAL: i64 = 1;
 pub const ANILIST: i64 = 2;
 pub const KITSU: i64 = 3;
 pub const MANGAUPDATES: i64 = 7;
-pub const TRACKERS: [i64; 4] = [MAL, ANILIST, KITSU, MANGAUPDATES];
+pub const MANGABAKA: i64 = 11;
+pub const TRACKERS: [i64; 5] = [MAL, ANILIST, KITSU, MANGAUPDATES, MANGABAKA];
 
 const MAL_CLIENT: &str = "ec51dd01e909b73bd7873a2e62e742b4";
 const ANILIST_CLIENT: &str = "57476";
+// Public Native App on MangaBaka (PKCE S256, redirect URI: http://127.0.0.1:47621/mangabaka).
+const MANGABAKA_CLIENT: &str = "ioEOMuVxzvSEXhXrjQLkVQnhXQsZymDd";
+const MANGABAKA_OAUTH: &str = "https://mangabaka.org/auth/oauth2";
+const MANGABAKA_API: &str = "https://api.mangabaka.org/v1";
+const MANGABAKA_SCOPES: &str = "library.read library.write offline_access openid";
+const USER_AGENT: &str = concat!("Nano/", env!("CARGO_PKG_VERSION"), " (https://github.com/SELECT-stupidity-FROM-discord/NanoYomi)");
 // Kitsu's public app, the same one Mihon signs in with.
 const KITSU_CLIENT: &str = "dd031b32d2f56c990b1425efe6c42ad847e7fe3ab46bf1299f05ecd856bdb7dd";
 const KITSU_SECRET: &str = "54d7307928f63414defd96399fc31ba847961ceaecef3a5fd93144e960c0e151";
@@ -59,6 +70,7 @@ pub fn name(tracker: i64) -> &'static str {
         ANILIST => "AniList",
         KITSU => "Kitsu",
         MANGAUPDATES => "MangaUpdates",
+        MANGABAKA => "MangaBaka",
         _ => "Tracker",
     }
 }
@@ -67,6 +79,7 @@ pub fn configured(tracker: i64) -> bool {
     match tracker {
         MAL => !MAL_CLIENT.is_empty(),
         ANILIST => !ANILIST_CLIENT.is_empty(),
+        MANGABAKA => !MANGABAKA_CLIENT.is_empty(),
         _ => true,
     }
 }
@@ -92,7 +105,7 @@ fn plan(tracker: i64) -> i64 {
 fn reread(tracker: i64) -> Option<i64> {
     match tracker {
         MAL => Some(7),
-        ANILIST => Some(6),
+        ANILIST | MANGABAKA => Some(6),
         _ => None,
     }
 }
@@ -101,13 +114,16 @@ pub fn statuses(tracker: i64) -> Vec<(i64, &'static str)> {
     let (on_hold, dropped) = if tracker == MANGAUPDATES { (4, 3) } else { (ON_HOLD, DROPPED) };
     let mut list = vec![(reading(tracker), "Reading"), (plan(tracker), "Plan to read"), (COMPLETED, "Completed"), (on_hold, "On hold"), (dropped, "Dropped")];
     list.extend(reread(tracker).map(|s| (s, "Rereading")));
+    if tracker == MANGABAKA {
+        list.push((7, "Considering"));
+    }
     list
 }
 
-/// The 0 to 10 score shown, from what's stored. Mihon keeps AniList's out of 100 and Kitsu's out of 20.
+/// The 0 to 10 score shown, from what's stored. Mihon keeps AniList's and MangaBaka's out of 100 and Kitsu's out of 20.
 pub fn score_of(t: &Track) -> i64 {
     match t.tracker {
-        ANILIST => (t.score / 10.).round() as i64,
+        ANILIST | MANGABAKA => (t.score / 10.).round() as i64,
         KITSU => (t.score / 2.).round() as i64,
         _ => t.score.round() as i64,
     }
@@ -116,7 +132,7 @@ pub fn score_of(t: &Track) -> i64 {
 pub fn set_score(t: &mut Track, ten: i64) {
     t.score = ten as f32
         * match t.tracker {
-            ANILIST => 10.,
+            ANILIST | MANGABAKA => 10.,
             KITSU => 2.,
             _ => 1.,
         };
@@ -128,7 +144,7 @@ pub fn advance(t: &mut Track, number: f32, now: i64) -> bool {
         return false;
     }
     t.last_read = number;
-    if t.status == 0 || t.status == plan(t.tracker) {
+    if t.status == 0 || t.status == plan(t.tracker) || (t.tracker == MANGABAKA && t.status == 7) {
         t.status = reading(t.tracker);
     }
     if t.status == reading(t.tracker) && t.started == 0 {
@@ -158,7 +174,11 @@ fn encode(s: &str) -> String {
 }
 
 fn redirect(tracker: i64) -> String {
-    format!("http://localhost:{PORT}/{}", if tracker == MAL { "mal" } else { "anilist" })
+    match tracker {
+        MAL => format!("http://localhost:{PORT}/mal"),
+        MANGABAKA => format!("http://127.0.0.1:{PORT}/mangabaka"),
+        _ => format!("http://localhost:{PORT}/anilist"),
+    }
 }
 
 /// Where to send the browser. Pass the result's state and verifier to `finish_login`.
@@ -169,6 +189,13 @@ pub fn login_url(tracker: i64) -> Result<(String, String, String), String> {
         format!(
             "https://myanimelist.net/v1/oauth2/authorize?response_type=code&client_id={MAL_CLIENT}&code_challenge={verifier}&code_challenge_method=plain&state={state}&redirect_uri={}",
             encode(&redirect(MAL))
+        )
+    } else if tracker == MANGABAKA {
+        let challenge = pkce_s256(&verifier);
+        format!(
+            "{MANGABAKA_OAUTH}/authorize?response_type=code&client_id={MANGABAKA_CLIENT}&code_challenge={challenge}&code_challenge_method=S256&scope={}&state={state}&redirect_uri={}",
+            encode(MANGABAKA_SCOPES),
+            encode(&redirect(MANGABAKA))
         )
     } else {
         format!("https://anilist.co/api/v2/oauth/authorize?client_id={ANILIST_CLIENT}&response_type=token")
@@ -198,6 +225,29 @@ pub fn finish_login(tracker: i64, state: &str, verifier: &str) -> Result<Login, 
         let me = mal_get(&login, "https://api.myanimelist.net/v2/users/@me", &[])?;
         login.user = me["name"].as_str().unwrap_or_default().to_string();
         login.user_id = me["id"].as_i64().unwrap_or(0);
+        Ok(login)
+    } else if tracker == MANGABAKA {
+        if get("state") != state {
+            return Err("The sign-in reply didn't match. Try again.".into());
+        }
+        let v = form(&format!("{MANGABAKA_OAUTH}/token"), &[
+            ("client_id", MANGABAKA_CLIENT),
+            ("grant_type", "authorization_code"),
+            ("code", &get("code")),
+            ("code_verifier", verifier),
+            ("code_challenge_method", "S256"),
+            ("redirect_uri", &redirect(MANGABAKA)),
+            ("scope", MANGABAKA_SCOPES),
+        ])?;
+        let mut login = tokens(&v)?;
+        let me = mb_get(Some(&login), &format!("{MANGABAKA_API}/my/profile"), &[])?;
+        let d = &me["data"];
+        login.user = d["nickname"]
+            .as_str()
+            .or_else(|| d["preferred_username"].as_str())
+            .or_else(|| d["id"].as_str())
+            .unwrap_or_default()
+            .to_string();
         Ok(login)
     } else {
         let mut login = Login { access: get("access_token"), ..Login::default() };
@@ -249,7 +299,11 @@ fn answer(mut stream: TcpStream, tracker: i64) -> Option<Vec<(String, String)>> 
         let _ = stream.write_all(page(hop).as_bytes());
         return None;
     }
-    let wanted = if tracker == MAL { "/mal" } else { "/anilist/token" };
+    let wanted = match tracker {
+        MAL => "/mal",
+        MANGABAKA => "/mangabaka",
+        _ => "/anilist/token",
+    };
     if path != wanted {
         let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         return None;
@@ -288,30 +342,71 @@ pub fn password_login(tracker: i64, user: &str, password: &str) -> Result<Login,
 
 fn tokens(v: &Value) -> Result<Login, String> {
     let access = v["access_token"].as_str().ok_or("No token in the reply")?.to_string();
+    let expires = match v["expires_in"].as_i64() {
+        Some(s) if s > 0 => now_ms() + s * 1000,
+        _ => v["expires_at"].as_i64().unwrap_or(0) * 1000,
+    };
     Ok(Login {
         access,
         refresh: v["refresh_token"].as_str().unwrap_or_default().to_string(),
-        expires: now_ms() + v["expires_in"].as_i64().unwrap_or(0) * 1000,
+        expires,
         ..Login::default()
     })
 }
 
-/// MyAnimeList and Kitsu tokens last a month. Refreshes one that's about to expire, and returns true if `login` changed.
+/// Refreshes a token that's about to expire, serialized per tracker so rotating refresh tokens (MangaBaka) are never reused concurrently.
 pub fn refresh(tracker: i64, login: &mut Login) -> Result<bool, String> {
-    if !matches!(tracker, MAL | KITSU) || login.expires == 0 || login.expires > now_ms() + 60_000 {
+    if !matches!(tracker, MAL | KITSU | MANGABAKA) || login.expires == 0 || login.expires > now_ms() + 60_000 {
         return Ok(false);
     }
-    let v = if tracker == MAL {
-        form("https://myanimelist.net/v1/oauth2/token", &[("client_id", MAL_CLIENT), ("grant_type", "refresh_token"), ("refresh_token", &login.refresh)])
-    } else {
-        form(KITSU_TOKEN, &[("client_id", KITSU_CLIENT), ("client_secret", KITSU_SECRET), ("grant_type", "refresh_token"), ("refresh_token", &login.refresh)])
+    static CACHE: OnceLock<Mutex<HashMap<i64, (String, Login)>>> = OnceLock::new();
+    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((old, fresh)) = cache.get(&tracker)
+        && !login.refresh.is_empty()
+        && *old == login.refresh
+    {
+        login.access = fresh.access.clone();
+        login.refresh = fresh.refresh.clone();
+        login.expires = fresh.expires;
+        return Ok(true);
+    }
+    let old_refresh = login.refresh.clone();
+    let v = match tracker {
+        MAL => form("https://myanimelist.net/v1/oauth2/token", &[("client_id", MAL_CLIENT), ("grant_type", "refresh_token"), ("refresh_token", &login.refresh)]),
+        MANGABAKA => form(&format!("{MANGABAKA_OAUTH}/token"), &[
+            ("client_id", MANGABAKA_CLIENT),
+            ("grant_type", "refresh_token"),
+            ("refresh_token", &login.refresh),
+            ("redirect_uri", &redirect(MANGABAKA)),
+        ]),
+        _ => form(KITSU_TOKEN, &[("client_id", KITSU_CLIENT), ("client_secret", KITSU_SECRET), ("grant_type", "refresh_token"), ("refresh_token", &login.refresh)]),
     }
     .map_err(|_| format!("{} signed you out. Sign in again in Settings.", name(tracker)))?;
     let fresh = tokens(&v)?;
     login.access = fresh.access;
-    login.refresh = fresh.refresh;
+    if !fresh.refresh.is_empty() {
+        login.refresh = fresh.refresh;
+    }
     login.expires = fresh.expires;
+    if !old_refresh.is_empty() {
+        cache.insert(tracker, (old_refresh, login.clone()));
+    }
     Ok(true)
+}
+
+/// Best-effort revocation when signing out.
+pub fn revoke(tracker: i64, login: &Login) {
+    if tracker == MANGABAKA && !login.refresh.is_empty() && !MANGABAKA_CLIENT.is_empty() {
+        let _ = form(&format!("{MANGABAKA_OAUTH}/revoke"), &[
+            ("token", &login.refresh),
+            ("token_type_hint", "refresh_token"),
+            ("client_id", MANGABAKA_CLIENT),
+        ]);
+    }
+}
+
+fn pkce_s256(verifier: &str) -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
 
 // HTTP
@@ -376,6 +471,7 @@ pub fn search(tracker: i64, login: &Login, query: &str) -> Result<Vec<Found>, St
     match tracker {
         KITSU => return kitsu_search(login, query),
         MANGAUPDATES => return mu_search(login, query),
+        MANGABAKA => return mb_search(query),
         _ => {}
     }
     if tracker == MAL {
@@ -435,6 +531,8 @@ pub fn bind(tracker: i64, login: &Login, found: &Found, read: f32) -> Result<Tra
         kitsu_entry(login, &mut t)?
     } else if tracker == MANGAUPDATES {
         mu_entry(login, &mut t)
+    } else if tracker == MANGABAKA {
+        mb_entry(login, &mut t)?
     } else if tracker == MAL {
         let v = mal_get(login, &format!("https://api.myanimelist.net/v2/manga/{}", found.id), &[("fields", "num_chapters,my_list_status{start_date,finish_date}")])?;
         let s = &v["my_list_status"];
@@ -471,7 +569,11 @@ pub fn bind(tracker: i64, login: &Login, found: &Found, read: f32) -> Result<Tra
     }
     let caught_up = advance(&mut t, read, now_ms());
     if listed.is_none() || caught_up {
-        push(login, &mut t)?;
+        if tracker == MANGABAKA && listed.is_none() {
+            mb_add(login, &t)?;
+        } else {
+            push(login, &mut t)?;
+        }
     }
     Ok(t)
 }
@@ -481,6 +583,7 @@ pub fn push(login: &Login, t: &mut Track) -> Result<(), String> {
     match t.tracker {
         KITSU => return kitsu_push(login, t),
         MANGAUPDATES => return mu_push(login, t),
+        MANGABAKA => return mb_push(login, t),
         _ => {}
     }
     let date = |ms: i64| if ms == 0 { String::new() } else { crate::manga::ymd(ms) };
@@ -645,6 +748,148 @@ fn unescape(s: &str) -> String {
     s.replace("&quot;", "\"").replace("&#039;", "'").replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 }
 
+// MangaBaka
+
+const MB_STATUSES: [(i64, &str); 7] = [
+    (READING, "reading"),
+    (COMPLETED, "completed"),
+    (ON_HOLD, "paused"),
+    (DROPPED, "dropped"),
+    (5, "plan_to_read"),
+    (6, "rereading"),
+    (7, "considering"),
+];
+
+fn mb_status_from(s: &str) -> i64 {
+    MB_STATUSES.iter().find(|(_, name)| *name == s).map_or(5, |(id, _)| *id)
+}
+
+fn mb_status_to(s: i64) -> &'static str {
+    MB_STATUSES.iter().find(|(id, _)| *id == s).map_or("reading", |(_, name)| *name)
+}
+
+fn mb_get(login: Option<&Login>, url: &str, query: &[(&str, &str)]) -> Result<Value, String> {
+    let mut req = agent().get(url).header("User-Agent", USER_AGENT).query_pairs(query.iter().copied());
+    if let Some(l) = login {
+        req = req.header("Authorization", format!("Bearer {}", l.access));
+    }
+    read(req.call())
+}
+
+fn mb_found(m: &Value) -> Found {
+    let id = m["id"].as_i64().unwrap_or(0);
+    let chapters = m["total_chapters"]
+        .as_i64()
+        .or_else(|| m["total_chapters"].as_str().and_then(|s| s.parse().ok()))
+        .unwrap_or(0);
+    Found {
+        id,
+        title: m["title"].as_str().unwrap_or_default().to_string(),
+        kind: m["type"].as_str().unwrap_or_default().replace('_', " "),
+        year: m["published"]["start_date"].as_str().unwrap_or_default().chars().take(4).collect(),
+        chapters,
+        url: m["canonical_url"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("https://mangabaka.org/{id}")),
+    }
+}
+
+fn mb_search(query: &str) -> Result<Vec<Found>, String> {
+    if let Some(id) = query.strip_prefix("id:").and_then(|s| s.trim().parse::<i64>().ok()) {
+        let res = agent().get(&format!("{MANGABAKA_API}/series/{id}")).header("User-Agent", USER_AGENT).call();
+        return match res {
+            Err(ureq::Error::StatusCode(404)) => Ok(vec![]),
+            other => {
+                let v = read(other)?;
+                Ok(v["data"].is_object().then(|| mb_found(&v["data"])).into_iter().collect())
+            }
+        };
+    }
+    let v = mb_get(None, &format!("{MANGABAKA_API}/series/search"), &[("q", query), ("type_not", "novel"), ("limit", "30")])?;
+    Ok(v["data"].as_array().into_iter().flatten().map(mb_found).collect())
+}
+
+/// Fills `t` from your MangaBaka library, if there is an entry.
+fn mb_entry(login: &Login, t: &mut Track) -> Result<Option<()>, String> {
+    let res = agent()
+        .get(&format!("{MANGABAKA_API}/my/library/{}", t.media_id))
+        .header("User-Agent", USER_AGENT)
+        .header("Authorization", format!("Bearer {}", login.access))
+        .call();
+    let v = match res {
+        Err(ureq::Error::StatusCode(404)) => return Ok(None),
+        other => read(other)?,
+    };
+    let e = &v["data"];
+    let iso = |v: &Value| v.as_str().map_or(0, |s| ms_of(&s[..s.len().min(10)]));
+    Ok(e.is_object().then(|| {
+        t.status = mb_status_from(e["state"].as_str().unwrap_or(""));
+        t.last_read = e["progress_chapter"].as_f64().unwrap_or(0.) as f32;
+        t.score = e["rating"].as_f64().unwrap_or(0.) as f32;
+        t.private = e["is_private"].as_bool().unwrap_or(false);
+        t.started = iso(&e["start_date"]);
+        t.finished = iso(&e["finish_date"]);
+    }))
+}
+
+fn mb_body(t: &Track, include_nulls: bool) -> Value {
+    let mut map = serde_json::Map::new();
+    map.insert("state".into(), json!(mb_status_to(t.status)));
+    map.insert("is_private".into(), json!(t.private));
+    if t.last_read > 0. {
+        // Round to 2 decimals to avoid f32 representation noise like 12.100000381469727.
+        let ch = ((t.last_read as f64) * 100.).round() / 100.;
+        map.insert("progress_chapter".into(), json!(ch));
+    } else if include_nulls {
+        map.insert("progress_chapter".into(), Value::Null);
+    }
+    if t.score > 0. {
+        map.insert("rating".into(), json!((t.score.round() as i64).clamp(0, 100)));
+    } else if include_nulls {
+        map.insert("rating".into(), Value::Null);
+    }
+    if t.started > 0 {
+        map.insert("start_date".into(), json!(crate::manga::ymd(t.started)));
+    } else if include_nulls {
+        map.insert("start_date".into(), Value::Null);
+    }
+    if t.finished > 0 {
+        map.insert("finish_date".into(), json!(crate::manga::ymd(t.finished)));
+    } else if include_nulls {
+        map.insert("finish_date".into(), Value::Null);
+    }
+    Value::Object(map)
+}
+
+fn mb_add(login: &Login, t: &Track) -> Result<(), String> {
+    let url = format!("{MANGABAKA_API}/my/library/{}", t.media_id);
+    let body = mb_body(t, false).to_string();
+    let res = agent()
+        .post(&url)
+        .header("User-Agent", USER_AGENT)
+        .header("Authorization", format!("Bearer {}", login.access))
+        .header("Content-Type", "application/json")
+        .send(body);
+    read(res).map(|_| ())
+}
+
+fn mb_push(login: &Login, t: &mut Track) -> Result<(), String> {
+    let url = format!("{MANGABAKA_API}/my/library/{}", t.media_id);
+    let body = mb_body(t, true).to_string();
+    let res = agent()
+        .put(&url)
+        .header("User-Agent", USER_AGENT)
+        .header("Authorization", format!("Bearer {}", login.access))
+        .header("Content-Type", "application/json")
+        .send(body);
+    match res {
+        Err(ureq::Error::StatusCode(404)) => mb_add(login, t),
+        other => read(other).map(|_| ()),
+    }
+}
+
 fn mal_status_from(s: &str) -> i64 {
     match s {
         "reading" => READING,
@@ -749,5 +994,61 @@ mod tests {
         assert_eq!((t.status, t.started), (0, 100));
         assert_eq!(statuses(MANGAUPDATES).len(), 5, "no rereading");
         assert_eq!(unescape("Kaguya-sama: Love Is War &amp; &quot;More&quot;"), "Kaguya-sama: Love Is War & \"More\"");
+    }
+
+    #[test]
+    fn pkce_s256_matches_rfc_7636() {
+        // RFC 7636 Appendix B test vector.
+        assert_eq!(
+            pkce_s256("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+    }
+
+    #[test]
+    fn mangabaka_statuses_scores_and_payloads() {
+        assert!(configured(MANGABAKA));
+        assert_eq!(statuses(MANGABAKA).len(), 7);
+        for (id, name) in MB_STATUSES {
+            assert_eq!(mb_status_from(name), id);
+            assert_eq!(mb_status_to(id), name);
+        }
+
+        let mut t = Track { tracker: MANGABAKA, status: 7, total: 10, ..Track::default() };
+        assert!(advance(&mut t, 2.5, 100));
+        assert_eq!((t.status, t.last_read, t.started), (READING, 2.5, 100));
+        set_score(&mut t, 9);
+        assert_eq!((t.score, score_of(&t)), (90., 9));
+
+        let create = mb_body(&Track { tracker: MANGABAKA, status: 5, ..Track::default() }, false);
+        assert_eq!(create, json!({ "state": "plan_to_read", "is_private": false }));
+
+        let update = mb_body(&Track { tracker: MANGABAKA, status: 5, ..Track::default() }, true);
+        assert_eq!(update["rating"], Value::Null);
+        assert_eq!(update["progress_chapter"], Value::Null);
+        assert_eq!(update["start_date"], Value::Null);
+        assert_eq!(update["finish_date"], Value::Null);
+
+        let populated = mb_body(&t, true);
+        assert_eq!(populated["state"], "reading");
+        assert_eq!(populated["progress_chapter"], 2.5);
+        assert_eq!(populated["rating"], 90);
+
+        let found = mb_found(&json!({
+            "id": 377,
+            "title": "ONE PIECE",
+            "type": "manga",
+            "total_chapters": "1200",
+            "published": { "start_date": "1997-07-22" },
+            "canonical_url": "https://mangabaka.org/manga/377/ONE-PIECE"
+        }));
+        assert_eq!((found.id, found.chapters, found.year.as_str(), found.url.as_str()), (377, 1200, "1997", "https://mangabaka.org/manga/377/ONE-PIECE"));
+
+        let (url, state, verifier) = login_url(MANGABAKA).unwrap();
+        assert!(url.starts_with("https://mangabaka.org/auth/oauth2/authorize?"));
+        assert!(url.contains("code_challenge_method=S256"));
+        assert!(url.contains(&format!("code_challenge={}", pkce_s256(&verifier))));
+        assert!(url.contains(&format!("state={state}")));
+        assert!(url.contains(&encode(&redirect(MANGABAKA))));
     }
 }
