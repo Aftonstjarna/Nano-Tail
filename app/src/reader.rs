@@ -968,10 +968,10 @@ fn can_pair(first: Option<(u32, u32)>, second: Option<(u32, u32)>) -> bool {
 fn double_step_back(page: usize, prev: Option<(u32, u32)>, prev2: Option<(u32, u32)>) -> usize {
     if page <= 1 {
         0
-    } else if prev.is_some_and(is_wide) || prev2.is_some_and(is_wide) {
-        page - 1
-    } else {
+    } else if can_pair(prev2, prev) {
         page - 2
+    } else {
+        page - 1
     }
 }
 
@@ -1397,6 +1397,9 @@ mod tests {
         assert_eq!(super::double_step_back(3, wide, portrait), 2);
         assert_eq!(super::double_step_back(3, portrait, wide), 2);
         assert_eq!(super::double_step_back(1, portrait, None), 0);
+        // A page that isn't decoded yet could be wide, so only one page back.
+        assert_eq!(super::double_step_back(4, None, portrait), 3);
+        assert_eq!(super::double_step_back(4, portrait, None), 3);
 
         // Height-constrained pair on a wide window: both share full height.
         let (lw, rw, h) = super::fit_pair((1000, 1500), (1000, 1500), 0., size(px(1440.), px(900.)));
