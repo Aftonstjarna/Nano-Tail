@@ -51,6 +51,8 @@ pub struct Login {
     pub expires: i64,
     pub user: String,
     pub user_id: i64,
+    /// Account-level rating preference fetched from the tracker (e.g. AniList's `POINT_100`, Kitsu's `advanced`, MangaBaka's `5`).
+    pub score_format: String,
 }
 
 /// A search result to pick from.
@@ -122,22 +124,146 @@ pub fn statuses(tracker: i64) -> Vec<(i64, &'static str)> {
     list
 }
 
-/// The 0 to 10 score shown, from what's stored. Mihon keeps AniList's and MangaBaka's out of 100 and Kitsu's out of 20.
-pub fn score_of(t: &Track) -> i64 {
-    match t.tracker {
-        ANILIST | MANGABAKA => (t.score / 10.).round() as i64,
-        KITSU => (t.score / 2.).round() as i64,
-        _ => t.score.round() as i64,
+/// How a tracker lets the user pick a score, matching its site setting and Mihon's stored units.
+#[derive(Clone, PartialEq, Debug)]
+pub enum ScoreScale {
+    /// A small set of discrete labels paired with their stored `Track.score` (index 0 is unrated).
+    Chips(Vec<(&'static str, f32)>),
+    /// A fine-grained numeric range rendered as a stepper + text input.
+    Range {
+        min: f32,
+        max: f32,
+        step: f32,
+        /// Multiplier from the displayed value to the stored `Track.score`.
+        factor: f32,
+        decimals: u8,
+    },
+}
+
+pub fn score_scale(tracker: i64, format: &str) -> ScoreScale {
+    match tracker {
+        MAL => ScoreScale::Chips(vec![
+            ("–", 0.), ("1", 1.), ("2", 2.), ("3", 3.), ("4", 4.), ("5", 5.),
+            ("6", 6.), ("7", 7.), ("8", 8.), ("9", 9.), ("10", 10.),
+        ]),
+        ANILIST => match format {
+            "POINT_100" => ScoreScale::Range { min: 1., max: 100., step: 1., factor: 1., decimals: 0 },
+            "POINT_10_DECIMAL" => ScoreScale::Range { min: 0.1, max: 10., step: 0.1, factor: 10., decimals: 1 },
+            "POINT_5" => ScoreScale::Chips(vec![("–", 0.), ("1 ★", 10.), ("2 ★", 30.), ("3 ★", 50.), ("4 ★", 70.), ("5 ★", 90.)]),
+            "POINT_3" => ScoreScale::Chips(vec![("–", 0.), ("😦", 35.), ("😐", 60.), ("😊", 85.)]),
+            _ => ScoreScale::Chips(vec![
+                ("–", 0.), ("1", 10.), ("2", 20.), ("3", 30.), ("4", 40.), ("5", 50.),
+                ("6", 60.), ("7", 70.), ("8", 80.), ("9", 90.), ("10", 100.),
+            ]),
+        },
+        KITSU => match format.to_ascii_lowercase().as_str() {
+            "simple" => ScoreScale::Chips(vec![("–", 0.), ("😡", 2.), ("😐", 8.), ("😊", 14.), ("😀", 20.)]),
+            "advanced" => ScoreScale::Range { min: 1., max: 10., step: 0.5, factor: 2., decimals: 1 },
+            _ => ScoreScale::Chips(vec![
+                ("–", 0.), ("0.5 ★", 2.), ("1 ★", 4.), ("1.5 ★", 6.), ("2 ★", 8.), ("2.5 ★", 10.),
+                ("3 ★", 12.), ("3.5 ★", 14.), ("4 ★", 16.), ("4.5 ★", 18.), ("5 ★", 20.),
+            ]),
+        },
+        MANGAUPDATES => ScoreScale::Range { min: 1., max: 10., step: 0.1, factor: 1., decimals: 1 },
+        MANGABAKA => match format {
+            "1" => ScoreScale::Range { min: 1., max: 100., step: 1., factor: 1., decimals: 0 },
+            "5" => ScoreScale::Range { min: 5., max: 100., step: 5., factor: 1., decimals: 0 },
+            "20" => ScoreScale::Chips(vec![("–", 0.), ("20", 20.), ("40", 40.), ("60", 60.), ("80", 80.), ("100", 100.)]),
+            "25" => ScoreScale::Chips(vec![("–", 0.), ("25", 25.), ("50", 50.), ("75", 75.), ("100", 100.)]),
+            _ => ScoreScale::Chips(vec![
+                ("–", 0.), ("10", 10.), ("20", 20.), ("30", 30.), ("40", 40.), ("50", 50.),
+                ("60", 60.), ("70", 70.), ("80", 80.), ("90", 90.), ("100", 100.),
+            ]),
+        },
+        _ => ScoreScale::Chips(vec![
+            ("–", 0.), ("1", 1.), ("2", 2.), ("3", 3.), ("4", 4.), ("5", 5.),
+            ("6", 6.), ("7", 7.), ("8", 8.), ("9", 9.), ("10", 10.),
+        ]),
     }
 }
 
-pub fn set_score(t: &mut Track, ten: i64) {
-    t.score = ten as f32
-        * match t.tracker {
-            ANILIST | MANGABAKA => 10.,
-            KITSU => 2.,
-            _ => 1.,
-        };
+impl ScoreScale {
+    /// Index of the active chip for a stored `Track.score`, matching Mihon's bucket boundaries.
+    pub fn selected_chip(&self, tracker: i64, stored: f32) -> usize {
+        let ScoreScale::Chips(opts) = self else { return 0 };
+        if stored <= 0. {
+            return 0;
+        }
+        if tracker == ANILIST {
+            let s = stored.round() as i64;
+            return match opts.len() {
+                4 => if s <= 35 { 1 } else if s <= 60 { 2 } else { 3 },
+                6 => ((s + 10) / 20).clamp(1, 5) as usize,
+                _ => (stored / 10.).round().clamp(1., (opts.len() - 1) as f32) as usize,
+            };
+        }
+        if tracker == KITSU {
+            let s = stored.round();
+            return opts.iter().rposition(|&(_, v)| v <= s).unwrap_or(0);
+        }
+        opts.iter()
+            .enumerate()
+            .skip(1)
+            .min_by(|(_, a), (_, b)| (a.1 - stored).abs().total_cmp(&(b.1 - stored).abs()))
+            .map_or(0, |(i, _)| i)
+    }
+
+    /// Formats a stored score for the range input, or `""` when unrated.
+    pub fn format_range(&self, stored: f32) -> String {
+        let ScoreScale::Range { factor, decimals, .. } = *self else { return String::new() };
+        if stored <= 0. {
+            return String::new();
+        }
+        let disp = (stored as f64) / (factor as f64);
+        format!("{disp:.prec$}", prec = decimals as usize)
+    }
+
+    /// Parses user input for a range scale, clamping and snapping to the nearest valid step.
+    /// Empty, `"-"`, `"–"`, or `<= 0` clears the score to `0.`. Returns `None` on invalid text.
+    pub fn parse_range(&self, text: &str) -> Option<f32> {
+        let ScoreScale::Range { min, max, step, factor, decimals } = *self else { return None };
+        let s = text.trim();
+        if s.is_empty() || s == "-" || s == "–" {
+            return Some(0.);
+        }
+        let v: f64 = s.parse().ok()?;
+        if !v.is_finite() {
+            return None;
+        }
+        if v <= 0. {
+            return Some(0.);
+        }
+        let (min, max, step, factor) = (min as f64, max as f64, step as f64, factor as f64);
+        let steps = ((v.clamp(min, max) - min) / step).round();
+        let snapped = (min + steps * step).clamp(min, max);
+        Some(round_stored(snapped * factor, factor, decimals))
+    }
+
+    /// Moves a range score by one step (`dir = 1` or `-1`). Stepping up from unrated starts at `min`; stepping below `min` clears to `0.`.
+    pub fn step_range(&self, stored: f32, dir: i32) -> f32 {
+        let ScoreScale::Range { min, max, step, factor, decimals } = *self else { return stored };
+        let (min, max, step, factor) = (min as f64, max as f64, step as f64, factor as f64);
+        if stored <= 0. {
+            return if dir > 0 { round_stored(min * factor, factor, decimals) } else { 0. };
+        }
+        let cur = (((stored as f64) / factor - min) / step).round();
+        let next = cur + dir as f64;
+        if next < 0. {
+            return 0.;
+        }
+        let snapped = (min + next * step).clamp(min, max);
+        round_stored(snapped * factor, factor, decimals)
+    }
+}
+
+fn round_stored(raw: f64, factor: f64, decimals: u8) -> f32 {
+    let out = if factor > 1. || decimals == 0 {
+        raw.round()
+    } else {
+        let p = 10f64.powi(decimals as i32);
+        (raw * p).round() / p
+    };
+    out as f32
 }
 
 /// Moves a track up to chapter `number` the way Mihon does after reading. Never moves it back.
@@ -282,15 +408,17 @@ pub fn finish_login(tracker: i64, state: &str, verifier: &str) -> Result<Login, 
             .or_else(|| d["id"].as_str())
             .unwrap_or_default()
             .to_string();
+        login.score_format = d["rating_steps"].as_i64().map(|n| n.to_string()).unwrap_or_default();
         Ok(login)
     } else {
         let mut login = Login { access: get("access_token"), ..Login::default() };
         if login.access.is_empty() {
             return Err("AniList sent no token. Try again.".into());
         }
-        let me = graphql(ANILIST_GRAPHQL, &login, "query { Viewer { id name } }", json!({}))?;
+        let me = graphql(ANILIST_GRAPHQL, &login, "query { Viewer { id name mediaListOptions { scoreFormat } } }", json!({}))?;
         login.user = me["Viewer"]["name"].as_str().unwrap_or_default().to_string();
         login.user_id = me["Viewer"]["id"].as_i64().unwrap_or(0);
+        login.score_format = me["Viewer"]["mediaListOptions"]["scoreFormat"].as_str().unwrap_or_default().to_string();
         Ok(login)
     }
 }
@@ -359,9 +487,10 @@ pub fn password_login(tracker: i64, user: &str, password: &str) -> Result<Login,
         let fields = [("grant_type", "password"), ("username", user), ("password", password), ("client_id", KITSU_CLIENT), ("client_secret", KITSU_SECRET)];
         let res = agent().post(KITSU_TOKEN).send_form(fields).map_err(refused)?;
         let mut login = tokens(&read(Ok(res))?)?;
-        let me = graphql(KITSU_GRAPHQL, &login, "query { currentAccount { id profile { name } } }", json!({}))?;
+        let me = graphql(KITSU_GRAPHQL, &login, "query { currentAccount { id ratingSystem profile { name } } }", json!({}))?;
         login.user = me["currentAccount"]["profile"]["name"].as_str().unwrap_or(user).to_string();
         login.user_id = me["currentAccount"]["id"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0);
+        login.score_format = me["currentAccount"]["ratingSystem"].as_str().unwrap_or_default().to_lowercase();
         Ok(login)
     } else {
         let body = json!({ "username": user, "password": password }).to_string();
@@ -436,6 +565,25 @@ pub fn revoke(tracker: i64, login: &Login) {
             ("token_type_hint", "refresh_token"),
             ("client_id", MANGABAKA_CLIENT),
         ]);
+    }
+}
+
+/// Fetches the user's current rating-scale preference from trackers that support configurable scales.
+pub fn fetch_score_format(tracker: i64, login: &Login) -> Result<String, String> {
+    match tracker {
+        ANILIST => {
+            let me = graphql(ANILIST_GRAPHQL, login, "query { Viewer { mediaListOptions { scoreFormat } } }", json!({}))?;
+            Ok(me["Viewer"]["mediaListOptions"]["scoreFormat"].as_str().unwrap_or_default().to_string())
+        }
+        KITSU => {
+            let me = graphql(KITSU_GRAPHQL, login, "query { currentAccount { ratingSystem } }", json!({}))?;
+            Ok(me["currentAccount"]["ratingSystem"].as_str().unwrap_or_default().to_lowercase())
+        }
+        MANGABAKA => {
+            let me = mb_get(Some(login), &format!("{MANGABAKA_API}/my/profile"), &[])?;
+            Ok(me["data"]["rating_steps"].as_i64().map(|n| n.to_string()).unwrap_or_default())
+        }
+        _ => Ok(String::new()),
     }
 }
 
@@ -773,7 +921,8 @@ fn mu_push(login: &Login, t: &mut Track) -> Result<(), String> {
     call(login, "POST", &format!("{MU}/lists/series/update"), Some(entry))?;
     let url = format!("{MU}/series/{}/rating", t.media_id);
     if t.score > 0. {
-        call(login, "PUT", &url, Some(json!({ "rating": t.score })))?;
+        let rating = ((t.score as f64) * 10.).round() / 10.;
+        call(login, "PUT", &url, Some(json!({ "rating": rating })))?;
     } else {
         // Fails when there was no rating, which is fine.
         let _ = call(login, "DELETE", &url, None);
@@ -1021,12 +1170,8 @@ mod tests {
         assert!(!advance(&mut t, 2., 200), "never moves back");
         assert!(advance(&mut t, 10., 300));
         assert_eq!((t.status, t.finished), (COMPLETED, 300));
-        let mut a = Track { tracker: ANILIST, ..Track::default() };
-        set_score(&mut a, 8);
-        assert_eq!((a.score, score_of(&a)), (80., 8));
-        let mut k = Track { tracker: KITSU, ..Track::default() };
-        set_score(&mut k, 7);
-        assert_eq!((k.score, score_of(&k)), (14., 7));
+        assert_eq!(score_scale(ANILIST, "POINT_10").selected_chip(ANILIST, 80.), 8);
+        assert_eq!(score_scale(KITSU, "regular").selected_chip(KITSU, 14.), 7);
     }
 
     #[test]
@@ -1060,8 +1205,8 @@ mod tests {
         let mut t = Track { tracker: MANGABAKA, status: 7, total: 10, ..Track::default() };
         assert!(advance(&mut t, 2.5, 100));
         assert_eq!((t.status, t.last_read, t.started), (READING, 2.5, 100));
-        set_score(&mut t, 9);
-        assert_eq!((t.score, score_of(&t)), (90., 9));
+        t.score = 90.;
+        assert_eq!(score_scale(MANGABAKA, "10").selected_chip(MANGABAKA, t.score), 9);
 
         let create = mb_body(&Track { tracker: MANGABAKA, status: 5, ..Track::default() }, false);
         assert_eq!(create, json!({ "state": "plan_to_read", "is_private": false }));
@@ -1093,5 +1238,113 @@ mod tests {
         assert!(url.contains(&format!("code_challenge={}", pkce_s256(&verifier))));
         assert!(url.contains(&format!("state={state}")));
         assert!(url.contains(&encode(&redirect(MANGABAKA))));
+    }
+
+    #[test]
+    fn score_scales_match_each_tracker_and_preference() {
+        // MyAnimeList: fixed 0..=10 integer chips.
+        let mal = score_scale(MAL, "");
+        assert!(matches!(&mal, ScoreScale::Chips(o) if o.len() == 11 && o[10] == ("10", 10.)));
+        assert_eq!(mal.selected_chip(MAL, 0.), 0);
+        assert_eq!(mal.selected_chip(MAL, 8.), 8);
+
+        // AniList: POINT_100, POINT_10_DECIMAL, POINT_10, POINT_5, POINT_3.
+        let al100 = score_scale(ANILIST, "POINT_100");
+        assert_eq!(al100.format_range(0.), "");
+        assert_eq!(al100.format_range(87.), "87");
+        assert_eq!(al100.parse_range("87"), Some(87.));
+        assert_eq!(al100.parse_range("150"), Some(100.));
+        assert_eq!(al100.parse_range(""), Some(0.));
+        assert_eq!(al100.parse_range("0"), Some(0.));
+        assert_eq!(al100.parse_range("nope"), None);
+        assert_eq!(al100.step_range(0., 1), 1.);
+        assert_eq!(al100.step_range(1., -1), 0.);
+        assert_eq!(al100.step_range(100., 1), 100.);
+
+        let al10d = score_scale(ANILIST, "POINT_10_DECIMAL");
+        assert_eq!(al10d.format_range(85.), "8.5");
+        assert_eq!(al10d.format_range(1.), "0.1");
+        assert_eq!(al10d.parse_range("8.5"), Some(85.));
+        assert_eq!(al10d.parse_range("8.56"), Some(86.));
+        assert_eq!(al10d.parse_range("0.0"), Some(0.));
+        assert_eq!(al10d.step_range(0., 1), 1.);
+        assert_eq!(al10d.step_range(85., 1), 86.);
+        assert_eq!(al10d.step_range(1., -1), 0.);
+
+        let al5 = score_scale(ANILIST, "POINT_5");
+        assert_eq!(al5.selected_chip(ANILIST, 0.), 0);
+        assert_eq!(al5.selected_chip(ANILIST, 1.), 1);
+        assert_eq!(al5.selected_chip(ANILIST, 29.), 1);
+        assert_eq!(al5.selected_chip(ANILIST, 30.), 2);
+        assert_eq!(al5.selected_chip(ANILIST, 50.), 3);
+        assert_eq!(al5.selected_chip(ANILIST, 70.), 4);
+        assert_eq!(al5.selected_chip(ANILIST, 90.), 5);
+        assert_eq!(al5.selected_chip(ANILIST, 100.), 5);
+
+        let al3 = score_scale(ANILIST, "POINT_3");
+        assert_eq!(al3.selected_chip(ANILIST, 0.), 0);
+        assert_eq!(al3.selected_chip(ANILIST, 35.), 1);
+        assert_eq!(al3.selected_chip(ANILIST, 36.), 2);
+        assert_eq!(al3.selected_chip(ANILIST, 60.), 2);
+        assert_eq!(al3.selected_chip(ANILIST, 61.), 3);
+
+        let al10 = score_scale(ANILIST, "");
+        assert_eq!(al10.selected_chip(ANILIST, 0.), 0);
+        assert_eq!(al10.selected_chip(ANILIST, 5.), 1);
+        assert_eq!(al10.selected_chip(ANILIST, 80.), 8);
+
+        // Kitsu: simple (round-down), regular (half-star round-down), advanced (0.5 steps on 1..10, stored 2..20).
+        let ks = score_scale(KITSU, "SIMPLE");
+        assert_eq!(ks.selected_chip(KITSU, 0.), 0);
+        assert_eq!(ks.selected_chip(KITSU, 1.), 0);
+        assert_eq!(ks.selected_chip(KITSU, 7.), 1);
+        assert_eq!(ks.selected_chip(KITSU, 8.), 2);
+        assert_eq!(ks.selected_chip(KITSU, 13.), 2);
+        assert_eq!(ks.selected_chip(KITSU, 14.), 3);
+        assert_eq!(ks.selected_chip(KITSU, 20.), 4);
+
+        let kr = score_scale(KITSU, "regular");
+        assert_eq!(kr.selected_chip(KITSU, 0.), 0);
+        assert_eq!(kr.selected_chip(KITSU, 2.), 1);
+        assert_eq!(kr.selected_chip(KITSU, 3.), 1);
+        assert_eq!(kr.selected_chip(KITSU, 15.), 7);
+        assert_eq!(kr.selected_chip(KITSU, 20.), 10);
+
+        let ka = score_scale(KITSU, "advanced");
+        assert_eq!(ka.format_range(15.), "7.5");
+        assert_eq!(ka.parse_range("7.5"), Some(15.));
+        assert_eq!(ka.parse_range("7.3"), Some(15.));
+        assert_eq!(ka.parse_range("7.2"), Some(14.));
+        assert_eq!(ka.parse_range("0.5"), Some(2.));
+        assert_eq!(ka.step_range(0., 1), 2.);
+        assert_eq!(ka.step_range(2., -1), 0.);
+        assert_eq!(ka.step_range(14., 1), 15.);
+        assert_eq!(ka.step_range(20., 1), 20.);
+
+        // MangaUpdates: 1.0..=10.0 in 0.1 steps.
+        let mu = score_scale(MANGAUPDATES, "");
+        assert_eq!(mu.format_range(8.6), "8.6");
+        assert_eq!(mu.parse_range("8.64"), Some(8.6));
+        assert_eq!(mu.parse_range("8.66"), Some(8.7));
+        assert_eq!(mu.parse_range("0.4"), Some(1.0));
+        assert_eq!(mu.step_range(0., 1), 1.0);
+        assert_eq!(mu.step_range(1.0, -1), 0.);
+        assert_eq!(mu.step_range(8.6, 1), 8.7);
+
+        // MangaBaka: rating_steps 1, 5, 10, 20, 25.
+        let mb1 = score_scale(MANGABAKA, "1");
+        assert_eq!(mb1.parse_range("73"), Some(73.));
+        let mb5 = score_scale(MANGABAKA, "5");
+        assert_eq!(mb5.parse_range("83"), Some(85.));
+        assert_eq!(mb5.parse_range("82"), Some(80.));
+        assert_eq!(mb5.step_range(0., 1), 5.);
+        assert_eq!(mb5.step_range(5., -1), 0.);
+        assert_eq!(mb5.step_range(80., 1), 85.);
+        let mb20 = score_scale(MANGABAKA, "20");
+        assert!(matches!(&mb20, ScoreScale::Chips(o) if o.len() == 6));
+        assert_eq!(mb20.selected_chip(MANGABAKA, 55.), 3);
+        let mb25 = score_scale(MANGABAKA, "25");
+        assert!(matches!(&mb25, ScoreScale::Chips(o) if o.len() == 5));
+        assert_eq!(mb25.selected_chip(MANGABAKA, 75.), 3);
     }
 }

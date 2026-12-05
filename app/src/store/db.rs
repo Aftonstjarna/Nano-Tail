@@ -28,6 +28,7 @@ const MIGRATIONS: &[&str] = &[
      SELECT s.key, s.read_url, s.read_page, s.read_pages FROM series s
      WHERE s.read_url IS NOT NULL AND s.read_page IS NOT NULL AND s.read_pages IS NOT NULL AND s.read_pages > 0
        AND NOT EXISTS (SELECT 1 FROM marks m WHERE m.key = s.key AND m.kind = 0 AND m.chapter = s.read_url AND m.read = 0);",
+    "ALTER TABLE trackers ADD COLUMN score_format TEXT NOT NULL DEFAULT '';",
 ];
 
 const SCHEMA: &str = "
@@ -36,7 +37,7 @@ CREATE TABLE IF NOT EXISTS setting_items (key TEXT NOT NULL, sub TEXT NOT NULL, 
 CREATE TABLE IF NOT EXISTS fonts (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS repos (pos INTEGER PRIMARY KEY, url TEXT NOT NULL, name TEXT NOT NULL, key TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS categories (pos INTEGER PRIMARY KEY, name TEXT NOT NULL, sort INTEGER NOT NULL, flags INTEGER NOT NULL, uid INTEGER NOT NULL, version INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS trackers (tracker INTEGER PRIMARY KEY, access TEXT NOT NULL, refresh TEXT NOT NULL, expires INTEGER NOT NULL, user TEXT NOT NULL, user_id INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS trackers (tracker INTEGER PRIMARY KEY, access TEXT NOT NULL, refresh TEXT NOT NULL, expires INTEGER NOT NULL, user TEXT NOT NULL, user_id INTEGER NOT NULL, score_format TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS series (
     key TEXT PRIMARY KEY, pos INTEGER NOT NULL, source TEXT NOT NULL, source_name TEXT NOT NULL, manga TEXT NOT NULL,
     in_library INTEGER NOT NULL, added_at INTEGER NOT NULL, scanlators_chosen INTEGER NOT NULL, independent_chapters INTEGER NOT NULL,
@@ -434,9 +435,9 @@ fn write_group(tx: &Transaction, group: &str, d: &Data) -> Res<()> {
         }
         _ => {
             tx.execute("DELETE FROM trackers", [])?;
-            let mut put = tx.prepare_cached("INSERT INTO trackers(tracker, access, refresh, expires, user, user_id) VALUES(?1, ?2, ?3, ?4, ?5, ?6)")?;
+            let mut put = tx.prepare_cached("INSERT INTO trackers(tracker, access, refresh, expires, user, user_id, score_format) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)")?;
             for (id, l) in &d.trackers {
-                put.execute(params![id, l.access, l.refresh, l.expires, l.user, l.user_id])?;
+                put.execute(params![id, l.access, l.refresh, l.expires, l.user, l.user_id, l.score_format])?;
             }
         }
     }
@@ -516,8 +517,8 @@ impl Db {
                 .prepare("SELECT name, sort, flags, uid, version FROM categories ORDER BY pos")?
                 .query_map([], |r| Ok(Category { name: r.get(0)?, order: r.get(1)?, flags: r.get(2)?, uid: r.get(3)?, version: r.get(4)? }))?
                 .collect::<Result<_, _>>()?;
-            for row in conn.prepare("SELECT tracker, access, refresh, expires, user, user_id FROM trackers")?.query_map([], |r| {
-                Ok((r.get::<_, i64>(0)?, Login { access: r.get(1)?, refresh: r.get(2)?, expires: r.get(3)?, user: r.get(4)?, user_id: r.get(5)? }))
+            for row in conn.prepare("SELECT tracker, access, refresh, expires, user, user_id, score_format FROM trackers")?.query_map([], |r| {
+                Ok((r.get::<_, i64>(0)?, Login { access: r.get(1)?, refresh: r.get(2)?, expires: r.get(3)?, user: r.get(4)?, user_id: r.get(5)?, score_format: r.get(6)? }))
             })? {
                 let (id, login) = row?;
                 data.trackers.insert(id, login);
@@ -823,7 +824,7 @@ mod tests {
             categories: vec![Category { name: "Reading".into(), order: 1, flags: 2, uid: 3, version: 4 }],
             categories_changed: true,
             deleted_categories: vec!["Old".into(), "Older".into()],
-            trackers: [(1, Login { access: "a".into(), refresh: "r".into(), expires: 16, user: "u".into(), user_id: 17 })].into(),
+            trackers: [(1, Login { access: "a".into(), refresh: "r".into(), expires: 16, user: "u".into(), user_id: 17, score_format: "POINT_100".into() })].into(),
         }
     }
 
@@ -932,6 +933,9 @@ mod tests {
         // Settings added since the file was written
         expected.prefs.pinned.clear();
         (expected.prefs.migrate_skip_chapters, expected.prefs.migrate_skip_categories, expected.prefs.migrate_delete_downloads) = (false, false, false);
+        for l in expected.trackers.values_mut() {
+            l.score_format.clear();
+        }
         let s = &mut expected.series[0];
         s.chapter_progress.clear();
         if let Some(p) = &s.progress {

@@ -19,6 +19,7 @@ pub struct TextInput {
     pub placeholder: SharedString,
     pub icon: bool,
     pub numeric: bool,
+    pub decimal: bool,
     pub compact: bool,
     /// Shows dots instead of the text, for passwords.
     pub secret: bool,
@@ -41,6 +42,7 @@ impl TextInput {
             placeholder: placeholder.into(),
             icon: true,
             numeric: false,
+            decimal: false,
             compact: false,
             secret: false,
             back: 0,
@@ -129,6 +131,31 @@ impl TextInput {
         self.text.insert_str(at, s);
     }
 
+    fn filter_numeric(&self, s: &str) -> String {
+        if self.decimal {
+            let mut has_dot = match self.selection() {
+                Some((a, b)) => self.text[..a].contains('.') || self.text[b..].contains('.'),
+                None => self.text.contains('.'),
+            };
+            s.chars()
+                .filter(|&c| {
+                    if c.is_ascii_digit() {
+                        true
+                    } else if c == '.' && !has_dot {
+                        has_dot = true;
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .collect()
+        } else if self.numeric {
+            s.chars().filter(char::is_ascii_digit).collect()
+        } else {
+            s.to_string()
+        }
+    }
+
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         let len = self.text.chars().count();
@@ -180,19 +207,28 @@ impl TextInput {
             }
             ("v", true) => {
                 if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                    let numeric = self.numeric;
-                    let line: String = t.lines().next().unwrap_or("").chars().filter(|c| !numeric || c.is_ascii_digit()).collect();
-                    self.insert(&line);
+                    let line = self.filter_numeric(t.lines().next().unwrap_or(""));
+                    if !line.is_empty() {
+                        self.insert(&line);
+                    }
                 }
             }
             (_, false) => match &k.key_char {
-                Some(ch) if !ch.chars().any(char::is_control) && (!self.numeric || ch.chars().all(|c| c.is_ascii_digit())) => {
-                    let flip = cfg!(target_os = "macos") && window.capslock().on && ch.chars().count() == 1 && ch.chars().all(char::is_alphabetic);
-                    if flip {
-                        let flipped: String = ch.chars().flat_map(|c| if c.is_uppercase() { c.to_lowercase().collect::<Vec<_>>() } else { c.to_uppercase().collect() }).collect();
-                        self.insert(&flipped);
+                Some(ch) if !ch.chars().any(char::is_control) => {
+                    if self.numeric || self.decimal {
+                        let filtered = self.filter_numeric(ch);
+                        if filtered.is_empty() {
+                            return;
+                        }
+                        self.insert(&filtered);
                     } else {
-                        self.insert(ch);
+                        let flip = cfg!(target_os = "macos") && window.capslock().on && ch.chars().count() == 1 && ch.chars().all(char::is_alphabetic);
+                        if flip {
+                            let flipped: String = ch.chars().flat_map(|c| if c.is_uppercase() { c.to_lowercase().collect::<Vec<_>>() } else { c.to_uppercase().collect() }).collect();
+                            self.insert(&flipped);
+                        } else {
+                            self.insert(ch);
+                        }
                     }
                 }
                 _ => return,
