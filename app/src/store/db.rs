@@ -145,6 +145,9 @@ fn settings(d: &Data) -> Settings {
             ("reader_fullscreen", flag(p.reader_fullscreen)),
             ("chapters_oldest_first", flag(p.chapters_oldest_first)),
             ("updates_off", flag(p.updates_off)),
+            ("migrate_skip_chapters", flag(p.migrate_skip_chapters)),
+            ("migrate_skip_categories", flag(p.migrate_skip_categories)),
+            ("migrate_delete_downloads", flag(p.migrate_delete_downloads)),
             ("last_update_check", int(p.last_update_check)),
             ("dismissed_update", text(&p.dismissed_update)),
             ("download_dir", text(&p.download_dir)),
@@ -224,6 +227,9 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.reader_fullscreen = on("reader_fullscreen", p.reader_fullscreen);
     p.chapters_oldest_first = on("chapters_oldest_first", p.chapters_oldest_first);
     p.updates_off = on("updates_off", p.updates_off);
+    p.migrate_skip_chapters = on("migrate_skip_chapters", p.migrate_skip_chapters);
+    p.migrate_skip_categories = on("migrate_skip_categories", p.migrate_skip_categories);
+    p.migrate_delete_downloads = on("migrate_delete_downloads", p.migrate_delete_downloads);
     p.last_update_check = num("last_update_check", p.last_update_check);
     p.dismissed_update = txt("dismissed_update", &p.dismissed_update);
     p.download_dir = txt("download_dir", &p.download_dir);
@@ -798,6 +804,9 @@ mod tests {
                 reader_fullscreen: true,
                 chapters_oldest_first: true,
                 updates_off: true,
+                migrate_skip_chapters: true,
+                migrate_skip_categories: true,
+                migrate_delete_downloads: true,
                 last_update_check: 14,
                 dismissed_update: "0.9.9".into(),
                 source_order: vec!["2".into(), "1".into()],
@@ -922,6 +931,7 @@ mod tests {
         let mut expected = full();
         // Settings added since the file was written
         expected.prefs.pinned.clear();
+        (expected.prefs.migrate_skip_chapters, expected.prefs.migrate_skip_categories, expected.prefs.migrate_delete_downloads) = (false, false, false);
         let s = &mut expected.series[0];
         s.chapter_progress.clear();
         if let Some(p) = &s.progress {

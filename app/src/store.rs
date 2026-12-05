@@ -410,6 +410,13 @@ pub struct Prefs {
     /// Packages of the extensions kept at the top of the sidebar and the installed list
     #[serde(default)]
     pub pinned: Vec<String>,
+    /// What a migration leaves behind, and whether it deletes the old downloads
+    #[serde(default)]
+    pub migrate_skip_chapters: bool,
+    #[serde(default)]
+    pub migrate_skip_categories: bool,
+    #[serde(default)]
+    pub migrate_delete_downloads: bool,
     /// Empty means the default folder inside Nano's data.
     #[serde(default)]
     pub download_dir: String,
