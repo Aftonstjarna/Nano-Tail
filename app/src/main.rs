@@ -19,6 +19,7 @@ mod images;
 mod input;
 mod library;
 mod manga;
+mod menu;
 mod migrate;
 mod page_cache;
 mod palette;
@@ -113,7 +114,19 @@ pub const SLIDE: std::time::Duration = std::time::Duration::from_millis(240);
 
 struct Assets;
 
-const ICONS: [(&str, &[u8]); 11] = [
+const ICONS: [(&str, &[u8]); 23] = [
+    ("icons/tracker-anilist-color.svg", include_bytes!("../assets/icons/tracker-anilist-color.svg")),
+    ("icons/tracker-kitsu-color.svg", include_bytes!("../assets/icons/tracker-kitsu-color.svg")),
+    ("icons/tracker-mangabaka-color.png", include_bytes!("../assets/icons/tracker-mangabaka-color.png")),
+    ("icons/tracker-mangaupdates-color.svg", include_bytes!("../assets/icons/tracker-mangaupdates-color.svg")),
+    ("icons/tracker-myanimelist-color.svg", include_bytes!("../assets/icons/tracker-myanimelist-color.svg")),
+    ("icons/tracker-anilist.svg", include_bytes!("../assets/icons/tracker-anilist.svg")),
+    ("icons/tracker-kitsu.svg", include_bytes!("../assets/icons/tracker-kitsu.svg")),
+    ("icons/tracker-mangabaka.png", include_bytes!("../assets/icons/tracker-mangabaka.png")),
+    ("icons/tracker-mangaupdates.svg", include_bytes!("../assets/icons/tracker-mangaupdates.svg")),
+    ("icons/tracker-myanimelist.svg", include_bytes!("../assets/icons/tracker-myanimelist.svg")),
+    ("icons/pin.svg", include_bytes!("../assets/icons/pin.svg")),
+    ("icons/refresh.svg", include_bytes!("../assets/icons/refresh.svg")),
     ("icons/search.svg", include_bytes!("../assets/icons/search.svg")),
     ("icons/chevron.svg", include_bytes!("../assets/icons/chevron.svg")),
     ("icons/bookmark.svg", include_bytes!("../assets/icons/bookmark.svg")),
@@ -223,7 +236,8 @@ pub(crate) fn remove_history_button(
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .when(overlay, |d| d.absolute().top(u(6.)).right(u(6.)))
+        // Over a cover it needs its own backing to show on bright art
+        .when(overlay, |d| d.absolute().top(u(6.)).right(u(6.)).size(u(26.)).rounded(u(13.)).bg(gpui::rgba((BG << 8) | 0xC8)).hover(|s| s.bg(rgb(BG))))
         .invisible()
         .group_hover(group, |s| s.visible())
         .tooltip(|_, cx| cx.new(|_| Tip("Remove from history".into())).into())
@@ -232,7 +246,7 @@ pub(crate) fn remove_history_button(
                 .path("icons/win-close.svg")
                 .flex_none()
                 .size(u(12.))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(if overlay { TEXT } else { MUTED }))
                 .group_hover("rm-btn", |s| s.size(u(15.)).text_color(rgb(TEXT))),
         )
 }
@@ -553,6 +567,7 @@ struct Root {
     manga: Option<(Entity<MangaView>, Subscription)>,
     migrate: Option<(Entity<migrate::Migrate>, Subscription)>,
     reader: Option<(Entity<Reader>, Subscription)>,
+    menu: Entity<menu::SeriesMenu>,
     palette: Option<palette::Palette>,
     /// A site check or sign-in shown over the window.
     check: Option<Entity<challenge::Check>>,
@@ -563,6 +578,9 @@ struct Root {
     /// Bumped each time the panel opens or closes, or the sidebar folds, so their slides start over.
     panel_moves: usize,
     sidebar_moves: usize,
+    /// The extension whose sidebar row was right-clicked, and where
+    pin_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
+    side_moves: sidebar::Reflow,
     /// Extension icons shown in the sidebar.
     icons: covers::Covers,
     focus: gpui::FocusHandle,
@@ -585,10 +603,18 @@ impl Root {
         let library = cx.new(|cx| Library::new(store.clone(), registry.clone(), cache.clone(), cx));
         let browse = cx.new(|cx| Browse::new(registry.clone(), store.clone(), cache.clone(), cx));
         let global = cx.new(|cx| global::GlobalSearch::new(registry.clone(), store.clone(), cache.clone(), cx));
+        let menu = menu::init(store.clone(), cx);
         let subs = vec![
+            cx.subscribe_in(&menu, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
+            cx.subscribe_in(&menu, window, |this, _, ev: &saved::OpenSaved, window, cx| this.open_saved(ev, window, cx)),
+            cx.subscribe_in(&menu, window, |this, _, ev: &Resume, window, cx| this.resume(ev, window, cx)),
             cx.observe(&registry, |this, _, cx| this.sync_nsfw(cx)),
             cx.subscribe_in(&browse, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
             cx.subscribe_in(&global, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
+            cx.subscribe_in(&global, window, |this, _, ev: &global::SeeAll, window, cx| {
+                this.show(Tab::Browse, window, cx);
+                this.browse.update(cx, |b, cx| b.search_for(&ev.source_id, ev.query.clone(), cx));
+            }),
             cx.subscribe_in(&library, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
             cx.subscribe_in(&library, window, |this, _, ev: &Resume, window, cx| this.resume(ev, window, cx)),
             cx.subscribe_in(&library, window, |this, _, _: &GoBrowse, window, cx| this.show(Tab::Browse, window, cx)),
@@ -627,7 +653,7 @@ impl Root {
             let (store, registry, cache) = (store.clone(), registry.clone(), cache.clone());
             cx.new(|cx| History::new(store, registry, cache, cx))
         });
-        Root { cache, store, registry, tab, library, browse, global, catalog, history, saved: None, settings, manga: None, migrate: None, reader: None, palette: None, check: None, check_sub: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, icons: Default::default(), focus, _subs: subs }
+        Root { cache, store, registry, tab, library, browse, global, catalog, history, saved: None, settings, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, pin_menu: None, side_moves: Default::default(), icons: Default::default(), focus, _subs: subs }
     }
 
     /// Remembers which sources the repos flag as 18+, or as mixing 18+ in, so they can be hidden.
@@ -668,6 +694,7 @@ impl Root {
 
     fn show(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = tab;
+        self.menu.update(cx, |m, cx| m.close(cx));
         self.library.update(cx, |l, cx| {
             l.updates_page = tab == Tab::Updates;
             cx.notify();
@@ -870,12 +897,25 @@ impl Root {
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom_by(1. - zoom(), cx)))
             .child(self.sidebar(cx))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
-                if ev.keystroke.key == "escape" {
-                    this.close_manga(cx);
+                if ev.keystroke.key != "escape" {
+                    return;
+                }
+                if this.menu.read(cx).is_open() {
+                    cx.stop_propagation();
+                    this.menu.update(cx, |m, cx| m.close(cx));
+                } else if this.pin_menu.take().is_some() {
+                    cx.stop_propagation();
+                    cx.notify();
+                } else if let Some(manga) = this.manga.as_ref().map(|(m, _)| m.clone()) {
+                    cx.stop_propagation(); // or macOS would leave full screen too
+                    if !manga.update(cx, |m, cx| m.close_overlay(cx)) {
+                        this.close_manga(cx);
+                    }
                 }
             }))
             .child(div().flex_1().min_w_0().h_full().child(screen))
             .children(panel)
+            .child(self.menu.clone())
             .children(self.palette(cx))
             .children(self.check.clone())
             .children(self.check.as_ref().is_none_or(|c| !c.read(cx).is_open()).then(|| self.banner.clone()))

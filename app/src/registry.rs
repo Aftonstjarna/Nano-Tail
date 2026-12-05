@@ -127,7 +127,7 @@ impl Registry {
         if all.iter().any(|l| l == "en") { vec!["en".into()] } else { all }
     }
 
-    /// Each extension's sources in its enabled languages, in the order the user arranged them.
+    /// Each extension's sources in its enabled languages, pinned ones first, then in the order the user arranged them.
     pub fn browsable(&self, store: &Store) -> Vec<SourceInfo> {
         let mut out: Vec<SourceInfo> = self
             .sources
@@ -139,8 +139,8 @@ impl Registry {
             })
             .cloned()
             .collect();
-        let order = &store.prefs().source_order;
-        out.sort_by_key(|s| order.iter().position(|id| *id == s.id).unwrap_or(usize::MAX));
+        let prefs = store.prefs();
+        out.sort_by_key(|s| (!prefs.pinned.contains(&s.pkg), prefs.source_order.iter().position(|id| *id == s.id).unwrap_or(usize::MAX)));
         out
     }
 

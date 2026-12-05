@@ -96,11 +96,19 @@ pub async fn load_cover(source: &Source, cx: &mut gpui::AsyncApp, url: &str) -> 
 pub enum Fetch {
     Cover(Source),
     Icon,
+    /// A tracker's search result, fetched without an extension
+    Thumb,
 }
 
 async fn fetch(how: Fetch, cx: &mut gpui::AsyncApp, url: &str) -> Result<Picture, String> {
     match how {
         Fetch::Cover(source) => load_cover(&source, cx, url).await,
+        Fetch::Thumb => {
+            let url = url.to_string();
+            cx.background_executor()
+                .spawn(async move { images::decode_bytes(crate::extensions::fetch_icon(&url)?, images::fill(88, 128)).await })
+                .await
+        }
         Fetch::Icon => {
             let url = url.to_string();
             cx.background_executor()

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 mod db;
 
@@ -156,12 +156,13 @@ impl Series {
     }
 
     /// In the library, read, or with an unsynced change.
-    fn kept(&self) -> bool {
+    pub(crate) fn kept(&self) -> bool {
         self.in_library
             || self.progress.is_some()
             || !self.marks.is_empty()
             || !self.bookmarks.is_empty()
             || crate::sync::unsent(self)
+            || crate::sync::unsent_v1(self)
     }
 
     pub fn url(&self) -> &str {
@@ -289,6 +290,23 @@ impl Series {
         self.chapter_progress.get(url).filter(|p| p.partial()).map_or(0, |p| p.page)
     }
 
+    /// Where Continue reading lands in `list`, which is newest first
+    pub fn resume_at(&self, list: &[Value]) -> Option<(usize, usize)> {
+        let Some(p) = &self.progress else { return Some((list.len().checked_sub(1)?, 0)) };
+        let url = |c: &Value| c["url"].as_str().unwrap_or_default().to_string();
+        if let Some(i) = list.iter().position(|c| url(c) == p.chapter_url) {
+            return Some((i, p.page));
+        }
+        // The saved chapter isn't listed, so go on to the next unread one after it and never back
+        let at = self.chapters.iter().position(|c| url(c) == p.chapter_url)?;
+        self.chapters[..at]
+            .iter()
+            .rev()
+            .filter(|c| self.marks.get(&url(c)) != Some(&true))
+            .find_map(|c| list.iter().position(|l| url(l) == url(c)))
+            .map(|i| (i, 0))
+    }
+
     pub fn seed_chapter_progress(&mut self) {
         if !self.chapter_progress.is_empty() {
             return;
@@ -389,6 +407,12 @@ pub struct Prefs {
     /// Paged mode turns pages right to left, as most manga reads.
     #[serde(default)]
     pub right_to_left: bool,
+    /// Paged mode shows two pages side by side when neither is a wide spread.
+    #[serde(default)]
+    pub double_page: bool,
+    /// Space in px between side-by-side pages (double mode) and stacked pages (vertical mode).
+    #[serde(default)]
+    pub page_gap: u32,
     #[serde(default)]
     pub sidebar_collapsed: bool,
     #[serde(default)]
@@ -407,6 +431,16 @@ pub struct Prefs {
     pub dismissed_update: String,
     #[serde(default)]
     pub source_order: Vec<String>,
+    /// Packages of the extensions kept at the top of the sidebar and the installed list
+    #[serde(default)]
+    pub pinned: Vec<String>,
+    /// What a migration leaves behind, and whether it deletes the old downloads
+    #[serde(default)]
+    pub migrate_skip_chapters: bool,
+    #[serde(default)]
+    pub migrate_skip_categories: bool,
+    #[serde(default)]
+    pub migrate_delete_downloads: bool,
     /// Empty means the default folder inside Nano's data.
     #[serde(default)]
     pub download_dir: String,
@@ -424,6 +458,15 @@ pub struct Prefs {
     /// Categories marked NSFW, by their `order`.
     #[serde(default)]
     pub nsfw_categories: Vec<i64>,
+}
+
+impl Prefs {
+    pub fn toggle_pin(&mut self, pkg: &str) {
+        match self.pinned.iter().position(|p| p == pkg) {
+            Some(i) => _ = self.pinned.remove(i),
+            None => self.pinned.push(pkg.into()),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -526,16 +569,24 @@ pub struct Store {
     path: PathBuf,
     db: Arc<Mutex<db::Db>>,
     history_undo_gen: u64,
+    /// What was just removed from the library, for Undo, and when
+    library_undo: Vec<Series>,
+    library_undo_at: Instant,
     data: Data,
     saving: bool,
     dirty: bool,
     pub sync_status: SyncStatus,
+    /// A sync was asked for while one was running
+    sync_again: bool,
     /// The last tracker update that failed, shown on the series page.
     pub track_error: Option<String>,
     pub update: Option<crate::update::Update>,
     pub update_note: &'static str,
     history_undo: Vec<HistoryEntry>,
 }
+
+/// How long a removal can be undone
+const UNDO_FOR: Duration = Duration::from_secs(8);
 
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -651,11 +702,14 @@ impl Store {
         }
         Store {
             history_undo_gen: 0,
+            library_undo: vec![],
+            library_undo_at: Instant::now(),
             path,
             db: Arc::new(Mutex::new(db)),
             data,
             saving: false,
             dirty: false,
+            sync_again: false,
             sync_status: SyncStatus::Idle,
             track_error: None,
             update: None,
@@ -779,6 +833,44 @@ impl Store {
         out
     }
 
+    pub fn library_undo(&self) -> &[Series] {
+        &self.library_undo
+    }
+
+    pub fn remove_from_library(&mut self, source: &str, url: &str, cx: &mut Context<Self>) {
+        let now = now_ms();
+        let removed = self.edit_series(cx, |series| {
+            let s = series.iter_mut().find(|s| s.source == source && s.url() == url && s.in_library)?;
+            let old = s.clone();
+            s.in_library = false;
+            s.added_at = now;
+            Some(old)
+        });
+        let Some(old) = removed else { return };
+        self.library_undo.push(old);
+        let stamp = Instant::now();
+        self.library_undo_at = stamp;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(UNDO_FOR).await;
+            let _ = this.update(cx, |s, cx| {
+                if s.library_undo_at == stamp {
+                    s.dismiss_library_undo(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn undo_library_removal(&mut self, cx: &mut Context<Self>) {
+        let removed = std::mem::take(&mut self.library_undo);
+        self.edit_series(cx, |series| restore_removed(series, removed));
+    }
+
+    pub fn dismiss_library_undo(&mut self, cx: &mut Context<Self>) {
+        self.library_undo.clear();
+        cx.notify();
+    }
+
     pub fn history_undo(&self) -> &[HistoryEntry] {
         &self.history_undo
     }
@@ -823,7 +915,7 @@ impl Store {
         self.history_undo_gen = self.history_undo_gen.wrapping_add(1);
         let stamp = self.history_undo_gen;
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(8)).await;
+            cx.background_executor().timer(UNDO_FOR).await;
             let _ = this.update(cx, |s, cx| {
                 if s.history_undo_gen == stamp {
                     s.dismiss_history_undo(cx);
@@ -866,7 +958,11 @@ impl Store {
 
     pub fn start_sync(&mut self, cx: &mut Context<Self>) -> Option<crate::sync::Config> {
         let c = &mut self.data.sync;
-        if matches!(self.sync_status, SyncStatus::Syncing) || c.host.is_empty() || c.key.is_empty() {
+        if c.host.is_empty() || c.key.is_empty() {
+            return None;
+        }
+        if matches!(self.sync_status, SyncStatus::Syncing) {
+            self.sync_again = true;
             return None;
         }
         if c.device_id.is_empty() {
@@ -877,12 +973,14 @@ impl Store {
         Some(self.data.sync.clone())
     }
 
-    pub fn finish_sync(&mut self, result: Result<usize, String>, cx: &mut Context<Self>) {
+    /// True when another sync was asked for in the meantime
+    pub fn finish_sync(&mut self, result: Result<usize, String>, cx: &mut Context<Self>) -> bool {
         self.sync_status = match result {
             Ok(_) => SyncStatus::Done(now_ms()),
             Err(e) => SyncStatus::Failed(e),
         };
         cx.notify();
+        std::mem::take(&mut self.sync_again)
     }
 
     pub fn zoom(&self) -> f32 {
@@ -1022,30 +1120,33 @@ impl Store {
 
     /// Saves a track and sends it, refreshing the sign-in first if needed.
     pub fn push_track(&mut self, key: (String, String), mut t: Track, cx: &mut Context<Self>) {
-        let Some(mut login) = self.login(t.tracker).cloned() else { return };
+        let Some(login) = self.login(t.tracker).cloned() else { return };
         self.put_track(&key, t.clone(), cx);
         cx.spawn(async move |this, cx| {
             let tracker = t.tracker;
-            let result = cx
+            let (fresh, result) = cx
                 .background_executor()
                 .spawn(async move {
-                    let refreshed = crate::track::refresh(tracker, &mut login)?;
-                    crate::track::push(&login, &mut t)?;
-                    Ok::<_, String>((t, refreshed.then_some(login)))
+                    crate::track::signed_in(tracker, login, move |l| {
+                        crate::track::push(l, &mut t)?;
+                        Ok(t)
+                    })
                 })
                 .await;
-            let _ = this.update(cx, |store, cx| match result {
-                Ok((t, login)) => {
-                    if let Some(l) = login {
-                        store.set_login(tracker, Some(l), cx);
-                    }
-                    store.put_track(&key, t, cx);
-                    store.track_error = None;
+            let _ = this.update(cx, |store, cx| {
+                if let Some(l) = fresh {
+                    store.set_login(tracker, Some(l), cx);
                 }
-                Err(e) => {
-                    eprintln!("{}: {e}", crate::track::name(tracker));
-                    store.track_error = Some(format!("{}: {e}", crate::track::name(tracker)));
-                    cx.notify();
+                match result {
+                    Ok(t) => {
+                        store.put_track(&key, t, cx);
+                        store.track_error = None;
+                    }
+                    Err(e) => {
+                        eprintln!("{}: {e}", crate::track::name(tracker));
+                        store.track_error = Some(format!("{}: {e}", crate::track::name(tracker)));
+                        cx.notify();
+                    }
                 }
             });
         })
@@ -1222,6 +1323,24 @@ pub(crate) fn clear_all_progress(series: &mut [Series], at: i64) -> Vec<HistoryE
         .collect()
 }
 
+pub(crate) fn restore_removed(series: &mut Vec<Series>, removed: Vec<Series>) {
+    for mut old in removed {
+        match series.iter_mut().find(|s| s.source == old.source && s.url() == old.url()) {
+            Some(s) => {
+                s.in_library = true;
+                s.added_at = old.added_at;
+            }
+            None => {
+                // The removal may already have been synced, so send the series again
+                for meta in [&mut old.sync, &mut old.sync1].into_iter().flatten() {
+                    meta.sent.in_library = false;
+                }
+                series.push(old);
+            }
+        }
+    }
+}
+
 pub(crate) fn restore_progress_entries(series: &mut Vec<Series>, saved: Vec<HistoryEntry>) {
     for entry in saved {
         let (source, url, progress, chapter_progress, cleared_at, dropped) = match entry {
@@ -1296,6 +1415,21 @@ mod tests {
         assert_eq!(ago(now - 30 * 3_600_000, now), "Yesterday");
         assert_eq!(ago(now - 4 * 86_400_000, now), "4 days ago");
         assert_eq!(ago(now - 40 * 86_400_000, now), "2025-10-08");
+    }
+
+    #[test]
+    fn continue_reading_never_falls_back_to_an_older_chapter() {
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
+        s.chapters = Arc::new((0..4).rev().map(|i| json!({ "url": format!("/c{i}") })).collect());
+        let all = s.chapters.to_vec();
+        let some = vec![all[0].clone(), all[3].clone()]; // c3 and c0
+        assert_eq!(s.resume_at(&all), Some((3, 0)));
+        s.progress = Some(Progress { chapter_url: "/c1".into(), chapter_name: "".into(), page: 5, pages: 9, at: 0 });
+        assert_eq!(s.resume_at(&all), Some((2, 5)));
+        assert_eq!(s.resume_at(&some), Some((0, 0)));
+        assert_eq!(s.resume_at(&all[3..]), None);
+        s.mark(&["/c3".into()], true);
+        assert_eq!(s.resume_at(&some), None);
     }
 
     #[test]
@@ -1751,4 +1885,22 @@ fn with_nothing_left_it_starts_empty_instead_of_failing() {
     std::fs::remove_file(dir.join("library.json.pre-sqlite")).unwrap();
     wreck(&dir);
     assert!(Store::load(json).all_series().is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn undoing_a_removal_brings_the_series_back_and_resends_it() {
+    let mut old = Series::new("1".into(), "A".into(), serde_json::json!({ "url": "/a" }));
+    old.in_library = true;
+    old.added_at = 42;
+    let mut meta = crate::sync::Meta::default();
+    meta.sent.in_library = true;
+    old.sync = Some(meta);
+    let mut kept = vec![old.clone()];
+    kept[0].in_library = false;
+    restore_removed(&mut kept, vec![old.clone()]);
+    assert!(kept.len() == 1 && kept[0].in_library && kept[0].added_at == 42);
+    let mut dropped = vec![];
+    restore_removed(&mut dropped, vec![old]);
+    assert!(dropped[0].in_library && crate::sync::unsent(&dropped[0]));
 }

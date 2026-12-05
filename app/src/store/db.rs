@@ -28,6 +28,7 @@ const MIGRATIONS: &[&str] = &[
      SELECT s.key, s.read_url, s.read_page, s.read_pages FROM series s
      WHERE s.read_url IS NOT NULL AND s.read_page IS NOT NULL AND s.read_pages IS NOT NULL AND s.read_pages > 0
        AND NOT EXISTS (SELECT 1 FROM marks m WHERE m.key = s.key AND m.kind = 0 AND m.chapter = s.read_url AND m.read = 0);",
+    "ALTER TABLE trackers ADD COLUMN score_format TEXT NOT NULL DEFAULT '';",
 ];
 
 const SCHEMA: &str = "
@@ -36,7 +37,7 @@ CREATE TABLE IF NOT EXISTS setting_items (key TEXT NOT NULL, sub TEXT NOT NULL, 
 CREATE TABLE IF NOT EXISTS fonts (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS repos (pos INTEGER PRIMARY KEY, url TEXT NOT NULL, name TEXT NOT NULL, key TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS categories (pos INTEGER PRIMARY KEY, name TEXT NOT NULL, sort INTEGER NOT NULL, flags INTEGER NOT NULL, uid INTEGER NOT NULL, version INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS trackers (tracker INTEGER PRIMARY KEY, access TEXT NOT NULL, refresh TEXT NOT NULL, expires INTEGER NOT NULL, user TEXT NOT NULL, user_id INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS trackers (tracker INTEGER PRIMARY KEY, access TEXT NOT NULL, refresh TEXT NOT NULL, expires INTEGER NOT NULL, user TEXT NOT NULL, user_id INTEGER NOT NULL, score_format TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS series (
     key TEXT PRIMARY KEY, pos INTEGER NOT NULL, source TEXT NOT NULL, source_name TEXT NOT NULL, manga TEXT NOT NULL,
     in_library INTEGER NOT NULL, added_at INTEGER NOT NULL, scanlators_chosen INTEGER NOT NULL, independent_chapters INTEGER NOT NULL,
@@ -140,11 +141,16 @@ fn settings(d: &Data) -> Settings {
             ("host_heap_mb", opt(p.host_heap_mb)),
             ("vertical_reader", flag(p.vertical_reader)),
             ("right_to_left", flag(p.right_to_left)),
+            ("double_page", flag(p.double_page)),
+            ("page_gap", int(p.page_gap as i64)),
             ("sidebar_collapsed", flag(p.sidebar_collapsed)),
             ("auto_download", flag(p.auto_download)),
             ("reader_fullscreen", flag(p.reader_fullscreen)),
             ("chapters_oldest_first", flag(p.chapters_oldest_first)),
             ("updates_off", flag(p.updates_off)),
+            ("migrate_skip_chapters", flag(p.migrate_skip_chapters)),
+            ("migrate_skip_categories", flag(p.migrate_skip_categories)),
+            ("migrate_delete_downloads", flag(p.migrate_delete_downloads)),
             ("last_update_check", int(p.last_update_check)),
             ("dismissed_update", text(&p.dismissed_update)),
             ("download_dir", text(&p.download_dir)),
@@ -177,7 +183,7 @@ fn settings(d: &Data) -> Settings {
     };
     let strings = |v: &[String]| v.iter().map(|s| text(s)).collect::<Vec<_>>();
     // A plain list that is empty needs no marker, only the entries of a map do.
-    for (key, values) in [("source_order", strings(&p.source_order)), ("nsfw_sources", strings(&p.nsfw_sources)), ("mixed_sources", strings(&p.mixed_sources)), ("deleted_categories", strings(&d.deleted_categories))] {
+    for (key, values) in [("source_order", strings(&p.source_order)), ("pinned", strings(&p.pinned)), ("nsfw_sources", strings(&p.nsfw_sources)), ("mixed_sources", strings(&p.mixed_sources)), ("deleted_categories", strings(&d.deleted_categories))] {
         if !values.is_empty() {
             list(key, "", values);
         }
@@ -219,11 +225,16 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.host_heap_mb = opt("host_heap_mb", p.host_heap_mb);
     p.vertical_reader = on("vertical_reader", p.vertical_reader);
     p.right_to_left = on("right_to_left", p.right_to_left);
+    p.double_page = on("double_page", p.double_page);
+    p.page_gap = num("page_gap", p.page_gap as i64).max(0) as u32;
     p.sidebar_collapsed = on("sidebar_collapsed", p.sidebar_collapsed);
     p.auto_download = on("auto_download", p.auto_download);
     p.reader_fullscreen = on("reader_fullscreen", p.reader_fullscreen);
     p.chapters_oldest_first = on("chapters_oldest_first", p.chapters_oldest_first);
     p.updates_off = on("updates_off", p.updates_off);
+    p.migrate_skip_chapters = on("migrate_skip_chapters", p.migrate_skip_chapters);
+    p.migrate_skip_categories = on("migrate_skip_categories", p.migrate_skip_categories);
+    p.migrate_delete_downloads = on("migrate_delete_downloads", p.migrate_delete_downloads);
     p.last_update_check = num("last_update_check", p.last_update_check);
     p.dismissed_update = txt("dismissed_update", &p.dismissed_update);
     p.download_dir = txt("download_dir", &p.download_dir);
@@ -259,6 +270,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
         let word = || if let Sql::Text(t) = &value { Some(t.clone()) } else { None };
         match key.as_str() {
             "source_order" => d.prefs.source_order.extend(word()),
+            "pinned" => d.prefs.pinned.extend(word()),
             "nsfw_sources" => d.prefs.nsfw_sources.extend(word()),
             "mixed_sources" => d.prefs.mixed_sources.extend(word()),
             "deleted_categories" => d.deleted_categories.extend(word()),
@@ -427,9 +439,9 @@ fn write_group(tx: &Transaction, group: &str, d: &Data) -> Res<()> {
         }
         _ => {
             tx.execute("DELETE FROM trackers", [])?;
-            let mut put = tx.prepare_cached("INSERT INTO trackers(tracker, access, refresh, expires, user, user_id) VALUES(?1, ?2, ?3, ?4, ?5, ?6)")?;
+            let mut put = tx.prepare_cached("INSERT INTO trackers(tracker, access, refresh, expires, user, user_id, score_format) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)")?;
             for (id, l) in &d.trackers {
-                put.execute(params![id, l.access, l.refresh, l.expires, l.user, l.user_id])?;
+                put.execute(params![id, l.access, l.refresh, l.expires, l.user, l.user_id, l.score_format])?;
             }
         }
     }
@@ -509,8 +521,8 @@ impl Db {
                 .prepare("SELECT name, sort, flags, uid, version FROM categories ORDER BY pos")?
                 .query_map([], |r| Ok(Category { name: r.get(0)?, order: r.get(1)?, flags: r.get(2)?, uid: r.get(3)?, version: r.get(4)? }))?
                 .collect::<Result<_, _>>()?;
-            for row in conn.prepare("SELECT tracker, access, refresh, expires, user, user_id FROM trackers")?.query_map([], |r| {
-                Ok((r.get::<_, i64>(0)?, Login { access: r.get(1)?, refresh: r.get(2)?, expires: r.get(3)?, user: r.get(4)?, user_id: r.get(5)? }))
+            for row in conn.prepare("SELECT tracker, access, refresh, expires, user, user_id, score_format FROM trackers")?.query_map([], |r| {
+                Ok((r.get::<_, i64>(0)?, Login { access: r.get(1)?, refresh: r.get(2)?, expires: r.get(3)?, user: r.get(4)?, user_id: r.get(5)?, score_format: r.get(6)? }))
             })? {
                 let (id, login) = row?;
                 data.trackers.insert(id, login);
@@ -791,15 +803,21 @@ mod tests {
                 host_heap_mb: Some(2048),
                 vertical_reader: true,
                 right_to_left: true,
+                double_page: true,
+                page_gap: 16,
                 sidebar_collapsed: true,
                 auto_download: true,
                 fonts: [("ui".to_string(), "Inter".to_string())].into(),
                 reader_fullscreen: true,
                 chapters_oldest_first: true,
                 updates_off: true,
+                migrate_skip_chapters: true,
+                migrate_skip_categories: true,
+                migrate_delete_downloads: true,
                 last_update_check: 14,
                 dismissed_update: "0.9.9".into(),
                 source_order: vec!["2".into(), "1".into()],
+                pinned: vec!["p.two".into(), "p.one".into()],
                 download_dir: "/dl".into(),
                 download_format: Format::Cbz,
                 nsfw: Nsfw { all: true, mixed: true, library: true, updates: true, history: true, downloaded: true, sources: true, extensions: true },
@@ -812,7 +830,7 @@ mod tests {
             categories: vec![Category { name: "Reading".into(), order: 1, flags: 2, uid: 3, version: 4 }],
             categories_changed: true,
             deleted_categories: vec!["Old".into(), "Older".into()],
-            trackers: [(1, Login { access: "a".into(), refresh: "r".into(), expires: 16, user: "u".into(), user_id: 17 })].into(),
+            trackers: [(1, Login { access: "a".into(), refresh: "r".into(), expires: 16, user: "u".into(), user_id: 17, score_format: "POINT_100".into() })].into(),
         }
     }
 
@@ -918,6 +936,14 @@ mod tests {
         let mut db = Db::new(path.clone());
         let back = db.load().expect("add an upgrade step to MIGRATIONS for the change to the tables").unwrap();
         let mut expected = full();
+        // Settings added since the file was written
+        expected.prefs.pinned.clear();
+        expected.prefs.double_page = false;
+        expected.prefs.page_gap = 0;
+        (expected.prefs.migrate_skip_chapters, expected.prefs.migrate_skip_categories, expected.prefs.migrate_delete_downloads) = (false, false, false);
+        for l in expected.trackers.values_mut() {
+            l.score_format.clear();
+        }
         let s = &mut expected.series[0];
         s.chapter_progress.clear();
         if let Some(p) = &s.progress {

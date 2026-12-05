@@ -9,8 +9,9 @@ use crate::registry::Registry;
 use crate::store::{Series, Store, ago, now_ms};
 use crate::{FAINT, MUTED, heading};
 use gpui::{
+    UniformListScrollHandle,
     AnyElement, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    MouseButton, MouseDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::FluentBuilder, rgb, uniform_list,
 };
 use std::ops::Range;
@@ -20,6 +21,8 @@ const PAD: f32 = 40.;
 const GAP: f32 = 24.;
 
 pub struct History {
+    /// Held here so the position survives the reader covering this screen
+    grid: UniformListScrollHandle,
     store: Entity<Store>,
     registry: Entity<Registry>,
     cache: Entity<ImageCache>,
@@ -41,7 +44,7 @@ impl History {
             this.data_gen += 1;
             cx.notify();
         });
-        History { store, registry, cache, covers: Covers::default(), rows: vec![], cols: 1, card_w: CARD_W, data_gen: 0, built: None, _sub: sub }
+        History { grid: UniformListScrollHandle::new(), store, registry, cache, covers: Covers::default(), rows: vec![], cols: 1, card_w: CARD_W, data_gen: 0, built: None, _sub: sub }
     }
 
     fn card(&mut self, i: usize, now: i64, cx: &mut Context<Self>) -> AnyElement {
@@ -53,6 +56,11 @@ impl History {
         let w = self.card_w;
         div()
             .id(("history", i))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                let s = &this.rows[i];
+                let source = this.registry.read(cx).source_or_saved(&s.source, &s.source_name);
+                crate::menu::show(source, s.manga.clone(), None, ev.position, cx);
+            }))
             .group("history-card")
             .w(u(w))
             .flex()
@@ -191,6 +199,7 @@ impl Render for History {
                             .collect::<Vec<_>>()
                     }),
                 )
+                .track_scroll(&self.grid)
                 .flex_1(),
             )
     }

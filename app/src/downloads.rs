@@ -259,6 +259,8 @@ pub enum State {
 
 /// The download queue. One chapter at a time, one page at a time, so sources aren't hammered.
 pub struct Downloads {
+    /// Held here so the position survives the reader covering this screen
+    scroll: gpui::ScrollHandle,
     pub queue: VecDeque<Job>,
     pub states: HashMap<String, State>,
     pub completed_gen: u64,
@@ -273,7 +275,7 @@ impl Global for Shared {}
 
 pub fn init(cx: &mut App) {
     clear_scratch();
-    let entity = cx.new(|_| Downloads { queue: VecDeque::new(), states: HashMap::new(), completed_gen: 0, last_completed: None, running: false, cancelled: HashSet::new() });
+    let entity = cx.new(|_| Downloads { scroll: Default::default(), queue: VecDeque::new(), states: HashMap::new(), completed_gen: 0, last_completed: None, running: false, cancelled: HashSet::new() });
     cx.set_global(Shared(entity));
 }
 
@@ -484,6 +486,7 @@ impl gpui::Render for Downloads {
             .id("downloads")
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .px(u(40.))
             .pt(u(32.))
             .pb(u(40.))

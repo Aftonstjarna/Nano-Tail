@@ -57,6 +57,11 @@ pub fn unsent(s: &Series) -> bool {
     s.sync.as_ref().is_some_and(|m| m.sent != Snapshot::of(s))
 }
 
+/// Changed here since the old whole-library file last had it.
+pub fn unsent_v1(s: &Series) -> bool {
+    s.sync1.as_ref().is_some_and(|m| m.sent != Snapshot::of(s))
+}
+
 fn dirty(s: &Series) -> bool {
     dirty_in(s, &s.sync)
 }
@@ -657,6 +662,62 @@ fn incoming_from(
     Some((ix, raw))
 }
 
+/// Takes a series from a sync reply, keeping whatever was changed here since the last sync
+fn merge_series(series: &mut Vec<Series>, m: &Msg, raw: Option<Raw>, source_names: &HashMap<String, String>, v1: bool) -> Option<(usize, Raw)> {
+    let (source, url) = ((m.int(M_SOURCE) as u64).to_string(), m.str(M_URL));
+    let before = series.iter().find(|s| s.source == source && s.url() == url).cloned();
+    let (ix, raw) = incoming_from(series, m, raw, source_names, false, v1)?;
+    if let Some(before) = before {
+        keep_local(&mut series[ix], &before, v1);
+    }
+    Some((ix, raw))
+}
+
+/// Puts local changes back over the server's, and leaves them marked as unsent
+fn keep_local(s: &mut Series, before: &Series, v1: bool) {
+    let last = if v1 { &before.sync1 } else { &before.sync };
+    let now = if v1 { &mut s.sync1 } else { &mut s.sync };
+    let (Some(last), Some(now)) = (last.as_ref().map(|m| &m.sent), now.as_mut().map(|m| &mut m.sent)) else { return };
+    if before.in_library != last.in_library {
+        s.in_library = before.in_library;
+        now.in_library = last.in_library;
+    }
+    if before.categories != last.categories {
+        s.categories = before.categories.clone();
+        now.categories = last.categories.clone();
+    }
+    if before.tracks != last.tracks {
+        s.tracks = before.tracks.clone();
+        now.tracks = last.tracks.clone();
+    }
+    for url in before.marks.keys().chain(last.marks.keys()) {
+        if before.marks.get(url) != last.marks.get(url) {
+            put(&mut s.marks, url, before.marks.get(url).copied());
+            put(&mut now.marks, url, last.marks.get(url).copied());
+            match before.chapter_progress.get(url) {
+                Some(p) => s.chapter_progress.insert(url.clone(), *p),
+                None => s.chapter_progress.remove(url),
+            };
+        }
+    }
+    for url in before.bookmarks.symmetric_difference(&last.bookmarks) {
+        if before.bookmarks.contains(url) {
+            s.bookmarks.insert(url.clone());
+            now.bookmarks.remove(url);
+        } else {
+            s.bookmarks.remove(url);
+            now.bookmarks.insert(url.clone());
+        }
+    }
+}
+
+fn put(marks: &mut std::collections::BTreeMap<String, bool>, url: &str, read: Option<bool>) {
+    match read {
+        Some(read) => marks.insert(url.to_string(), read),
+        None => marks.remove(url),
+    };
+}
+
 fn reply_from(backup: &Msg, cursor: i64, full_requested: bool) -> Reply {
     let sources = backup.all(B_SOURCES).filter_map(Msg::parse).map(|s| ((s.int(2) as u64).to_string(), s.str(1))).collect();
     let mangas = backup.all(B_MANGA).filter_map(Msg::parse).collect();
@@ -878,7 +939,9 @@ pub fn run(store: Entity<Store>, cx: &mut App) {
             Ok(taken + v1_pass(&store, &mut cfg, cx).await?)
         }
         .await;
-        store.update(cx, |s, cx| s.finish_sync(result, cx));
+        if store.update(cx, |s, cx| s.finish_sync(result, cx)) {
+            cx.update(|cx| run(store, cx));
+        }
     })
     .detach();
 }
@@ -1136,7 +1199,7 @@ impl Store {
         let mut taken = 0;
         self.edit_series(cx, |series| {
             for m in &reply.mangas {
-                if incoming_from(series, m, None, &reply.sources, false, true).is_some() {
+                if merge_series(series, m, None, &reply.sources, true).is_some() {
                     taken += 1;
                 }
             }
@@ -1167,7 +1230,7 @@ impl Store {
                 let (source, url) = ((m.int(M_SOURCE) as u64).to_string(), m.str(M_URL));
                 let known = series.iter().any(|s| s.source == source && s.url() == url);
                 let raw = if known { Raw::load(&dir, &source, &url) } else { None };
-                if let Some((_, raw)) = incoming(series, m, raw, &reply.sources, false) {
+                if let Some((_, raw)) = merge_series(series, m, raw, &reply.sources, false) {
                     raw.save(&dir, &source, &url);
                     taken += 1;
                 }
@@ -1186,6 +1249,48 @@ mod tests {
         let mut s = Series::new("7537715367149829912".into(), "Comix".into(), json!({ "url": "/m", "title": "T" }));
         s.chapters = Arc::new((0..4).rev().map(|i| json!({ "url": format!("/c{i}"), "name": format!("Ch.{i}") })).collect());
         s
+    }
+
+    #[test]
+    fn the_old_file_does_not_undo_a_removal_the_new_sync_already_took() {
+        let mut s = series();
+        s.in_library = true;
+        let file = outgoing(&s, None, 1000).0;
+        s.sync1 = Some(Meta { sent: Snapshot::of(&s) });
+        s.in_library = false;
+        s.sync = Some(Meta { sent: Snapshot::of(&s) });
+        assert!(s.kept(), "dropping it here would let the old file add it back");
+        let mut list = vec![s];
+        merge_series(&mut list, &file, None, &HashMap::new(), true).unwrap();
+        assert!(!list[0].in_library && unsent_v1(&list[0]));
+    }
+
+    #[test]
+    fn a_reply_merges_around_what_changed_here_while_it_was_on_the_way() {
+        let mut s = series();
+        s.in_library = true;
+        s.bookmarks.insert("/c0".into());
+        let (_, raw) = outgoing(&s, None, 1000);
+        s.sync = Some(Meta { sent: Snapshot::of(&s) });
+        // Here a chapter is read and a bookmark removed, while the phone bookmarks another
+        s.mark(&["/c1".to_string()], true);
+        s.bookmarks.remove("/c0");
+        let mut reply = raw.manga.clone();
+        for (url, order) in [("/c0", 3), ("/c3", 0)] {
+            let mut c = raw.chapters.get(url).cloned().unwrap_or_else(|| new_chapter(&s.chapters[order], order));
+            c.set_int(C_BOOKMARK, 1);
+            reply.push(M_CHAPTERS, &c);
+        }
+        let mut list = vec![s];
+        let (_, raw) = merge_series(&mut list, &reply, Some(raw), &HashMap::new(), false).unwrap();
+        assert!(list[0].bookmarks.contains("/c3") && !list[0].bookmarks.contains("/c0"));
+        assert_eq!(list[0].marks.get("/c1"), Some(&true));
+        let (out, _) = outgoing(&list[0], Some(raw), 2000);
+        let sent: HashMap<String, Msg> = out.all(M_CHAPTERS).filter_map(Msg::parse).map(|c| (c.str(C_URL), c)).collect();
+        // Chapters that came with the reply go back as they were unless they changed here
+        assert!(sent.get("/c3").and_then(|c| c.bool(C_BOOKMARK)).unwrap_or(true));
+        assert_eq!(sent["/c0"].bool(C_BOOKMARK), Some(false));
+        assert_eq!(sent["/c1"].bool(C_READ), Some(true));
     }
 
     #[test]
