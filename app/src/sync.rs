@@ -52,15 +52,14 @@ impl Snapshot {
     }
 }
 
-/// The reply's series was changed here after it was sent, so taking the reply would undo that
-fn held(series: &[Series], m: &Msg) -> bool {
-    let (source, url) = ((m.int(M_SOURCE) as u64).to_string(), m.str(M_URL));
-    series.iter().any(|s| s.source == source && s.url() == url && unsent(s))
-}
-
 /// Changed here since the last sync.
 pub fn unsent(s: &Series) -> bool {
     s.sync.as_ref().is_some_and(|m| m.sent != Snapshot::of(s))
+}
+
+/// Changed here since the old whole-library file last had it.
+pub fn unsent_v1(s: &Series) -> bool {
+    s.sync1.as_ref().is_some_and(|m| m.sent != Snapshot::of(s))
 }
 
 fn dirty(s: &Series) -> bool {
@@ -1200,7 +1199,7 @@ impl Store {
         let mut taken = 0;
         self.edit_series(cx, |series| {
             for m in &reply.mangas {
-                if !held(series, m) && incoming_from(series, m, None, &reply.sources, false, true).is_some() {
+                if merge_series(series, m, None, &reply.sources, true).is_some() {
                     taken += 1;
                 }
             }
@@ -1253,13 +1252,17 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_leaves_alone_a_series_changed_while_it_was_on_the_way() {
+    fn the_old_file_does_not_undo_a_removal_the_new_sync_already_took() {
         let mut s = series();
+        s.in_library = true;
+        let file = outgoing(&s, None, 1000).0;
+        s.sync1 = Some(Meta { sent: Snapshot::of(&s) });
+        s.in_library = false;
         s.sync = Some(Meta { sent: Snapshot::of(&s) });
-        let reply = new_manga(&s);
-        assert!(!held(std::slice::from_ref(&s), &reply));
-        s.in_library = !s.in_library;
-        assert!(held(&[s], &reply));
+        assert!(s.kept(), "dropping it here would let the old file add it back");
+        let mut list = vec![s];
+        merge_series(&mut list, &file, None, &HashMap::new(), true).unwrap();
+        assert!(!list[0].in_library && unsent_v1(&list[0]));
     }
 
     #[test]

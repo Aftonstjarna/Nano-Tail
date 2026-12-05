@@ -156,12 +156,13 @@ impl Series {
     }
 
     /// In the library, read, or with an unsynced change.
-    fn kept(&self) -> bool {
+    pub(crate) fn kept(&self) -> bool {
         self.in_library
             || self.progress.is_some()
             || !self.marks.is_empty()
             || !self.bookmarks.is_empty()
             || crate::sync::unsent(self)
+            || crate::sync::unsent_v1(self)
     }
 
     pub fn url(&self) -> &str {
