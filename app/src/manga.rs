@@ -5,7 +5,7 @@ use crate::u;
 use crate::covers::{Covers, Fetch};
 use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput};
-use crate::store::{Store, default_hidden, now_ms, scanlator_counts, visible_chapters};
+use crate::store::{ChapterProgress, Store, default_hidden, now_ms, scanlator_counts, visible_chapters};
 use crate::{ACCENT, ACCENT_TEXT, BODY, FAINT, HOVER, LINE, MUTED, RULE, SURFACE, Source, TEXT, heading, pill};
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, Bounds, Context, Corners, Entity, EventEmitter, FocusHandle, FontWeight, Hsla, InteractiveElement,
@@ -73,6 +73,7 @@ pub struct MangaView {
     updating: bool,
     /// Read state of each chapter in `visible`, and the bookmarked urls, from the saved record.
     read: Vec<bool>,
+    partial: Vec<Option<ChapterProgress>>,
     bookmarks: std::collections::BTreeSet<String>,
     /// Folder names of the chapters on disk.
     downloaded: std::collections::HashSet<String>,
@@ -173,6 +174,7 @@ impl MangaView {
             list: ListState::new(0, ListAlignment::Top, u(800.)),
             items: vec![],
             read: vec![],
+            partial: vec![],
             bookmarks: Default::default(),
             row_menu: None,
             cat_menu: false,
@@ -229,7 +231,10 @@ impl MangaView {
                         this.status = "".into();
                         this.save(cx, |_| {});
                         if crate::demo().is_some() && !this.chapters.is_empty() && !crate::demo_mode().starts_with("series") {
-                            cx.emit(MangaEvent::Read { chapters: this.chapters.clone(), index: this.chapters.len() - 1, page: 0 });
+                         let last = this.chapters.len() - 1;
+                         let url = this.chapters[last]["url"].as_str().unwrap_or_default();
+                         let page = this.store.read(cx).get(&this.source.id, this.url()).map_or(0, |s| s.resume_page(url));
+                         cx.emit(MangaEvent::Read { chapters: this.chapters.clone(), index: last, page });
                         }
                     }
                     Err(e) => this.status = e.into(),
@@ -609,7 +614,13 @@ impl MangaView {
     }
 
     fn read(&mut self, index: usize, page: usize, cx: &mut Context<Self>) {
-        cx.emit(MangaEvent::Read { chapters: self.visible.clone(), index, page });
+     let page = if page > 0 {
+         page
+     } else {
+         let url = self.visible.get(index).and_then(|c| c["url"].as_str()).unwrap_or_default();
+         self.store.read(cx).get(&self.source.id, self.url()).map_or(0, |s| s.resume_page(url))
+     };
+     cx.emit(MangaEvent::Read { chapters: self.visible.clone(), index, page });
     }
 
     fn url(&self) -> &str {
@@ -651,6 +662,7 @@ impl MangaView {
                 let date = ch["dateUpload"].as_i64().filter(|ms| *ms > 0).map(ymd).unwrap_or_default();
                 let group = ch["scanlator"].as_str().unwrap_or("").to_string();
                 let read = self.read.get(i).copied().unwrap_or(false);
+                let partial = self.partial.get(i).copied().flatten().filter(|p| !read && p.partial());
                 let bookmarked = ch["url"].as_str().is_some_and(|u| self.bookmarks.contains(u));
                 let open = self.row_menu.is_some_and(|(m, _)| m == i);
                 div()
@@ -683,8 +695,22 @@ impl MangaView {
                                             .when(bookmarked, |d| d.child(gpui::svg().path("icons/bookmark.svg").flex_none().size(u(12.)).text_color(rgb(crate::ACCENT))))
                                             .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(rgb(if read { FAINT } else { crate::TEXT })).child(name)),
                                     )
-                                    .when(!group.is_empty(), |d| d.child(div().truncate().text_size(u(12.)).text_color(rgb(FAINT)).child(group))),
-                            )
+                                    .when(!group.is_empty(), |d| d.child(div().truncate().text_size(u(12.)).text_color(rgb(FAINT)).child(group)))
+                                    .when_some(partial, |d, p| {
+                                        let pct = ((p.fraction() * 100.).round() as usize).clamp(1, 99);
+                                        d.child(
+                                            mono(div())
+                                                .mt(u(2.))
+                                                .text_size(u(11.))
+                                                .text_color(rgb(FAINT))
+                                                .flex()
+                                                .items_center()
+                                                .gap(u(4.))
+                                                .child(format!("Page {} of {} ·", p.page + 1, p.pages))
+                                                .child(div().text_color(rgb(ACCENT_TEXT)).child(format!("{pct}%"))),
+                                        )
+                                    }),
+                )
                             .children(self.download_badge(i, cx))
                             .child(mono(div()).flex_none().w(u(DATE_W)).text_color(rgb(if read { FAINT } else { MUTED })).child(date))
                             .child(
@@ -1171,6 +1197,10 @@ impl Render for MangaView {
             self.visible = Arc::new(visible);
             let saved = self.store.read(cx).get(&self.source.id, self.url());
             self.read = saved.map_or_else(|| vec![false; self.visible.len()], |s| s.read_flags(&self.visible));
+            self.partial = saved.map_or_else(
+                || vec![None; self.visible.len()],
+                |s| self.visible.iter().map(|c| s.chapter_progress.get(c["url"].as_str().unwrap_or_default()).copied()).collect(),
+            );
             self.bookmarks = saved.map(|s| s.bookmarks.clone()).unwrap_or_default();
             self.rows = (0..self.visible.len())
                 .filter(|&i| self.query.is_empty() || self.visible[i]["name"].as_str().unwrap_or("").to_lowercase().contains(&self.query))
