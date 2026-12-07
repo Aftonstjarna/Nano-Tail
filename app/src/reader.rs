@@ -9,8 +9,8 @@ use gpui::{
     AnyElement, Bounds, Context, DispatchPhase, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
     KeyDownEvent, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Pixels, Point, Render, ScrollEvent, ScrollStrategy, SharedString, Size, StatefulInteractiveElement, Styled,
-    UniformListScrollHandle, Window, canvas, div, img, list, point, prelude::FluentBuilder, px, relative, rgb, rgba,
-    uniform_list,
+    TouchDragEvent, TouchPhase, UniformListScrollHandle, Window, canvas, div, img, list, point, prelude::FluentBuilder, px,
+    relative, rgb, rgba, uniform_list,
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -723,15 +723,49 @@ impl Reader {
                     });
                 }
             });
+            let e = entity.clone();
             window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
                 if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
-                    let _ = entity.update(cx, |r, cx| {
+                    let _ = e.update(cx, |r, cx| {
                         if r.scrubbing {
                             r.scrubbing = false;
                             cx.stop_propagation();
                             r.show_chrome(Duration::from_secs(3), cx);
                         }
                     });
+                }
+            });
+            let e = entity.clone();
+            window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    match ev.phase {
+                        TouchPhase::Started if bounds.contains(&ev.start_position) => {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            let _ = e.update(cx, |r, cx| {
+                                r.scrubbing = true;
+                                r.scrub_to(ev.position, bounds, window, cx);
+                            });
+                        }
+                        TouchPhase::Moved => {
+                            let _ = e.update(cx, |r, cx| {
+                                if r.scrubbing {
+                                    cx.stop_propagation();
+                                    r.scrub_to(ev.position, bounds, window, cx);
+                                }
+                            });
+                        }
+                        TouchPhase::Ended | TouchPhase::Cancelled => {
+                            let _ = e.update(cx, |r, cx| {
+                                if r.scrubbing {
+                                    r.scrubbing = false;
+                                    cx.stop_propagation();
+                                    r.show_chrome(Duration::from_secs(3), cx);
+                                }
+                            });
+                        }
+                        _ => {}
+                    }
                 }
             });
         })
@@ -1282,7 +1316,8 @@ impl Render for Reader {
                         .border_color(rgb(crate::LINE))
                         .child(mode_button("prev-ch", "‹", false).when(!has_prev, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
-                            this.prev_chapter(cx)
+                            this.extend_chrome(cx);
+                            this.prev_chapter(cx);
                         })))
                         .child(mode_button("chapters", "Chapters", self.chapter_menu).on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
@@ -1290,15 +1325,26 @@ impl Render for Reader {
                         })))
                         .child(mode_button("next-ch", "›", false).when(!has_next, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
+                            this.extend_chrome(cx);
                             if this.chapter > 0 {
                                 this.next_chapter(cx)
                             }
                         })))
                         .child(div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(LINE)))
-                        .child(mode_button("ltr", "Left to right", paged && !self.rtl).on_click(cx.listener(|this, _, window, cx| this.set_direction(false, window, cx))))
-                        .child(mode_button("rtl", "Right to left", paged && self.rtl).on_click(cx.listener(|this, _, window, cx| this.set_direction(true, window, cx))))
+                        .child(mode_button("ltr", "Left to right", paged && !self.rtl).on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.extend_chrome(cx);
+                            this.set_direction(false, window, cx);
+                        })))
+                        .child(mode_button("rtl", "Right to left", paged && self.rtl).on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.extend_chrome(cx);
+                            this.set_direction(true, window, cx);
+                        })))
                         .child(mode_button("vertical", "Vertical", !paged).on_click(cx.listener(
                             |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.extend_chrome(cx);
                                 if this.mode != Mode::Vertical {
                                     this.toggle_mode(window, cx)
                                 }
@@ -1308,10 +1354,12 @@ impl Render for Reader {
                             d.child(div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(LINE)))
                                 .child(mode_button("single", "Single", !self.double_page).on_click(cx.listener(|this, _, window, cx| {
                                     cx.stop_propagation();
+                                    this.extend_chrome(cx);
                                     this.set_double_page(false, window, cx)
                                 })))
                                 .child(mode_button("double", "Double", self.double_page).on_click(cx.listener(|this, _, window, cx| {
                                     cx.stop_propagation();
+                                    this.extend_chrome(cx);
                                     this.set_double_page(true, window, cx)
                                 })))
                         })
