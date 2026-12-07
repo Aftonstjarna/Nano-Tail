@@ -329,7 +329,7 @@ impl SeriesMenu {
                 }
             }))
             .on_click(cx.listener(|this, _, _, cx| {
-                this.menu_categories = true;
+                this.menu_categories = !this.menu_categories;
                 cx.notify();
             }));
         // Beside the menu, on whichever side has room
@@ -400,7 +400,7 @@ impl SeriesMenu {
                 }
             }));
         let menu = gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(u(8.)).child(menu)).with_priority(2);
-        let watch = self.menu_categories.then(|| on_leave(self.categories_row.clone(), self.categories_list.clone(), cx.entity()));
+        let watch = (self.menu_categories && !window.last_input_was_touch()).then(|| on_leave(self.categories_row.clone(), self.categories_list.clone(), cx.entity()));
         Some(div().absolute().child(menu).children(list).children(watch).into_any_element())
     }
 }

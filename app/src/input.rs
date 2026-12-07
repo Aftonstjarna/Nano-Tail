@@ -57,6 +57,9 @@ impl TextInput {
 
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
+        if window.last_input_was_touch() {
+            window.request_virtual_keyboard();
+        }
         self.reset_blink(cx);
     }
 
