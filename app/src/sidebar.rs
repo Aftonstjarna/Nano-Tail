@@ -227,7 +227,9 @@ impl Root {
                 let (grab, target, ids) = (s.id.clone(), s.id.clone(), order.clone());
                 let (here, line) = (s.id.clone(), order.clone());
                 let (pin, pkg) = (pins.contains(&s.pkg), s.pkg.clone());
+                let lp_pkg = pkg.clone();
                 item(SharedString::from(format!("side-{}", s.id)), short, name.clone(), on, narrow)
+                    .relative()
                     .group("source-row")
                     .when(!narrow, |d| d.child(grip()))
                     .on_drag(Dragged(grab, pin), move |_, _, _, cx| cx.new(|_| Tip(name.clone())))
@@ -259,6 +261,10 @@ impl Root {
                         this.pin_menu = Some((pkg.clone(), ev.position));
                         cx.notify();
                     }))
+                    .child(crate::long_press_target(cx.listener(move |this, ev: &gpui::LongPressEvent, _, cx| {
+                        this.pin_menu = Some((lp_pkg.clone(), ev.start_position));
+                        cx.notify();
+                    })))
                     .into_any_element()
             })
             .collect();

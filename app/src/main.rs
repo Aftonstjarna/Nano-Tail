@@ -253,6 +253,35 @@ pub(crate) fn remove_history_button(
         )
 }
 
+/// Listens for a touch long-press starting over the parent element's bounds.
+/// Requires `.relative()` on the parent element; claiming via `prevent_default()` suppresses tap fallback and tooltips.
+pub(crate) fn long_press_target(
+    on_press: impl Fn(&gpui::LongPressEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let on_press = std::rc::Rc::new(on_press);
+    gpui::canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+        move |_, hitbox, window, _| {
+            let on_press = on_press.clone();
+            window.on_mouse_event(move |ev: &gpui::LongPressEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Bubble
+                    && !window.default_prevented()
+                    && ev.phase == gpui::TouchPhase::Started
+                    && hitbox.is_hovered(window)
+                {
+                    on_press(ev, window, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
 /// Shared banner offering Undo after removing items from History or Continue reading.
 pub(crate) fn history_undo_banner(
     id_prefix: &'static str,

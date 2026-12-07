@@ -490,7 +490,9 @@ impl Library {
                 };
             div()
                 .id(("shelf", ix))
+                .relative()
                 .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(ix, ev.position, cx)))
+                .child(crate::long_press_target(cx.listener(move |this, ev: &gpui::LongPressEvent, _, cx| this.menu(ix, ev.start_position, cx))))
                     .group("shelf-card")
                 .w(u(w))
                 .flex_none()
@@ -790,6 +792,7 @@ impl Library {
         let unread = self.stats[i].unread;
         let row = div()
             .id(("line", i))
+            .relative()
             .px(u(6.))
             .py(u(8.))
             .flex()
@@ -821,6 +824,7 @@ impl Library {
                     .map(|d| if unread > 0 { d.child(format!("{unread} new")) } else { d.child(crate::check(16., ACCENT_TEXT)) }),
             )
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(i, ev.position, cx)))
+            .child(crate::long_press_target(cx.listener(move |this, ev: &gpui::LongPressEvent, _, cx| this.menu(i, ev.start_position, cx))))
             .on_click(cx.listener(move |this, _, _, cx| this.open(i, cx)));
         div().w_full().px(u(PAD)).child(row).into_any_element()
     }
@@ -837,6 +841,7 @@ impl Library {
         };
         div()
             .id(("lib", i))
+            .relative()
             .w(u(self.card_w))
             .flex()
             .flex_col()
@@ -846,6 +851,7 @@ impl Library {
             .child(div().text_size(u(13.5)).font_weight(FontWeight::MEDIUM).truncate().child(title))
             .child(div().mt(u(-5.)).text_size(u(12.)).text_color(rgb(FAINT)).truncate().child(sub))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(i, ev.position, cx)))
+            .child(crate::long_press_target(cx.listener(move |this, ev: &gpui::LongPressEvent, _, cx| this.menu(i, ev.start_position, cx))))
             .on_click(cx.listener(move |this, _, _, cx| this.open(i, cx)))
             .into_any_element()
     }
@@ -895,7 +901,9 @@ impl Library {
         };
         let card = div()
             .id(("drop", i))
+            .relative()
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(si, ev.position, cx)))
+            .child(crate::long_press_target(cx.listener(move |this, ev: &gpui::LongPressEvent, _, cx| this.menu(si, ev.start_position, cx))))
             .flex()
             .gap(u(16.))
             .p(u(12.))

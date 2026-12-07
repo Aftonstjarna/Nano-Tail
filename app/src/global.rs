@@ -123,8 +123,10 @@ impl GlobalSearch {
                         let image = self.covers.get(&self.cache, Some(Fetch::Cover(source.clone())), url.as_deref(), |g: &mut GlobalSearch| &mut g.covers, cx);
                         let source = source.clone();
                         let (menu_source, menu_manga) = (source.clone(), manga.clone());
+                        let (lp_source, lp_manga) = (source.clone(), manga.clone());
                         div()
                             .id(SharedString::from(format!("g-{i}-{j}")))
+                            .relative()
                             .w(u(CARD))
                             .flex_none()
                             .flex()
@@ -132,6 +134,7 @@ impl GlobalSearch {
                             .gap_2()
                             .cursor_pointer()
                             .on_mouse_down(gpui::MouseButton::Right, move |ev, _, cx| crate::menu::show(menu_source.clone(), menu_manga.clone(), None, ev.position, cx))
+                            .child(crate::long_press_target(move |ev, _, cx| crate::menu::show(lp_source.clone(), lp_manga.clone(), None, ev.start_position, cx)))
                             .child(cover(image, &title, CARD, CARD * CARD_H / CARD_W, 0))
                             .child(div().text_size(u(12.5)).font_weight(FontWeight::MEDIUM).line_clamp(2).child(title))
                             .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenManga { source: source.clone(), manga: manga.clone() })))

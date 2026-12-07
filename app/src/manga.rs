@@ -804,6 +804,7 @@ impl MangaView {
                     .child(
                         div()
                             .id(("chapter", i))
+                            .relative()
                             .group("chapter-row")
                             .when(open, |d| d.bg(rgb(SURFACE)))
                             .w_full()
@@ -872,6 +873,10 @@ impl MangaView {
                                 this.row_menu = Some((i, ev.position));
                                 cx.notify();
                             }))
+                            .child(crate::long_press_target(cx.listener(move |this, ev: &gpui::LongPressEvent, _, cx| {
+                                this.row_menu = Some((i, ev.start_position));
+                                cx.notify();
+                            })))
                             .on_click(cx.listener(move |this, _, _, cx| this.read(i, 0, cx))),
                     )
                     .into_any_element()

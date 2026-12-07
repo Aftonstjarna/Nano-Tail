@@ -56,11 +56,17 @@ impl History {
         let w = self.card_w;
         div()
             .id(("history", i))
+            .relative()
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                 let s = &this.rows[i];
                 let source = this.registry.read(cx).source_or_saved(&s.source, &s.source_name);
                 crate::menu::show(source, s.manga.clone(), None, ev.position, cx);
             }))
+            .child(crate::long_press_target(cx.listener(move |this, ev: &gpui::LongPressEvent, _, cx| {
+                let s = &this.rows[i];
+                let source = this.registry.read(cx).source_or_saved(&s.source, &s.source_name);
+                crate::menu::show(source, s.manga.clone(), None, ev.start_position, cx);
+            })))
             .group("history-card")
             .w(u(w))
             .flex()

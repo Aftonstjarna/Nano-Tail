@@ -112,10 +112,15 @@ impl Saved {
         let w = self.card_w;
         div()
             .id(("saved", i))
+            .relative()
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                 let row = &this.rows[i];
                 crate::menu::show(row.source.clone(), row.manga.clone(), Some(row.chapters.clone()), ev.position, cx);
             }))
+            .child(crate::long_press_target(cx.listener(move |this, ev: &gpui::LongPressEvent, _, cx| {
+                let row = &this.rows[i];
+                crate::menu::show(row.source.clone(), row.manga.clone(), Some(row.chapters.clone()), ev.start_position, cx);
+            })))
             .w(u(w))
             .flex()
             .flex_col()
