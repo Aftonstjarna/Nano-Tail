@@ -8,10 +8,9 @@ use crate::{BG, FAINT, HOVER, LINE, MUTED, SURFACE, Source, TEXT, drop_images, p
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, DispatchPhase, Entity, EventEmitter, FocusHandle, InteractiveElement,
     IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent,
-    ParentElement, Pixels, Point, Render, ScrollEvent, ScrollStrategy, SharedString, Size, StatefulInteractiveElement, Styled,
-    TouchDragEvent, TouchPhase, UniformListScrollHandle, Window, canvas, div, img, list, point, prelude::FluentBuilder, px,
-    relative, rgb, rgba, uniform_list,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollEvent, ScrollSource, ScrollStrategy, SharedString, Size,
+    StatefulInteractiveElement, Styled, TouchDragEvent, TouchPhase, UniformListScrollHandle, Window, canvas, div, img,
+    list, point, prelude::FluentBuilder, px, relative, rgb, rgba, uniform_list,
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -89,6 +88,9 @@ pub struct Reader {
     decoded_zoom: f32,
     stale: HashSet<usize>,
     zoom_gen: u64,
+    /// Horizontal drag offset during a paged touch swipe
+    swipe_x: f32,
+    swiping: bool,
     /// Last midpoint during a two-finger pinch gesture, for simultaneous panning
     pinch_pos: Option<Point<Pixels>>,
 }
@@ -153,6 +155,8 @@ impl Reader {
             decoded_zoom: 1.,
             stale: HashSet::new(),
             zoom_gen: 0,
+            swipe_x: 0.,
+            swiping: false,
             pinch_pos: None,
         };
         if this.store.read(cx).prefs().reader_fullscreen && !window.is_fullscreen() {
@@ -200,6 +204,8 @@ impl Reader {
         }
         self.zoom = zoom;
         self.pan = zoom_pan(self.pan, focal, ratio);
+        self.swipe_x = 0.;
+        self.swiping = false;
         if self.mode == Mode::Vertical {
             self.strip.remeasure();
         }
@@ -227,12 +233,48 @@ impl Reader {
         .detach();
     }
 
-    /// Cmd or Ctrl with the wheel zooms, and otherwise the wheel moves around a zoomed page
+    /// Cmd or Ctrl with the wheel zooms, touch swipes turn unzoomed pages, and otherwise scrolls/pans
     fn on_wheel(&mut self, ev: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.scrubbing {
+            return;
+        }
         let delta = ev.delta.pixel_delta(px(WHEEL_STEP));
         if ev.modifiers.secondary(cx) {
             cx.stop_propagation();
             self.set_zoom_at(self.zoom * (f32::from(delta.y) / 600.).exp(), ev.position, window, cx);
+            return;
+        }
+        if self.mode == Mode::Paged && ev.source == ScrollSource::Touch {
+            cx.stop_propagation();
+            if self.zoom <= 1.01 {
+                match ev.touch_phase {
+                    TouchPhase::Started => {
+                        self.swiping = true;
+                        self.swipe_x = f32::from(delta.x);
+                    }
+                    TouchPhase::Moved if self.swiping => {
+                        self.swipe_x += f32::from(delta.x);
+                    }
+                    TouchPhase::Ended if self.swiping => {
+                        if let Some(dir) = swipe_delta(self.swipe_x, f32::from(self.viewport.width), self.forward()) {
+                            self.go(dir, window, cx);
+                        }
+                        self.swipe_x = 0.;
+                        self.swiping = false;
+                    }
+                    TouchPhase::Cancelled => {
+                        self.swipe_x = 0.;
+                        self.swiping = false;
+                    }
+                    _ => {}
+                }
+            } else {
+                self.swipe_x = 0.;
+                self.swiping = false;
+                self.pan.x += f32::from(delta.x);
+                self.pan.y += f32::from(delta.y);
+            }
+            cx.notify();
             return;
         }
         self.pan.x += f32::from(delta.x);
@@ -307,6 +349,8 @@ impl Reader {
         self.inflight.clear();
         self.generation += 1;
         self.glide = 0.;
+        self.swipe_x = 0.;
+        self.swiping = false;
         self.pinch_pos = None;
         self.strip.reset(0);
         self.status = "Loading chapter…".into();
@@ -503,6 +547,8 @@ impl Reader {
         self.inflight.clear();
         self.generation += 1;
         self.glide = 0.;
+        self.swipe_x = 0.;
+        self.swiping = false;
         self.pinch_pos = None;
         if !self.pages.is_empty() {
             self.strip.reset(self.pages.len() + 1);
@@ -1017,6 +1063,17 @@ fn zoom_pan(pan: Point<f32>, focal: Point<f32>, ratio: f32) -> Point<f32> {
     point(pan.x * ratio + focal.x * (1. - ratio), pan.y * ratio + focal.y * (1. - ratio))
 }
 
+fn swipe_delta(swipe_x: f32, viewport_width: f32, forward: isize) -> Option<isize> {
+    let threshold = (viewport_width * 0.15).clamp(48., 120.);
+    if swipe_x <= -threshold {
+        Some(forward)
+    } else if swipe_x >= threshold {
+        Some(-forward)
+    } else {
+        None
+    }
+}
+
 /// The next page to fetch, the one on screen first and then ahead before behind
 fn next_fetch(
     cache: &ImageCache,
@@ -1118,6 +1175,8 @@ impl Render for Reader {
         if self.shown != (self.chapter, self.page) {
             self.shown = (self.chapter, self.page);
             self.pan.y = 1e9;
+            self.swipe_x = 0.;
+            self.swiping = false;
         }
         if self.mode == Mode::Vertical {
             self.pan.x = clamp_pan(self.pan.x, self.column_width() * self.zoom, f32::from(self.viewport.width));
@@ -1162,7 +1221,7 @@ impl Render for Reader {
                                     .flex()
                                     .items_center()
                                     .when(gap > 0., |d| d.gap(px(gap)))
-                                    .left(px(self.pan.x))
+                                    .left(px(self.pan.x + self.swipe_x))
                                     .top(px(self.pan.y))
                                     .child(picture_element(&left_pic, lw))
                                     .child(picture_element(&right_pic, rw)),
@@ -1180,7 +1239,7 @@ impl Render for Reader {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(div().relative().flex_none().left(px(self.pan.x)).top(px(self.pan.y)).child(picture_element(&picture, width)))
+                            .child(div().relative().flex_none().left(px(self.pan.x + self.swipe_x)).top(px(self.pan.y)).child(picture_element(&picture, width)))
                             .into_any_element()
                     }
                     _ => div()
@@ -1596,5 +1655,20 @@ mod tests {
 
         let center = super::zoom_pan(gpui::point(40., -20.), gpui::point(0., 0.), 1.5);
         assert_eq!(center, gpui::point(60., -30.));
+    }
+
+    #[test]
+    fn swipe_delta_turns_pages_past_threshold_in_ltr_and_rtl() {
+        // Below threshold: no turn
+        assert_eq!(super::swipe_delta(-40., 800., 1), None);
+        assert_eq!(super::swipe_delta(40., 800., 1), None);
+
+        // LTR (forward = 1): swipe left turns forward, swipe right turns back
+        assert_eq!(super::swipe_delta(-125., 800., 1), Some(1));
+        assert_eq!(super::swipe_delta(125., 800., 1), Some(-1));
+
+        // RTL (forward = -1): swipe left turns backward (-1), swipe right turns forward (1)
+        assert_eq!(super::swipe_delta(-125., 800., -1), Some(-1));
+        assert_eq!(super::swipe_delta(125., 800., -1), Some(1));
     }
 }
