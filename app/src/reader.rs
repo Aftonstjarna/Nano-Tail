@@ -6,8 +6,9 @@ use crate::page_cache;
 use crate::store::{Progress, Store, now_ms};
 use crate::{BG, FAINT, HOVER, LINE, MUTED, SURFACE, Source, TEXT, drop_images, pill};
 use gpui::{
-    AnyElement, Bounds, Context, DispatchPhase, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    AnyElement, Bounds, ClickEvent, Context, DispatchPhase, Entity, EventEmitter, FocusHandle, InteractiveElement,
+    IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent,
     ParentElement, Pixels, Point, Render, ScrollEvent, ScrollStrategy, SharedString, Size, StatefulInteractiveElement, Styled,
     TouchDragEvent, TouchPhase, UniformListScrollHandle, Window, canvas, div, img, list, point, prelude::FluentBuilder, px,
     relative, rgb, rgba, uniform_list,
@@ -88,6 +89,8 @@ pub struct Reader {
     decoded_zoom: f32,
     stale: HashSet<usize>,
     zoom_gen: u64,
+    /// Last midpoint during a two-finger pinch gesture, for simultaneous panning
+    pinch_pos: Option<Point<Pixels>>,
 }
 
 impl EventEmitter<ReaderEvent> for Reader {}
@@ -150,6 +153,7 @@ impl Reader {
             decoded_zoom: 1.,
             stale: HashSet::new(),
             zoom_gen: 0,
+            pinch_pos: None,
         };
         if this.store.read(cx).prefs().reader_fullscreen && !window.is_fullscreen() {
             window.toggle_fullscreen();
@@ -178,13 +182,24 @@ impl Reader {
     }
 
     fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        self.apply_zoom(zoom, point(0., 0.), cx);
+    }
+
+    fn set_zoom_at(&mut self, zoom: f32, focal: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        let origin = crate::titlebar::origin(window);
+        let center_x = origin.0 + f32::from(self.viewport.width) * 0.5;
+        let center_y = origin.1 + f32::from(self.viewport.height) * 0.5;
+        self.apply_zoom(zoom, point(f32::from(focal.x) - center_x, f32::from(focal.y) - center_y), cx);
+    }
+
+    fn apply_zoom(&mut self, zoom: f32, focal: Point<f32>, cx: &mut Context<Self>) {
         let zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
         let ratio = zoom / self.zoom;
         if ratio == 1. {
             return;
         }
         self.zoom = zoom;
-        self.pan = point(self.pan.x * ratio, self.pan.y * ratio);
+        self.pan = zoom_pan(self.pan, focal, ratio);
         if self.mode == Mode::Vertical {
             self.strip.remeasure();
         }
@@ -213,11 +228,11 @@ impl Reader {
     }
 
     /// Cmd or Ctrl with the wheel zooms, and otherwise the wheel moves around a zoomed page
-    fn on_wheel(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
+    fn on_wheel(&mut self, ev: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let delta = ev.delta.pixel_delta(px(WHEEL_STEP));
         if ev.modifiers.secondary(cx) {
             cx.stop_propagation();
-            self.set_zoom(self.zoom * (f32::from(delta.y) / 600.).exp(), cx);
+            self.set_zoom_at(self.zoom * (f32::from(delta.y) / 600.).exp(), ev.position, window, cx);
             return;
         }
         self.pan.x += f32::from(delta.x);
@@ -292,6 +307,7 @@ impl Reader {
         self.inflight.clear();
         self.generation += 1;
         self.glide = 0.;
+        self.pinch_pos = None;
         self.strip.reset(0);
         self.status = "Loading chapter…".into();
         cx.notify();
@@ -487,6 +503,7 @@ impl Reader {
         self.inflight.clear();
         self.generation += 1;
         self.glide = 0.;
+        self.pinch_pos = None;
         if !self.pages.is_empty() {
             self.strip.reset(self.pages.len() + 1);
             self.strip.scroll_to(ListOffset { item_ix: self.page, offset_in_item: px(0.) });
@@ -996,6 +1013,10 @@ fn clamp_pan(pan: f32, content: f32, view: f32) -> f32 {
     pan.clamp(-room, room)
 }
 
+fn zoom_pan(pan: Point<f32>, focal: Point<f32>, ratio: f32) -> Point<f32> {
+    point(pan.x * ratio + focal.x * (1. - ratio), pan.y * ratio + focal.y * (1. - ratio))
+}
+
 /// The next page to fetch, the one on screen first and then ahead before behind
 fn next_fetch(
     cache: &ImageCache,
@@ -1185,7 +1206,17 @@ impl Render for Reader {
                 div()
                     .id("strip")
                     .size_full()
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_chrome(cx)))
+                    .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                        if ev.click_count() >= 2 {
+                            let target = if this.zoom > 1.05 { 1.0 } else { 2.0 };
+                            this.set_zoom_at(target, ev.position(), window, cx);
+                            this.chrome = false;
+                            this.chrome_gen += 1;
+                            cx.notify();
+                        } else {
+                            this.toggle_chrome(cx);
+                        }
+                    }))
                     .child(list(self.strip.clone(), move |ix, _window, cx| this.update(cx, |this, cx| this.strip_item(ix, cx))).size_full())
                     .into_any_element()
             }
@@ -1208,9 +1239,9 @@ impl Render for Reader {
         let entity = cx.entity().downgrade();
         let wheel = canvas(|_, _, _| (), move |bounds, _, window, _| {
             let e = entity.clone();
-            window.on_mouse_event(move |ev: &ScrollEvent, phase, _, cx| {
+            window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture && bounds.contains(&ev.position) && e.read_with(cx, |r, _| !r.chapter_menu).unwrap_or(false) {
-                    let _ = e.update(cx, |r, cx| r.on_wheel(ev, cx));
+                    let _ = e.update(cx, |r, cx| r.on_wheel(ev, window, cx));
                 }
             });
         })
@@ -1227,7 +1258,28 @@ impl Render for Reader {
             .on_action(cx.listener(|this, _: &crate::ZoomIn, _, cx| this.set_zoom(this.zoom + ZOOM_STEP, cx)))
             .on_action(cx.listener(|this, _: &crate::ZoomOut, _, cx| this.set_zoom(this.zoom - ZOOM_STEP, cx)))
             .on_action(cx.listener(|this, _: &crate::ZoomReset, _, cx| this.set_zoom(1., cx)))
-            .on_pinch(cx.listener(|this, ev: &gpui::PinchEvent, _, cx| this.set_zoom(this.zoom * (1. + ev.delta), cx)))
+            .on_pinch(cx.listener(|this, ev: &gpui::PinchEvent, window, cx| match ev.phase {
+                TouchPhase::Started => {
+                    this.pinch_pos = Some(ev.position);
+                }
+                TouchPhase::Moved => {
+                    if let Some(prev) = this.pinch_pos {
+                        let dx = f32::from(ev.position.x - prev.x);
+                        let dy = f32::from(ev.position.y - prev.y);
+                        this.pan.x += dx;
+                        match this.mode {
+                            Mode::Paged => this.pan.y += dy,
+                            Mode::Vertical => this.strip.scroll_by(px(-dy)),
+                        }
+                    }
+                    this.pinch_pos = Some(ev.position);
+                    this.set_zoom_at(this.zoom * (1. + ev.delta), ev.position, window, cx);
+                    cx.notify();
+                }
+                TouchPhase::Ended | TouchPhase::Cancelled => {
+                    this.pinch_pos = None;
+                }
+            }))
             .size_full()
             .relative()
             .bg(rgb(BG))
@@ -1244,7 +1296,17 @@ impl Render for Reader {
                         .left(relative(1. / 3.))
                         .w(relative(1. / 3.))
                         .h_full()
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_chrome(cx))),
+                        .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                            if ev.click_count() >= 2 {
+                                let target = if this.zoom > 1.05 { 1.0 } else { 2.0 };
+                                this.set_zoom_at(target, ev.position(), window, cx);
+                                this.chrome = false;
+                                this.chrome_gen += 1;
+                                cx.notify();
+                            } else {
+                                this.toggle_chrome(cx);
+                            }
+                        })),
                 )
                 .child(
                     div()
@@ -1254,7 +1316,16 @@ impl Render for Reader {
                         .left_0()
                         .w(relative(1. / 3.))
                         .h_full()
-                        .on_click(cx.listener(|this, _, window, cx| this.go(-this.forward(), window, cx))),
+                        .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                            if this.zoom > 1.05 && ev.click_count() >= 2 {
+                                this.set_zoom_at(1.0, ev.position(), window, cx);
+                                this.chrome = false;
+                                this.chrome_gen += 1;
+                                cx.notify();
+                            } else {
+                                this.go(-this.forward(), window, cx);
+                            }
+                        })),
                 )
                 .child(
                     div()
@@ -1264,7 +1335,16 @@ impl Render for Reader {
                         .right_0()
                         .w(relative(1. / 3.))
                         .h_full()
-                        .on_click(cx.listener(|this, _, window, cx| this.go(this.forward(), window, cx))),
+                        .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                            if this.zoom > 1.05 && ev.click_count() >= 2 {
+                                this.set_zoom_at(1.0, ev.position(), window, cx);
+                                this.chrome = false;
+                                this.chrome_gen += 1;
+                                cx.notify();
+                            } else {
+                                this.go(this.forward(), window, cx);
+                            }
+                        })),
                 );
         }
         let mode_button = |id: &'static str, label: &'static str, on: bool| {
@@ -1507,5 +1587,14 @@ mod tests {
         assert_eq!(super::next_page_gap(8), 16);
         assert_eq!(super::next_page_gap(16), 24);
         assert_eq!(super::next_page_gap(24), 0);
+    }
+
+    #[test]
+    fn zoom_pan_keeps_focal_point_fixed() {
+        let p = super::zoom_pan(gpui::point(0., 0.), gpui::point(100., -50.), 2.0);
+        assert_eq!(p, gpui::point(-100., 50.));
+
+        let center = super::zoom_pan(gpui::point(40., -20.), gpui::point(0., 0.), 1.5);
+        assert_eq!(center, gpui::point(60., -30.));
     }
 }
