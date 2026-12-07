@@ -79,6 +79,7 @@ pub const MUTED: u32 = 0xA39C90;
 pub const FAINT: u32 = 0x857E73;
 pub const ACCENT: u32 = 0xFF4A2B;
 pub const ACCENT_TEXT: u32 = 0xFF6A4D;
+pub const APP_ID: &str = "app.nano.Reader";
 
 /// UI zoom. Every UI size goes through `u`. Reader pages use real pixels and don't zoom.
 static ZOOM: AtomicU32 = AtomicU32::new(1f32.to_bits());
@@ -1027,6 +1028,7 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(titlebar),
                 window_decorations: decorations,
+                app_id: Some(APP_ID.into()),
                 ..Default::default()
             },
             |window, cx| cx.new(|cx| Root::new(host, data_dir, first, window, cx)),

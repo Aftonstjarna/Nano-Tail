@@ -4,4 +4,5 @@ Name=Nano
 Comment=Manga reader with Mihon extensions
 Exec=nano-reader
 Icon=app.nano.Reader
+StartupWMClass=app.nano.Reader
 Categories=Graphics;Viewer;

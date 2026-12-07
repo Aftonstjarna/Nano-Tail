@@ -141,6 +141,7 @@ pub fn start(cx: &mut App, host: Arc<Host>) {
                                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(Default::default(), size(px(411.), px(891.))))),
                                     show: false,
                                     focus: false,
+                                    app_id: Some(crate::APP_ID.into()),
                                     ..Default::default()
                                 },
                                 |window, cx| {
