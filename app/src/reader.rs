@@ -88,6 +88,8 @@ pub struct Reader {
     decoded_zoom: f32,
     stale: HashSet<usize>,
     zoom_gen: u64,
+    /// Shown under the chapter name when opening it in the browser failed. Cleared on the next chapter.
+    notice: Option<SharedString>,
 }
 
 impl EventEmitter<ReaderEvent> for Reader {}
@@ -132,6 +134,7 @@ impl Reader {
             viewport: crate::titlebar::viewport(window),
             scale: window.scale_factor(),
             status: "".into(),
+            notice: None,
             focus,
             chrome: false,
             chrome_until: Instant::now(),
@@ -284,6 +287,7 @@ impl Reader {
 
     /// `usize::MAX` opens the chapter at its last page.
     fn open_chapter(&mut self, index: usize, start: usize, cx: &mut Context<Self>) {
+        self.notice = None;
         self.release_all(None, cx);
         self.chapter = index;
         self.pages.clear();
@@ -343,6 +347,27 @@ impl Reader {
         if self.chapter + 1 < self.chapters.len() {
             self.open_chapter(self.chapter + 1, 0, cx);
         }
+    }
+
+    /// Opens this chapter's page on the source's site, for its comments. The extension builds the link.
+    fn open_in_browser(&mut self, cx: &mut Context<Self>) {
+        let (source, chapter) = (self.source.clone(), self.chapters[self.chapter].clone());
+        cx.spawn(async move |this, cx| {
+            let result = source.call(cx, "chapterUrl", json!({ "chapter": chapter })).await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(v) if v.as_str().is_some_and(|u| u.starts_with("http")) => {
+                        this.notice = None;
+                        return cx.open_url(v.as_str().unwrap_or_default());
+                    }
+                    Ok(_) => this.notice = Some("No link for this chapter".into()),
+                    Err(e) => this.notice = Some(format!("Couldn't open in browser: {e}").into()),
+                }
+                this.extend_chrome(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn next_chapter(&mut self, cx: &mut Context<Self>) {
@@ -841,6 +866,7 @@ impl Reader {
             (_, "v") => self.toggle_mode(window, cx),
             (_, "g") if self.mode == Mode::Vertical || self.double_page => self.cycle_page_gap(cx),
             (_, "f") => window.toggle_fullscreen(),
+            (_, "b") => self.open_in_browser(cx),
             (Mode::Paged, "d") => self.set_double_page(!self.double_page, window, cx),
             (Mode::Paged, "right") if ev.keystroke.modifiers.shift => self.step_single(self.forward(), window, cx),
             (Mode::Paged, "left") if ev.keystroke.modifiers.shift => self.step_single(-self.forward(), window, cx),
@@ -1167,9 +1193,9 @@ impl Render for Reader {
             format!("p.{} / {}", self.page + 1, len)
         };
         let keys = match self.mode {
-            Mode::Paged if self.double_page => "← → turn · + − zoom · D double · G gap · V mode · F fullscreen · esc close",
-            Mode::Paged => "← → turn · + − zoom · D double · V mode · F fullscreen · esc close",
-            Mode::Vertical => "↑ ↓ scroll · ← → chapter · + − zoom · G gap · V mode · F fullscreen · esc close",
+            Mode::Paged if self.double_page => "← → turn · + − zoom · D double · G gap · V mode · F fullscreen · B browser · esc close",
+            Mode::Paged => "← → turn · + − zoom · D double · V mode · F fullscreen · B browser · esc close",
+            Mode::Vertical => "↑ ↓ scroll · ← → chapter · + − zoom · G gap · V mode · F fullscreen · B browser · esc close",
         };
         let entity = cx.entity().downgrade();
         let wheel = canvas(|_, _, _| (), move |bounds, _, window, _| {
@@ -1265,7 +1291,7 @@ impl Render for Reader {
                 this.extend_chrome(cx)
             }
         };
-        root.child(corner("info").on_hover(cx.listener(hover)).left(crate::u(28.)).max_w(crate::u(320.)).child(div().text_color(rgb(TEXT)).child(position)).child(div().truncate().child(chapter)))
+        root.child(corner("info").on_hover(cx.listener(hover)).left(crate::u(28.)).max_w(crate::u(320.)).child(div().text_color(rgb(TEXT)).child(position)).child(div().truncate().child(chapter)).children(self.notice.clone().map(|n| div().text_color(rgb(crate::ACCENT_TEXT)).child(n))))
             .child(corner("keys").on_hover(cx.listener(hover)).right(crate::u(28.)).child(keys))
             .child(
                 div().absolute().bottom(crate::u(24.)).left_0().right_0().flex().justify_center().child(
