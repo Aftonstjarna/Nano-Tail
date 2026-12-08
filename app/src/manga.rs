@@ -251,15 +251,17 @@ impl MangaView {
 
     /// Saves details, chapters and the filter to the series' record. `force` creates the record.
     fn save(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut crate::store::Series)) {
-        let (source, manga, chapters, hidden, chosen) =
-            (self.source.clone(), self.manga.clone(), self.chapters.clone(), self.hidden.clone(), self.chosen);
+        let (source, manga, chapters, hidden, chosen, local) =
+            (self.source.clone(), self.manga.clone(), self.chapters.clone(), self.hidden.clone(), self.chosen, self.local);
         self.store.update(cx, |store, cx| {
             if store.get(&source.id, manga["url"].as_str().unwrap_or_default()).is_some() {
                 store.update(&source.id, &source.name, &manga, cx, |s| {
                     s.manga = manga.clone();
-                    s.chapters = chapters;
-                    s.hidden_scanlators = hidden;
-                    s.scanlators_chosen = chosen;
+                    if !local || s.chapters.is_empty() {
+                        s.chapters = chapters;
+                        s.hidden_scanlators = hidden;
+                        s.scanlators_chosen = chosen;
+                    }
                     f(s);
                 });
             }
