@@ -13,9 +13,11 @@ use gpui::{
     uniform_list,
 };
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -90,6 +92,8 @@ pub struct Reader {
     zoom_gen: u64,
     /// Shown under the chapter name when opening it in the browser failed. Cleared on the next chapter.
     notice: Option<SharedString>,
+    /// Where the toolbar's right edge was last drawn, so the key hints can wrap in the room beside it.
+    bar_right: Rc<Cell<f32>>,
 }
 
 impl EventEmitter<ReaderEvent> for Reader {}
@@ -135,6 +139,7 @@ impl Reader {
             scale: window.scale_factor(),
             status: "".into(),
             notice: None,
+            bar_right: Rc::default(),
             focus,
             chrome: false,
             chrome_until: Instant::now(),
@@ -1291,12 +1296,41 @@ impl Render for Reader {
                 this.extend_chrome(cx)
             }
         };
+        // The hints sit right of the centred toolbar and wrap to fit beside it, or hide when there's no room.
+        let keys_room = {
+            let bar_right = self.bar_right.get();
+            let room = window.viewport_size().width - crate::u(28.) - crate::u(16.) - px(bar_right);
+            (bar_right == 0. || room >= crate::u(90.)).then_some(if bar_right == 0. { crate::u(480.) } else { room })
+        };
         root.child(corner("info").on_hover(cx.listener(hover)).left(crate::u(28.)).max_w(crate::u(320.)).child(div().text_color(rgb(TEXT)).child(position)).child(div().truncate().child(chapter)).children(self.notice.clone().map(|n| div().text_color(rgb(crate::ACCENT_TEXT)).child(n))))
-            .child(corner("keys").on_hover(cx.listener(hover)).right(crate::u(28.)).child(keys))
+            .when_some(keys_room, |d, room| {
+                // Each hint keeps its dot, so a wrapped line still reads as a list of separate keys.
+                let parts: Vec<&str> = keys.split(" · ").collect();
+                let last = parts.len().saturating_sub(1);
+                let hints = parts.into_iter().enumerate().map(move |(i, k)| div().flex_none().child(if i < last { format!("{k} ·") } else { k.to_string() }));
+                d.child(corner("keys").on_hover(cx.listener(hover)).right(crate::u(28.)).max_w(room).flex_row().flex_wrap().justify_end().gap_x(crate::u(6.)).children(hints))
+            })
             .child(
                 div().absolute().bottom(crate::u(24.)).left_0().right_0().flex().justify_center().child(
                     div()
                         .id("bar")
+                        .relative()
+                        .child({
+                            let bar_right = self.bar_right.clone();
+                            canvas(
+                                move |b, window, _| {
+                                    let right = f32::from(b.origin.x + b.size.width);
+                                    if bar_right.replace(right) != right {
+                                        window.refresh(); // the hints were laid out for the old width
+                                    }
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                        })
                         .on_hover(cx.listener(hover))
                         .flex()
                         .items_center()
