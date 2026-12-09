@@ -29,6 +29,43 @@ const MIGRATIONS: &[&str] = &[
      WHERE s.read_url IS NOT NULL AND s.read_page IS NOT NULL AND s.read_pages IS NOT NULL AND s.read_pages > 0
        AND NOT EXISTS (SELECT 1 FROM marks m WHERE m.key = s.key AND m.kind = 0 AND m.chapter = s.read_url AND m.read = 0);",
     "ALTER TABLE trackers ADD COLUMN score_format TEXT NOT NULL DEFAULT '';",
+    // Separate category ids with its position
+    "CREATE TABLE categories_new (
+        id INTEGER PRIMARY KEY,
+        pos INTEGER NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        sort INTEGER NOT NULL,
+        flags INTEGER NOT NULL,
+        uid INTEGER NOT NULL,
+        version INTEGER NOT NULL
+    );
+    INSERT INTO categories_new (id, pos, name, sort, flags, uid, version)
+    SELECT sort + 1, pos, name, sort, flags, uid, version
+    FROM categories;
+    DROP TABLE categories;
+    ALTER TABLE categories_new RENAME TO categories;",
+    // Update category references to use id instead of order
+    "
+    DELETE FROM series_categories
+    WHERE kind = 0
+    AND category NOT IN (
+        SELECT sort FROM categories
+    );
+
+    UPDATE series_categories
+    SET category = category + 1
+    WHERE kind = 0;
+
+    DELETE FROM setting_items
+    WHERE key = 'nsfw_categories'
+    AND CAST(value AS INTEGER) NOT IN (
+        SELECT sort FROM categories
+    );
+
+    UPDATE setting_items
+    SET value = CAST(value AS INTEGER) + 1
+    WHERE key = 'nsfw_categories';
+    "
 ];
 
 const SCHEMA: &str = "
@@ -432,9 +469,9 @@ fn write_group(tx: &Transaction, group: &str, d: &Data) -> Res<()> {
         }
         "categories" => {
             tx.execute("DELETE FROM categories", [])?;
-            let mut put = tx.prepare_cached("INSERT INTO categories(pos, name, sort, flags, uid, version) VALUES(?1, ?2, ?3, ?4, ?5, ?6)")?;
+            let mut put = tx.prepare_cached("INSERT INTO categories(id, pos, name, sort, flags, uid, version) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)")?;
             for (i, c) in d.categories.iter().enumerate() {
-                put.execute(params![i as i64, c.name, c.order, c.flags, c.uid, c.version])?;
+                put.execute(params![c.id, i as i64, c.name, c.order, c.flags, c.uid, c.version])?;
             }
         }
         _ => {
@@ -518,8 +555,8 @@ impl Db {
             apply_settings(&mut data, scalars, items, fonts);
             data.repos = conn.prepare("SELECT url, name, key FROM repos ORDER BY pos")?.query_map([], |r| Ok(Repo { url: r.get(0)?, name: r.get(1)?, key: r.get(2)? }))?.collect::<Result<_, _>>()?;
             data.categories = conn
-                .prepare("SELECT name, sort, flags, uid, version FROM categories ORDER BY pos")?
-                .query_map([], |r| Ok(Category { name: r.get(0)?, order: r.get(1)?, flags: r.get(2)?, uid: r.get(3)?, version: r.get(4)? }))?
+                .prepare("SELECT id, name, sort, flags, uid, version FROM categories ORDER BY pos")?
+                .query_map([], |r| Ok(Category {id: r.get(0)?, name: r.get(1)?, order: r.get(2)?, flags: r.get(3)?, uid: r.get(4)?, version: r.get(5)? }))?
                 .collect::<Result<_, _>>()?;
             for row in conn.prepare("SELECT tracker, access, refresh, expires, user, user_id, score_format FROM trackers")?.query_map([], |r| {
                 Ok((r.get::<_, i64>(0)?, Login { access: r.get(1)?, refresh: r.get(2)?, expires: r.get(3)?, user: r.get(4)?, user_id: r.get(5)?, score_format: r.get(6)? }))
@@ -786,7 +823,7 @@ mod tests {
             sync1: Some(Meta { sent: snapshot(20) }),
             marks: [("/full/c1".to_string(), true), ("/full/c2".to_string(), false)].into(),
             bookmarks: ["/full/c1".to_string(), "/full/c2".to_string()].into(),
-            categories: vec![3, 1],
+            categories: vec![2],
             tracks: vec![track(1), track(2)],
             independent_chapters: false,
             history_cleared_at: 13,
@@ -823,11 +860,11 @@ mod tests {
                 nsfw: Nsfw { all: true, mixed: true, library: true, updates: true, history: true, downloaded: true, sources: true, extensions: true },
                 nsfw_sources: vec!["5".into(), "6".into()],
                 mixed_sources: vec!["7".into()],
-                nsfw_categories: vec![2, 1],
+                nsfw_categories: vec![2],
             },
             sync: Config { host: "http://sync".into(), key: "k".into(), device_id: "d".into(), cursor: 15, v1_etag: "e".into() },
             repos: vec![Repo { url: "https://r.example/index.json".into(), name: "R".into(), key: "ab".repeat(32) }],
-            categories: vec![Category { name: "Reading".into(), order: 1, flags: 2, uid: 3, version: 4 }],
+            categories: vec![Category { id: 2, name: "Reading".into(), order: 1, flags: 2, uid: 3, version: 4 }],
             categories_changed: true,
             deleted_categories: vec!["Old".into(), "Older".into()],
             trackers: [(1, Login { access: "a".into(), refresh: "r".into(), expires: 16, user: "u".into(), user_id: 17, score_format: "POINT_100".into() })].into(),
