@@ -44,7 +44,7 @@ Rules:    - Pure #000000 library ground, #070f12 teal-tinted reader bars, #13131
           - 1px #403f44 outlines on unselected chips and tab dividers; cover grids keep 12px outer margins and 12px gutters at 2:3 ratio
           - ≈ State transitions: 180ms cubic-bezier(.2,0,0,1) on fill and ink only; no elevation shadows or bounce
 Swaps:    none (Roboto is Apache-2.0; falls back to system-ui offline); timing marked ≈ because source is static screenshots
-Avoid:    grey backgrounds where OLED black belongs, drop shadows, heavy 700+ weights, saturated gradients, decorative borders
+Avoid:    grey backgrounds where OLED black belongs, drop shadows, heavy 700+ weights, saturated gradients, decorative borders, monospace uppercase section tags, status pills on normal states
 -->
 
 <template id="source" data-name="Source · three mobile screens (library, reader, settings)" data-w="720">
@@ -111,7 +111,7 @@ Avoid:    grey backgrounds where OLED black belongs, drop shadows, heavy 700+ we
     .weights { grid-column: 1 / -1; margin-top: 18px; border-top: 1px solid var(--taste-line); }
     .weights div { display: flex; justify-content: space-between; align-items: baseline; padding: 11px 0; border-bottom: 1px solid var(--taste-line); font-size: 18px; line-height: 24px; }
     .weights span { font-size: 12px; font-weight: 400; color: #9e9fa3; }
-    .name { grid-column: 1 / -1; margin-top: 10px; font-size: 12px; color: var(--taste-accent); }
+    .name { grid-column: 1 / -1; margin-top: 10px; font-size: 12px; color: #9e9fa3; }
   </style>
   <div class="card">
     <div class="aa">Aa</div>
@@ -151,7 +151,7 @@ Avoid:    grey backgrounds where OLED black belongs, drop shadows, heavy 700+ we
     .icon-btn:hover { background: rgb(255 255 255 / .08); }
     .icon-btn:focus-visible { outline: 2px solid var(--taste-accent); outline-offset: 2px; }
     .chevron { background: var(--taste-chrome); height: 22px; display: grid; place-items: center; color: var(--taste-accent); }
-    .stage { position: relative; height: 128px; padding: 10px; background: radial-gradient(ellipse at 50% 35%, #0c171c 0%, #030608 70%, #000000 100%); box-shadow: inset 0 0 0 1px rgb(255 255 255 / .05); }
+    .stage { position: relative; height: 128px; padding: 10px; background: var(--taste-ground); }
     .scrubber-row { position: absolute; left: 10px; right: 10px; bottom: 14px; display: grid; grid-template-columns: 44px 1fr 44px; align-items: center; gap: 8px; }
     .circle-btn { width: 44px; height: 44px; border: 0; border-radius: 999px; background: var(--taste-float); color: var(--taste-ink); display: grid; place-items: center; cursor: pointer; transition: background-color 180ms var(--taste-ease); }
     .circle-btn:hover { background: #293438; }
@@ -299,7 +299,7 @@ Avoid:    grey backgrounds where OLED black belongs, drop shadows, heavy 700+ we
       </div>
     </div>
     <div>
-      <div class="sec-title">Reading mode (interactive)</div>
+      <div class="sec-title">Reading mode</div>
       <div class="chips" role="group" aria-label="Reading mode">
         <button class="chip" type="button" aria-pressed="true">Default</button>
         <button class="chip" type="button" aria-pressed="false">Paged (left to right)</button>
@@ -338,7 +338,6 @@ Avoid:    grey backgrounds where OLED black belongs, drop shadows, heavy 700+ we
     .tab[aria-selected="true"] { color: var(--taste-accent); }
     .tab[aria-selected="true"]::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: 0; height: 3px; border-radius: 3px 3px 0 0; background: var(--taste-accent); }
     .sheet-bar .tab[aria-selected="true"]::after { left: 20px; right: 20px; }
-    .sheet-note { padding: 16px 20px 20px; font-size: 13px; color: #9e9fa3; }
     @media (prefers-reduced-motion: reduce) { .tab { transition: none; } }
   </style>
   <div class="wrap">
@@ -354,7 +353,6 @@ Avoid:    grey backgrounds where OLED black belongs, drop shadows, heavy 700+ we
         <button class="tab" type="button" role="tab" aria-selected="false">General</button>
         <button class="tab" type="button" role="tab" aria-selected="false">Custom filter</button>
       </div>
-      <div class="sheet-note">Sheet surface uses #131313 with 24px top corner radius and #5bd4ff active tab indicator.</div>
     </div>
   </div>
 </template>
@@ -605,7 +603,7 @@ Avoid:    grey backgrounds where OLED black belongs, drop shadows, heavy 700+ we
           <button class="switch" type="button" role="switch" aria-checked="true" aria-label="Keep screen awake"><span class="knob"></span></button>
         </div>
         <div class="foot">
-          <span class="hint" data-status>Synced per series</span>
+          <span class="hint" data-status>Applies to this series</span>
           <button class="done" type="button">Done</button>
         </div>
       </div>
@@ -647,7 +645,7 @@ Avoid:    grey backgrounds where OLED black belongs, drop shadows, heavy 700+ we
       if (!r.width) return;
       setPad(((e.clientX - r.left) / r.width) * 48);
     };
-    const onDone = () => { status.textContent = 'Saved locally'; };
+    const onDone = () => { status.textContent = 'Saved'; };
     root.querySelector('.tabs').addEventListener('click', onTab);
     root.querySelector('.chips').addEventListener('click', onChip);
     sw.addEventListener('click', onSwitch);
