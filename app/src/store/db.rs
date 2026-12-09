@@ -140,6 +140,13 @@ fn settings(d: &Data) -> Settings {
         scalars: vec![
             ("host_heap_mb", opt(p.host_heap_mb)),
             ("density", text(if p.density == crate::store::Density::Classic { "classic" } else { "touch" })),
+            ("theme_mode", text(match p.theme_mode {
+                crate::store::ThemeMode::System => "system",
+                crate::store::ThemeMode::Light => "light",
+                crate::store::ThemeMode::Dark => "dark",
+            })),
+            ("app_theme", text(&p.app_theme)),
+            ("pure_black", flag(p.pure_black)),
             ("vertical_reader", flag(p.vertical_reader)),
             ("right_to_left", flag(p.right_to_left)),
             ("double_page", flag(p.double_page)),
@@ -229,6 +236,14 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
         Some(Sql::Text(_)) => crate::store::Density::Touch,
         _ => p.density,
     };
+    p.theme_mode = match scalars.get("theme_mode") {
+        Some(Sql::Text(v)) if v == "light" => crate::store::ThemeMode::Light,
+        Some(Sql::Text(v)) if v == "dark" => crate::store::ThemeMode::Dark,
+        Some(Sql::Text(_)) => crate::store::ThemeMode::System,
+        _ => p.theme_mode,
+    };
+    p.app_theme = txt("app_theme", &p.app_theme);
+    p.pure_black = on("pure_black", p.pure_black);
     p.vertical_reader = on("vertical_reader", p.vertical_reader);
     p.right_to_left = on("right_to_left", p.right_to_left);
     p.double_page = on("double_page", p.double_page);
@@ -808,6 +823,9 @@ mod tests {
             prefs: Prefs {
                 host_heap_mb: Some(2048),
                 density: crate::store::Density::Classic,
+                theme_mode: crate::store::ThemeMode::Light,
+                app_theme: "classic".into(),
+                pure_black: true,
                 vertical_reader: true,
                 right_to_left: true,
                 double_page: true,
@@ -948,6 +966,9 @@ mod tests {
         expected.prefs.double_page = false;
         expected.prefs.page_gap = 0;
         expected.prefs.density = crate::store::Density::Touch;
+        expected.prefs.theme_mode = crate::store::ThemeMode::System;
+        expected.prefs.app_theme.clear();
+        expected.prefs.pure_black = false;
         (expected.prefs.migrate_skip_chapters, expected.prefs.migrate_skip_categories, expected.prefs.migrate_delete_downloads) = (false, false, false);
         for l in expected.trackers.values_mut() {
             l.score_format.clear();

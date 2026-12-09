@@ -405,6 +405,15 @@ pub enum Density {
     Classic,
 }
 
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
 #[derive(Serialize, Deserialize, Default, Clone)]
 pub struct Prefs {
     /// Unset means sized for this machine.
@@ -412,6 +421,12 @@ pub struct Prefs {
     pub host_heap_mb: Option<u32>,
     #[serde(default)]
     pub density: Density,
+    #[serde(default)]
+    pub theme_mode: ThemeMode,
+    #[serde(default)]
+    pub app_theme: String,
+    #[serde(default)]
+    pub pure_black: bool,
     #[serde(default)]
     pub vertical_reader: bool,
     /// Paged mode turns pages right to left, as most manga reads.

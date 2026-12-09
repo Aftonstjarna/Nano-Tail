@@ -654,6 +654,7 @@ impl Root {
         sync::run(store.clone(), cx);
         set_zoom(store.read(cx).zoom());
         set_density(store.read(cx).prefs().density);
+        theme::apply(&store.read(cx).prefs(), theme::system_dark(window));
         downloads::apply(&store.read(cx).prefs().download_dir, store.read(cx).prefs().download_format);
         page_cache::set_cap_mb(store.read(cx).page_cache_mb());
         solver::set_url(store.read(cx).solver_url());
@@ -679,6 +680,13 @@ impl Root {
             cx.subscribe_in(&library, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
             cx.subscribe_in(&library, window, |this, _, ev: &Resume, window, cx| this.resume(ev, window, cx)),
             cx.subscribe_in(&library, window, |this, _, _: &GoBrowse, window, cx| this.show(Tab::Browse, window, cx)),
+            {
+                let store = store.clone();
+                window.observe_window_appearance(move |window, cx| {
+                    theme::apply(&store.read(cx).prefs(), theme::system_dark(window));
+                    window.refresh();
+                })
+            },
         ];
         let tab = if demo().is_some() { Tab::Browse } else { Tab::Library };
         // NANO_TAB=library|browse|extensions|history|settings|search starts on that tab (for testing).
