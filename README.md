@@ -102,6 +102,10 @@ Describe what you want to do and why. Source requests belong in the extension re
 
 Nano isn't affiliated with Mihon, Tachiyomi or any extension repo. It doesn't host any content; extensions fetch it from third-party sites.
 
+## Credits
+
+* The **Tidal Wave** and **Default** color schemes are ported from [Animetail](https://github.com/Animetailapp/Animetail) and [Mihon](https://github.com/mihonapp/mihon) (Apache-2.0).
+
 ## License
 
 NanoYomi is licensed under the [Mozilla Public License 2.0](./LICENSE).

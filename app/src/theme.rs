@@ -30,6 +30,13 @@ pub struct Theme {
     pub tracker_muted: u32,
 }
 
+pub struct ThemeInfo {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub dark: Theme,
+    pub light: Theme,
+}
+
 pub const CLASSIC_DARK: Theme = Theme {
     background: 0x0D0C0B,
     surface_container: 0x11100E,
@@ -84,6 +91,120 @@ pub const CLASSIC_LIGHT: Theme = Theme {
     tracker_muted: 0x8A837A,
 };
 
+pub const TIDAL_WAVE_DARK: Theme = Theme {
+    background: 0x001C3B,
+    surface_container: 0x082B4B,
+    surface_container_high: 0x093257,
+    surface_container_highest: 0x0A3861,
+    input_bg: 0x072642,
+    border: 0x0A3861,
+    outline_variant: 0x082B4B,
+    outline: 0x8A9296,
+    on_surface: 0xD5E3FF,
+    body: 0xBFC8CC,
+    on_surface_variant: 0xBFC8CC,
+    on_surface_faint: 0x8A9296,
+    primary: 0x5ED4FC,
+    primary_text: 0x5ED4FC,
+    secondary: 0x5ED4FC,
+    on_secondary: 0x003544,
+    secondary_container: 0x004D61,
+    on_secondary_container: 0xB8EAFF,
+    tertiary: 0x92F7BC,
+    on_tertiary: 0x001C3B,
+    warning: 0xE2B866,
+    success: 0x92F7BC,
+    scrim: 0x0000008C,
+    tracker_muted: 0x8A9296,
+};
+
+pub const TIDAL_WAVE_LIGHT: Theme = Theme {
+    background: 0xFDFBFF,
+    surface_container: 0xE8EFF5,
+    surface_container_high: 0xEDF4FA,
+    surface_container_highest: 0xF5FAFF,
+    input_bg: 0xFFFFFF,
+    border: 0xD5E1EA,
+    outline_variant: 0xE2E8EC,
+    outline: 0x70787C,
+    on_surface: 0x001C3B,
+    body: 0x40484C,
+    on_surface_variant: 0x40484C,
+    on_surface_faint: 0x70787C,
+    primary: 0x006780,
+    primary_text: 0x006780,
+    secondary: 0x006780,
+    on_secondary: 0xFFFFFF,
+    secondary_container: 0x9AE1FF,
+    on_secondary_container: 0x001F28,
+    tertiary: 0x92F7BC,
+    on_tertiary: 0x001C3B,
+    warning: 0xB27D16,
+    success: 0x2E7D32,
+    scrim: 0x00000073,
+    tracker_muted: 0x70787C,
+};
+
+pub const DEFAULT_DARK: Theme = Theme {
+    background: 0x1B1B1F,
+    surface_container: 0x211F26,
+    surface_container_high: 0x292730,
+    surface_container_highest: 0x302E38,
+    input_bg: 0x1A181D,
+    border: 0x302E38,
+    outline_variant: 0x44464F,
+    outline: 0x8F9099,
+    on_surface: 0xE3E2E6,
+    body: 0xC5C6D0,
+    on_surface_variant: 0xC5C6D0,
+    on_surface_faint: 0x8F9099,
+    primary: 0xB0C6FF,
+    primary_text: 0xB0C6FF,
+    secondary: 0xB0C6FF,
+    on_secondary: 0x002D6E,
+    secondary_container: 0x00429B,
+    on_secondary_container: 0xD9E2FF,
+    tertiary: 0x7ADC77,
+    on_tertiary: 0x003909,
+    warning: 0xE2B866,
+    success: 0x7ADC77,
+    scrim: 0x0000008C,
+    tracker_muted: 0x8F9099,
+};
+
+pub const DEFAULT_LIGHT: Theme = Theme {
+    background: 0xFEFBFF,
+    surface_container: 0xF3EDF7,
+    surface_container_high: 0xFCF7FF,
+    surface_container_highest: 0xE8E0EE,
+    input_bg: 0xFFFFFF,
+    border: 0xE0DAE6,
+    outline_variant: 0xC5C6D0,
+    outline: 0x757780,
+    on_surface: 0x1B1B1F,
+    body: 0x44464F,
+    on_surface_variant: 0x44464F,
+    on_surface_faint: 0x757780,
+    primary: 0x0058CA,
+    primary_text: 0x0058CA,
+    secondary: 0x0058CA,
+    on_secondary: 0xFFFFFF,
+    secondary_container: 0xD9E2FF,
+    on_secondary_container: 0x001945,
+    tertiary: 0x006E1B,
+    on_tertiary: 0xFFFFFF,
+    warning: 0xB27D16,
+    success: 0x006E1B,
+    scrim: 0x00000073,
+    tracker_muted: 0x757780,
+};
+
+pub const THEMES: &[ThemeInfo] = &[
+    ThemeInfo { id: "classic", name: "Classic", dark: CLASSIC_DARK, light: CLASSIC_LIGHT },
+    ThemeInfo { id: "tidal_wave", name: "Tidal Wave", dark: TIDAL_WAVE_DARK, light: TIDAL_WAVE_LIGHT },
+    ThemeInfo { id: "default", name: "Default", dark: DEFAULT_DARK, light: DEFAULT_LIGHT },
+];
+
 static ACTIVE: std::sync::RwLock<Theme> = std::sync::RwLock::new(CLASSIC_DARK);
 static IS_DARK: AtomicBool = AtomicBool::new(true);
 
@@ -99,17 +220,22 @@ pub fn is_dark() -> bool {
     IS_DARK.load(Ordering::Relaxed)
 }
 
+pub fn active_id(app_theme: &str) -> &'static str {
+    THEMES.iter().find(|t| t.id == app_theme).unwrap_or(&THEMES[0]).id
+}
+
 pub fn system_dark(window: &gpui::Window) -> bool {
     matches!(window.appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark)
 }
 
-pub fn resolve(_app_theme: &str, mode: ThemeMode, system_is_dark: bool, pure_black: bool) -> (Theme, bool) {
+pub fn resolve(app_theme: &str, mode: ThemeMode, system_is_dark: bool, pure_black: bool) -> (Theme, bool) {
     let dark = match mode {
         ThemeMode::System => system_is_dark,
         ThemeMode::Dark => true,
         ThemeMode::Light => false,
     };
-    let mut t = if dark { CLASSIC_DARK } else { CLASSIC_LIGHT };
+    let info = THEMES.iter().find(|t| t.id == app_theme).unwrap_or(&THEMES[0]);
+    let mut t = if dark { info.dark } else { info.light };
     if dark && pure_black {
         t.background = 0x000000;
         t.on_surface = 0xFFFFFF;
@@ -170,5 +296,30 @@ mod tests {
         let (t, dark) = resolve("classic", ThemeMode::Light, true, true);
         assert!(!dark);
         assert_eq!(t, CLASSIC_LIGHT);
+    }
+
+    #[test]
+    fn resolves_tidal_wave_and_default_themes() {
+        let (t, dark) = resolve("tidal_wave", ThemeMode::Dark, false, false);
+        assert!(dark);
+        assert_eq!(t, TIDAL_WAVE_DARK);
+
+        let (t, dark) = resolve("tidal_wave", ThemeMode::Light, true, false);
+        assert!(!dark);
+        assert_eq!(t, TIDAL_WAVE_LIGHT);
+
+        let (t, dark) = resolve("tidal_wave", ThemeMode::Dark, false, true);
+        assert!(dark);
+        assert_eq!(t.background, 0x000000);
+        assert_eq!(t.primary, 0x5ED4FC);
+        assert_eq!(t.secondary_container, 0x004D61);
+
+        let (t, dark) = resolve("default", ThemeMode::Dark, false, false);
+        assert!(dark);
+        assert_eq!(t, DEFAULT_DARK);
+
+        let (t, dark) = resolve("default", ThemeMode::Light, true, false);
+        assert!(!dark);
+        assert_eq!(t, DEFAULT_LIGHT);
     }
 }
