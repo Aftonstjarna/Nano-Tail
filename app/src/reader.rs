@@ -1569,6 +1569,7 @@ impl Reader {
             (_, "escape") if self.chapter_menu => self.toggle_chapter_menu(cx),
             (_, "escape") => cx.emit(ReaderEvent::Close),
             (_, "v") => self.toggle_mode(window, cx),
+            (_, "s") => self.toggle_settings(cx),
             (_, "g") if self.mode == Mode::Vertical || self.double_page => self.cycle_page_gap(cx),
             (_, "f") => window.toggle_fullscreen(),
             (Mode::Paged, "d") => self.set_double_page(!self.double_page, window, cx),
@@ -1967,9 +1968,9 @@ impl Render for Reader {
         let last_shown = self.last_visible(cx);
         let position = format_page_position(self.page, last_shown, len);
         let keys = match self.mode {
-            Mode::Paged if self.double_page => "← → turn · + − zoom · D double · G gap · V mode · F fullscreen · esc close",
-            Mode::Paged => "← → turn · + − zoom · D double · V mode · F fullscreen · esc close",
-            Mode::Vertical => "↑ ↓ scroll · ← → chapter · + − zoom · G gap · V mode · F fullscreen · esc close",
+            Mode::Paged if self.double_page => "← → turn · + − zoom · D double · G gap · V mode · S settings · F fullscreen · esc close",
+            Mode::Paged => "← → turn · + − zoom · D double · V mode · S settings · F fullscreen · esc close",
+            Mode::Vertical => "↑ ↓ scroll · ← → chapter · + − zoom · G gap · V mode · S settings · F fullscreen · esc close",
         };
         let entity = cx.entity().downgrade();
         let wheel = canvas(|_, _, _| (), move |bounds, _, window, _| {
