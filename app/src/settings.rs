@@ -8,8 +8,19 @@ use gpui::{
 };
 
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsTab {
+    Appearance,
+    Reading,
+    Library,
+    Services,
+    Advanced,
+}
+
 pub struct Settings {
     store: Entity<Store>,
+    tab: SettingsTab,
+    search: Entity<TextInput>,
     /// Shows "Cleared" on the button until the next visit.
     covers_cleared: bool,
     pages_cleared: bool,
@@ -70,9 +81,11 @@ impl Settings {
         for input in [&login_user, &login_pass] {
             cx.subscribe(input, |this, _, _: &InputEvent, cx| this.password_sign_in(cx)).detach();
         }
+        let search = cx.new(|cx| TextInput::new("Search settings…", cx));
+        cx.observe(&search, |_, _, cx| cx.notify()).detach();
         let font_search = plain("Search Google Fonts", "", cx);
         cx.observe(&font_search, |this, _, cx| this.filter_fonts(cx)).detach();
-        Settings { store, covers_cleared: false, pages_cleared: false, sync_host, sync_key, solver, new_category, signing_in: None, track_note: String::new(), login_open: None, login_user, login_pass, backup_note: String::new(), font_open: None, font_files: vec![], font_matches: vec![], font_search, downloading: vec![], font_failed: None }
+        Settings { store, tab: SettingsTab::Appearance, search, covers_cleared: false, pages_cleared: false, sync_host, sync_key, solver, new_category, signing_in: None, track_note: String::new(), login_open: None, login_user, login_pass, backup_note: String::new(), font_open: None, font_files: vec![], font_matches: vec![], font_search, downloading: vec![], font_failed: None }
     }
 
     fn add_category(&mut self, cx: &mut Context<Self>) {
@@ -1322,6 +1335,94 @@ impl Render for Settings {
                 "Link a series from its page under Tracking. Chapters you read in Nano then count on your list there.",
             ));
 
+        let query = self.search.read(cx).text.trim().to_string();
+        let searching = !query.is_empty();
+        let active_tab = self.tab;
+        let show = |tab: SettingsTab, title: &str, keywords: &str| -> bool {
+            if searching {
+                section_matches(&query, title, keywords)
+            } else {
+                active_tab == tab
+            }
+        };
+        let show_appearance = show(SettingsTab::Appearance, "Appearance", "theme mode light dark system pure black density touch classic color scheme");
+        let show_fonts = show(SettingsTab::Appearance, "Fonts", "font family sans serif mono cjk typeface");
+        let show_reading = show(SettingsTab::Reading, "Reading", "reading mode ltr rtl vertical paged single double page layout spacing gap scrubber position height tap zones fullscreen");
+        let show_categories = show(SettingsTab::Library, "Categories", "category tabs organize library");
+        let show_downloads = show(SettingsTab::Library, "Downloads", "auto download location folder cbz pages");
+        let show_nsfw = show(SettingsTab::Library, "NSFW", "nsfw adult mature hide filter");
+        let show_tracking = show(SettingsTab::Services, "Tracking", "tracker anilist mal mangabaka mangaupdates shiksha login");
+        let show_sync = show(SettingsTab::Services, "Sync", "sync server host key device");
+        let show_backup = show(SettingsTab::Services, "Backup", "backup restore export import mihon tachiyomi");
+        let show_updates = crate::update::current().is_some() && show(SettingsTab::Advanced, "Updates", "update version release check");
+        let show_cloudflare = show(SettingsTab::Advanced, "Cloudflare", "cloudflare solver flaresolverr byparr");
+        let show_storage = show(SettingsTab::Advanced, "Storage", "storage cache covers pages clear");
+        let show_memory = show(SettingsTab::Advanced, "Memory", "memory heap ram host jvm");
+        let any_shown = show_appearance
+            || show_fonts
+            || show_reading
+            || show_categories
+            || show_downloads
+            || show_nsfw
+            || show_tracking
+            || show_sync
+            || show_backup
+            || show_updates
+            || show_cloudflare
+            || show_storage
+            || show_memory;
+
+        let search_bar = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(u(8.))
+            .child(div().w(u(280.)).child(self.search.clone()))
+            .when(searching, |d| {
+                d.child(small_button("settings-search-clear", "Clear", false).on_click(cx.listener(|this, _, _, cx| {
+                    this.search.update(cx, |i, cx| i.clear(cx));
+                    cx.notify();
+                })))
+            });
+
+        let tab_btn = |id: &'static str, label: &'static str, tab: SettingsTab| {
+            let active = !searching && active_tab == tab;
+            div()
+                .id(id)
+                .h(u(crate::chip_height()))
+                .px(u(14.))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .text_size(u(14.))
+                .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                .text_color(rgb(if active { crate::theme().primary } else { crate::theme().on_surface_variant }))
+                .border_b_2()
+                .border_color(if active { rgb(crate::theme().primary) } else { crate::with_alpha(crate::theme().primary, 0x00) })
+                .hover(|s| s.text_color(rgb(crate::theme().on_surface)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.tab = tab;
+                    if !this.search.read(cx).text.is_empty() {
+                        this.search.update(cx, |i, cx| i.clear(cx));
+                    }
+                    cx.notify();
+                }))
+                .child(label)
+        };
+        let tabs = div()
+            .w_full()
+            .mt(u(14.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .flex_wrap()
+            .gap(u(4.))
+            .child(tab_btn("settings-tab-appearance", "Appearance", SettingsTab::Appearance))
+            .child(tab_btn("settings-tab-reading", "Reading", SettingsTab::Reading))
+            .child(tab_btn("settings-tab-library", "Library", SettingsTab::Library))
+            .child(tab_btn("settings-tab-services", "Services", SettingsTab::Services))
+            .child(tab_btn("settings-tab-advanced", "Advanced", SettingsTab::Advanced));
+
         div()
             .id("settings")
             .size_full()
@@ -1331,69 +1432,62 @@ impl Render for Settings {
             .px(u(crate::page_pad()))
             .pt(u(28.))
             .pb(u(40.))
-            .child(heading("Settings", ""))
-            .child(section("Appearance"))
-            .child(appearance)
-            .child(section("Reading"))
-            .child(reading)
-            .when(paged_mode, |d| d.child(page_layout))
-            .child(page_spacing)
-            .child(scrubber_pos_row)
-            .when(scrubber_pos != crate::store::ScrubberPosition::Bottom, |d| d.child(scrubber_height_row))
-            .child(tap_zones_row)
-            .child(fullscreen)
-            .child(section("Fonts"))
-            .child(div().w_full().border_t_1().border_color(rgb(crate::theme().outline_variant)).children(font_rows))
-            .child(fonts_note)
-            .child(section("Categories"))
-            .child(categories)
-            .child(section("Downloads"))
-            .child(downloads)
-            .child(location)
-            .child(kind)
-            .child(section("NSFW"))
-            .child(nsfw_rows)
-            .child(nsfw_categories)
-            .child(nsfw_note)
-            .child(section("Tracking"))
-            .child(tracking)
-            .child(section("Sync"))
-            .child(sync)
-            .child(section("Backup"))
-            .child(backup)
-            .when(crate::update::current().is_some(), |d| {
-                d.child(section("Updates")).child(updates)
+            .child(div().w_full().flex().items_center().justify_between().gap_4().child(heading("Settings", "")).child(search_bar))
+            .child(tabs)
+            .when(show_appearance, |d| d.child(section("Appearance")).child(appearance))
+            .when(show_reading, |d| {
+                d.child(section("Reading"))
+                    .child(reading)
+                    .when(paged_mode, |d| d.child(page_layout))
+                    .child(page_spacing)
+                    .child(scrubber_pos_row)
+                    .when(scrubber_pos != crate::store::ScrubberPosition::Bottom, |d| d.child(scrubber_height_row))
+                    .child(tap_zones_row)
+                    .child(fullscreen)
             })
-            .child(section("Cloudflare"))
-            .child(
-                div()
-                    .w_full()
-                    .py(u(14.))
-                    .border_t_1()
-                    .border_b_1()
-                    .border_color(rgb(crate::theme().outline_variant))
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(u(4.))
-                            .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Solver"))
-                            .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
-                                "Optional FlareSolverr or Byparr address, tried first.",
-                            )),
-                    )
-                    .child(div().flex_none().w(u(340.)).child(self.solver.clone())),
-            )
-            .child(section("Storage"))
-            .child(storage)
-            .child(pages)
-            .child(section("Memory"))
-            .child(heap)
+            .when(show_fonts, |d| {
+                d.child(section("Fonts"))
+                    .child(div().w_full().border_t_1().border_color(rgb(crate::theme().outline_variant)).children(font_rows))
+                    .child(fonts_note)
+            })
+            .when(show_categories, |d| d.child(section("Categories")).child(categories))
+            .when(show_downloads, |d| d.child(section("Downloads")).child(downloads).child(location).child(kind))
+            .when(show_nsfw, |d| d.child(section("NSFW")).child(nsfw_rows).child(nsfw_categories).child(nsfw_note))
+            .when(show_tracking, |d| d.child(section("Tracking")).child(tracking))
+            .when(show_sync, |d| d.child(section("Sync")).child(sync))
+            .when(show_backup, |d| d.child(section("Backup")).child(backup))
+            .when(show_updates, |d| d.child(section("Updates")).child(updates))
+            .when(show_cloudflare, |d| {
+                d.child(section("Cloudflare")).child(
+                    div()
+                        .w_full()
+                        .py(u(14.))
+                        .border_t_1()
+                        .border_b_1()
+                        .border_color(rgb(crate::theme().outline_variant))
+                        .flex()
+                        .items_center()
+                        .gap_4()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(u(4.))
+                                .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Solver"))
+                                .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
+                                    "Optional FlareSolverr or Byparr address, tried first.",
+                                )),
+                        )
+                        .child(div().flex_none().w(u(340.)).child(self.solver.clone())),
+                )
+            })
+            .when(show_storage, |d| d.child(section("Storage")).child(storage).child(pages))
+            .when(show_memory, |d| d.child(section("Memory")).child(heap))
+            .when(searching && !any_shown, |d| {
+                d.child(div().pt(u(28.)).text_size(u(14.)).text_color(rgb(crate::theme().on_surface_variant)).child(format!("No settings match \"{query}\"")))
+            })
     }
 }
 
@@ -1452,4 +1546,27 @@ fn checkbox(id: impl Into<gpui::ElementId>, title: impl Into<gpui::SharedString>
                 )
                 .when(!nested && !note.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(note))),
         )
+}
+
+fn section_matches(query: &str, title: &str, keywords: &str) -> bool {
+    let tokens: Vec<String> = query.split_whitespace().map(|t| t.to_lowercase()).collect();
+    if tokens.is_empty() {
+        return true;
+    }
+    let haystack = format!("{} {}", title.to_lowercase(), keywords.to_lowercase());
+    tokens.iter().all(|t| haystack.contains(t))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::section_matches;
+
+    #[test]
+    fn settings_search_matches_tokens_case_insensitively() {
+        assert!(section_matches("", "Reading", "scrubber tap zones"));
+        assert!(section_matches("   ", "Reading", "scrubber tap zones"));
+        assert!(section_matches("TAP", "Reading", "scrubber tap zones"));
+        assert!(section_matches("scrubber height", "Reading", "scrubber position height"));
+        assert!(!section_matches("scrubber solver", "Reading", "scrubber position height"));
+    }
 }
