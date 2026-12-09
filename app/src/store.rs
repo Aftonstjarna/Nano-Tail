@@ -110,6 +110,14 @@ pub struct Category {
     pub version: i64,
 }
 
+pub(crate) fn category_id_from_order(categories: &[Category], order: i64) -> Option<i64> {
+    categories.iter().find(|c| c.order == order).map(|c| c.id)
+}
+
+pub(crate) fn category_order_from_id(categories: &[Category], id: i64) -> Option<i64> {
+    categories.iter().find(|c| c.id == id).map(|c| c.order)
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct Progress {
     pub chapter_url: String,
@@ -1010,19 +1018,15 @@ impl Store {
         self.save_soon(cx);
     }
 
+    pub fn get_categories(&self) -> &Vec<Category> {
+        &self.data.categories
+    }
+
     /// In display order.
     pub fn categories(&self) -> Vec<Category> {
         let mut list = self.data.categories.clone();
         list.sort_by_key(|c| c.order);
         list
-    }
-
-    pub(crate) fn category_id_from_order(&self, order: i64) -> Option<i64> {
-        self.data.categories.iter().find(|c| c.order == order).map(|c| c.id)
-    }
-
-    pub(crate) fn category_order_from_id(&self, id: i64) -> Option<i64> {
-        self.data.categories.iter().find(|c| c.id == id).map(|c| c.order)
     }
 
     fn get_new_category_id(&self) -> i64 {
