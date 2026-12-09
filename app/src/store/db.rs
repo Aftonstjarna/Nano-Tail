@@ -166,6 +166,13 @@ fn settings(d: &Data) -> Settings {
                 crate::store::TapZonePreset::Disabled => "disabled",
             })),
             ("tap_zones_seen", flag(p.tap_zones_seen)),
+            ("reader_bar_hidden", text(&p.reader_bar_hidden.iter().map(|b| match b {
+                crate::store::ReaderBarButton::Chapters => "chapters",
+                crate::store::ReaderBarButton::ReadingMode => "reading_mode",
+                crate::store::ReaderBarButton::PageLayout => "page_layout",
+                crate::store::ReaderBarButton::PageGap => "page_gap",
+                crate::store::ReaderBarButton::Zoom => "zoom",
+            }).collect::<Vec<_>>().join(","))),
             ("sidebar_collapsed", flag(p.sidebar_collapsed)),
             ("auto_download", flag(p.auto_download)),
             ("reader_fullscreen", flag(p.reader_fullscreen)),
@@ -280,6 +287,19 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
         _ => p.tap_zones,
     };
     p.tap_zones_seen = on("tap_zones_seen", p.tap_zones_seen);
+    if let Some(Sql::Text(v)) = scalars.get("reader_bar_hidden") {
+        p.reader_bar_hidden = v
+            .split(',')
+            .filter_map(|s| match s.trim() {
+                "chapters" => Some(crate::store::ReaderBarButton::Chapters),
+                "reading_mode" => Some(crate::store::ReaderBarButton::ReadingMode),
+                "page_layout" => Some(crate::store::ReaderBarButton::PageLayout),
+                "page_gap" => Some(crate::store::ReaderBarButton::PageGap),
+                "zoom" => Some(crate::store::ReaderBarButton::Zoom),
+                _ => None,
+            })
+            .collect();
+    }
     p.sidebar_collapsed = on("sidebar_collapsed", p.sidebar_collapsed);
     p.auto_download = on("auto_download", p.auto_download);
     p.reader_fullscreen = on("reader_fullscreen", p.reader_fullscreen);
@@ -866,6 +886,7 @@ mod tests {
                 scrubber_height_pct: 65,
                 tap_zones: crate::store::TapZonePreset::Edge,
                 tap_zones_seen: true,
+                reader_bar_hidden: vec![crate::store::ReaderBarButton::PageGap, crate::store::ReaderBarButton::Zoom],
                 sidebar_collapsed: true,
                 auto_download: true,
                 fonts: [("ui".to_string(), "Inter".to_string())].into(),
@@ -1005,6 +1026,7 @@ mod tests {
         expected.prefs.scrubber_height_pct = 0;
         expected.prefs.tap_zones = crate::store::TapZonePreset::RightAndLeft;
         expected.prefs.tap_zones_seen = false;
+        expected.prefs.reader_bar_hidden.clear();
         expected.prefs.density = crate::store::Density::Touch;
         expected.prefs.theme_mode = crate::store::ThemeMode::System;
         expected.prefs.app_theme.clear();

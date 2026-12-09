@@ -435,6 +435,16 @@ pub enum TapZonePreset {
     Disabled,
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum ReaderBarButton {
+    Chapters,
+    ReadingMode,
+    PageLayout,
+    PageGap,
+    Zoom,
+}
+
 impl Prefs {
     /// Height percentage used by the vertical edge scrubber (`0` resolves to `75`).
     pub fn scrubber_height(&self) -> u8 {
@@ -443,6 +453,11 @@ impl Prefs {
         } else {
             self.scrubber_height_pct.clamp(40, 100)
         }
+    }
+
+    /// Whether a configurable reader bottom bar group is visible.
+    pub fn reader_bar_shows(&self, btn: ReaderBarButton) -> bool {
+        !self.reader_bar_hidden.contains(&btn)
     }
 }
 
@@ -479,6 +494,8 @@ pub struct Prefs {
     pub tap_zones: TapZonePreset,
     #[serde(default)]
     pub tap_zones_seen: bool,
+    #[serde(default)]
+    pub reader_bar_hidden: Vec<ReaderBarButton>,
     #[serde(default)]
     pub sidebar_collapsed: bool,
     #[serde(default)]
