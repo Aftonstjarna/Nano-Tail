@@ -553,6 +553,12 @@ pub struct Prefs {
     pub vertical_tap_invert: TapInvert,
     #[serde(default)]
     pub tap_zones_always_show: bool,
+    /// Paged single-page mode shows wide spreads one half at a time.
+    #[serde(default)]
+    pub split_wide_pages: bool,
+    /// Shows the other half of a split spread first.
+    #[serde(default)]
+    pub split_wide_invert: bool,
     #[serde(default)]
     pub reader_bar_hidden: Vec<ReaderBarButton>,
     #[serde(default)]

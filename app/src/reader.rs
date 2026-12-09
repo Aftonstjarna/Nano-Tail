@@ -106,6 +106,8 @@ pub struct Reader {
     /// Last midpoint during a two-finger pinch gesture, for simultaneous panning
     pinch_pos: Option<Point<Pixels>>,
     tap_hint: bool,
+    /// Showing the second half of a split wide spread.
+    split_second: bool,
 }
 
 impl EventEmitter<ReaderEvent> for Reader {}
@@ -182,6 +184,7 @@ impl Reader {
             swiping: false,
             pinch_pos: None,
             tap_hint,
+            split_second: false,
         };
         if this.store.read(cx).prefs().reader_fullscreen && !window.is_fullscreen() {
             window.toggle_fullscreen();
@@ -395,6 +398,7 @@ impl Reader {
         self.chapter = index;
         self.pages.clear();
         self.page = 0;
+        self.split_second = false;
         self.stale.clear();
         self.inflight.clear();
         self.generation += 1;
@@ -510,7 +514,33 @@ impl Reader {
         }
     }
 
+    /// Whether page `i` would be shown as a split wide spread.
+    fn splits(&self, i: usize, cx: &Context<Self>) -> bool {
+        self.mode == Mode::Paged
+            && self.store.read(cx).prefs().split_wide_pages
+            && self.page_size(i, cx).is_some_and(is_wide)
+            && !(self.double_page && i == self.page && self.showing_pair(cx))
+    }
+
     fn go(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.splits(self.page, cx) {
+            if delta > 0 && !self.split_second {
+                self.split_second = true;
+                cx.notify();
+                return;
+            }
+            if delta < 0 && self.split_second {
+                self.split_second = false;
+                cx.notify();
+                return;
+            }
+        }
+        let (chapter, before) = (self.chapter, self.page);
+        self.go_pages(delta, window, cx);
+        self.split_second = delta < 0 && self.chapter == chapter && self.page + 1 == before && self.splits(self.page, cx);
+    }
+
+    fn go_pages(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
         if self.pages.is_empty() {
             return;
         }
@@ -786,6 +816,7 @@ impl Reader {
         match self.mode {
             Mode::Paged => {
                 self.page = i;
+                self.split_second = false;
                 self.status = "Loading page…".into();
                 self.sync(Some(window), cx);
             }
@@ -1051,6 +1082,7 @@ impl Reader {
         let prefs = self.store.read(cx).prefs();
         let (cur_tap, cur_invert) = self.tap_config(prefs);
         let tap_always = prefs.tap_zones_always_show;
+        let (split_wide, split_invert) = (prefs.split_wide_pages, prefs.split_wide_invert);
         let scrubber_pos = prefs.scrubber_position;
         let scrubber_height = prefs.scrubber_height();
         let filter = prefs.reader_filter;
@@ -1173,6 +1205,35 @@ impl Reader {
                         })
                         .collect();
                     col = col.child(group("Page spacing", gap_chips));
+                }
+                if paged {
+                    let split_chips = [(false, "Off"), (true, "On")]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (on, label))| {
+                            chip(("dlg-split", i).into(), label, split_wide == on).on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.split_wide_pages = on));
+                                this.split_second = false;
+                                cx.notify();
+                            }))
+                        })
+                        .collect();
+                    col = col.child(group("Split wide pages", split_chips));
+                    if split_wide {
+                        let order_chips = [(false, "Normal"), (true, "Inverted")]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, (inv, label))| {
+                                chip(("dlg-split-inv", i).into(), label, split_invert == inv).on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.split_wide_invert = inv));
+                                    cx.notify();
+                                }))
+                            })
+                            .collect();
+                        col = col.child(group("Split order", order_chips));
+                    }
                 }
                 col
             }
@@ -1669,6 +1730,12 @@ fn is_wide((w, h): (u32, u32)) -> bool {
     w > h
 }
 
+/// Whether a split wide spread shows its left half. The first half is the right one for RTL, flipped by `invert`.
+fn split_shows_left(second: bool, rtl: bool, invert: bool) -> bool {
+    let first_is_right = rtl ^ invert;
+    if second { first_is_right } else { !first_is_right }
+}
+
 /// Two pages pair side by side only when both are decoded and neither is a landscape spread.
 fn can_pair(first: Option<(u32, u32)>, second: Option<(u32, u32)>) -> bool {
     matches!((first, second), (Some(a), Some(b)) if !is_wide(a) && !is_wide(b))
@@ -1797,6 +1864,34 @@ impl Render for Reader {
                                     .top(px(self.pan.y))
                                     .child(picture_element(&left_pic, lw))
                                     .child(picture_element(&right_pic, rw)),
+                            )
+                            .into_any_element()
+                    }
+                    (Some(picture), None) if self.splits(self.page, cx) => {
+                        let (w, h) = picture_size(&picture);
+                        let half = (w / 2).max(1);
+                        let half_w = fit_width((half, h), self.viewport) * self.zoom;
+                        let height = half_w * h as f32 / half as f32;
+                        self.pan.x = clamp_pan(self.pan.x, half_w, f32::from(self.viewport.width));
+                        self.pan.y = clamp_pan(self.pan.y, height, f32::from(self.viewport.height));
+                        let invert = self.store.read(cx).prefs().split_wide_invert;
+                        let offset = if split_shows_left(self.split_second, self.rtl, invert) { 0. } else { -half_w };
+                        div()
+                            .size_full()
+                            .overflow_hidden()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_none()
+                                    .w(px(half_w))
+                                    .h(px(height))
+                                    .overflow_hidden()
+                                    .left(px(self.pan.x + self.swipe_x))
+                                    .top(px(self.pan.y))
+                                    .child(div().absolute().top_0().left(px(offset)).child(picture_element(&picture, half_w * 2.))),
                             )
                             .into_any_element()
                     }
@@ -2213,6 +2308,16 @@ mod tests {
         assert_eq!(super::scrub_index(2., 10), 9);
         assert_eq!(super::dot_step(600., 30), 1);
         assert_eq!(super::dot_step(600., 200), 5);
+    }
+
+    #[test]
+    fn split_wide_half_order() {
+        use super::split_shows_left as l;
+        // (second, rtl, invert)
+        assert!(l(false, false, false) && !l(true, false, false));
+        assert!(!l(false, true, false) && l(true, true, false));
+        assert!(!l(false, false, true) && l(true, false, true));
+        assert!(l(false, true, true) && !l(true, true, true));
     }
 
     #[test]
