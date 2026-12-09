@@ -6,11 +6,12 @@ use crate::page_cache;
 use crate::store::{Progress, Store, now_ms};
 use crate::{Source, drop_images, pill};
 use gpui::{
-    AnyElement, Bounds, ClickEvent, Context, DispatchPhase, Entity, EventEmitter, FocusHandle, InteractiveElement,
-    IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollEvent, ScrollSource, ScrollStrategy, SharedString, Size,
-    StatefulInteractiveElement, Styled, TouchDragEvent, TouchPhase, UniformListScrollHandle, Window, canvas, div, img,
-    list, point, prelude::FluentBuilder, px, relative, rgb, uniform_list,
+    Animation, AnimationExt, AnyElement, Bounds, ClickEvent, Context, DispatchPhase, Entity, EventEmitter,
+    FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollEvent, ScrollSource,
+    ScrollStrategy, SharedString, Size, StatefulInteractiveElement, Styled, TouchDragEvent, TouchPhase,
+    UniformListScrollHandle, Window, canvas, div, img, list, point, prelude::FluentBuilder, px, relative, rgb,
+    uniform_list,
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -77,7 +78,9 @@ pub struct Reader {
     chrome: bool,
     chrome_until: Instant,
     chrome_gen: u64,
+    chrome_anim: u64,
     scrubbing: bool,
+    scrub_tick: u64,
     chapter_menu: bool,
     chapter_scroll: UniformListScrollHandle,
     settings_open: bool,
@@ -152,7 +155,9 @@ impl Reader {
             chrome: false,
             chrome_until: Instant::now(),
             chrome_gen: 0,
+            chrome_anim: 0,
             scrubbing: false,
+            scrub_tick: 0,
             chapter_menu: false,
             chapter_scroll: UniformListScrollHandle::new(),
             settings_open: false,
@@ -202,6 +207,9 @@ impl Reader {
     }
 
     fn show_chrome(&mut self, for_: Duration, cx: &mut Context<Self>) {
+        if !self.chrome {
+            self.chrome_anim += 1;
+        }
         self.chrome = true;
         self.chrome_until = Instant::now() + for_;
         self.schedule_hide(cx);
@@ -761,6 +769,7 @@ impl Reader {
         if i == self.page {
             return;
         }
+        self.scrub_tick += 1;
         match self.mode {
             Mode::Paged => {
                 self.page = i;
@@ -798,7 +807,8 @@ impl Reader {
         let last_shown = self.last_visible(cx);
         let dots = (0..n).filter(|i| i % step == 0 || *i == n - 1).map(|i| dot(i, 5., if i <= last_shown { crate::theme().on_surface_variant } else { crate::theme().outline }));
         let label = self.scrubbing.then(|| {
-            let text = if last_shown > self.page { format!("{}–{}", self.page + 1, last_shown + 1) } else { format!("{}", self.page + 1) };
+            let w = n.to_string().len();
+            let text = if last_shown > self.page { format!("{:>w$}–{:>w$}", self.page + 1, last_shown + 1) } else { format!("{:>w$}", self.page + 1) };
             let l = div().absolute().font_family(crate::fonts::mono()).text_size(crate::u(12.)).text_color(rgb(crate::theme().on_surface)).bg(rgb(crate::theme().surface_container_high)).px_1().rounded(crate::u(4.)).whitespace_nowrap().child(text);
             if vertical {
                 if on_left { l.left(crate::u(30.)) } else { l.right(crate::u(30.)) }.top(at(self.page)).mt(crate::u(-9.))
@@ -879,7 +889,24 @@ impl Reader {
         .absolute()
         .size_full();
 
-        let track = div().relative().child(rail).children(dots).child(dot(self.page, 13., crate::theme().on_surface)).children(label).child(hit);
+        let thumb_color = if self.scrubbing { crate::theme().primary } else { crate::theme().on_surface };
+        let thumb_base = dot(self.page, 13., thumb_color);
+        let thumb = if self.scrubbing {
+            thumb_base
+                .with_animation(
+                    ("scrub-thumb", self.scrub_tick),
+                    Animation::new(Duration::from_millis(120)).with_easing(gpui::ease_out_quint()),
+                    move |d, t| {
+                        let size = 17. - 4. * t;
+                        let half = crate::u(-size / 2.);
+                        d.size(crate::u(size)).ml(half).mt(half)
+                    },
+                )
+                .into_any_element()
+        } else {
+            thumb_base.into_any_element()
+        };
+        let track = div().relative().child(rail).children(dots).child(thumb).children(label).child(hit);
         let track = if vertical { track.w(crate::u(20.)).h(px(length)) } else { track.h(crate::u(20.)).w(px(length)) };
         let pad = crate::u(10.);
         let hover = cx.listener(|this, hovered: &bool, _, cx| {
@@ -888,12 +915,19 @@ impl Reader {
             }
         });
         let bar = div().id("scrubber").on_hover(hover).flex().p(pad).rounded(crate::u(20.)).bg(crate::with_alpha(crate::theme().surface_container_high, 0xD0)).child(track);
-        if vertical {
+        let outer = if vertical {
             let b = bar.absolute().top(px(top_inset) - pad);
-            if on_left { b.left(crate::u(16.)) } else { b.right(crate::u(16.)) }.into_any_element()
+            if on_left { b.left(crate::u(16.)) } else { b.right(crate::u(16.)) }
         } else {
-            div().absolute().bottom(crate::u(84.)).left_0().right_0().flex().justify_center().child(bar).into_any_element()
-        }
+            div().id("scrubber-wrap").absolute().bottom(crate::u(84.)).left_0().right_0().flex().justify_center().child(bar)
+        };
+        outer
+            .with_animation(
+                ("reader-scrubber-in", self.chrome_anim),
+                Animation::new(Duration::from_millis(180)).with_easing(gpui::ease_out_quint()),
+                |d, t| d.opacity(t),
+            )
+            .into_any_element()
     }
 
     fn tap_zone_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1699,13 +1733,7 @@ impl Render for Reader {
 
         let chapter: SharedString = self.chapters[self.chapter]["name"].as_str().unwrap_or("Chapter").to_string().into();
         let last_shown = self.last_visible(cx);
-        let position = if len == 0 {
-            String::new()
-        } else if last_shown > self.page {
-            format!("p.{}–{} / {}", self.page + 1, last_shown + 1, len)
-        } else {
-            format!("p.{} / {}", self.page + 1, len)
-        };
+        let position = format_page_position(self.page, last_shown, len);
         let keys = match self.mode {
             Mode::Paged if self.double_page => "← → turn · + − zoom · D double · G gap · V mode · F fullscreen · esc close",
             Mode::Paged => "← → turn · + − zoom · D double · V mode · F fullscreen · esc close",
@@ -1970,7 +1998,21 @@ impl Render for Reader {
             .when(crate::density() == crate::store::Density::Classic, |r| {
                 r.child(corner("keys").on_hover(cx.listener(hover)).right(crate::u(28.)).child(keys))
             })
-            .child(div().absolute().bottom(crate::u(24.)).left_0().right_0().flex().justify_center().child(bar))
+            .child(
+                div()
+                    .absolute()
+                    .bottom(crate::u(24.))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(bar)
+                    .with_animation(
+                        ("reader-bar-in", self.chrome_anim),
+                        Animation::new(Duration::from_millis(200)).with_easing(gpui::ease_out_quint()),
+                        |d, t| d.bottom(crate::u(24. * t)).opacity(t),
+                    ),
+            )
     }
 }
 
@@ -2195,6 +2237,29 @@ mod tests {
         assert!(p.reader_bar_shows(ReaderBarButton::PageLayout));
         assert!(!p.reader_bar_shows(ReaderBarButton::PageGap));
         assert!(!p.reader_bar_shows(ReaderBarButton::Zoom));
+    }
+
+    #[test]
+    fn page_position_reserves_total_width() {
+        use super::format_page_position;
+
+        assert_eq!(format_page_position(0, 0, 0), "");
+        assert_eq!(format_page_position(0, 0, 23), "p. 1 / 23");
+        assert_eq!(format_page_position(22, 22, 23), "p.23 / 23");
+        assert_eq!(format_page_position(0, 0, 23).len(), format_page_position(22, 22, 23).len());
+        assert_eq!(format_page_position(1, 2, 120), "p.  2–  3 / 120");
+    }
+}
+
+fn format_page_position(page: usize, last_shown: usize, len: usize) -> String {
+    if len == 0 {
+        return String::new();
+    }
+    let w = len.to_string().len();
+    if last_shown > page {
+        format!("p.{:>w$}–{:>w$} / {len}", page + 1, last_shown + 1)
+    } else {
+        format!("p.{:>w$} / {len}", page + 1)
     }
 }
 
