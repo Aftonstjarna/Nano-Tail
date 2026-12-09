@@ -1048,10 +1048,12 @@ impl Store {
         cx.notify();
     }
 
-    pub fn remove_category(&mut self, id: i64, cx: &mut Context<Self>) {
-        self.drop_category(id);
-        self.save_soon(cx);
-        cx.notify();
+    pub fn remove_category_by_order(&mut self, order: i64, cx: &mut Context<Self>) {
+        if let Some(id) = self.data.categories.iter().find(|c| c.order == order).map(|c| c.id) {
+            self.drop_category(id);
+            self.save_soon(cx);
+            cx.notify();
+        }
     }
 
     fn drop_category(&mut self, id: i64) {
@@ -1122,6 +1124,38 @@ impl Store {
             self.take_categories(categories, false);
             self.data.categories_changed = true;
         }
+    }
+
+    pub fn reorder_category(
+        &mut self,
+        from_order: i64,
+        to_order: i64,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(from) = self.data.categories.iter().position(|c| c.order == from_order) else {
+            return;
+        };
+        let Some(to) = self.data.categories.iter().position(|c| c.order == to_order) else {
+            return;
+        };
+
+        if from == to {
+            return;
+        }
+
+        let category = self.data.categories.remove(from);
+        self.data.categories.insert(to, category);
+
+        // The vector is now the desired order. Update the Mihon order values.
+        for (i, category) in self.data.categories.iter_mut().enumerate() {
+            category.order = i as i64;
+        }
+
+        self.data.categories.sort_by_key(|c| c.order);
+
+        self.data.categories_changed = true;
+        self.save_soon(cx);
+        cx.notify();
     }
 
     pub fn login(&self, tracker: i64) -> Option<&crate::track::Login> {
