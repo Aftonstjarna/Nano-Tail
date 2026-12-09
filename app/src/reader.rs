@@ -39,6 +39,7 @@ pub enum Mode {
 enum SettingsTab {
     ReadingMode,
     Controls,
+    Display,
     ColorFilter,
 }
 
@@ -1317,7 +1318,7 @@ impl Reader {
             let active = self.settings_tab == tab;
             div()
                 .id(id)
-                .px(crate::u(12.))
+                .px(crate::u(10.))
                 .py(crate::u(8.))
                 .cursor_pointer()
                 .text_size(crate::u(14.))
@@ -1546,6 +1547,22 @@ impl Reader {
                         }))
                     })
                     .collect();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(crate::u(16.))
+                    .child(group(if paged { "Tap zones (paged)" } else { "Tap zones (long strip)" }, tap_chips))
+                    .child(group(
+                        "Custom tap zones",
+                        vec![chip("dlg-tap-edit".into(), "Edit zones on the page", false).on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.open_tap_editor(cx);
+                        }))],
+                    ))
+                    .child(group("Invert tap zones", invert_chips))
+                    .child(group("Show tap zones on open", show_chips))
+            }
+            SettingsTab::Display => {
                 let pos_chips = [
                     (crate::store::ScrubberPosition::Auto, "Auto"),
                     (crate::store::ScrubberPosition::Bottom, "Bottom"),
@@ -1566,16 +1583,6 @@ impl Reader {
                     .flex()
                     .flex_col()
                     .gap(crate::u(16.))
-                    .child(group(if paged { "Tap zones (paged)" } else { "Tap zones (long strip)" }, tap_chips))
-                    .child(group(
-                        "Custom tap zones",
-                        vec![chip("dlg-tap-edit".into(), "Edit zones on the page", false).on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.open_tap_editor(cx);
-                        }))],
-                    ))
-                    .child(group("Invert tap zones", invert_chips))
-                    .child(group("Show tap zones on open", show_chips))
                     .child(group("Scrubber position", pos_chips));
                 if scrubber_pos != crate::store::ScrubberPosition::Bottom {
                     let height_chips = [(50u8, "50%"), (65, "65%"), (75, "75%"), (90, "90%"), (100, "100%")]
@@ -1746,9 +1753,10 @@ impl Reader {
                             .border_b_1()
                             .border_color(rgb(crate::theme().outline_variant))
                             .flex()
-                            .gap(crate::u(8.))
+                            .gap(crate::u(6.))
                             .child(tab_btn("dlg-tab-mode", "Reading mode", SettingsTab::ReadingMode))
                             .child(tab_btn("dlg-tab-controls", "Controls", SettingsTab::Controls))
+                            .child(tab_btn("dlg-tab-display", "Display", SettingsTab::Display))
                             .child(tab_btn("dlg-tab-filter", "Color filter", SettingsTab::ColorFilter)),
                     )
                     .child(body),
