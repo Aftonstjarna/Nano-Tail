@@ -445,6 +445,18 @@ pub enum ReaderBarButton {
     Zoom,
 }
 
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, Eq, Debug)]
+pub struct CustomTheme {
+    #[serde(default)]
+    pub base: String,
+    #[serde(default)]
+    pub primary: String,
+    #[serde(default)]
+    pub container: String,
+    #[serde(default)]
+    pub badges: String,
+}
+
 impl Prefs {
     /// Height percentage used by the vertical edge scrubber (`0` resolves to `75`).
     pub fn scrubber_height(&self) -> u8 {
@@ -474,6 +486,8 @@ pub struct Prefs {
     pub app_theme: String,
     #[serde(default)]
     pub pure_black: bool,
+    #[serde(default)]
+    pub custom_theme: CustomTheme,
     #[serde(default)]
     pub vertical_reader: bool,
     /// Paged mode turns pages right to left, as most manga reads.

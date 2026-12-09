@@ -240,22 +240,23 @@ pub fn is_dark() -> bool {
     IS_DARK.load(Ordering::Relaxed)
 }
 
+fn find_theme(id: &str) -> &'static ThemeInfo {
+    THEMES.iter().find(|t| t.id == id).unwrap_or(&THEMES[0])
+}
+
 pub fn active_id(app_theme: &str) -> &'static str {
-    THEMES.iter().find(|t| t.id == app_theme).unwrap_or(&THEMES[0]).id
+    if app_theme == "custom" {
+        "custom"
+    } else {
+        find_theme(app_theme).id
+    }
 }
 
 pub fn system_dark(window: &gpui::Window) -> bool {
     matches!(window.appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark)
 }
 
-pub fn resolve(app_theme: &str, mode: ThemeMode, system_is_dark: bool, pure_black: bool) -> (Theme, bool) {
-    let dark = match mode {
-        ThemeMode::System => system_is_dark,
-        ThemeMode::Dark => true,
-        ThemeMode::Light => false,
-    };
-    let info = THEMES.iter().find(|t| t.id == app_theme).unwrap_or(&THEMES[0]);
-    let mut t = if dark { info.dark } else { info.light };
+pub fn apply_pure_black(mut t: Theme, dark: bool, pure_black: bool) -> Theme {
     if dark && pure_black {
         t.background = 0x000000;
         t.on_surface = 0xFFFFFF;
@@ -264,11 +265,57 @@ pub fn resolve(app_theme: &str, mode: ThemeMode, system_is_dark: bool, pure_blac
         t.surface_container_highest = 0x1B1B1B;
         t.input_bg = 0x0C0C0C;
     }
-    (t, dark)
+    t
+}
+
+pub fn compose_custom(custom: &crate::store::CustomTheme, dark: bool) -> Theme {
+    let pick = |id: &str| {
+        let info = find_theme(if id.is_empty() { &custom.base } else { id });
+        if dark { info.dark } else { info.light }
+    };
+    let mut t = pick(&custom.base);
+    let primary = pick(&custom.primary);
+    t.primary = primary.primary;
+    t.primary_text = primary.primary_text;
+    let container = pick(&custom.container);
+    t.secondary_container = container.secondary_container;
+    t.on_secondary_container = container.on_secondary_container;
+    let badges = pick(&custom.badges);
+    t.secondary = badges.secondary;
+    t.on_secondary = badges.on_secondary;
+    t.tertiary = badges.tertiary;
+    t.on_tertiary = badges.on_tertiary;
+    t
+}
+
+pub fn resolve(app_theme: &str, mode: ThemeMode, system_is_dark: bool, pure_black: bool) -> (Theme, bool) {
+    let dark = match mode {
+        ThemeMode::System => system_is_dark,
+        ThemeMode::Dark => true,
+        ThemeMode::Light => false,
+    };
+    let info = find_theme(app_theme);
+    let t = if dark { info.dark } else { info.light };
+    (apply_pure_black(t, dark, pure_black), dark)
+}
+
+pub fn resolve_prefs(prefs: &Prefs, system_is_dark: bool) -> (Theme, bool) {
+    let dark = match prefs.theme_mode {
+        ThemeMode::System => system_is_dark,
+        ThemeMode::Dark => true,
+        ThemeMode::Light => false,
+    };
+    let base = if prefs.app_theme == "custom" {
+        compose_custom(&prefs.custom_theme, dark)
+    } else {
+        let info = find_theme(&prefs.app_theme);
+        if dark { info.dark } else { info.light }
+    };
+    (apply_pure_black(base, dark, prefs.pure_black), dark)
 }
 
 pub fn apply(prefs: &Prefs, system_is_dark: bool) {
-    let (resolved, dark) = resolve(&prefs.app_theme, prefs.theme_mode, system_is_dark, prefs.pure_black);
+    let (resolved, dark) = resolve_prefs(prefs, system_is_dark);
     IS_DARK.store(dark, Ordering::Relaxed);
     set_theme(resolved);
 }
@@ -364,5 +411,39 @@ mod tests {
             assert_eq!(pure_t.background, 0x000000);
             assert_eq!(pure_t.on_surface, 0xFFFFFF);
         }
+    }
+
+    #[test]
+    fn custom_theme_composes_elements_and_respects_pure_black() {
+        let mut prefs = Prefs::default();
+        prefs.app_theme = "custom".into();
+        prefs.theme_mode = ThemeMode::Dark;
+        prefs.custom_theme = crate::store::CustomTheme {
+            base: "nord".into(),
+            primary: "tidal_wave".into(),
+            container: "classic".into(),
+            badges: "default".into(),
+        };
+        assert_eq!(active_id("custom"), "custom");
+
+        let (t, dark) = resolve_prefs(&prefs, false);
+        assert!(dark);
+        assert_eq!(t.background, palettes::NORD_DARK.background);
+        assert_eq!(t.primary, TIDAL_WAVE_DARK.primary);
+        assert_eq!(t.secondary_container, CLASSIC_DARK.secondary_container);
+        assert_eq!(t.secondary, DEFAULT_DARK.secondary);
+        assert_eq!(t.tertiary, DEFAULT_DARK.tertiary);
+
+        prefs.pure_black = true;
+        let (pure, dark) = resolve_prefs(&prefs, false);
+        assert!(dark);
+        assert_eq!(pure.background, 0x000000);
+        assert_eq!(pure.primary, TIDAL_WAVE_DARK.primary);
+
+        prefs.theme_mode = ThemeMode::Light;
+        let (light, dark) = resolve_prefs(&prefs, true);
+        assert!(!dark);
+        assert_eq!(light.background, palettes::NORD_LIGHT.background);
+        assert_eq!(light.primary, TIDAL_WAVE_LIGHT.primary);
     }
 }

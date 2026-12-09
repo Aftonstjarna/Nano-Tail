@@ -549,130 +549,136 @@ impl Render for Settings {
             );
         let active_theme_id = crate::theme::active_id(&prefs.app_theme);
         let sys_dark = crate::theme::system_dark(window);
-        let theme_previews: Vec<_> = crate::theme::THEMES
+        let theme_card = |i: usize, id: &'static str, name: &'static str, p: crate::Theme| {
+            let selected = active_theme_id == id;
+            let store = self.store.clone();
+            let mini_card = |badge_bg: u32, badge_fg: u32| {
+                div()
+                    .flex_1()
+                    .h_full()
+                    .rounded(u(5.))
+                    .bg(rgb(p.surface_container_high))
+                    .p(u(4.))
+                    .child(
+                        div()
+                            .w(u(15.))
+                            .h(u(9.))
+                            .rounded(u(2.5))
+                            .bg(rgb(badge_bg))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(div().w(u(6.)).h(u(2.5)).rounded(u(1.)).bg(rgb(badge_fg))),
+                    )
+            };
+            div()
+                .id(("app-theme", i))
+                .w(u(184.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(u(6.))
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    store.update(cx, |s, cx| {
+                        s.edit_prefs(cx, |p| p.app_theme = id.to_string());
+                        crate::theme::apply(&s.prefs(), crate::theme::system_dark(window));
+                    });
+                    window.refresh();
+                })
+                .child(
+                    div()
+                        .w(u(184.))
+                        .h(u(116.))
+                        .rounded(u(12.))
+                        .p(u(3.))
+                        .when(selected, |d| d.border_2().border_color(rgb(crate::theme().primary)))
+                        .when(!selected, |d| d.border_1().border_color(rgb(crate::theme().outline_variant)))
+                        .child(
+                            div()
+                                .size_full()
+                                .rounded(u(8.))
+                                .overflow_hidden()
+                                .bg(rgb(p.background))
+                                .flex()
+                                .flex_row()
+                                .child(
+                                    div()
+                                        .w(u(34.))
+                                        .h_full()
+                                        .bg(rgb(p.surface_container))
+                                        .border_r_1()
+                                        .border_color(rgb(p.outline_variant))
+                                        .py(u(8.))
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .gap(u(6.))
+                                        .child(div().size(u(7.)).rounded(u(3.5)).bg(rgb(p.primary)))
+                                        .child(
+                                            div()
+                                                .w(u(22.))
+                                                .h(u(12.))
+                                                .rounded(u(6.))
+                                                .bg(rgb(p.secondary_container))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(div().size(u(4.5)).rounded(u(2.25)).bg(rgb(p.on_secondary_container))),
+                                        )
+                                        .child(div().size(u(4.5)).rounded(u(2.25)).bg(rgb(p.on_surface_variant)))
+                                        .child(div().size(u(4.5)).rounded(u(2.25)).bg(rgb(p.on_surface_variant))),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h_full()
+                                        .p(u(8.))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(u(7.))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .child(div().w(u(44.)).h(u(6.)).rounded(u(3.)).bg(rgb(p.on_surface)))
+                                                .child(div().w(u(16.)).h(u(6.)).rounded(u(3.)).bg(rgb(p.primary))),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_h_0()
+                                                .flex()
+                                                .gap(u(6.))
+                                                .child(mini_card(p.secondary, p.on_secondary))
+                                                .child(mini_card(p.tertiary, p.on_tertiary))
+                                                .child(mini_card(p.secondary, p.on_secondary)),
+                                        ),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(u(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(if selected { crate::theme().primary } else { crate::theme().on_surface_variant }))
+                        .child(name),
+                )
+        };
+        let mut custom_preview_prefs = prefs.clone();
+        custom_preview_prefs.app_theme = "custom".into();
+        let custom_preview = crate::theme::resolve_prefs(&custom_preview_prefs, sys_dark).0;
+        let mut theme_previews: Vec<_> = crate::theme::THEMES
             .iter()
             .enumerate()
             .map(|(i, info)| {
-                let selected = active_theme_id == info.id;
                 let p = crate::theme::resolve(info.id, prefs.theme_mode, sys_dark, prefs.pure_black).0;
-                let store = self.store.clone();
-                let id = info.id;
-                let mini_card = |badge_bg: u32, badge_fg: u32| {
-                    div()
-                        .flex_1()
-                        .h_full()
-                        .rounded(u(5.))
-                        .bg(rgb(p.surface_container_high))
-                        .p(u(4.))
-                        .child(
-                            div()
-                                .w(u(15.))
-                                .h(u(9.))
-                                .rounded(u(2.5))
-                                .bg(rgb(badge_bg))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(div().w(u(6.)).h(u(2.5)).rounded(u(1.)).bg(rgb(badge_fg))),
-                        )
-                };
-                div()
-                    .id(("app-theme", i))
-                    .w(u(184.))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(u(6.))
-                    .cursor_pointer()
-                    .on_click(move |_, window, cx| {
-                        store.update(cx, |s, cx| {
-                            s.edit_prefs(cx, |p| p.app_theme = id.to_string());
-                            crate::theme::apply(&s.prefs(), crate::theme::system_dark(window));
-                        });
-                        window.refresh();
-                    })
-                    .child(
-                        div()
-                            .w(u(184.))
-                            .h(u(116.))
-                            .rounded(u(12.))
-                            .p(u(3.))
-                            .when(selected, |d| d.border_2().border_color(rgb(crate::theme().primary)))
-                            .when(!selected, |d| d.border_1().border_color(rgb(crate::theme().outline_variant)))
-                            .child(
-                                div()
-                                    .size_full()
-                                    .rounded(u(8.))
-                                    .overflow_hidden()
-                                    .bg(rgb(p.background))
-                                    .flex()
-                                    .flex_row()
-                                    .child(
-                                        div()
-                                            .w(u(34.))
-                                            .h_full()
-                                            .bg(rgb(p.surface_container))
-                                            .border_r_1()
-                                            .border_color(rgb(p.outline_variant))
-                                            .py(u(8.))
-                                            .flex()
-                                            .flex_col()
-                                            .items_center()
-                                            .gap(u(6.))
-                                            .child(div().size(u(7.)).rounded(u(3.5)).bg(rgb(p.primary)))
-                                            .child(
-                                                div()
-                                                    .w(u(22.))
-                                                    .h(u(12.))
-                                                    .rounded(u(6.))
-                                                    .bg(rgb(p.secondary_container))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .child(div().size(u(4.5)).rounded(u(2.25)).bg(rgb(p.on_secondary_container))),
-                                            )
-                                            .child(div().size(u(4.5)).rounded(u(2.25)).bg(rgb(p.on_surface_variant)))
-                                            .child(div().size(u(4.5)).rounded(u(2.25)).bg(rgb(p.on_surface_variant))),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .h_full()
-                                            .p(u(8.))
-                                            .flex()
-                                            .flex_col()
-                                            .gap(u(7.))
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_between()
-                                                    .child(div().w(u(44.)).h(u(6.)).rounded(u(3.)).bg(rgb(p.on_surface)))
-                                                    .child(div().w(u(16.)).h(u(6.)).rounded(u(3.)).bg(rgb(p.primary))),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_h_0()
-                                                    .flex()
-                                                    .gap(u(6.))
-                                                    .child(mini_card(p.secondary, p.on_secondary))
-                                                    .child(mini_card(p.tertiary, p.on_tertiary))
-                                                    .child(mini_card(p.secondary, p.on_secondary)),
-                                            ),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(u(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(if selected { crate::theme().primary } else { crate::theme().on_surface_variant }))
-                            .child(info.name),
-                    )
+                theme_card(i, info.id, info.name, p)
             })
             .collect();
+        theme_previews.push(theme_card(crate::theme::THEMES.len(), "custom", "Custom", custom_preview));
         let theme_row = div()
             .w_full()
             .py(u(14.))
@@ -690,6 +696,81 @@ impl Render for Settings {
                     .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Color scheme used across the app.")),
             )
             .child(div().flex().flex_wrap().gap(u(12.)).children(theme_previews));
+        let base_fallback = crate::theme::active_id(&prefs.custom_theme.base);
+        let element_row = |row_ix: usize,
+                           title: &'static str,
+                           note: &'static str,
+                           selected_id: &'static str,
+                           swatch: fn(crate::Theme) -> u32,
+                           set_fn: fn(&mut crate::store::CustomTheme, &'static str)| {
+            let store = self.store.clone();
+            let chips: Vec<_> = crate::theme::THEMES
+                .iter()
+                .enumerate()
+                .map(|(ti, info)| {
+                    let t = crate::theme::resolve(info.id, prefs.theme_mode, sys_dark, prefs.pure_black).0;
+                    let on = selected_id == info.id;
+                    let tid = info.id;
+                    let store = store.clone();
+                    div()
+                        .id(("custom-el", row_ix * 64 + ti))
+                        .h(u(30.))
+                        .px(u(10.))
+                        .rounded(u(15.))
+                        .flex()
+                        .items_center()
+                        .gap(u(6.))
+                        .cursor_pointer()
+                        .text_size(u(12.))
+                        .border_1()
+                        .when(on, |d| {
+                            d.bg(rgb(crate::theme().secondary_container))
+                                .border_color(rgb(crate::theme().primary))
+                                .text_color(rgb(crate::theme().on_secondary_container))
+                                .font_weight(FontWeight::SEMIBOLD)
+                        })
+                        .when(!on, |d| {
+                            d.border_color(rgb(crate::theme().outline))
+                                .text_color(rgb(crate::theme().on_surface_variant))
+                                .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
+                        })
+                        .on_click(move |_, window, cx| {
+                            store.update(cx, |s, cx| {
+                                s.edit_prefs(cx, |p| set_fn(&mut p.custom_theme, tid));
+                                crate::theme::apply(&s.prefs(), crate::theme::system_dark(window));
+                            });
+                            window.refresh();
+                        })
+                        .child(div().size(u(10.)).rounded_full().border_1().border_color(rgb(crate::theme().outline)).bg(rgb(swatch(t))))
+                        .child(info.name)
+                })
+                .collect();
+            div()
+                .w_full()
+                .py(u(14.))
+                .border_b_1()
+                .border_color(rgb(crate::theme().outline_variant))
+                .flex()
+                .flex_col()
+                .gap(u(10.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(u(4.))
+                        .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                        .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(note)),
+                )
+                .child(div().flex().flex_wrap().gap(u(6.)).children(chips))
+        };
+        let pick_id = |s: &str| if s.is_empty() { base_fallback } else { crate::theme::active_id(s) };
+        let custom_elements = div()
+            .flex()
+            .flex_col()
+            .child(element_row(0, "Surfaces & text", "Background, rail, panels, and typography.", base_fallback, |t| t.background, |c, v| c.base = v.into()))
+            .child(element_row(1, "Primary accent", "Active tabs, links, buttons, and focus outlines.", pick_id(&prefs.custom_theme.primary), |t| t.primary, |c, v| c.primary = v.into()))
+            .child(element_row(2, "Nav pill & active chips", "Selected sidebar item and toggled chips.", pick_id(&prefs.custom_theme.container), |t| t.secondary_container, |c, v| c.container = v.into()))
+            .child(element_row(3, "Unread & download badges", "Cover count pills across Library and Browse.", pick_id(&prefs.custom_theme.badges), |t| t.secondary, |c, v| c.badges = v.into()));
         let pure_black = prefs.pure_black;
         let pure_btn = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
             small_button(id, label, pure_black == value).on_click(move |_, window, cx| {
@@ -768,6 +849,7 @@ impl Render for Settings {
             .flex_col()
             .child(theme_mode_row)
             .child(theme_row)
+            .when(active_theme_id == "custom", |d| d.child(custom_elements))
             .when(crate::theme::is_dark(), |d| d.child(pure_black_row))
             .child(density_row);
 
@@ -1358,7 +1440,7 @@ impl Render for Settings {
                 active_tab == tab
             }
         };
-        let show_appearance = show(SettingsTab::Appearance, "Appearance", "theme mode light dark system pure black density touch classic color scheme");
+        let show_appearance = show(SettingsTab::Appearance, "Appearance", "theme mode light dark system pure black custom density touch classic color scheme");
         let show_fonts = show(SettingsTab::Appearance, "Fonts", "font family sans serif mono cjk typeface");
         let show_reading = show(SettingsTab::Reading, "Reading", "reading mode ltr rtl vertical paged single double page layout spacing gap scrubber position height tap zones fullscreen");
         let show_categories = show(SettingsTab::Library, "Categories", "category tabs organize library");

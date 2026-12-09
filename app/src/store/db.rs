@@ -147,6 +147,10 @@ fn settings(d: &Data) -> Settings {
             })),
             ("app_theme", text(&p.app_theme)),
             ("pure_black", flag(p.pure_black)),
+            ("custom_theme.base", text(&p.custom_theme.base)),
+            ("custom_theme.primary", text(&p.custom_theme.primary)),
+            ("custom_theme.container", text(&p.custom_theme.container)),
+            ("custom_theme.badges", text(&p.custom_theme.badges)),
             ("vertical_reader", flag(p.vertical_reader)),
             ("right_to_left", flag(p.right_to_left)),
             ("double_page", flag(p.double_page)),
@@ -266,6 +270,10 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     };
     p.app_theme = txt("app_theme", &p.app_theme);
     p.pure_black = on("pure_black", p.pure_black);
+    p.custom_theme.base = txt("custom_theme.base", &p.custom_theme.base);
+    p.custom_theme.primary = txt("custom_theme.primary", &p.custom_theme.primary);
+    p.custom_theme.container = txt("custom_theme.container", &p.custom_theme.container);
+    p.custom_theme.badges = txt("custom_theme.badges", &p.custom_theme.badges);
     p.vertical_reader = on("vertical_reader", p.vertical_reader);
     p.right_to_left = on("right_to_left", p.right_to_left);
     p.double_page = on("double_page", p.double_page);
@@ -878,6 +886,12 @@ mod tests {
                 theme_mode: crate::store::ThemeMode::Light,
                 app_theme: "classic".into(),
                 pure_black: true,
+                custom_theme: crate::store::CustomTheme {
+                    base: "nord".into(),
+                    primary: "tidal_wave".into(),
+                    container: "tokyo_night".into(),
+                    badges: "green_apple".into(),
+                },
                 vertical_reader: true,
                 right_to_left: true,
                 double_page: true,
@@ -1031,6 +1045,7 @@ mod tests {
         expected.prefs.theme_mode = crate::store::ThemeMode::System;
         expected.prefs.app_theme.clear();
         expected.prefs.pure_black = false;
+        expected.prefs.custom_theme = Default::default();
         (expected.prefs.migrate_skip_chapters, expected.prefs.migrate_skip_categories, expected.prefs.migrate_delete_downloads) = (false, false, false);
         for l in expected.trackers.values_mut() {
             l.score_format.clear();
