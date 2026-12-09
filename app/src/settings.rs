@@ -353,12 +353,7 @@ impl Render for Settings {
                 .gap_4()
                 .border_b_1()
                 .border_color(rgb(RULE))
-                .child(
-                    div()
-                        .text_color(rgb(MUTED))
-                        .cursor_grab()
-                        .child("⠿")
-                )
+                .cursor(gpui::CursorStyle::OpenHand)
                 .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                 .child(
                     small_button(("delete-category", order as usize), "Delete", false)
