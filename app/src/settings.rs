@@ -848,9 +848,9 @@ impl Render for Settings {
             .flex()
             .flex_col()
             .child(theme_mode_row)
+            .when(crate::theme::is_dark(), |d| d.child(pure_black_row))
             .child(theme_row)
             .when(active_theme_id == "custom", |d| d.child(custom_elements))
-            .when(crate::theme::is_dark(), |d| d.child(pure_black_row))
             .child(density_row);
 
         let reading = div()
