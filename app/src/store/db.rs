@@ -53,8 +53,7 @@ const MIGRATIONS: &[&str] = &[
     );
 
     UPDATE series_categories
-    SET category = category + 1
-    WHERE kind = 0;
+    SET category = category + 1;
 
     DELETE FROM setting_items
     WHERE key = 'nsfw_categories'
@@ -73,7 +72,7 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value);
 CREATE TABLE IF NOT EXISTS setting_items (key TEXT NOT NULL, sub TEXT NOT NULL, pos INTEGER NOT NULL, value, PRIMARY KEY (key, sub, pos)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS fonts (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS repos (pos INTEGER PRIMARY KEY, url TEXT NOT NULL, name TEXT NOT NULL, key TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS categories (pos INTEGER PRIMARY KEY, name TEXT NOT NULL, sort INTEGER NOT NULL, flags INTEGER NOT NULL, uid INTEGER NOT NULL, version INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS categories (id INTERGER PRIMARY KEY, pos INTEGER NOT NULL UNIQUE, name TEXT NOT NULL, sort INTEGER NOT NULL UNIQUE, flags INTEGER NOT NULL, uid INTEGER NOT NULL, version INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS trackers (tracker INTEGER PRIMARY KEY, access TEXT NOT NULL, refresh TEXT NOT NULL, expires INTEGER NOT NULL, user TEXT NOT NULL, user_id INTEGER NOT NULL, score_format TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS series (
     key TEXT PRIMARY KEY, pos INTEGER NOT NULL, source TEXT NOT NULL, source_name TEXT NOT NULL, manga TEXT NOT NULL,
@@ -806,7 +805,7 @@ mod tests {
             progress: Some((format!("/s{n}/c1"), n as usize + 2, n + 300)),
             marks: [(format!("/s{n}/c1"), true), (format!("/s{n}/c2"), false)].into(),
             bookmarks: [format!("/s{n}/c3")].into(),
-            categories: vec![n, n + 1],
+            categories: vec![n + 1, n + 2],
             tracks: vec![track(n)],
         };
         let series = Series {
