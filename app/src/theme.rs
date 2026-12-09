@@ -1,6 +1,9 @@
 use crate::store::{Prefs, ThemeMode};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[path = "theme_palettes.rs"]
+mod palettes;
+
 /// Semantic color roles for the UI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Theme {
@@ -203,6 +206,23 @@ pub const THEMES: &[ThemeInfo] = &[
     ThemeInfo { id: "classic", name: "Classic", dark: CLASSIC_DARK, light: CLASSIC_LIGHT },
     ThemeInfo { id: "tidal_wave", name: "Tidal Wave", dark: TIDAL_WAVE_DARK, light: TIDAL_WAVE_LIGHT },
     ThemeInfo { id: "default", name: "Default", dark: DEFAULT_DARK, light: DEFAULT_LIGHT },
+    ThemeInfo { id: "cloudflare", name: "Cloudflare", dark: palettes::CLOUDFLARE_DARK, light: palettes::CLOUDFLARE_LIGHT },
+    ThemeInfo { id: "cottoncandy", name: "Cottoncandy", dark: palettes::COTTONCANDY_DARK, light: palettes::COTTONCANDY_LIGHT },
+    ThemeInfo { id: "doom", name: "Doom", dark: palettes::DOOM_DARK, light: palettes::DOOM_LIGHT },
+    ThemeInfo { id: "green_apple", name: "Green Apple", dark: palettes::GREEN_APPLE_DARK, light: palettes::GREEN_APPLE_LIGHT },
+    ThemeInfo { id: "lavender", name: "Lavender", dark: palettes::LAVENDER_DARK, light: palettes::LAVENDER_LIGHT },
+    ThemeInfo { id: "matrix", name: "Matrix", dark: palettes::MATRIX_DARK, light: palettes::MATRIX_LIGHT },
+    ThemeInfo { id: "midnight_dusk", name: "Midnight Dusk", dark: palettes::MIDNIGHT_DUSK_DARK, light: palettes::MIDNIGHT_DUSK_LIGHT },
+    ThemeInfo { id: "mocha", name: "Mocha", dark: palettes::MOCHA_DARK, light: palettes::MOCHA_LIGHT },
+    ThemeInfo { id: "monochrome", name: "Monochrome", dark: palettes::MONOCHROME_DARK, light: palettes::MONOCHROME_LIGHT },
+    ThemeInfo { id: "nord", name: "Nord", dark: palettes::NORD_DARK, light: palettes::NORD_LIGHT },
+    ThemeInfo { id: "sapphire", name: "Sapphire", dark: palettes::SAPPHIRE_DARK, light: palettes::SAPPHIRE_LIGHT },
+    ThemeInfo { id: "strawberry", name: "Strawberry Daiquiri", dark: palettes::STRAWBERRY_DARK, light: palettes::STRAWBERRY_LIGHT },
+    ThemeInfo { id: "tako", name: "Tako", dark: palettes::TAKO_DARK, light: palettes::TAKO_LIGHT },
+    ThemeInfo { id: "teal_turquoise", name: "Teal & Turquoise", dark: palettes::TEAL_TURQUOISE_DARK, light: palettes::TEAL_TURQUOISE_LIGHT },
+    ThemeInfo { id: "tokyo_night", name: "Tokyo Night", dark: palettes::TOKYO_NIGHT_DARK, light: palettes::TOKYO_NIGHT_LIGHT },
+    ThemeInfo { id: "yin_yang", name: "Yin & Yang", dark: palettes::YIN_YANG_DARK, light: palettes::YIN_YANG_LIGHT },
+    ThemeInfo { id: "yotsuba", name: "Yotsuba", dark: palettes::YOTSUBA_DARK, light: palettes::YOTSUBA_LIGHT },
 ];
 
 static ACTIVE: std::sync::RwLock<Theme> = std::sync::RwLock::new(CLASSIC_DARK);
@@ -321,5 +341,28 @@ mod tests {
         let (t, dark) = resolve("default", ThemeMode::Light, true, false);
         assert!(!dark);
         assert_eq!(t, DEFAULT_LIGHT);
+    }
+
+    #[test]
+    fn all_themes_have_unique_ids_and_resolve_all_modes() {
+        let mut ids = std::collections::HashSet::new();
+        assert_eq!(THEMES.len(), 20);
+        for info in THEMES {
+            assert!(!info.name.is_empty());
+            assert!(ids.insert(info.id), "duplicate theme id {}", info.id);
+
+            let (dark_t, dark) = resolve(info.id, ThemeMode::Dark, false, false);
+            assert!(dark);
+            assert_eq!(dark_t, info.dark);
+
+            let (light_t, dark) = resolve(info.id, ThemeMode::Light, true, false);
+            assert!(!dark);
+            assert_eq!(light_t, info.light);
+
+            let (pure_t, dark) = resolve(info.id, ThemeMode::Dark, false, true);
+            assert!(dark);
+            assert_eq!(pure_t.background, 0x000000);
+            assert_eq!(pure_t.on_surface, 0xFFFFFF);
+        }
     }
 }
