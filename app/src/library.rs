@@ -885,7 +885,7 @@ impl Library {
             .collect();
         let more = chapters.len().saturating_sub(shown);
         let badge = if fresh.is_empty() {
-            div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("READ")
+            div()
         } else {
             div()
                 .h(u(22.))
@@ -897,7 +897,7 @@ impl Library {
                 .font_family(crate::fonts::mono())
                 .text_size(u(11.))
                 .text_color(rgb(crate::BG))
-                .child(format!("{} NEW", fresh.len()))
+                .child(format!("{} new", fresh.len()))
         };
         let card = div()
             .id(("drop", i))
