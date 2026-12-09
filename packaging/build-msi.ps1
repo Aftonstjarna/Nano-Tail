@@ -21,7 +21,7 @@ Pop-Location
 Remove-Item -Recurse -Force dist -ErrorAction SilentlyContinue
 $nano = "$root\dist\nano"
 New-Item -ItemType Directory $nano | Out-Null
-Copy-Item "app\target\$target\release\nano-reader.exe" $nano
+Copy-Item "app\target\$target\release\nano-tail.exe" $nano
 Copy-Item -Recurse host\build\install\yomi-host "$nano\host"
 # QuickJS has no Windows ARM64 library, so ARM ships an x64 runtime
 $runtime = if ($arm) { $env:X64_JAVA_HOME } else { $env:JAVA_HOME }

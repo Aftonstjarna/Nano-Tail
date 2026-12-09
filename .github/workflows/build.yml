@@ -106,7 +106,7 @@ jobs:
           [ "$want" = "$have" ] || { echo "jlink $have can't link jmods from $want"; exit 1; }
           exe=""; [ "${{ runner.os }}" = Windows ] && exe=".exe"
           mkdir -p dist/nano
-          cp "app/target/${{ matrix.target }}/release/nano-reader$exe" dist/nano/
+          cp "app/target/${{ matrix.target }}/release/nano-tail$exe" dist/nano/
           cp -R host/build/install/yomi-host dist/nano/host
           "$JAVA_HOME/bin/jlink" --module-path "$target_jdk/jmods" \
             --add-modules java.base,java.desktop,java.instrument,java.logging,java.xml,jdk.unsupported,jdk.crypto.ec,jdk.charsets,java.sql,jdk.localedata \
@@ -134,8 +134,8 @@ jobs:
           <plist version="1.0"><dict>
             <key>CFBundleName</key><string>Nano</string>
             <key>CFBundleDisplayName</key><string>Nano</string>
-            <key>CFBundleIdentifier</key><string>app.nano.Reader</string>
-            <key>CFBundleExecutable</key><string>nano-reader</string>
+            <key>CFBundleIdentifier</key><string>io.github.aftonstjarna.NanoTail</string>
+            <key>CFBundleExecutable</key><string>nano-tail</string>
             <key>CFBundleIconFile</key><string>Nano</string>
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>CFBundleShortVersionString</key><string>$version</string>
@@ -178,10 +178,10 @@ jobs:
           flatpak-builder --user --arch=$arch --force-clean --disable-rofiles-fuse --repo=repo build packaging/flatpak.yml
           # Every library the binary needs must resolve inside the runtime, or it won't start for users.
           if [ "$arch" = x86_64 ]; then
-            missing=$(flatpak build build ldd /app/nano/nano-reader 2>&1 | grep -E 'not found|version' || true)
+            missing=$(flatpak build build ldd /app/nano/nano-tail 2>&1 | grep -E 'not found|version' || true)
             [ -z "$missing" ] || { echo "$missing"; exit 1; }
           fi
-          flatpak build-bundle --arch=$arch --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo repo "nano-${{ matrix.name }}.flatpak" app.nano.Reader
+          flatpak build-bundle --arch=$arch --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo repo "nano-${{ matrix.name }}.flatpak" io.github.aftonstjarna.NanoTail
           ls -lh nano-${{ matrix.name }}.flatpak
 
       # Each installer goes up as-is, without a zip around it

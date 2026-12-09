@@ -1,8 +1,8 @@
-app-id: app.nano.Reader
+app-id: io.github.aftonstjarna.NanoTail
 runtime: org.gnome.Platform
 runtime-version: "49"
 sdk: org.gnome.Sdk
-command: nano-reader
+command: nano-tail
 finish-args:
   - --share=network
   - --share=ipc
@@ -17,9 +17,9 @@ modules:
     build-commands:
       - mkdir -p /app/bin /app/nano
       - cp -a nano/. /app/nano/
-      - ln -s /app/nano/nano-reader /app/bin/nano-reader
-      - install -Dm644 packaging/nano.svg /app/share/icons/hicolor/scalable/apps/app.nano.Reader.svg
-      - install -Dm644 packaging/app.nano.Reader.desktop /app/share/applications/app.nano.Reader.desktop
+      - ln -s /app/nano/nano-tail /app/bin/nano-tail
+      - install -Dm644 packaging/nano.svg /app/share/icons/hicolor/scalable/apps/io.github.aftonstjarna.NanoTail.svg
+      - install -Dm644 packaging/io.github.aftonstjarna.NanoTail.desktop /app/share/applications/io.github.aftonstjarna.NanoTail.desktop
     sources:
       - type: dir
         path: ../stage

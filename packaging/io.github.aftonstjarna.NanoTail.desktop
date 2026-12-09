@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=Nano
+Name=Nano Tail
 Comment=Manga reader with Mihon extensions
-Exec=nano-reader
-Icon=app.nano.Reader
-StartupWMClass=app.nano.Reader
+Exec=nano-tail
+Icon=io.github.aftonstjarna.NanoTail
+StartupWMClass=io.github.aftonstjarna.NanoTail
 Categories=Graphics;Viewer;
