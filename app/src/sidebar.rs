@@ -18,23 +18,38 @@ impl Render for Tip {
 /// A row with a short label that stays when collapsed and a long one that hides.
 fn item(id: impl Into<gpui::ElementId>, short: AnyElement, label: SharedString, on: bool, narrow: bool) -> gpui::Stateful<gpui::Div> {
     let tip = label.clone();
+    let touch = crate::density() == crate::store::Density::Touch;
+    let rail = narrow && touch;
     div()
         .id(id)
         .flex_none()
-        .h(u(32.))
-        .px(u(10.))
-        .rounded(u(7.))
+        .h(u(crate::touch_target()))
+        .rounded(u(if rail { 12. } else { 7. }))
         .flex()
         .items_center()
-        .gap(u(10.))
-        .when(narrow, |d| d.justify_center().px_0())
         .cursor_pointer()
-        .text_color(rgb(if on { crate::theme().on_surface } else { crate::theme().body }))
-        .when(on, |d| d.bg(rgb(crate::theme().surface_container_high)).font_weight(FontWeight::MEDIUM))
-        .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
+        .when(rail, |d| {
+            d.flex_col()
+                .justify_center()
+                .gap(u(2.))
+                .px(u(4.))
+                .text_color(rgb(if on { crate::theme().on_secondary_container } else { crate::theme().body }))
+                .when(on, |d| d.bg(rgb(crate::theme().secondary_container)).font_weight(FontWeight::MEDIUM))
+        })
+        .when(!rail, |d| {
+            d.px(u(10.))
+                .gap(u(10.))
+                .when(narrow, |d| d.justify_center().px_0())
+                .text_color(rgb(if on { crate::theme().on_surface } else { crate::theme().body }))
+                .when(on, |d| d.bg(rgb(crate::theme().surface_container_high)).font_weight(FontWeight::MEDIUM))
+        })
+        .when(!on, |d| d.hover(|s| s.bg(rgb(crate::theme().surface_container_highest))))
         .child(short)
+        .when(rail, |d| {
+            d.child(div().w_full().text_center().text_size(u(11.)).truncate().child(label.clone()))
+        })
         .when(!narrow, |d| d.child(div().flex_1().min_w_0().truncate().child(label)))
-        .when(narrow, |d| d.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into()))
+        .when(narrow && !touch, |d| d.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into()))
 }
 
 const MOVE: std::time::Duration = std::time::Duration::from_millis(320);
@@ -179,7 +194,7 @@ impl Root {
                 y += divider_h + 2.;
             }
             at.push((id.clone(), y));
-            y += 34.;
+            y += crate::touch_target() + 2.;
         }
         self.side_moves.step(&pins, at);
         let mut source_rows: Vec<AnyElement> = sources
@@ -285,10 +300,11 @@ impl Root {
             SyncStatus::Failed(_) => Some((crate::theme().primary, "Sync failed".to_string())),
         };
 
+        let touch = crate::density() == crate::store::Density::Touch;
         let search = div()
             .id("side-search")
             .flex_none()
-            .h(u(34.))
+            .h(u(if touch { 44. } else { 34. }))
             .px(u(10.))
             .rounded(u(8.))
             .border_1()
@@ -326,7 +342,7 @@ impl Root {
             .child(
                 div()
                     .id("collapse")
-                    .size(u(28.))
+                    .size(u(if touch { 40. } else { 28. }))
                     .rounded(u(7.))
                     .flex()
                     .items_center()

@@ -145,14 +145,12 @@ pub fn series_panel_width() -> f32 {
         crate::store::Density::Classic => 440.,
     }
 }
-#[allow(dead_code)]
 pub fn chip_height() -> f32 {
     match density() {
         crate::store::Density::Touch => 40.,
         crate::store::Density::Classic => 32.,
     }
 }
-#[allow(dead_code)]
 pub fn touch_target() -> f32 {
     match density() {
         crate::store::Density::Touch => 48.,
