@@ -93,9 +93,13 @@ pub struct Track {
     pub private: bool,
 }
 
-/// A library shelf. Mihon's backup fields, so phones and Nano agree on them through sync.
+/// A library shelf. All fields except id are Mihon's backup fields.
+/// Id is used internally but order is sent for backup and syncing.
+/// So phones and Nano agree on them through sync.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Category {
+    #[serde(default)]
+    pub id: i64,
     pub name: String,
     pub order: i64,
     #[serde(default)]
@@ -741,9 +745,9 @@ impl Store {
     }
 
     /// Whether the category's tab is left off the Library page.
-    pub fn hides_category(&self, order: i64) -> bool {
+    pub fn hides_category(&self, id: i64) -> bool {
         let p = &self.data.prefs;
-        p.nsfw.get(Area::Library) && p.nsfw_categories.contains(&order)
+        p.nsfw.get(Area::Library) && p.nsfw_categories.contains(&id)
     }
 
     pub fn library(&self) -> Vec<&Series> {
@@ -1014,47 +1018,49 @@ impl Store {
         list
     }
 
+    pub(crate) fn category_id_from_order(&self, order: i64) -> Option<i64> {
+        self.data.categories.iter().find(|c| c.order == order).map(|c| c.id)
+    }
+
+    pub(crate) fn category_order_from_id(&self, id: i64) -> Option<i64> {
+        self.data.categories.iter().find(|c| c.id == id).map(|c| c.order)
+    }
+
+    fn get_new_category_id(&self) -> i64 {
+        self.data.categories.iter().map(|c| c.id).max().unwrap_or(0) + 1
+    }
+
     pub fn add_category(&mut self, name: &str, cx: &mut Context<Self>) {
         let name = name.trim();
         if name.is_empty() || self.data.categories.iter().any(|c| c.name.eq_ignore_ascii_case(name)) {
             return;
         }
+        let id = self.get_new_category_id();
         let order = self.data.categories.iter().map(|c| c.order).max().map_or(1, |o| o + 1);
         // Mihon gives each category a random uid for sync to match on.
         let uid = (now_ms() ^ (std::process::id() as i64) << 20).abs();
-        self.data.categories.push(Category { name: name.into(), order, flags: 0, uid, version: 1 });
+        self.data.categories.push(Category { id, name: name.into(), order, flags: 0, uid, version: 1 });
         self.data.categories_changed = true;
         self.save_soon(cx);
         cx.notify();
     }
 
-    pub fn remove_category(&mut self, order: i64, cx: &mut Context<Self>) {
-        self.drop_category(order);
+    pub fn remove_category(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.drop_category(id);
         self.save_soon(cx);
         cx.notify();
     }
 
-    fn drop_category(&mut self, order: i64) {
-        if let Some(c) = self.data.categories.iter().find(|c| c.order == order) {
+    fn drop_category(&mut self, id: i64) {
+        if let Some(c) = self.data.categories.iter().find(|c| c.id == id) {
             self.data.deleted_categories.push(c.name.to_lowercase());
         }
-        self.data.categories.retain(|c| c.order != order);
+        self.data.categories.retain(|c| c.id != id);
         for s in &mut self.data.series {
-            s.categories.retain(|o| *o != order);
+            s.categories.retain(|i| *i != id);
         }
         // A new category can reuse the number, so it must not inherit the NSFW mark.
-        self.data.prefs.nsfw_categories.retain(|o| *o != order);
-        self.data.categories_changed = true;
-    }
-
-    fn renumber(&mut self, i: usize, to: i64) {
-        let from = self.data.categories[i].order;
-        self.data.categories[i].order = to;
-        for s in &mut self.data.series {
-            for o in s.categories.iter_mut().filter(|o| **o == from) {
-                *o = to;
-            }
-        }
+        self.data.prefs.nsfw_categories.retain(|i| *i != id);
         self.data.categories_changed = true;
     }
 
@@ -1064,29 +1070,25 @@ impl Store {
 
     /// Takes the server's categories, matched by name. Its order numbers win, since series point at them.
     pub(crate) fn take_categories(&mut self, server: Vec<Category>, sent: bool) {
-        for c in server {
-            if self.data.deleted_categories.contains(&c.name.to_lowercase()) {
+        let mut next_id = self.get_new_category_id();
+
+        for mut incoming in server {
+            if self.data.deleted_categories.contains(&incoming.name.to_lowercase()) {
                 continue;
             }
-            // Another local category on that number moves out of the way first, taking its series along.
-            if let Some(i) = self.data.categories.iter().position(|l| l.order == c.order && !l.name.eq_ignore_ascii_case(&c.name)) {
-                let free = self.data.categories.iter().map(|l| l.order).max().unwrap_or(0).max(c.order) + 1;
-                self.renumber(i, free);
-            }
-            match self.data.categories.iter_mut().find(|l| l.name.eq_ignore_ascii_case(&c.name)) {
-                Some(local) if local.order != c.order => {
-                    let old = local.order;
-                    *local = c.clone();
-                    for s in &mut self.data.series {
-                        for o in s.categories.iter_mut().filter(|o| **o == old) {
-                            *o = c.order;
-                        }
-                    }
-                }
-                Some(local) => *local = c,
-                None => self.data.categories.push(c),
+
+            if let Some(local) = self.data.categories.iter_mut().find(|c| c.name.eq_ignore_ascii_case(&incoming.name)) {
+                incoming.id = local.id;
+                *local = incoming;
+            } else {
+                incoming.id = next_id;
+                next_id += 1;
+                self.data.categories.push(incoming);
             }
         }
+
+        self.data.categories.sort_by_key(|c| c.order);
+
         if sent {
             self.data.categories_changed = false;
         }
@@ -1465,7 +1467,7 @@ mod tests {
     #[test]
     fn server_categories_take_over_their_numbers() {
         let mut store = Store::load(std::env::temp_dir().join("nano-no-such-library.json"));
-        let cat = |name: &str, order: i64| Category { name: name.into(), order, flags: 0, uid: order, version: 1 };
+        let cat = |name: &str, order: i64| Category { id: order + 1, name: name.into(), order, flags: 0, uid: order, version: 1 };
         store.data.categories = vec![cat("Reading", 1), cat("Plan", 2)];
         let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
         s.categories = vec![2]; // in Plan
@@ -1485,6 +1487,7 @@ mod tests {
     fn deleting_a_category_clears_its_nsfw_mark() {
         let mut store = Store::load(std::env::temp_dir().join("nano-no-such-library.json"));
         let cat = |name: &str, order: i64| Category {
+            id: order + 1,
             name: name.into(),
             order,
             flags: 0,
