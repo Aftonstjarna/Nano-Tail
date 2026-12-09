@@ -457,6 +457,26 @@ pub struct CustomTheme {
     pub badges: String,
 }
 
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum ReaderTint {
+    #[default]
+    None,
+    Warm,
+    Sepia,
+    Cool,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ReaderFilter {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub dim: u8,
+    #[serde(default)]
+    pub tint: ReaderTint,
+}
+
 impl Prefs {
     /// Height percentage used by the vertical edge scrubber (`0` resolves to `75`).
     pub fn scrubber_height(&self) -> u8 {
@@ -488,6 +508,8 @@ pub struct Prefs {
     pub pure_black: bool,
     #[serde(default)]
     pub custom_theme: CustomTheme,
+    #[serde(default)]
+    pub reader_filter: ReaderFilter,
     #[serde(default)]
     pub vertical_reader: bool,
     /// Paged mode turns pages right to left, as most manga reads.

@@ -39,6 +39,7 @@ pub enum Mode {
 enum SettingsTab {
     ReadingMode,
     Controls,
+    ColorFilter,
 }
 
 pub enum ReaderEvent {
@@ -1035,6 +1036,7 @@ impl Reader {
         let tap_zones = prefs.tap_zones;
         let scrubber_pos = prefs.scrubber_position;
         let scrubber_height = prefs.scrubber_height();
+        let filter = prefs.reader_filter;
         let bar_buttons = [
             (crate::store::ReaderBarButton::Chapters, "Chapters", prefs.reader_bar_shows(crate::store::ReaderBarButton::Chapters)),
             (crate::store::ReaderBarButton::ReadingMode, "Reading mode", prefs.reader_bar_shows(crate::store::ReaderBarButton::ReadingMode)),
@@ -1240,6 +1242,66 @@ impl Reader {
                 col = col.child(group("Bottom bar", bar_chips));
                 col
             }
+            SettingsTab::ColorFilter => {
+                let enable_chips = [(false, "Off"), (true, "On")]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (on, label))| {
+                        chip(("dlg-filter-on", i).into(), label, filter.enabled == on).on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_filter.enabled = on));
+                            cx.notify();
+                        }))
+                    })
+                    .collect();
+                let dim_chips = [(0u8, "0%"), (15, "15%"), (30, "30%"), (45, "45%"), (60, "60%")]
+                    .into_iter()
+                    .map(|(pct, label)| {
+                        chip(("dlg-filter-dim", pct as usize).into(), label, filter.dim == pct).on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.store.update(cx, |s, cx| {
+                                s.edit_prefs(cx, |p| {
+                                    p.reader_filter.dim = pct;
+                                    if pct > 0 {
+                                        p.reader_filter.enabled = true;
+                                    }
+                                })
+                            });
+                            cx.notify();
+                        }))
+                    })
+                    .collect();
+                let tint_chips = [
+                    (crate::store::ReaderTint::None, "None"),
+                    (crate::store::ReaderTint::Warm, "Warm"),
+                    (crate::store::ReaderTint::Sepia, "Sepia"),
+                    (crate::store::ReaderTint::Cool, "Cool"),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(i, (tint, label))| {
+                    chip(("dlg-filter-tint", i).into(), label, filter.tint == tint).on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.store.update(cx, |s, cx| {
+                            s.edit_prefs(cx, |p| {
+                                p.reader_filter.tint = tint;
+                                if tint != crate::store::ReaderTint::None {
+                                    p.reader_filter.enabled = true;
+                                }
+                            })
+                        });
+                        cx.notify();
+                    }))
+                })
+                .collect();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(crate::u(16.))
+                    .child(group("Filter", enable_chips))
+                    .child(group("Dimming", dim_chips))
+                    .child(group("Color tint", tint_chips))
+            }
         };
         div()
             .id("reader-settings-scrim")
@@ -1303,7 +1365,8 @@ impl Reader {
                             .flex()
                             .gap(crate::u(8.))
                             .child(tab_btn("dlg-tab-mode", "Reading mode", SettingsTab::ReadingMode))
-                            .child(tab_btn("dlg-tab-controls", "Controls", SettingsTab::Controls)),
+                            .child(tab_btn("dlg-tab-controls", "Controls", SettingsTab::Controls))
+                            .child(tab_btn("dlg-tab-filter", "Color filter", SettingsTab::ColorFilter)),
                     )
                     .child(body),
             )
@@ -1753,6 +1816,7 @@ impl Render for Reader {
         .left_0()
         .size_full();
 
+        let (dim_rgba, tint_rgba) = filter_overlay_rgba(self.store.read(cx).prefs().reader_filter);
         let mut root = div()
             .id("reader")
             .track_focus(&self.focus)
@@ -1788,6 +1852,8 @@ impl Render for Reader {
             .bg(rgb(crate::theme().background))
             .text_color(rgb(crate::theme().on_surface))
             .child(body)
+            .when_some(dim_rgba, |d, c| d.child(div().absolute().top_0().left_0().size_full().bg(gpui::rgba(c))))
+            .when_some(tint_rgba, |d, c| d.child(div().absolute().top_0().left_0().size_full().bg(gpui::rgba(c))))
             .child(wheel);
         if self.mode == Mode::Paged {
             root = root.child(
@@ -2075,6 +2141,26 @@ mod tests {
     }
 
     #[test]
+    fn reader_color_filter_computes_dim_and_tint_layers() {
+        use crate::store::{ReaderFilter, ReaderTint};
+
+        assert_eq!(super::filter_overlay_rgba(ReaderFilter { enabled: false, dim: 45, tint: ReaderTint::Warm }), (None, None));
+        assert_eq!(super::filter_overlay_rgba(ReaderFilter { enabled: true, dim: 0, tint: ReaderTint::None }), (None, None));
+        assert_eq!(
+            super::filter_overlay_rgba(ReaderFilter { enabled: true, dim: 30, tint: ReaderTint::Warm }),
+            (Some(76), Some(0xFFAA4424))
+        );
+        assert_eq!(
+            super::filter_overlay_rgba(ReaderFilter { enabled: true, dim: 99, tint: ReaderTint::Sepia }),
+            (Some((75 * 255) / 100), Some(0xC8965030))
+        );
+        assert_eq!(
+            super::filter_overlay_rgba(ReaderFilter { enabled: true, dim: 0, tint: ReaderTint::Cool }),
+            (None, Some(0x5588FF1E))
+        );
+    }
+
+    #[test]
     fn pages_fit_inside_the_window() {
         let window = size(px(1280.), px(800.));
         let w = super::fit_width((1000, 3000), window);
@@ -2328,4 +2414,19 @@ fn scrubber_layout(pos: crate::store::ScrubberPosition, mode: Mode) -> (bool, bo
         crate::store::ScrubberPosition::Left => (true, true),
         crate::store::ScrubberPosition::Right => (true, false),
     }
+}
+
+/// Returns `(dim_rgba, tint_rgba)` as `0xRRGGBBAA` overlays when the reader color filter is enabled.
+fn filter_overlay_rgba(f: crate::store::ReaderFilter) -> (Option<u32>, Option<u32>) {
+    if !f.enabled {
+        return (None, None);
+    }
+    let dim = (f.dim > 0).then(|| (f.dim.min(75) as u32 * 255) / 100);
+    let tint = match f.tint {
+        crate::store::ReaderTint::None => None,
+        crate::store::ReaderTint::Warm => Some(0xFFAA4424),
+        crate::store::ReaderTint::Sepia => Some(0xC8965030),
+        crate::store::ReaderTint::Cool => Some(0x5588FF1E),
+    };
+    (dim, tint)
 }

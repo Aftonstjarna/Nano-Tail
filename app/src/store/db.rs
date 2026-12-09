@@ -151,6 +151,17 @@ fn settings(d: &Data) -> Settings {
             ("custom_theme.primary", text(&p.custom_theme.primary)),
             ("custom_theme.container", text(&p.custom_theme.container)),
             ("custom_theme.badges", text(&p.custom_theme.badges)),
+            ("reader_filter.enabled", flag(p.reader_filter.enabled)),
+            ("reader_filter.dim", int(p.reader_filter.dim as i64)),
+            (
+                "reader_filter.tint",
+                text(match p.reader_filter.tint {
+                    crate::store::ReaderTint::None => "none",
+                    crate::store::ReaderTint::Warm => "warm",
+                    crate::store::ReaderTint::Sepia => "sepia",
+                    crate::store::ReaderTint::Cool => "cool",
+                }),
+            ),
             ("vertical_reader", flag(p.vertical_reader)),
             ("right_to_left", flag(p.right_to_left)),
             ("double_page", flag(p.double_page)),
@@ -274,6 +285,14 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.custom_theme.primary = txt("custom_theme.primary", &p.custom_theme.primary);
     p.custom_theme.container = txt("custom_theme.container", &p.custom_theme.container);
     p.custom_theme.badges = txt("custom_theme.badges", &p.custom_theme.badges);
+    p.reader_filter.enabled = on("reader_filter.enabled", p.reader_filter.enabled);
+    p.reader_filter.dim = num("reader_filter.dim", p.reader_filter.dim as i64).clamp(0, 75) as u8;
+    p.reader_filter.tint = match txt("reader_filter.tint", "").as_str() {
+        "warm" => crate::store::ReaderTint::Warm,
+        "sepia" => crate::store::ReaderTint::Sepia,
+        "cool" => crate::store::ReaderTint::Cool,
+        _ => crate::store::ReaderTint::None,
+    };
     p.vertical_reader = on("vertical_reader", p.vertical_reader);
     p.right_to_left = on("right_to_left", p.right_to_left);
     p.double_page = on("double_page", p.double_page);
@@ -892,6 +911,11 @@ mod tests {
                     container: "tokyo_night".into(),
                     badges: "green_apple".into(),
                 },
+                reader_filter: crate::store::ReaderFilter {
+                    enabled: true,
+                    dim: 30,
+                    tint: crate::store::ReaderTint::Warm,
+                },
                 vertical_reader: true,
                 right_to_left: true,
                 double_page: true,
@@ -1046,6 +1070,7 @@ mod tests {
         expected.prefs.app_theme.clear();
         expected.prefs.pure_black = false;
         expected.prefs.custom_theme = Default::default();
+        expected.prefs.reader_filter = Default::default();
         (expected.prefs.migrate_skip_chapters, expected.prefs.migrate_skip_categories, expected.prefs.migrate_delete_downloads) = (false, false, false);
         for l in expected.trackers.values_mut() {
             l.score_format.clear();
