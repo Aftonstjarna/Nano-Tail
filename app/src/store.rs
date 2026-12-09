@@ -336,11 +336,10 @@ impl Series {
         let Some(r) = list.iter().position(|c| c["url"] == p.chapter_url.as_str()) else { return };
         let finished = p.pages > 0 && p.page + 1 >= p.pages;
         for (i, c) in list.iter().enumerate() {
-            if i > r || (i == r && finished) {
-                if let Some(url) = c["url"].as_str().filter(|u| !u.is_empty()) {
+            if (i > r || (i == r && finished))
+                && let Some(url) = c["url"].as_str().filter(|u| !u.is_empty()) {
                     self.marks.entry(url.to_string()).or_insert(true);
                 }
-            }
         }
     }
 
@@ -1077,7 +1076,28 @@ impl Store {
                 continue;
             }
 
-            if let Some(local) = self.data.categories.iter_mut().find(|c| c.name.eq_ignore_ascii_case(&incoming.name)) {
+            if let Some(i) = self.data.categories.iter().position(|c| {
+                c.order == incoming.order && !c.name.eq_ignore_ascii_case(&incoming.name)
+            }) {
+                let free = self
+                    .data
+                    .categories
+                    .iter()
+                    .map(|l| l.order)
+                    .max()
+                    .unwrap_or(0)
+                    .max(incoming.order)
+                    + 1;
+                self.data.categories[i].order = free;
+                self.data.categories_changed = true;
+            }
+
+            if let Some(local) = self
+                .data
+                .categories
+                .iter_mut()
+                .find(|c| c.name.eq_ignore_ascii_case(&incoming.name))
+            {
                 incoming.id = local.id;
                 *local = incoming;
             } else {
@@ -1086,8 +1106,6 @@ impl Store {
                 self.data.categories.push(incoming);
             }
         }
-
-        self.data.categories.sort_by_key(|c| c.order);
 
         if sent {
             self.data.categories_changed = false;
@@ -1467,19 +1485,51 @@ mod tests {
     #[test]
     fn server_categories_take_over_their_numbers() {
         let mut store = Store::load(std::env::temp_dir().join("nano-no-such-library.json"));
-        let cat = |name: &str, order: i64| Category { id: order + 1, name: name.into(), order, flags: 0, uid: order, version: 1 };
-        store.data.categories = vec![cat("Reading", 1), cat("Plan", 2)];
+
+        let cat = |id: i64, name: &str, order: i64| Category {
+            id,
+            name: name.into(),
+            order,
+            flags: 0,
+            uid: order,
+            version: 1,
+        };
+
+        store.data.categories = vec![
+            cat(1, "Reading", 1),
+            cat(2, "Plan", 2),
+        ];
+
         let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
-        s.categories = vec![2]; // in Plan
+        s.categories = vec![2]; // Plan's internal ID
         store.data.series.push(s);
+
         // The phone has Reading at 2 and a new Done at 3.
-        store.take_categories(vec![cat("reading", 2), cat("Done", 3)], false);
-        let by = |n: &str| store.data.categories.iter().find(|c| c.name.eq_ignore_ascii_case(n)).map(|c| c.order);
-        assert_eq!(by("Reading"), Some(2));
-        let plan = by("Plan").unwrap();
-        assert!(plan != 2 && plan != 3, "Plan moved out of the way");
-        assert_eq!(store.data.series[0].categories, [plan], "its series moved with it");
-        assert_eq!(by("Done"), Some(3));
+        store.take_categories(
+            vec![cat(0, "reading", 2), cat(0, "Done", 3)],
+            false,
+        );
+
+        let reading = store.data.categories.iter()
+            .find(|c| c.name.eq_ignore_ascii_case("Reading"))
+            .unwrap();
+
+        assert_eq!(reading.order, 2);
+
+        let plan = store.data.categories.iter()
+            .find(|c| c.name.eq_ignore_ascii_case("Plan"))
+            .unwrap();
+
+        assert!(plan.order != 2 && plan.order != 3, "Plan moved out of the way");
+
+        // Its ID stays the same, even though its order changed.
+        assert_eq!(store.data.series[0].categories, [plan.id]);
+
+        let done = store.data.categories.iter()
+            .find(|c| c.name.eq_ignore_ascii_case("Done"))
+            .unwrap();
+
+        assert_eq!(done.order, 3);
         assert!(store.categories_changed(), "the move gets sent");
     }
 
