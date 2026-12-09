@@ -289,7 +289,7 @@ impl Tracking {
             }))
         };
         let (url, tracker) = (t.url.clone(), t.tracker);
-        let label = |s: &'static str| div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child(s);
+        let label = |s: &'static str| div().text_size(u(12.)).font_weight(FontWeight::MEDIUM).text_color(rgb(MUTED)).child(s);
         div()
             .flex()
             .flex_col()
@@ -319,9 +319,9 @@ impl Tracking {
                         crate::sync::run(this.store.clone(), cx);
                     }))),
             )
-            .child(label("STATUS"))
+            .child(label("Status"))
             .child(div().flex().flex_wrap().gap(u(6.)).children(statuses))
-            .child(label("CHAPTERS"))
+            .child(label("Chapters"))
             .child(
                 div()
                     .flex()
@@ -332,7 +332,7 @@ impl Tracking {
                     .child(div().font_family(crate::fonts::mono()).text_size(u(14.)).child(format!("/ {total}")))
                     .child(step("more", "+", 1, &t)),
             )
-            .child(label("SCORE"))
+            .child(label("Score"))
             .child(score_picker)
             .into_any_element()
     }

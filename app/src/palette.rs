@@ -2,7 +2,7 @@
 
 use crate::input::{InputEvent, TextInput};
 use crate::*;
-use gpui::{Animation, AnimationExt};
+use gpui::{Animation, AnimationExt, FontWeight};
 
 #[derive(Clone)]
 enum Go {
@@ -58,7 +58,7 @@ impl Root {
             .filter(|s| !store.hides_series(crate::store::Area::Library, s))
             .filter(|s| hit(s.title()) || hit(&s.source_name))
             .map(|s| Entry {
-                group: "YOUR SERIES",
+                group: "Your series",
                 label: s.title().into(),
                 hint: match s.unread() {
                     0 => s.source_name.clone(),
@@ -68,7 +68,7 @@ impl Root {
             })
             .collect();
         out.extend(self.registry.read(cx).browsable(store).into_iter().filter(|s| hit(&format!("Browse {}", s.name))).map(|s| Entry {
-            group: "BROWSE",
+            group: "Browse",
             label: format!("Browse {}", s.name),
             hint: s.lang.clone(),
             go: Go::Source(s.id.clone()),
@@ -83,12 +83,12 @@ impl Root {
             ("Settings", Go::Tab(Tab::Settings), if cfg!(target_os = "macos") { "⌘," } else { "" }),
             ("Sync now", Go::Sync, "SyncYomi"),
         ];
-        out.extend(pages.into_iter().filter(|(l, _, _)| hit(l)).map(|(l, go, hint)| Entry { group: "GO TO", label: l.into(), hint: hint.into(), go }));
+        out.extend(pages.into_iter().filter(|(l, _, _)| hit(l)).map(|(l, go, hint)| Entry { group: "Go to", label: l.into(), hint: hint.into(), go }));
         if !query.is_empty() {
             let name = self.browse.read(cx).source_id().and_then(|id| self.registry.read(cx).source(id)).map(|s| s.name);
-            out.push(Entry { group: "SEARCH", label: format!("Search every source for “{query}”"), hint: "⏎".into(), go: Go::SearchAll(query.clone()) });
+            out.push(Entry { group: "Search", label: format!("Search every source for “{query}”"), hint: "⏎".into(), go: Go::SearchAll(query.clone()) });
             if let Some(name) = name {
-                out.push(Entry { group: "SEARCH", label: format!("Search {name} for “{query}”"), hint: String::new(), go: Go::Search(query) });
+                out.push(Entry { group: "Search", label: format!("Search {name} for “{query}”"), hint: String::new(), go: Go::Search(query) });
             }
         }
         out
@@ -136,7 +136,7 @@ impl Root {
         for (i, e) in entries.into_iter().enumerate() {
             if e.group != last {
                 last = e.group;
-                rows.push(div().px(u(10.)).pt(u(10.)).pb(u(4.)).font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(FAINT)).child(e.group).into_any_element());
+                rows.push(div().px(u(10.)).pt(u(10.)).pb(u(4.)).text_size(u(12.)).font_weight(FontWeight::MEDIUM).text_color(rgb(MUTED)).child(e.group).into_any_element());
             }
             let on = i == selected;
             rows.push(

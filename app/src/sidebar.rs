@@ -109,7 +109,7 @@ fn ja(text: &'static str, on: bool, narrow: bool) -> AnyElement {
 }
 
 fn label(text: &'static str) -> impl IntoElement {
-    div().flex_none().px(u(10.)).pb(u(6.)).font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(FAINT)).child(text)
+    div().flex_none().px(u(10.)).pb(u(6.)).text_size(u(12.)).font_weight(FontWeight::MEDIUM).text_color(rgb(FAINT)).child(text)
 }
 
 impl Root {
@@ -274,7 +274,7 @@ impl Root {
                 if narrow {
                     d.flex().items_center().px(u(10.)).child(div().w_full().h(gpui::px(1.)).bg(rgb(RULE)))
                 } else {
-                    d.pt(u(12.)).child(label("SOURCES"))
+                    d.pt(u(12.)).child(label("Sources"))
                 }
             });
             source_rows.insert(pinned, self.side_moves.slide("", "", crate::PANEL_BG, divider.into_any_element()));
@@ -367,7 +367,7 @@ impl Root {
                     .flex()
                     .flex_col()
                     .gap(u(2.))
-                    .when(!narrow, |d| d.child(label("READING")))
+                    .when(!narrow, |d| d.child(label("Reading")))
                     .child(nav(Tab::Library, "書庫", "Library", cx))
                     .child(nav(Tab::Updates, "新着", "Updates", cx))
                     .child(nav(Tab::History, "履歴", "History", cx))

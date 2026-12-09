@@ -1,9 +1,9 @@
 use crate::catalog::small_button;
 use crate::input::{InputEvent, TextInput};
 use crate::store::{Store, SyncStatus};
-use crate::{FAINT, HOVER, LINE, MUTED, RULE, TEXT, ACCENT_TEXT, fonts, heading, u};
+use crate::{ACCENT_TEXT, BODY, FAINT, HOVER, LINE, MUTED, RULE, TEXT, fonts, heading, u};
 use gpui::{
-    AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
+    AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, rgb, uniform_list,
 };
 
@@ -977,34 +977,34 @@ impl Render for Settings {
             .pt(u(28.))
             .pb(u(40.))
             .child(heading("Settings", ""))
-            .child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("READING"))
+            .child(section("Reading"))
             .child(reading)
             .when(paged_mode, |d| d.child(page_layout))
             .child(page_spacing)
             .child(fullscreen)
-            .child(div().pt(u(24.)).pb(u(10.)).font_family(fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("FONTS"))
+            .child(section("Fonts"))
             .child(div().w_full().border_t_1().border_color(rgb(RULE)).children(font_rows))
             .child(fonts_note)
-            .child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("CATEGORIES"))
+            .child(section("Categories"))
             .child(categories)
-            .child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("DOWNLOADS"))
+            .child(section("Downloads"))
             .child(downloads)
             .child(location)
             .child(kind)
-            .child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("NSFW"))
+            .child(section("NSFW"))
             .child(nsfw_rows)
             .child(nsfw_categories)
             .child(nsfw_note)
-            .child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("TRACKING"))
+            .child(section("Tracking"))
             .child(tracking)
-            .child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("SYNC"))
+            .child(section("Sync"))
             .child(sync)
-            .child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("BACKUP"))
+            .child(section("Backup"))
             .child(backup)
             .when(crate::update::current().is_some(), |d| {
-                d.child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("UPDATES")).child(updates)
+                d.child(section("Updates")).child(updates)
             })
-            .child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("CLOUDFLARE"))
+            .child(section("Cloudflare"))
             .child(
                 div()
                     .w_full()
@@ -1029,12 +1029,16 @@ impl Render for Settings {
                     )
                     .child(div().flex_none().w(u(340.)).child(self.solver.clone())),
             )
-            .child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("STORAGE"))
+            .child(section("Storage"))
             .child(storage)
             .child(pages)
-            .child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("MEMORY"))
+            .child(section("Memory"))
             .child(heap)
     }
+}
+
+fn section(title: &'static str) -> Div {
+    div().pt(u(28.)).pb(u(10.)).text_size(u(14.)).font_weight(FontWeight::MEDIUM).text_color(rgb(BODY)).child(title)
 }
 
 /// Saves a download setting and applies it to the queue straight away.
