@@ -1086,6 +1086,21 @@ impl Reader {
                             })),
                         ],
                     ));
+                    if self.double_page {
+                        col = col.child(group(
+                            "Spread alignment",
+                            vec![
+                                chip("dlg-shift-prev".into(), "Shift −1", false).on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.step_single(-1, window, cx);
+                                })),
+                                chip("dlg-shift-next".into(), "Shift +1", false).on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.step_single(1, window, cx);
+                                })),
+                            ],
+                        ));
+                    }
                 }
                 if show_gap {
                     let gap_chips = PAGE_GAPS
@@ -1860,6 +1875,13 @@ impl Render for Reader {
                                     this.extend_chrome(cx);
                                     this.set_double_page(true, window, cx)
                                 })))
+                                .when(self.double_page, |d| {
+                                    d.child(mode_button("shift-page", "Shift", false).on_click(cx.listener(|this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.extend_chrome(cx);
+                                        this.step_single(1, window, cx)
+                                    })))
+                                })
                         })
                         .when(show_gap, |d| {
                             d.when(!paged, |d| d.child(div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(crate::theme().outline))))
