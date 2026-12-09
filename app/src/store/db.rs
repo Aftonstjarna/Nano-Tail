@@ -212,6 +212,8 @@ fn settings(d: &Data) -> Settings {
             ("tap_zones_always_show", flag(p.tap_zones_always_show)),
             ("split_wide_pages", flag(p.split_wide_pages)),
             ("split_wide_invert", flag(p.split_wide_invert)),
+            ("crop_borders_paged", flag(p.crop_borders_paged)),
+            ("crop_borders_vertical", flag(p.crop_borders_vertical)),
             ("reader_bar_hidden", text(&p.reader_bar_hidden.iter().map(|b| match b {
                 crate::store::ReaderBarButton::Chapters => "chapters",
                 crate::store::ReaderBarButton::ReadingMode => "reading_mode",
@@ -358,6 +360,8 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.tap_zones_always_show = on("tap_zones_always_show", p.tap_zones_always_show);
     p.split_wide_pages = on("split_wide_pages", p.split_wide_pages);
     p.split_wide_invert = on("split_wide_invert", p.split_wide_invert);
+    p.crop_borders_paged = on("crop_borders_paged", p.crop_borders_paged);
+    p.crop_borders_vertical = on("crop_borders_vertical", p.crop_borders_vertical);
     if let Some(Sql::Text(v)) = scalars.get("reader_bar_hidden") {
         p.reader_bar_hidden = v
             .split(',')
@@ -974,6 +978,8 @@ mod tests {
                 tap_zones_always_show: true,
                 split_wide_pages: true,
                 split_wide_invert: true,
+                crop_borders_paged: true,
+                crop_borders_vertical: true,
                 reader_bar_hidden: vec![crate::store::ReaderBarButton::PageGap, crate::store::ReaderBarButton::Zoom],
                 sidebar_collapsed: true,
                 auto_download: true,
@@ -1119,6 +1125,7 @@ mod tests {
         expected.prefs.vertical_tap_invert = Default::default();
         expected.prefs.tap_zones_always_show = false;
         (expected.prefs.split_wide_pages, expected.prefs.split_wide_invert) = (false, false);
+        (expected.prefs.crop_borders_paged, expected.prefs.crop_borders_vertical) = (false, false);
         expected.prefs.reader_bar_hidden.clear();
         expected.prefs.density = crate::store::Density::Touch;
         expected.prefs.theme_mode = crate::store::ThemeMode::System;

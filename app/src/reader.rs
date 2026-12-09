@@ -575,6 +575,18 @@ impl Reader {
         }
     }
 
+    /// Decodes the loaded pages again, e.g. after a setting that changes how they're processed.
+    fn reload_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pages.is_empty() {
+            return;
+        }
+        self.release_all(Some(window), cx);
+        self.inflight.clear();
+        self.generation += 1;
+        self.split_second = false;
+        self.sync(Some(window), cx);
+    }
+
     fn set_double_page(&mut self, double: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.double_page == double {
             return;
@@ -710,6 +722,13 @@ impl Reader {
             Mode::Vertical => (self.column_width() * self.scale * self.decoded_zoom, 0.),
         };
         let generation = self.generation;
+        let crop = {
+            let p = self.store.read(cx).prefs();
+            match mode {
+                Mode::Paged => p.crop_borders_paged,
+                Mode::Vertical => p.crop_borders_vertical,
+            }
+        };
         cx.spawn(async move |this, cx| {
             let result: Result<Picture, String> = async {
                 let cache_key = page.to_string();
@@ -739,9 +758,10 @@ impl Reader {
                 };
                 cx.background_executor()
                     .spawn(async move {
+                        let crop_or_not = move |img| if crop { images::crop_borders(img) } else { img };
                         let result = match mode {
-                            Mode::Paged => images::decode_bytes(bytes, images::fit(w as u32, h as u32)).await,
-                            Mode::Vertical => images::decode_bytes(bytes, images::fit_width(w as u32)).await,
+                            Mode::Paged => images::decode_bytes(bytes, move |img| images::fit(w as u32, h as u32)(crop_or_not(img))).await,
+                            Mode::Vertical => images::decode_bytes(bytes, move |img| images::fit_width(w as u32)(crop_or_not(img))).await,
                         };
                         if result.is_err() {
                             page_cache::remove(&cache_key); // an error page, not an image
@@ -1083,6 +1103,7 @@ impl Reader {
         let (cur_tap, cur_invert) = self.tap_config(prefs);
         let tap_always = prefs.tap_zones_always_show;
         let (split_wide, split_invert) = (prefs.split_wide_pages, prefs.split_wide_invert);
+        let crop_on = if paged { prefs.crop_borders_paged } else { prefs.crop_borders_vertical };
         let scrubber_pos = prefs.scrubber_position;
         let scrubber_height = prefs.scrubber_height();
         let filter = prefs.reader_filter;
@@ -1206,6 +1227,28 @@ impl Reader {
                         .collect();
                     col = col.child(group("Page spacing", gap_chips));
                 }
+                let crop_chips = [(false, "Off"), (true, "On")]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (on, label))| {
+                        chip(("dlg-crop", i).into(), label, crop_on == on).on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            let paged = this.mode == Mode::Paged;
+                            this.store.update(cx, |s, cx| {
+                                s.edit_prefs(cx, |p| {
+                                    if paged {
+                                        p.crop_borders_paged = on;
+                                    } else {
+                                        p.crop_borders_vertical = on;
+                                    }
+                                })
+                            });
+                            this.reload_pages(window, cx);
+                            cx.notify();
+                        }))
+                    })
+                    .collect();
+                col = col.child(group("Crop borders", crop_chips));
                 if paged {
                     let split_chips = [(false, "Off"), (true, "On")]
                         .into_iter()

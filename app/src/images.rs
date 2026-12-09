@@ -158,6 +158,41 @@ pub fn fit(w: u32, h: u32) -> impl FnOnce(DynamicImage) -> Vec<DynamicImage> {
     move |img| vec![if img.width() > w || img.height() > h { img.thumbnail(w, h) } else { img }]
 }
 
+/// Trims plain white or black margins around a page. Leaves the page alone when the margins
+/// aren't a near-solid light or dark color, or when trimming would remove most of it.
+pub fn crop_borders(img: DynamicImage) -> DynamicImage {
+    let (w, h) = (img.width(), img.height());
+    if w < 16 || h < 16 {
+        return img;
+    }
+    let luma = img.to_luma8();
+    let corners = [luma.get_pixel(0, 0)[0], luma.get_pixel(w - 1, 0)[0], luma.get_pixel(0, h - 1)[0], luma.get_pixel(w - 1, h - 1)[0]];
+    let bg = if corners.iter().all(|&c| c >= 225) {
+        255i16
+    } else if corners.iter().all(|&c| c <= 30) {
+        0
+    } else {
+        return img;
+    };
+    let near = |v: u8| (v as i16 - bg).abs() <= 40;
+    // A row or column counts as margin when nearly all of it is the margin color (specks allowed)
+    let row_blank = |y: u32| (0..w).filter(|&x| !near(luma.get_pixel(x, y)[0])).count() as u32 <= w / 200;
+    let col_blank = |x: u32, top: u32, bottom: u32| (top..bottom).filter(|&y| !near(luma.get_pixel(x, y)[0])).count() as u32 <= (bottom - top) / 200;
+    let top = (0..h).find(|&y| !row_blank(y)).unwrap_or(0);
+    let bottom = (top..h).rev().find(|&y| !row_blank(y)).map_or(h, |y| y + 1);
+    if bottom <= top {
+        return img;
+    }
+    let left = (0..w).find(|&x| !col_blank(x, top, bottom)).unwrap_or(0);
+    let right = (left..w).rev().find(|&x| !col_blank(x, top, bottom)).map_or(w, |x| x + 1);
+    let (cw, ch) = (right.saturating_sub(left), bottom - top);
+    if cw * 2 < w || ch * 2 < h || (cw == w && ch == h) {
+        return img;
+    }
+    drop(luma);
+    img.crop_imm(left, top, cw, ch)
+}
+
 pub fn fit_width(w: u32) -> impl FnOnce(DynamicImage) -> Vec<DynamicImage> {
     move |img| {
         let img = if img.width() > w { img.thumbnail(w, u32::MAX) } else { img };
@@ -191,6 +226,34 @@ mod tests {
 
     fn red(w: u32, h: u32) -> DynamicImage {
         DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(w, h, image::Rgba([255, 0, 0, 255])))
+    }
+
+    #[test]
+    fn crop_borders_trims_plain_margins_only() {
+        // Black art in the middle of a white page with a stray speck in the margin
+        let mut page = image::RgbaImage::from_pixel(200, 300, image::Rgba([255, 255, 255, 255]));
+        for y in 40..260 {
+            for x in 20..170 {
+                page.put_pixel(x, y, image::Rgba([10, 10, 10, 255]));
+            }
+        }
+        page.put_pixel(5, 5, image::Rgba([0, 0, 0, 255]));
+        let cropped = crop_borders(DynamicImage::ImageRgba8(page));
+        assert_eq!((cropped.width(), cropped.height()), (150, 220));
+
+        // No plain margin: unchanged
+        let art = crop_borders(red(120, 160));
+        assert_eq!((art.width(), art.height()), (120, 160));
+
+        // Mostly blank page: trimming would remove too much, so it's left alone
+        let mut sparse = image::RgbaImage::from_pixel(200, 300, image::Rgba([0, 0, 0, 255]));
+        for y in 140..160 {
+            for x in 90..110 {
+                sparse.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
+            }
+        }
+        let sparse = crop_borders(DynamicImage::ImageRgba8(sparse));
+        assert_eq!((sparse.width(), sparse.height()), (200, 300));
     }
 
     fn solid(w: u32, h: u32) -> Picture {

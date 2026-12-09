@@ -559,6 +559,12 @@ pub struct Prefs {
     /// Shows the other half of a split spread first.
     #[serde(default)]
     pub split_wide_invert: bool,
+    /// Trims plain white or black page margins in paged mode.
+    #[serde(default)]
+    pub crop_borders_paged: bool,
+    /// Trims plain white or black page margins in long strip mode.
+    #[serde(default)]
+    pub crop_borders_vertical: bool,
     #[serde(default)]
     pub reader_bar_hidden: Vec<ReaderBarButton>,
     #[serde(default)]
