@@ -1,40 +1,64 @@
-# Theme reimplementation plan
+# Theme plan
 
-The new look comes from the taste profile in [`taste/oled-teal-reader`](../../taste/oled-teal-reader/index.html). Open it in a browser and read its `:root` values and header rules before you change any UI. Large touchscreen layout notes are in [animetail-notes.md](animetail-notes.md).
+> [!NOTE]
+> The earlier plan swapped Nano's palette for one new palette. That is on hold. Nano Tail gets selectable themes the way Animetail (and Mihon) do it, and the current Nano look stays available as one of them.
 
-## Where the theme is defined today
+Large touchscreen layout notes are in [animetail-notes.md](animetail-notes.md). The taste profile in [`taste/oled-teal-reader`](../../taste/oled-teal-reader/index.html) turned out to be Animetail's **Tidal Wave** theme with **pure black** turned on, so it is the reference for that combination, not the only look.
 
-- Colors are `pub const` values in `app/src/main.rs`: `BG`, `PANEL_BG`, `SURFACE`, `HOVER`, `BORDER`, `RULE`, `LINE`, `TEXT`, `BODY`, `MUTED`, `FAINT`, `ACCENT`, `ACCENT_TEXT`. A few hardcoded `rgb(0x…)` values are scattered in `input.rs`, `manga.rs`, and `history.rs`.
-- Every UI size goes through `u(v)` in `main.rs`, which multiplies by the UI zoom (0.7–2.0, saved as `zoom` in the store). Reader pages use real pixels.
-- Spacing is a set of per-file `PAD` / `GAP` constants (see the Classic table below), plus inline `u(…)` values for control heights and radii.
+## How Animetail does it
 
-## Colors: old to new
+Reference: `/tmp/animetail-ref` at `88f6b47`, Apache-2.0. When theme values are ported, credit Animetail and Mihon in `README.md`.
 
-| Const | Old | New | Role in the taste profile |
-| --- | --- | --- | --- |
-| `BG` | `#0D0C0B` | `#000000` | OLED ground |
-| `PANEL_BG` | `#11100E` | `#131313` | sheets, series panel |
-| `SURFACE` | `#1A1816` | `#20282B` | floating controls, pills |
-| `HOVER` | `#24211D` | `#1D2022` | hover fill on dark surfaces |
-| `BORDER` | `#24211D` | `#26262A` | panel edges |
-| `RULE` | `#1E1B18` | `#1B1B1E` | dividers inside panels |
-| `LINE` | `#3A352F` | `#403F44` | chip outlines, tab hairlines |
-| `TEXT` | `#EDE6D8` | `#FFFFFF` | titles |
-| `BODY` | `#C9C1B3` | `#CACFD3` | headings, inactive nav |
-| `MUTED` | `#A39C90` | `#9E9FA3` | subtitles, timestamps |
-| `FAINT` | `#857E73` | `#6F7277` ≈ | placeholders (read by eye, not measured) |
-| `ACCENT` | `#FF4A2B` | `#5BD4FF` | active tabs, scrubber, focus |
-| `ACCENT_TEXT` | `#FF6A4D` | `#5BD4FF` | accent text |
+- **Three settings** (`UiPreferences.kt`): theme mode (System by default, Light, or Dark), app theme (a named scheme), and a pure black toggle (off by default).
+- **Each theme has a dark and a light scheme** (`presentation/theme/colorscheme/*ColorScheme.kt`, built on `BaseColorScheme`), using Material 3 roles.
+- **Pure black** copies the dark scheme with background and surface `#000000`, text `#FFFFFF`, and surface containers `#0C0C0C` (lowest, low, default, also the nav bar), `#131313` (high), and `#1B1B1B` (highest). The nav bar never goes fully black because content scrolls behind it.
+- **Role meanings** written in the schemes: `secondary` is the unread badge, `secondaryContainer` the nav selector pill and remaining progress, `onSecondaryContainer` the selected nav icon, `tertiary` the downloaded badge, `surfaceContainer` the nav bar.
+- **Custom theme:** a seed color plus a palette style (Fidelity by default) generates both schemes.
+- **Picker** (`AppThemePreferenceWidget.kt`): a horizontal row of mini app previews, 114 dp wide at 9:16, 17 dp outer radius, a 4 dp border on the selected one, 13 dp inner radius, with the theme name below.
 
-New consts to add: `CHROME #070F12` (reader bars), `NAV #0C0C0C` (rail / bottom bar), `CONTAINER #004D61` and `ON_CONTAINER #BAF3FF` (selected chips, active nav pill), `MINT #93F6BD` (downloaded badge), `CORAL #F1BAB7` with ink `#5C1614` (count badges), `TOAST #1A1E21`.
+## Roles for Nano Tail
 
-Rules carried over from the taste profile: no drop shadows, Roboto 400/500 only, selected states use the container fill rather than the accent, transitions of about 180 ms on fill and ink only.
+Nano's color consts in `app/src/main.rs` map onto a smaller set of roles. Each theme supplies these for dark and light.
 
-## Density setting: Touch (default) and Classic
+| Role | Replaces | Used for |
+| --- | --- | --- |
+| `background` | `BG` | window and library ground |
+| `surface_container` | `PANEL_BG` | sidebar / rail, series panel, nav bar |
+| `surface_container_high` | `SURFACE` | inputs, floating controls, scrubber pill |
+| `surface_container_highest` | `HOVER` | hover and pressed fills |
+| `outline_variant` | `BORDER`, `RULE` | panel edges and dividers |
+| `outline` | `LINE` | chip outlines and hairlines |
+| `on_surface` | `TEXT` | titles |
+| `on_surface_variant` | `BODY`, `MUTED` | body text, secondary text |
+| `on_surface_faint` | `FAINT` | placeholders and disabled text |
+| `primary` | `ACCENT`, `ACCENT_TEXT` | active tabs, focus, scrubber, links |
+| `secondary` / `on_secondary` | (new) | unread count badge |
+| `secondary_container` / `on_secondary_container` | (new) | selected chips, active nav pill |
+| `tertiary` / `on_tertiary` | (new) | downloaded badge |
+| `error` | hardcoded reds | failures |
 
-Add `density` to `Prefs` in `store.rs` (`#[serde(default)]`, enum `Density { Touch, Classic }`, default `Touch`). Add a matching atomic and helpers in `main.rs` next to `zoom()`, so layout code calls something like `pad()`, `gap()`, `target()` instead of file-local constants. UI zoom stays independent and multiplies on top of either density.
+Usage today, to size the refactor: about 711 references to the 13 consts across the app, plus 10 hardcoded hex colors in `input.rs`, `manga.rs`, `history.rs`, and `sidebar.rs` (the sync status colors).
 
-Classic must reproduce today's values exactly, so anyone who prefers the current spacing can switch back and see no change.
+## Themes to ship first
+
+1. **Classic**: today's Nano palette, so nothing changes for anyone who likes it. Dark uses the current consts (`BG #0D0C0B`, `ACCENT #FF4A2B`, and so on). Light needs to be designed.
+2. **Tidal Wave**: ported from Animetail. With pure black on, it matches the taste profile.
+3. **Default**: Mihon's blue scheme, ported.
+
+More of Animetail's themes can be ported later as plain data (Midnight Dusk, Nord, Yotsuba, Strawberry Daiquiri, Green Apple, Lavender, Tako, Teal Turquoise, Yin Yang, Mocha, Tokyo Night, Monochrome, and others). A custom seed color theme needs Material color utilities in Rust (the `material-colors` crate is a candidate) and comes last.
+
+## Settings
+
+Add to `Prefs` in `store.rs`, all `#[serde(default)]`:
+- `theme_mode`: `System` (default), `Light`, `Dark`. System follows `cx.window_appearance()` and updates through `window.observe_window_appearance`.
+- `app_theme`: a theme id string, `"classic"` by default, so existing settings files keep today's look.
+- `pure_black`: `false` by default.
+
+The Appearance section in Settings gets the mode as a segmented control, the theme as a row of mini previews (Animetail's sizes scaled for desktop: about 120 px wide at 9:16), and the pure black toggle, which only shows while the resolved mode is dark.
+
+## Density: Touch and Classic
+
+This part of the earlier plan still stands and is independent of color. Add `density` to `Prefs` (`Touch` by default, `Classic` reproducing today's exact values), with helpers next to `zoom()` so layout code calls `pad()`, `gap()`, `target()` instead of file-local constants. UI zoom multiplies on top of either.
 
 | Token | Classic (current) | Touch (starting values, tune on a 15" panel) |
 | --- | --- | --- |
@@ -51,7 +75,15 @@ Classic must reproduce today's values exactly, so anyone who prefers the current
 | Dial padding (`dial.rs`) | 6 | 10 |
 | Reader page gaps (`PAGE_GAPS`) | 0 / 8 / 16 / 24 | unchanged |
 
-Radii in use today, for reference: 4, 6, 8, 10, 12, 20. The taste profile uses 8 on chips and covers, 24 on sheet tops, and 999 on pills.
+## UI rules from the deslop pass
+
+- Section headings are plain sentence case in the sans face (14 px, weight 500, `on_surface_variant`). No uppercase monospace tags above sections.
+- Monospace only for data that benefits from it: version numbers, key fingerprints, file paths, and numeric steppers.
+- Badges only for changing or exceptional state, like new chapter counts, failures, or active syncs. No tag for the normal state.
+- Animation only while work is actually running.
+- Error and status copy describes what the user can do, not protocol details.
+- `primary` marks active and focused controls only, never plain text.
+- Themes change colors only. Spacing comes from density, and shape and type stay the same across themes.
 
 ## Current gaps
 
@@ -65,28 +97,14 @@ Radii in use today, for reference: 4, 6, 8, 10, 12, 20. The taste profile uses 8
 7. Configurable reader bottom bar.
 
 ### Theme coverage
-The taste canvas covers the palette, type, reader chrome, scrubber, chips, tabs, cover cards, bottom bar, notification banner, and a settings popover. These Nano surfaces have no piece yet and need a decision during the rewrite:
-- Sidebar / navigation rail (`sidebar.rs`) in its expanded and collapsed states
-- Series panel and chapter list rows (`manga.rs`)
-- Command palette (`palette.rs`)
-- Title bar (`titlebar.rs`)
-- Settings page layout (`settings.rs`), segmented controls (`segmented.rs`), dials (`dial.rs`)
-- Text input (`input.rs`) and context menus (`menu.rs`)
-- Download, extension, and tracking lists (`downloads.rs`, `extensions.rs`, `track.rs`)
-- Scattered hardcoded colors in `input.rs`, `manga.rs`, `history.rs`, which should move to named consts
-
-## UI rules from the deslop pass
-
-- Section headings are plain sentence case in the sans face (14 px, weight 500, `BODY`). No uppercase monospace tags above sections.
-- Monospace only for data that benefits from it: version numbers, key fingerprints, file paths, and numeric steppers.
-- Badges only for changing or exceptional state, like new chapter counts, failures, or active syncs. No tag for the normal state (nothing like READ, SYNCED, or ACTIVE).
-- Animation only while work is actually running (refresh spinners, the update sweep).
-- Error and status copy describes what the user can do, not protocol details (no tokens, cursors, or sessions).
-- Accent color marks active and focused controls only, never plain text.
+The taste canvas covers Tidal Wave + pure black for the palette, type, reader chrome, scrubber, chips, tabs, cover cards, bottom bar, notification banner, and a settings popover. Still without a reference: the sidebar / rail, series panel and chapter rows, command palette, title bar, settings layout with segmented controls and dials, text input and context menus, and the download, extension, and tracking lists. Light schemes have no reference at all yet.
 
 ## Suggested order
 
-1. Add the density setting with Classic values only, and check that nothing moves (pure refactor).
-2. Swap the color consts and add the new ones.
-3. Fill in the Touch values and tune them on the touchscreen.
-4. Work through the reader and layout gaps.
+1. Density setting with Classic values only, with no visible change.
+2. Theme roles: replace the color consts with role lookups from a Classic dark theme, again with no visible change, and move the hardcoded hex colors onto roles.
+3. Theme mode, pure black, and the Appearance settings, with Classic in dark and light.
+4. Port Tidal Wave and Default, then the picker previews.
+5. Fill in the Touch density values and tune on the touchscreen.
+6. Work through the reader and layout gaps.
+7. Later: more ported themes, then a custom seed color theme.
