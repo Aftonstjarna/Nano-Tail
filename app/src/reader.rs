@@ -1967,7 +1967,9 @@ impl Render for Reader {
             })))
             .child(mode_button("close", "Close", false).on_click(cx.listener(|_, _, _, cx| cx.emit(ReaderEvent::Close))));
         root.child(corner("info").on_hover(cx.listener(hover)).left(crate::u(28.)).max_w(crate::u(320.)).child(div().text_color(rgb(crate::theme().on_surface)).child(position)).child(div().truncate().child(chapter)))
-            .child(corner("keys").on_hover(cx.listener(hover)).right(crate::u(28.)).child(keys))
+            .when(crate::density() == crate::store::Density::Classic, |r| {
+                r.child(corner("keys").on_hover(cx.listener(hover)).right(crate::u(28.)).child(keys))
+            })
             .child(div().absolute().bottom(crate::u(24.)).left_0().right_0().flex().justify_center().child(bar))
     }
 }
