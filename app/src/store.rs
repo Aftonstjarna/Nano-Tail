@@ -433,6 +433,8 @@ pub enum TapZonePreset {
     LShaped,
     Kindle,
     Disabled,
+    /// A 3×3 grid the user edits, stored in `Prefs::custom_tap_zones`.
+    Custom,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -553,6 +555,9 @@ pub struct Prefs {
     pub vertical_tap_invert: TapInvert,
     #[serde(default)]
     pub tap_zones_always_show: bool,
+    /// Custom tap grid, row by row: `p` previous, `n` next, `m` menu (9 cells).
+    #[serde(default)]
+    pub custom_tap_zones: String,
     /// Paged single-page mode shows wide spreads one half at a time.
     #[serde(default)]
     pub split_wide_pages: bool,

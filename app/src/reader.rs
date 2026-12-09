@@ -106,6 +106,8 @@ pub struct Reader {
     /// Last midpoint during a two-finger pinch gesture, for simultaneous panning
     pinch_pos: Option<Point<Pixels>>,
     tap_hint: bool,
+    /// The custom tap grid being edited, while the editor is open.
+    tap_editor: Option<[TapAction; 9]>,
     /// Bumped to cancel a running double-tap zoom animation.
     zoom_anim: u64,
     /// Keeps the screen from dimming or locking while the reader is open.
@@ -188,6 +190,7 @@ impl Reader {
             swiping: false,
             pinch_pos: None,
             tap_hint,
+            tap_editor: None,
             zoom_anim: 0,
             _awake: None,
             split_second: false,
@@ -1068,7 +1071,7 @@ impl Reader {
         let rtl = self.rtl && self.mode == Mode::Paged;
         let flip_x = matches!(invert, crate::store::TapInvert::Horizontal | crate::store::TapInvert::Both);
         let flip_y = matches!(invert, crate::store::TapInvert::Vertical | crate::store::TapInvert::Both);
-        let rects = tap_zone_rects(preset).iter().enumerate().map(|(i, r)| {
+        let rects = tap_zone_rects(preset, &self.store.read(cx).prefs().custom_tap_zones).into_iter().enumerate().map(|(i, r)| {
             let (left, right) = if flip_x { (1. - r.right, 1. - r.left) } else { (r.left, r.right) };
             let (top, bottom) = if flip_y { (1. - r.bottom, 1. - r.top) } else { (r.top, r.bottom) };
             let is_next = match r.action {
@@ -1141,6 +1144,132 @@ impl Reader {
                     ),
             )
             .into_any_element()
+    }
+
+    /// Full-page 3×3 grid for drawing custom tap zones; each tap cycles a cell.
+    fn tap_zone_editor(&self, grid: [TapAction; 9], cx: &mut Context<Self>) -> AnyElement {
+        let cell = |i: usize, action: TapAction| {
+            let (tint, label) = match action {
+                TapAction::Next => (Some(crate::theme().primary), "NEXT"),
+                TapAction::Prev => (Some(crate::theme().secondary), "PREV"),
+                TapAction::Menu => (None, "MENU"),
+            };
+            div()
+                .id(("tap-edit-cell", i))
+                .flex_1()
+                .h_full()
+                .cursor_pointer()
+                .border_1()
+                .border_color(crate::with_alpha(crate::theme().outline, 0xB0))
+                .when_some(tint, |d, t| d.bg(crate::with_alpha(t, 0x55)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(g) = this.tap_editor.as_mut() {
+                        g[i] = next_tap_action(g[i]);
+                    }
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .px(crate::u(14.))
+                        .py(crate::u(6.))
+                        .rounded(crate::u(10.))
+                        .bg(crate::with_alpha(crate::theme().background, 0xCC))
+                        .text_size(crate::u(20.))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(rgb(crate::theme().on_surface))
+                        .child(label),
+                )
+        };
+        let rows = (0..3).map(|r| div().flex().w_full().h(relative(1. / 3.)).children((0..3).map(|c| cell(r * 3 + c, grid[r * 3 + c]))));
+        let button = |id: &'static str, label: &'static str, primary: bool| {
+            div()
+                .id(id)
+                .h(crate::u(crate::touch_target()))
+                .px(crate::u(20.))
+                .rounded(crate::u(24.))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .text_size(crate::u(15.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .when(primary, |d| d.bg(rgb(crate::theme().secondary_container)).text_color(rgb(crate::theme().on_secondary_container)))
+                .when(!primary, |d| d.text_color(rgb(crate::theme().on_surface)).hover(|s| s.bg(rgb(crate::theme().surface_container_highest))))
+                .child(label)
+        };
+        div()
+            .id("tap-zone-editor")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .bg(crate::with_alpha(crate::theme().background, 0x66))
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .flex()
+            .flex_col()
+            .children(rows)
+            .child(
+                div()
+                    .absolute()
+                    .bottom(crate::u(24.))
+                    .left_0()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .id("tap-edit-bar")
+                            .on_click(|_, _, cx| cx.stop_propagation())
+                            .p(crate::u(8.))
+                            .rounded(crate::u(32.))
+                            .bg(rgb(crate::theme().surface_container_high))
+                            .border_1()
+                            .border_color(rgb(crate::theme().outline))
+                            .flex()
+                            .items_center()
+                            .gap(crate::u(8.))
+                            .child(div().px(crate::u(12.)).text_size(crate::u(14.)).text_color(rgb(crate::theme().on_surface_variant)).child("Tap a cell to change it"))
+                            .child(button("tap-edit-reset", "Reset", false).on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.tap_editor = Some(DEFAULT_CUSTOM_GRID);
+                                cx.notify();
+                            })))
+                            .child(button("tap-edit-cancel", "Cancel", false).on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.tap_editor = None;
+                                cx.notify();
+                            })))
+                            .child(button("tap-edit-save", "Save", true).on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                if let Some(grid) = this.tap_editor.take() {
+                                    let paged = this.mode == Mode::Paged;
+                                    this.store.update(cx, |s, cx| {
+                                        s.edit_prefs(cx, |p| {
+                                            p.custom_tap_zones = tap_grid_string(&grid);
+                                            if paged {
+                                                p.tap_zones = crate::store::TapZonePreset::Custom;
+                                            } else {
+                                                p.vertical_tap_zones = Some(crate::store::TapZonePreset::Custom);
+                                            }
+                                        })
+                                    });
+                                }
+                                cx.notify();
+                            }))),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn open_tap_editor(&mut self, cx: &mut Context<Self>) {
+        self.tap_editor = Some(parse_tap_grid(&self.store.read(cx).prefs().custom_tap_zones));
+        self.settings_open = false;
+        self.tap_hint = false;
+        self.chrome = false;
+        cx.notify();
     }
 
     fn toggle_chapter_menu(&mut self, cx: &mut Context<Self>) {
@@ -1357,6 +1486,7 @@ impl Reader {
                     (crate::store::TapZonePreset::LShaped, "L-shaped"),
                     (crate::store::TapZonePreset::Kindle, "Kindle"),
                     (crate::store::TapZonePreset::Disabled, "Disabled"),
+                    (crate::store::TapZonePreset::Custom, "Custom"),
                 ]
                 .into_iter()
                 .enumerate()
@@ -1437,6 +1567,13 @@ impl Reader {
                     .flex_col()
                     .gap(crate::u(16.))
                     .child(group(if paged { "Tap zones (paged)" } else { "Tap zones (long strip)" }, tap_chips))
+                    .child(group(
+                        "Custom tap zones",
+                        vec![chip("dlg-tap-edit".into(), "Edit zones on the page", false).on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.open_tap_editor(cx);
+                        }))],
+                    ))
                     .child(group("Invert tap zones", invert_chips))
                     .child(group("Show tap zones on open", show_chips))
                     .child(group("Scrubber position", pos_chips));
@@ -1691,6 +1828,10 @@ impl Reader {
             (_, "=" | "+") => self.set_zoom(self.zoom + ZOOM_STEP, cx),
             (_, "-") => self.set_zoom(self.zoom - ZOOM_STEP, cx),
             (_, "0") => self.set_zoom(1., cx),
+            (_, "escape") if self.tap_editor.is_some() => {
+                self.tap_editor = None;
+                cx.notify();
+            }
             (_, "escape") if self.settings_open => self.toggle_settings(cx),
             (_, "escape") if self.chapter_menu => self.toggle_chapter_menu(cx),
             (_, "escape") => cx.emit(ReaderEvent::Close),
@@ -2080,7 +2221,8 @@ impl Render for Reader {
                             let ny = ((f32::from(ev.position().y) - origin.1) / f32::from(this.viewport.height).max(1.)).clamp(0., 1.);
                             let (preset, invert) = this.tap_config(this.store.read(cx).prefs());
                             let step = f32::from(this.viewport.height) * 0.85;
-                            match tap_action_for(preset, invert, nx, ny) {
+                            let action = tap_action_for(preset, invert, &this.store.read(cx).prefs().custom_tap_zones, nx, ny);
+                            match action {
                                 TapAction::Prev => {
                                     this.strip.scroll_by(px(-step));
                                     cx.notify();
@@ -2172,7 +2314,7 @@ impl Render for Reader {
                         let nx = ((f32::from(ev.position().x) - origin.0) / f32::from(this.viewport.width).max(1.)).clamp(0., 1.);
                         let ny = ((f32::from(ev.position().y) - origin.1) / f32::from(this.viewport.height).max(1.)).clamp(0., 1.);
                         let (preset, invert) = this.tap_config(this.store.read(cx).prefs());
-                        let action = tap_action_for(preset, invert, nx, ny);
+                        let action = tap_action_for(preset, invert, &this.store.read(cx).prefs().custom_tap_zones, nx, ny);
                         if ev.click_count() >= 2 {
                             match action {
                                 TapAction::Menu => {
@@ -2215,6 +2357,9 @@ impl Render for Reader {
                 .when(!on, |d| d.text_color(rgb(crate::theme().on_surface_variant)).hover(|s| s.bg(rgb(crate::theme().surface_container_highest))))
                 .child(label)
         };
+        if let Some(grid) = self.tap_editor {
+            return root.child(self.tap_zone_editor(grid, cx));
+        }
         if self.tap_hint {
             root = root.child(self.tap_zone_overlay(cx));
         }
@@ -2467,14 +2612,35 @@ mod tests {
     }
 
     #[test]
+    fn custom_tap_grid_round_trips_and_maps_cells() {
+        use super::{TapAction, parse_tap_grid, tap_grid_string, tap_zone_action, next_tap_action, DEFAULT_CUSTOM_GRID};
+        use crate::store::TapZonePreset::Custom;
+
+        // Bad or missing grids fall back to the default
+        assert_eq!(parse_tap_grid(""), DEFAULT_CUSTOM_GRID);
+        assert_eq!(parse_tap_grid("pn"), DEFAULT_CUSTOM_GRID);
+        let grid = parse_tap_grid("nnnmmmppp");
+        assert_eq!(tap_grid_string(&grid), "nnnmmmppp");
+
+        // Top row next, middle row menu, bottom row previous
+        assert_eq!(tap_zone_action(Custom, "nnnmmmppp", 0.5, 0.1), TapAction::Next);
+        assert_eq!(tap_zone_action(Custom, "nnnmmmppp", 0.9, 0.5), TapAction::Menu);
+        assert_eq!(tap_zone_action(Custom, "nnnmmmppp", 0.1, 0.9), TapAction::Prev);
+
+        assert_eq!(next_tap_action(TapAction::Prev), TapAction::Next);
+        assert_eq!(next_tap_action(TapAction::Next), TapAction::Menu);
+        assert_eq!(next_tap_action(TapAction::Menu), TapAction::Prev);
+    }
+
+    #[test]
     fn tap_invert_mirrors_zones() {
         use super::{TapAction, tap_action_for};
         use crate::store::{TapInvert, TapZonePreset};
 
-        assert_eq!(tap_action_for(TapZonePreset::RightAndLeft, TapInvert::None, 0.1, 0.5), TapAction::Prev);
-        assert_eq!(tap_action_for(TapZonePreset::RightAndLeft, TapInvert::Horizontal, 0.1, 0.5), TapAction::Next);
-        assert_eq!(tap_action_for(TapZonePreset::LShaped, TapInvert::Vertical, 0.5, 0.15), TapAction::Next);
-        assert_eq!(tap_action_for(TapZonePreset::Kindle, TapInvert::Both, 0.8, 0.2), TapAction::Prev);
+        assert_eq!(tap_action_for(TapZonePreset::RightAndLeft, TapInvert::None, "", 0.1, 0.5), TapAction::Prev);
+        assert_eq!(tap_action_for(TapZonePreset::RightAndLeft, TapInvert::Horizontal, "", 0.1, 0.5), TapAction::Next);
+        assert_eq!(tap_action_for(TapZonePreset::LShaped, TapInvert::Vertical, "", 0.5, 0.15), TapAction::Next);
+        assert_eq!(tap_action_for(TapZonePreset::Kindle, TapInvert::Both, "", 0.8, 0.2), TapAction::Prev);
         assert_eq!(crate::store::Prefs::default().vertical_tap_zones(), TapZonePreset::Disabled);
     }
 
@@ -2613,31 +2779,31 @@ mod tests {
         use crate::store::TapZonePreset;
 
         // Right & left: 25% edges, 50% center menu
-        assert_eq!(tap_zone_action(TapZonePreset::RightAndLeft, 0.10, 0.50), TapAction::Prev);
-        assert_eq!(tap_zone_action(TapZonePreset::RightAndLeft, 0.50, 0.50), TapAction::Menu);
-        assert_eq!(tap_zone_action(TapZonePreset::RightAndLeft, 0.90, 0.50), TapAction::Next);
+        assert_eq!(tap_zone_action(TapZonePreset::RightAndLeft, "", 0.10, 0.50), TapAction::Prev);
+        assert_eq!(tap_zone_action(TapZonePreset::RightAndLeft, "", 0.50, 0.50), TapAction::Menu);
+        assert_eq!(tap_zone_action(TapZonePreset::RightAndLeft, "", 0.90, 0.50), TapAction::Next);
 
         // Edge: left & right edges are Next, bottom center is Prev, top center is Menu
-        assert_eq!(tap_zone_action(TapZonePreset::Edge, 0.10, 0.20), TapAction::Next);
-        assert_eq!(tap_zone_action(TapZonePreset::Edge, 0.90, 0.20), TapAction::Next);
-        assert_eq!(tap_zone_action(TapZonePreset::Edge, 0.50, 0.80), TapAction::Prev);
-        assert_eq!(tap_zone_action(TapZonePreset::Edge, 0.50, 0.30), TapAction::Menu);
+        assert_eq!(tap_zone_action(TapZonePreset::Edge, "", 0.10, 0.20), TapAction::Next);
+        assert_eq!(tap_zone_action(TapZonePreset::Edge, "", 0.90, 0.20), TapAction::Next);
+        assert_eq!(tap_zone_action(TapZonePreset::Edge, "", 0.50, 0.80), TapAction::Prev);
+        assert_eq!(tap_zone_action(TapZonePreset::Edge, "", 0.50, 0.30), TapAction::Menu);
 
         // L-shaped: top band & left band are Prev, bottom band & right band are Next, center is Menu
-        assert_eq!(tap_zone_action(TapZonePreset::LShaped, 0.50, 0.15), TapAction::Prev);
-        assert_eq!(tap_zone_action(TapZonePreset::LShaped, 0.10, 0.50), TapAction::Prev);
-        assert_eq!(tap_zone_action(TapZonePreset::LShaped, 0.50, 0.50), TapAction::Menu);
-        assert_eq!(tap_zone_action(TapZonePreset::LShaped, 0.90, 0.50), TapAction::Next);
-        assert_eq!(tap_zone_action(TapZonePreset::LShaped, 0.50, 0.85), TapAction::Next);
+        assert_eq!(tap_zone_action(TapZonePreset::LShaped, "", 0.50, 0.15), TapAction::Prev);
+        assert_eq!(tap_zone_action(TapZonePreset::LShaped, "", 0.10, 0.50), TapAction::Prev);
+        assert_eq!(tap_zone_action(TapZonePreset::LShaped, "", 0.50, 0.50), TapAction::Menu);
+        assert_eq!(tap_zone_action(TapZonePreset::LShaped, "", 0.90, 0.50), TapAction::Next);
+        assert_eq!(tap_zone_action(TapZonePreset::LShaped, "", 0.50, 0.85), TapAction::Next);
 
         // Kindle: top strip is Menu, lower left is Prev, lower right is Next
-        assert_eq!(tap_zone_action(TapZonePreset::Kindle, 0.50, 0.15), TapAction::Menu);
-        assert_eq!(tap_zone_action(TapZonePreset::Kindle, 0.20, 0.60), TapAction::Prev);
-        assert_eq!(tap_zone_action(TapZonePreset::Kindle, 0.60, 0.60), TapAction::Next);
+        assert_eq!(tap_zone_action(TapZonePreset::Kindle, "", 0.50, 0.15), TapAction::Menu);
+        assert_eq!(tap_zone_action(TapZonePreset::Kindle, "", 0.20, 0.60), TapAction::Prev);
+        assert_eq!(tap_zone_action(TapZonePreset::Kindle, "", 0.60, 0.60), TapAction::Next);
 
         // Disabled: whole page toggles menu
-        assert_eq!(tap_zone_action(TapZonePreset::Disabled, 0.10, 0.50), TapAction::Menu);
-        assert_eq!(tap_zone_action(TapZonePreset::Disabled, 0.90, 0.50), TapAction::Menu);
+        assert_eq!(tap_zone_action(TapZonePreset::Disabled, "", 0.10, 0.50), TapAction::Menu);
+        assert_eq!(tap_zone_action(TapZonePreset::Disabled, "", 0.90, 0.50), TapAction::Menu);
     }
 
     #[test]
@@ -2694,6 +2860,7 @@ enum TapAction {
     Menu,
 }
 
+#[derive(Clone, Copy)]
 struct TapRect {
     left: f32,
     top: f32,
@@ -2725,18 +2892,70 @@ const KINDLE_RECTS: &[TapRect] = &[
     TapRect { left: 0.33, top: 0.33, right: 1.0, bottom: 1.0, action: TapAction::Next },
 ];
 
-fn tap_zone_rects(preset: crate::store::TapZonePreset) -> &'static [TapRect] {
-    match preset {
+/// The custom grid used until the user saves one: previous on the left, next on the right.
+const DEFAULT_CUSTOM_GRID: [TapAction; 9] = [
+    TapAction::Prev, TapAction::Menu, TapAction::Next,
+    TapAction::Prev, TapAction::Menu, TapAction::Next,
+    TapAction::Prev, TapAction::Menu, TapAction::Next,
+];
+
+/// Reads a saved custom grid (`p`/`n`/`m`, row by row), falling back to the default.
+fn parse_tap_grid(s: &str) -> [TapAction; 9] {
+    let cells: Vec<TapAction> = s
+        .chars()
+        .filter_map(|c| match c {
+            'p' => Some(TapAction::Prev),
+            'n' => Some(TapAction::Next),
+            'm' => Some(TapAction::Menu),
+            _ => None,
+        })
+        .collect();
+    cells.try_into().unwrap_or(DEFAULT_CUSTOM_GRID)
+}
+
+fn tap_grid_string(grid: &[TapAction; 9]) -> String {
+    grid.iter()
+        .map(|a| match a {
+            TapAction::Prev => 'p',
+            TapAction::Next => 'n',
+            TapAction::Menu => 'm',
+        })
+        .collect()
+}
+
+/// Prev → Next → Menu → Prev, for tapping a cell in the editor.
+fn next_tap_action(a: TapAction) -> TapAction {
+    match a {
+        TapAction::Prev => TapAction::Next,
+        TapAction::Next => TapAction::Menu,
+        TapAction::Menu => TapAction::Prev,
+    }
+}
+
+fn tap_zone_rects(preset: crate::store::TapZonePreset, grid: &str) -> Vec<TapRect> {
+    let fixed: &[TapRect] = match preset {
         crate::store::TapZonePreset::RightAndLeft => RIGHT_AND_LEFT_RECTS,
         crate::store::TapZonePreset::Edge => EDGE_RECTS,
         crate::store::TapZonePreset::LShaped => L_SHAPED_RECTS,
         crate::store::TapZonePreset::Kindle => KINDLE_RECTS,
         crate::store::TapZonePreset::Disabled => &[],
-    }
+        crate::store::TapZonePreset::Custom => {
+            return parse_tap_grid(grid)
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| **a != TapAction::Menu)
+                .map(|(i, a)| {
+                    let (col, row) = ((i % 3) as f32, (i / 3) as f32);
+                    TapRect { left: col / 3., top: row / 3., right: (col + 1.) / 3., bottom: (row + 1.) / 3., action: *a }
+                })
+                .collect();
+        }
+    };
+    fixed.to_vec()
 }
 
-fn tap_zone_action(preset: crate::store::TapZonePreset, nx: f32, ny: f32) -> TapAction {
-    for r in tap_zone_rects(preset) {
+fn tap_zone_action(preset: crate::store::TapZonePreset, grid: &str, nx: f32, ny: f32) -> TapAction {
+    for r in tap_zone_rects(preset, grid) {
         if nx >= r.left && nx <= r.right && ny >= r.top && ny <= r.bottom {
             return r.action;
         }
@@ -2745,11 +2964,11 @@ fn tap_zone_action(preset: crate::store::TapZonePreset, nx: f32, ny: f32) -> Tap
 }
 
 /// Mirrors the normalized tap position per `invert`, then resolves the preset's action.
-fn tap_action_for(preset: crate::store::TapZonePreset, invert: crate::store::TapInvert, nx: f32, ny: f32) -> TapAction {
+fn tap_action_for(preset: crate::store::TapZonePreset, invert: crate::store::TapInvert, grid: &str, nx: f32, ny: f32) -> TapAction {
     use crate::store::TapInvert;
     let nx = if matches!(invert, TapInvert::Horizontal | TapInvert::Both) { 1. - nx } else { nx };
     let ny = if matches!(invert, TapInvert::Vertical | TapInvert::Both) { 1. - ny } else { ny };
-    tap_zone_action(preset, nx, ny)
+    tap_zone_action(preset, grid, nx, ny)
 }
 
 /// Maps `(ScrubberPosition, Mode)` to `(vertical, on_left)`.

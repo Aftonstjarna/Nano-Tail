@@ -197,6 +197,7 @@ fn settings(d: &Data) -> Settings {
                 crate::store::TapZonePreset::LShaped => "l_shaped",
                 crate::store::TapZonePreset::Kindle => "kindle",
                 crate::store::TapZonePreset::Disabled => "disabled",
+                crate::store::TapZonePreset::Custom => "custom",
             })),
             ("tap_zones_seen", flag(p.tap_zones_seen)),
             ("vertical_tap_zones", text(match p.vertical_tap_zones {
@@ -206,7 +207,9 @@ fn settings(d: &Data) -> Settings {
                 Some(crate::store::TapZonePreset::LShaped) => "l_shaped",
                 Some(crate::store::TapZonePreset::Kindle) => "kindle",
                 Some(crate::store::TapZonePreset::Disabled) => "disabled",
+                Some(crate::store::TapZonePreset::Custom) => "custom",
             })),
+            ("custom_tap_zones", text(&p.custom_tap_zones)),
             ("tap_invert", text(invert_str(p.tap_invert))),
             ("vertical_tap_invert", text(invert_str(p.vertical_tap_invert))),
             ("tap_zones_always_show", flag(p.tap_zones_always_show)),
@@ -344,16 +347,19 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
         Some(Sql::Text(v)) if v == "l_shaped" => crate::store::TapZonePreset::LShaped,
         Some(Sql::Text(v)) if v == "kindle" => crate::store::TapZonePreset::Kindle,
         Some(Sql::Text(v)) if v == "disabled" => crate::store::TapZonePreset::Disabled,
+        Some(Sql::Text(v)) if v == "custom" => crate::store::TapZonePreset::Custom,
         Some(Sql::Text(_)) => crate::store::TapZonePreset::RightAndLeft,
         _ => p.tap_zones,
     };
     p.tap_zones_seen = on("tap_zones_seen", p.tap_zones_seen);
+    p.custom_tap_zones = txt("custom_tap_zones", &p.custom_tap_zones);
     p.vertical_tap_zones = match txt("vertical_tap_zones", "").as_str() {
         "right_and_left" => Some(crate::store::TapZonePreset::RightAndLeft),
         "edge" => Some(crate::store::TapZonePreset::Edge),
         "l_shaped" => Some(crate::store::TapZonePreset::LShaped),
         "kindle" => Some(crate::store::TapZonePreset::Kindle),
         "disabled" => Some(crate::store::TapZonePreset::Disabled),
+        "custom" => Some(crate::store::TapZonePreset::Custom),
         _ => None,
     };
     p.tap_invert = invert_from(&txt("tap_invert", ""));
@@ -978,6 +984,7 @@ mod tests {
                 tap_invert: crate::store::TapInvert::Horizontal,
                 vertical_tap_invert: crate::store::TapInvert::Both,
                 tap_zones_always_show: true,
+                custom_tap_zones: "pnmpmnmmn".into(),
                 split_wide_pages: true,
                 split_wide_invert: true,
                 crop_borders_paged: true,
@@ -1127,6 +1134,7 @@ mod tests {
         expected.prefs.tap_invert = Default::default();
         expected.prefs.vertical_tap_invert = Default::default();
         expected.prefs.tap_zones_always_show = false;
+        expected.prefs.custom_tap_zones.clear();
         (expected.prefs.split_wide_pages, expected.prefs.split_wide_invert) = (false, false);
         (expected.prefs.crop_borders_paged, expected.prefs.crop_borders_vertical) = (false, false);
         expected.prefs.allow_screen_sleep = false;

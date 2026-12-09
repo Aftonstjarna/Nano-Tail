@@ -1002,6 +1002,7 @@ impl Render for Settings {
             (crate::store::TapZonePreset::LShaped, "L-shaped"),
             (crate::store::TapZonePreset::Kindle, "Kindle"),
             (crate::store::TapZonePreset::Disabled, "Disabled"),
+            (crate::store::TapZonePreset::Custom, "Custom"),
         ]
         .into_iter()
         .enumerate()
