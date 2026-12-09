@@ -79,7 +79,7 @@ pub const MUTED: u32 = 0xA39C90;
 pub const FAINT: u32 = 0x857E73;
 pub const ACCENT: u32 = 0xFF4A2B;
 pub const ACCENT_TEXT: u32 = 0xFF6A4D;
-pub const APP_ID: &str = "app.nano.Reader";
+pub const APP_ID: &str = "io.github.aftonstjarna.NanoTail";
 
 /// UI zoom. Every UI size goes through `u`. Reader pages use real pixels and don't zoom.
 static ZOOM: AtomicU32 = AtomicU32::new(1f32.to_bits());
@@ -961,19 +961,13 @@ fn data_dir() -> PathBuf {
         return dir;
     }
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    let (dir, old) = if cfg!(target_os = "macos") {
-        (home.join("Library/Application Support/Nano"), home.join("Library/Application Support/Yomi"))
+    if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/Nano Tail")
     } else if cfg!(windows) {
-        let appdata = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default());
-        (appdata.join("Nano"), appdata.join("Yomi"))
+        PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("Nano Tail")
     } else {
-        (home.join(".local/share/nano"), home.join(".local/share/yomi"))
-    };
-    // The app used to be called Yomi. Move its library over once.
-    if !dir.exists() && old.exists() {
-        let _ = std::fs::rename(&old, &dir);
+        home.join(".local/share/nano-tail")
     }
-    dir
 }
 
 #[cfg(target_os = "linux")]

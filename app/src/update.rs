@@ -63,7 +63,7 @@ fn newer(release: &Release, current: &Version, platform: &str) -> Option<Update>
 
 fn fetch() -> Result<Release, String> {
     let agent = ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).build());
-    let mut res = agent.get(LATEST).header("User-Agent", "nano-reader").header("Accept", "application/vnd.github+json").call().map_err(|e| e.to_string())?;
+    let mut res = agent.get(LATEST).header("User-Agent", "nano-tail").header("Accept", "application/vnd.github+json").call().map_err(|e| e.to_string())?;
     let text = res.body_mut().read_to_string().map_err(|e| e.to_string())?;
     serde_json::from_str(&text).map_err(|e| e.to_string())
 }
