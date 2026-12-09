@@ -258,7 +258,7 @@ impl Settings {
 }
 
 impl Render for Settings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let clear = small_button("covers-clear", if self.covers_cleared { "Cleared" } else { "Clear" }, false).on_click(cx.listener(|this, _, _, cx| {
             crate::covers::clear_cache();
             this.covers_cleared = true;
@@ -534,6 +534,136 @@ impl Render for Settings {
                     .child(mode_btn("theme-light", "Light", crate::store::ThemeMode::Light, self.store.clone()))
                     .child(mode_btn("theme-dark", "Dark", crate::store::ThemeMode::Dark, self.store.clone())),
             );
+        let active_theme_id = crate::theme::active_id(&prefs.app_theme);
+        let sys_dark = crate::theme::system_dark(window);
+        let theme_previews: Vec<_> = crate::theme::THEMES
+            .iter()
+            .enumerate()
+            .map(|(i, info)| {
+                let selected = active_theme_id == info.id;
+                let p = crate::theme::resolve(info.id, prefs.theme_mode, sys_dark, prefs.pure_black).0;
+                let store = self.store.clone();
+                let id = info.id;
+                let mini_card = |badge_bg: u32, badge_fg: u32| {
+                    div()
+                        .flex_1()
+                        .h(u(76.))
+                        .rounded(u(6.))
+                        .bg(rgb(p.surface_container_high))
+                        .p(u(5.))
+                        .child(
+                            div()
+                                .w(u(18.))
+                                .h(u(11.))
+                                .rounded(u(3.))
+                                .bg(rgb(badge_bg))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(div().w(u(8.)).h(u(3.)).rounded(u(1.5)).bg(rgb(badge_fg))),
+                        )
+                };
+                div()
+                    .id(("app-theme", i))
+                    .w(u(116.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(u(6.))
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| {
+                        store.update(cx, |s, cx| {
+                            s.edit_prefs(cx, |p| p.app_theme = id.to_string());
+                            crate::theme::apply(&s.prefs(), crate::theme::system_dark(window));
+                        });
+                        window.refresh();
+                    })
+                    .child(
+                        div()
+                            .w(u(116.))
+                            .h(u(176.))
+                            .rounded(u(14.))
+                            .p(u(3.))
+                            .when(selected, |d| d.border_2().border_color(rgb(crate::theme().primary)))
+                            .when(!selected, |d| d.border_1().border_color(rgb(crate::theme().outline_variant)))
+                            .child(
+                                div()
+                                    .size_full()
+                                    .rounded(u(10.))
+                                    .overflow_hidden()
+                                    .bg(rgb(p.background))
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .px(u(8.))
+                                            .pt(u(9.))
+                                            .pb(u(6.))
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(div().w(u(38.)).h(u(6.)).rounded(u(3.)).bg(rgb(p.on_surface)))
+                                            .child(div().size(u(6.)).rounded(u(3.)).bg(rgb(p.primary))),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .px(u(7.))
+                                            .flex()
+                                            .gap(u(6.))
+                                            .child(mini_card(p.secondary, p.on_secondary))
+                                            .child(mini_card(p.tertiary, p.on_tertiary)),
+                                    )
+                                    .child(
+                                        div()
+                                            .h(u(28.))
+                                            .bg(rgb(p.surface_container))
+                                            .px(u(8.))
+                                            .flex()
+                                            .items_center()
+                                            .justify_around()
+                                            .child(
+                                                div()
+                                                    .w(u(24.))
+                                                    .h(u(14.))
+                                                    .rounded(u(7.))
+                                                    .bg(rgb(p.secondary_container))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .child(div().size(u(5.)).rounded(u(2.5)).bg(rgb(p.on_secondary_container))),
+                                            )
+                                            .child(div().size(u(5.)).rounded(u(2.5)).bg(rgb(p.on_surface_variant)))
+                                            .child(div().size(u(5.)).rounded(u(2.5)).bg(rgb(p.on_surface_variant))),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(u(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(if selected { crate::theme().primary } else { crate::theme().on_surface_variant }))
+                            .child(info.name),
+                    )
+            })
+            .collect();
+        let theme_row = div()
+            .w_full()
+            .py(u(14.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .flex_col()
+            .gap(u(12.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Theme"))
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Color scheme used across the app.")),
+            )
+            .child(div().flex().flex_wrap().gap(u(12.)).children(theme_previews));
         let pure_black = prefs.pure_black;
         let pure_btn = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
             small_button(id, label, pure_black == value).on_click(move |_, window, cx| {
@@ -570,7 +700,12 @@ impl Render for Settings {
                     .child(pure_btn("black-off", "Off", false, self.store.clone()))
                     .child(pure_btn("black-on", "On", true, self.store.clone())),
             );
-        let appearance = div().flex().flex_col().child(theme_mode_row).when(crate::theme::is_dark(), |d| d.child(pure_black_row));
+        let appearance = div()
+            .flex()
+            .flex_col()
+            .child(theme_mode_row)
+            .child(theme_row)
+            .when(crate::theme::is_dark(), |d| d.child(pure_black_row));
 
         let reading = div()
             .w_full()
