@@ -98,36 +98,71 @@ pub fn set_density(d: crate::store::Density) {
 }
 
 pub fn page_pad() -> f32 {
-    match density() { _ => 40. }
+    match density() {
+        crate::store::Density::Touch => 24.,
+        crate::store::Density::Classic => 40.,
+    }
 }
 pub fn panel_pad() -> f32 {
-    match density() { _ => 24. }
+    24.
 }
 pub fn library_gap() -> f32 {
-    match density() { _ => 20. }
+    match density() {
+        crate::store::Density::Touch => 12.,
+        crate::store::Density::Classic => 20.,
+    }
 }
 pub fn catalog_gap() -> f32 {
-    match density() { _ => 16. }
+    match density() {
+        crate::store::Density::Touch => 12.,
+        crate::store::Density::Classic => 16.,
+    }
 }
 pub fn grid_gap() -> f32 {
-    match density() { _ => 24. }
+    match density() {
+        crate::store::Density::Touch => 16.,
+        crate::store::Density::Classic => 24.,
+    }
 }
 pub fn dial_pad() -> f32 {
-    match density() { _ => 6. }
+    match density() {
+        crate::store::Density::Touch => 10.,
+        crate::store::Density::Classic => 6.,
+    }
 }
 pub fn sidebar_wide() -> f32 {
-    match density() { _ => 232. }
+    232.
 }
 pub fn sidebar_narrow() -> f32 {
-    match density() { _ => 64. }
+    match density() {
+        crate::store::Density::Touch => 88.,
+        crate::store::Density::Classic => 64.,
+    }
 }
 pub fn series_panel_width() -> f32 {
-    match density() { _ => 440. }
+    match density() {
+        crate::store::Density::Touch => 450.,
+        crate::store::Density::Classic => 440.,
+    }
+}
+#[allow(dead_code)]
+pub fn chip_height() -> f32 {
+    match density() {
+        crate::store::Density::Touch => 40.,
+        crate::store::Density::Classic => 32.,
+    }
+}
+#[allow(dead_code)]
+pub fn touch_target() -> f32 {
+    match density() {
+        crate::store::Density::Touch => 48.,
+        crate::store::Density::Classic => 32.,
+    }
 }
 
 static SIDEBAR: AtomicU32 = AtomicU32::new(232f32.to_bits());
 
-fn set_sidebar_width(w: f32) {
+pub(crate) fn set_sidebar_width(w: f32) {
     SIDEBAR.store(w.to_bits(), Ordering::Relaxed);
 }
 
@@ -573,6 +608,38 @@ mod tests {
         assert_eq!(a, b);
         assert_ne!(a, c);
         assert_ne!(a, d);
+    }
+
+    #[test]
+    fn density_spacing_values() {
+        use super::*;
+        use crate::store::Density;
+
+        set_density(Density::Classic);
+        assert_eq!(page_pad(), 40.);
+        assert_eq!(panel_pad(), 24.);
+        assert_eq!(library_gap(), 20.);
+        assert_eq!(catalog_gap(), 16.);
+        assert_eq!(grid_gap(), 24.);
+        assert_eq!(dial_pad(), 6.);
+        assert_eq!(sidebar_wide(), 232.);
+        assert_eq!(sidebar_narrow(), 64.);
+        assert_eq!(series_panel_width(), 440.);
+        assert_eq!(chip_height(), 32.);
+        assert_eq!(touch_target(), 32.);
+
+        set_density(Density::Touch);
+        assert_eq!(page_pad(), 24.);
+        assert_eq!(panel_pad(), 24.);
+        assert_eq!(library_gap(), 12.);
+        assert_eq!(catalog_gap(), 12.);
+        assert_eq!(grid_gap(), 16.);
+        assert_eq!(dial_pad(), 10.);
+        assert_eq!(sidebar_wide(), 232.);
+        assert_eq!(sidebar_narrow(), 88.);
+        assert_eq!(series_panel_width(), 450.);
+        assert_eq!(chip_height(), 40.);
+        assert_eq!(touch_target(), 48.);
     }
 }
 

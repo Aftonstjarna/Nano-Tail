@@ -700,12 +700,50 @@ impl Render for Settings {
                     .child(pure_btn("black-off", "Off", false, self.store.clone()))
                     .child(pure_btn("black-on", "On", true, self.store.clone())),
             );
+        let density = prefs.density;
+        let density_btn = |id: &'static str, label: &'static str, value: crate::store::Density, store: Entity<Store>| {
+            small_button(id, label, density == value).on_click(move |_, window, cx| {
+                store.update(cx, |s, cx| {
+                    s.edit_prefs(cx, |p| p.density = value);
+                    crate::set_density(value);
+                    crate::set_sidebar_width(if s.prefs().sidebar_collapsed { crate::sidebar_narrow() } else { crate::sidebar_wide() });
+                });
+                window.refresh();
+            })
+        };
+        let density_row = div()
+            .w_full()
+            .py(u(14.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Density"))
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Spacing and hit target size across the interface.")),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap(u(6.))
+                    .child(density_btn("density-touch", "Touch", crate::store::Density::Touch, self.store.clone()))
+                    .child(density_btn("density-classic", "Classic", crate::store::Density::Classic, self.store.clone())),
+            );
         let appearance = div()
             .flex()
             .flex_col()
             .child(theme_mode_row)
             .child(theme_row)
-            .when(crate::theme::is_dark(), |d| d.child(pure_black_row));
+            .when(crate::theme::is_dark(), |d| d.child(pure_black_row))
+            .child(density_row);
 
         let reading = div()
             .w_full()
