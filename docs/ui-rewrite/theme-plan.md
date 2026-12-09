@@ -75,6 +75,15 @@ The taste canvas covers the palette, type, reader chrome, scrubber, chips, tabs,
 - Download, extension, and tracking lists (`downloads.rs`, `extensions.rs`, `track.rs`)
 - Scattered hardcoded colors in `input.rs`, `manga.rs`, `history.rs`, which should move to named consts
 
+## UI rules from the deslop pass
+
+- Section headings are plain sentence case in the sans face (14 px, weight 500, `BODY`). No uppercase monospace tags above sections.
+- Monospace only for data that benefits from it: version numbers, key fingerprints, file paths, and numeric steppers.
+- Badges only for changing or exceptional state, like new chapter counts, failures, or active syncs. No tag for the normal state (nothing like READ, SYNCED, or ACTIVE).
+- Animation only while work is actually running (refresh spinners, the update sweep).
+- Error and status copy describes what the user can do, not protocol details (no tokens, cursors, or sessions).
+- Accent color marks active and focused controls only, never plain text.
+
 ## Suggested order
 
 1. Add the density setting with Classic values only, and check that nothing moves (pure refactor).
