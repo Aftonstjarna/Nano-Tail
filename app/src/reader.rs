@@ -356,7 +356,15 @@ impl Reader {
 
     /// Opens this chapter's page on the source's site, for its comments. The extension builds the link.
     fn open_in_browser(&mut self, cx: &mut Context<Self>) {
-        let (source, chapter) = (self.source.clone(), self.chapters[self.chapter].clone());
+        // A removed extension can't build the link, and a downloaded-only chapter may have no url to build it from.
+        let chapter = self.chapters.get(self.chapter).filter(|c| c["url"].as_str().is_some_and(|u| !u.is_empty())).cloned();
+        let Some(chapter) = chapter.filter(|_| self.source.installed) else {
+            self.notice = Some("No link for this chapter".into());
+            self.show_chrome(Duration::from_secs(5), cx);
+            cx.notify();
+            return;
+        };
+        let source = self.source.clone();
         cx.spawn(async move |this, cx| {
             let result = source.call(cx, "chapterUrl", json!({ "chapter": chapter })).await;
             let _ = this.update(cx, |this, cx| {
@@ -368,7 +376,7 @@ impl Reader {
                     Ok(_) => this.notice = Some("No link for this chapter".into()),
                     Err(e) => this.notice = Some(format!("Couldn't open in browser: {e}").into()),
                 }
-                this.extend_chrome(cx);
+                this.show_chrome(Duration::from_secs(5), cx);
                 cx.notify();
             });
         })
@@ -1321,7 +1329,8 @@ impl Render for Reader {
                                 move |b, window, _| {
                                     let right = f32::from(b.origin.x + b.size.width);
                                     if bar_right.replace(right) != right {
-                                        window.refresh(); // the hints were laid out for the old width
+                                        // The hints were laid out for the old width. A refresh while drawing is ignored, so ask for the next frame.
+                                        window.on_next_frame(|window, _| window.refresh());
                                     }
                                 },
                                 |_, _, _, _| {},
