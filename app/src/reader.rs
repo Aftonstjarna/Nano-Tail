@@ -34,6 +34,12 @@ pub enum Mode {
     Vertical,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsTab {
+    ReadingMode,
+    Controls,
+}
+
 pub enum ReaderEvent {
     Close,
 }
@@ -74,6 +80,8 @@ pub struct Reader {
     scrubbing: bool,
     chapter_menu: bool,
     chapter_scroll: UniformListScrollHandle,
+    settings_open: bool,
+    settings_tab: SettingsTab,
     glide: f32,
     glide_at: Instant,
     entered_fullscreen: bool,
@@ -147,6 +155,8 @@ impl Reader {
             scrubbing: false,
             chapter_menu: false,
             chapter_scroll: UniformListScrollHandle::new(),
+            settings_open: false,
+            settings_tab: SettingsTab::ReadingMode,
             glide: 0.,
             glide_at: Instant::now(),
             entered_fullscreen: false,
@@ -341,7 +351,7 @@ impl Reader {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(until.saturating_duration_since(Instant::now())).await;
             let _ = this.update(cx, |this, cx| {
-                if this.chrome_gen == generation {
+                if this.chrome_gen == generation && !this.settings_open {
                     this.chrome = false;
                     cx.notify();
                 }
@@ -965,11 +975,263 @@ impl Reader {
     fn toggle_chapter_menu(&mut self, cx: &mut Context<Self>) {
         self.chapter_menu = !self.chapter_menu;
         if self.chapter_menu {
+            self.settings_open = false;
             self.chapter_scroll.scroll_to_item(self.chapter, ScrollStrategy::Center);
         } else {
             self.show_chrome(Duration::from_secs(3), cx);
         }
         cx.notify();
+    }
+
+    fn toggle_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_open = !self.settings_open;
+        if self.settings_open {
+            self.chapter_menu = false;
+            self.chrome_gen += 1;
+        } else {
+            self.show_chrome(Duration::from_secs(3), cx);
+        }
+        cx.notify();
+    }
+
+    fn settings_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
+        let paged = self.mode == Mode::Paged;
+        let show_gap = !paged || self.double_page;
+        let prefs = self.store.read(cx).prefs();
+        let tap_zones = prefs.tap_zones;
+        let scrubber_pos = prefs.scrubber_position;
+        let scrubber_height = prefs.scrubber_height();
+        let tab_btn = |id: &'static str, label: &'static str, tab: SettingsTab| {
+            let active = self.settings_tab == tab;
+            div()
+                .id(id)
+                .px(crate::u(12.))
+                .py(crate::u(8.))
+                .cursor_pointer()
+                .text_size(crate::u(14.))
+                .font_weight(if active { gpui::FontWeight::SEMIBOLD } else { gpui::FontWeight::MEDIUM })
+                .text_color(rgb(if active { crate::theme().primary } else { crate::theme().on_surface_variant }))
+                .border_b_2()
+                .border_color(if active { rgb(crate::theme().primary) } else { crate::with_alpha(crate::theme().primary, 0x00) })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.settings_tab = tab;
+                    cx.notify();
+                }))
+                .child(label)
+        };
+        let chip = |id: gpui::ElementId, label: &'static str, selected: bool| {
+            div()
+                .id(id)
+                .h(crate::u(crate::chip_height()))
+                .px(crate::u(14.))
+                .rounded(crate::u(8.))
+                .flex()
+                .items_center()
+                .text_size(crate::u(13.))
+                .cursor_pointer()
+                .when(selected, |d| {
+                    d.bg(rgb(crate::theme().secondary_container))
+                        .text_color(rgb(crate::theme().on_secondary_container))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                })
+                .when(!selected, |d| {
+                    d.border_1()
+                        .border_color(rgb(crate::theme().outline))
+                        .text_color(rgb(crate::theme().on_surface_variant))
+                        .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
+                })
+                .child(label)
+        };
+        let group = |title: &'static str, chips: Vec<gpui::Stateful<gpui::Div>>| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(crate::u(8.))
+                .child(div().text_size(crate::u(14.)).font_weight(gpui::FontWeight::MEDIUM).text_color(rgb(crate::theme().on_surface_variant)).child(title))
+                .child(div().flex().flex_wrap().gap(crate::u(8.)).children(chips))
+        };
+        let body = match self.settings_tab {
+            SettingsTab::ReadingMode => {
+                let mut col = div().flex().flex_col().gap(crate::u(16.)).child(group(
+                    "Reading mode",
+                    vec![
+                        chip("dlg-ltr".into(), "Left to right", paged && !self.rtl).on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.set_direction(false, window, cx);
+                        })),
+                        chip("dlg-rtl".into(), "Right to left", paged && self.rtl).on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.set_direction(true, window, cx);
+                        })),
+                        chip("dlg-vertical".into(), "Vertical", !paged).on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            if this.mode != Mode::Vertical {
+                                this.toggle_mode(window, cx);
+                            }
+                        })),
+                    ],
+                ));
+                if paged {
+                    col = col.child(group(
+                        "Page layout",
+                        vec![
+                            chip("dlg-single".into(), "Single", !self.double_page).on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.set_double_page(false, window, cx);
+                            })),
+                            chip("dlg-double".into(), "Double", self.double_page).on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.set_double_page(true, window, cx);
+                            })),
+                        ],
+                    ));
+                }
+                if show_gap {
+                    let gap_chips = PAGE_GAPS
+                        .into_iter()
+                        .map(|(value, label)| {
+                            chip(("dlg-gap", value as usize).into(), label, self.page_gap == value).on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.set_page_gap(value, cx);
+                            }))
+                        })
+                        .collect();
+                    col = col.child(group("Page spacing", gap_chips));
+                }
+                col
+            }
+            SettingsTab::Controls => {
+                let tap_chips = [
+                    (crate::store::TapZonePreset::RightAndLeft, "Right & left"),
+                    (crate::store::TapZonePreset::Edge, "Edge"),
+                    (crate::store::TapZonePreset::LShaped, "L-shaped"),
+                    (crate::store::TapZonePreset::Kindle, "Kindle"),
+                    (crate::store::TapZonePreset::Disabled, "Disabled"),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(i, (preset, label))| {
+                    chip(("dlg-tap", i).into(), label, tap_zones == preset).on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.store.update(cx, |s, cx| {
+                            s.edit_prefs(cx, |p| {
+                                p.tap_zones = preset;
+                                p.tap_zones_seen = preset == crate::store::TapZonePreset::Disabled;
+                            })
+                        });
+                        if this.mode == Mode::Paged {
+                            this.tap_hint = preset != crate::store::TapZonePreset::Disabled;
+                        }
+                        cx.notify();
+                    }))
+                })
+                .collect();
+                let pos_chips = [
+                    (crate::store::ScrubberPosition::Auto, "Auto"),
+                    (crate::store::ScrubberPosition::Bottom, "Bottom"),
+                    (crate::store::ScrubberPosition::Left, "Left"),
+                    (crate::store::ScrubberPosition::Right, "Right"),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(i, (pos, label))| {
+                    chip(("dlg-scrubber-pos", i).into(), label, scrubber_pos == pos).on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.scrubber_position = pos));
+                        cx.notify();
+                    }))
+                })
+                .collect();
+                let mut col = div()
+                    .flex()
+                    .flex_col()
+                    .gap(crate::u(16.))
+                    .child(group("Tap zones", tap_chips))
+                    .child(group("Scrubber position", pos_chips));
+                if scrubber_pos != crate::store::ScrubberPosition::Bottom {
+                    let height_chips = [(50u8, "50%"), (65, "65%"), (75, "75%"), (90, "90%"), (100, "100%")]
+                        .into_iter()
+                        .map(|(pct, label)| {
+                            chip(("dlg-scrubber-h", pct as usize).into(), label, scrubber_height == pct).on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.scrubber_height_pct = pct));
+                                cx.notify();
+                            }))
+                        })
+                        .collect();
+                    col = col.child(group("Scrubber height", height_chips));
+                }
+                col
+            }
+        };
+        div()
+            .id("reader-settings-scrim")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .bg(crate::with_alpha(crate::theme().background, 0x88))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_settings(cx);
+            }))
+            .child(
+                div()
+                    .id("reader-settings-card")
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .w(crate::u(460.))
+                    .max_w(relative(0.92))
+                    .rounded(crate::u(24.))
+                    .bg(rgb(crate::theme().surface_container_high))
+                    .border_1()
+                    .border_color(rgb(crate::theme().outline))
+                    .p(crate::u(20.))
+                    .flex()
+                    .flex_col()
+                    .gap(crate::u(16.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_size(crate::u(18.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(crate::theme().on_surface)).child("Reader settings"))
+                            .child(
+                                div()
+                                    .id("reader-settings-done")
+                                    .h(crate::u(32.))
+                                    .px(crate::u(12.))
+                                    .rounded(crate::u(8.))
+                                    .flex()
+                                    .items_center()
+                                    .text_size(crate::u(13.))
+                                    .text_color(rgb(crate::theme().primary))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.toggle_settings(cx);
+                                    }))
+                                    .child("Done"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .border_b_1()
+                            .border_color(rgb(crate::theme().outline_variant))
+                            .flex()
+                            .gap(crate::u(8.))
+                            .child(tab_btn("dlg-tab-mode", "Reading mode", SettingsTab::ReadingMode))
+                            .child(tab_btn("dlg-tab-controls", "Controls", SettingsTab::Controls)),
+                    )
+                    .child(body),
+            )
+            .into_any_element()
     }
 
     fn chapter_list(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1044,6 +1306,7 @@ impl Reader {
             (_, "=" | "+") => self.set_zoom(self.zoom + ZOOM_STEP, cx),
             (_, "-") => self.set_zoom(self.zoom - ZOOM_STEP, cx),
             (_, "0") => self.set_zoom(1., cx),
+            (_, "escape") if self.settings_open => self.toggle_settings(cx),
             (_, "escape") if self.chapter_menu => self.toggle_chapter_menu(cx),
             (_, "escape") => cx.emit(ReaderEvent::Close),
             (_, "v") => self.toggle_mode(window, cx),
@@ -1410,7 +1673,7 @@ impl Render for Reader {
         let wheel = canvas(|_, _, _| (), move |bounds, _, window, _| {
             let e = entity.clone();
             window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
-                if phase == DispatchPhase::Capture && bounds.contains(&ev.position) && e.read_with(cx, |r, _| !r.chapter_menu).unwrap_or(false) {
+                if phase == DispatchPhase::Capture && bounds.contains(&ev.position) && e.read_with(cx, |r, _| !r.chapter_menu && !r.settings_open).unwrap_or(false) {
                     let _ = e.update(cx, |r, cx| r.on_wheel(ev, window, cx));
                 }
             });
@@ -1514,10 +1777,12 @@ impl Render for Reader {
         if self.tap_hint && self.mode == Mode::Paged {
             root = root.child(self.tap_zone_overlay(cx));
         }
-        if !self.chrome && !self.scrubbing && !self.chapter_menu {
+        if !self.chrome && !self.scrubbing && !self.chapter_menu && !self.settings_open {
             return root;
         }
-        let root = if self.chapter_menu {
+        let root = if self.settings_open {
+            root.child(self.settings_dialog(cx))
+        } else if self.chapter_menu {
             root.child(self.chapter_list(cx))
         } else {
             root.when(len > 1, |r| r.child(self.scrubber(cx)))
@@ -1617,6 +1882,10 @@ impl Render for Reader {
                             this.set_zoom(this.zoom + ZOOM_STEP, cx)
                         })))
                         .child(div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(crate::theme().outline)))
+                        .child(mode_button("settings", "Settings", self.settings_open).on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.toggle_settings(cx)
+                        })))
                         .child(mode_button("close", "Close", false).on_click(cx.listener(|_, _, _, cx| cx.emit(ReaderEvent::Close)))),
                 ),
             )
