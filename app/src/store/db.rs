@@ -126,6 +126,24 @@ struct Settings {
     fonts: Vec<(String, String)>,
 }
 
+fn invert_str(i: crate::store::TapInvert) -> &'static str {
+    match i {
+        crate::store::TapInvert::None => "none",
+        crate::store::TapInvert::Horizontal => "horizontal",
+        crate::store::TapInvert::Vertical => "vertical",
+        crate::store::TapInvert::Both => "both",
+    }
+}
+
+fn invert_from(s: &str) -> crate::store::TapInvert {
+    match s {
+        "horizontal" => crate::store::TapInvert::Horizontal,
+        "vertical" => crate::store::TapInvert::Vertical,
+        "both" => crate::store::TapInvert::Both,
+        _ => crate::store::TapInvert::None,
+    }
+}
+
 fn format_name(f: Format) -> &'static str {
     match f {
         Format::Pages => "pages",
@@ -181,6 +199,17 @@ fn settings(d: &Data) -> Settings {
                 crate::store::TapZonePreset::Disabled => "disabled",
             })),
             ("tap_zones_seen", flag(p.tap_zones_seen)),
+            ("vertical_tap_zones", text(match p.vertical_tap_zones {
+                None => "",
+                Some(crate::store::TapZonePreset::RightAndLeft) => "right_and_left",
+                Some(crate::store::TapZonePreset::Edge) => "edge",
+                Some(crate::store::TapZonePreset::LShaped) => "l_shaped",
+                Some(crate::store::TapZonePreset::Kindle) => "kindle",
+                Some(crate::store::TapZonePreset::Disabled) => "disabled",
+            })),
+            ("tap_invert", text(invert_str(p.tap_invert))),
+            ("vertical_tap_invert", text(invert_str(p.vertical_tap_invert))),
+            ("tap_zones_always_show", flag(p.tap_zones_always_show)),
             ("reader_bar_hidden", text(&p.reader_bar_hidden.iter().map(|b| match b {
                 crate::store::ReaderBarButton::Chapters => "chapters",
                 crate::store::ReaderBarButton::ReadingMode => "reading_mode",
@@ -314,6 +343,17 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
         _ => p.tap_zones,
     };
     p.tap_zones_seen = on("tap_zones_seen", p.tap_zones_seen);
+    p.vertical_tap_zones = match txt("vertical_tap_zones", "").as_str() {
+        "right_and_left" => Some(crate::store::TapZonePreset::RightAndLeft),
+        "edge" => Some(crate::store::TapZonePreset::Edge),
+        "l_shaped" => Some(crate::store::TapZonePreset::LShaped),
+        "kindle" => Some(crate::store::TapZonePreset::Kindle),
+        "disabled" => Some(crate::store::TapZonePreset::Disabled),
+        _ => None,
+    };
+    p.tap_invert = invert_from(&txt("tap_invert", ""));
+    p.vertical_tap_invert = invert_from(&txt("vertical_tap_invert", ""));
+    p.tap_zones_always_show = on("tap_zones_always_show", p.tap_zones_always_show);
     if let Some(Sql::Text(v)) = scalars.get("reader_bar_hidden") {
         p.reader_bar_hidden = v
             .split(',')
@@ -924,6 +964,10 @@ mod tests {
                 scrubber_height_pct: 65,
                 tap_zones: crate::store::TapZonePreset::Edge,
                 tap_zones_seen: true,
+                vertical_tap_zones: Some(crate::store::TapZonePreset::LShaped),
+                tap_invert: crate::store::TapInvert::Horizontal,
+                vertical_tap_invert: crate::store::TapInvert::Both,
+                tap_zones_always_show: true,
                 reader_bar_hidden: vec![crate::store::ReaderBarButton::PageGap, crate::store::ReaderBarButton::Zoom],
                 sidebar_collapsed: true,
                 auto_download: true,
@@ -1064,6 +1108,10 @@ mod tests {
         expected.prefs.scrubber_height_pct = 0;
         expected.prefs.tap_zones = crate::store::TapZonePreset::RightAndLeft;
         expected.prefs.tap_zones_seen = false;
+        expected.prefs.vertical_tap_zones = None;
+        expected.prefs.tap_invert = Default::default();
+        expected.prefs.vertical_tap_invert = Default::default();
+        expected.prefs.tap_zones_always_show = false;
         expected.prefs.reader_bar_hidden.clear();
         expected.prefs.density = crate::store::Density::Touch;
         expected.prefs.theme_mode = crate::store::ThemeMode::System;

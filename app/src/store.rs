@@ -435,6 +435,16 @@ pub enum TapZonePreset {
     Disabled,
 }
 
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum TapInvert {
+    #[default]
+    None,
+    Horizontal,
+    Vertical,
+    Both,
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
 pub enum ReaderBarButton {
@@ -491,6 +501,11 @@ impl Prefs {
     pub fn reader_bar_shows(&self, btn: ReaderBarButton) -> bool {
         !self.reader_bar_hidden.contains(&btn)
     }
+
+    /// Tap zone preset for long strip (vertical) reading mode; defaults to Disabled.
+    pub fn vertical_tap_zones(&self) -> TapZonePreset {
+        self.vertical_tap_zones.unwrap_or(TapZonePreset::Disabled)
+    }
 }
 
 #[derive(Serialize, Deserialize, Default, Clone)]
@@ -530,6 +545,14 @@ pub struct Prefs {
     pub tap_zones: TapZonePreset,
     #[serde(default)]
     pub tap_zones_seen: bool,
+    #[serde(default)]
+    pub vertical_tap_zones: Option<TapZonePreset>,
+    #[serde(default)]
+    pub tap_invert: TapInvert,
+    #[serde(default)]
+    pub vertical_tap_invert: TapInvert,
+    #[serde(default)]
+    pub tap_zones_always_show: bool,
     #[serde(default)]
     pub reader_bar_hidden: Vec<ReaderBarButton>,
     #[serde(default)]

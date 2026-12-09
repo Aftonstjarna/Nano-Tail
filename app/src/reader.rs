@@ -130,7 +130,11 @@ impl Reader {
         let rtl = prefs.right_to_left;
         let double_page = prefs.double_page;
         let page_gap = prefs.page_gap;
-        let tap_hint = mode == Mode::Paged && !prefs.tap_zones_seen && prefs.tap_zones != crate::store::TapZonePreset::Disabled;
+        let hint_preset = match mode {
+            Mode::Paged => prefs.tap_zones,
+            Mode::Vertical => prefs.vertical_tap_zones(),
+        };
+        let tap_hint = hint_preset != crate::store::TapZonePreset::Disabled && (!prefs.tap_zones_seen || prefs.tap_zones_always_show);
         let mut this = Reader {
             source,
             cache,
@@ -204,6 +208,14 @@ impl Reader {
             self.tap_hint = false;
             self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.tap_zones_seen = true));
             cx.notify();
+        }
+    }
+
+    /// Tap zone preset and invert setting for the current reading mode.
+    fn tap_config(&self, prefs: &crate::store::Prefs) -> (crate::store::TapZonePreset, crate::store::TapInvert) {
+        match self.mode {
+            Mode::Paged => (prefs.tap_zones, prefs.tap_invert),
+            Mode::Vertical => (prefs.vertical_tap_zones(), prefs.vertical_tap_invert),
         }
     }
 
@@ -932,9 +944,13 @@ impl Reader {
     }
 
     fn tap_zone_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
-        let preset = self.store.read(cx).prefs().tap_zones;
-        let rtl = self.rtl;
+        let (preset, invert) = self.tap_config(self.store.read(cx).prefs());
+        let rtl = self.rtl && self.mode == Mode::Paged;
+        let flip_x = matches!(invert, crate::store::TapInvert::Horizontal | crate::store::TapInvert::Both);
+        let flip_y = matches!(invert, crate::store::TapInvert::Vertical | crate::store::TapInvert::Both);
         let rects = tap_zone_rects(preset).iter().enumerate().map(|(i, r)| {
+            let (left, right) = if flip_x { (1. - r.right, 1. - r.left) } else { (r.left, r.right) };
+            let (top, bottom) = if flip_y { (1. - r.bottom, 1. - r.top) } else { (r.top, r.bottom) };
             let is_next = match r.action {
                 TapAction::Next => !rtl,
                 TapAction::Prev => rtl,
@@ -945,10 +961,10 @@ impl Reader {
             div()
                 .id(("tap-zone-rect", i))
                 .absolute()
-                .left(relative(r.left))
-                .top(relative(r.top))
-                .w(relative(r.right - r.left))
-                .h(relative(r.bottom - r.top))
+                .left(relative(left))
+                .top(relative(top))
+                .w(relative(right - left))
+                .h(relative(bottom - top))
                 .bg(crate::with_alpha(tint, 0x38))
                 .border_1()
                 .border_color(crate::with_alpha(tint, 0x90))
@@ -1033,7 +1049,8 @@ impl Reader {
         let paged = self.mode == Mode::Paged;
         let show_gap = !paged || self.double_page;
         let prefs = self.store.read(cx).prefs();
-        let tap_zones = prefs.tap_zones;
+        let (cur_tap, cur_invert) = self.tap_config(prefs);
+        let tap_always = prefs.tap_zones_always_show;
         let scrubber_pos = prefs.scrubber_position;
         let scrubber_height = prefs.scrubber_height();
         let filter = prefs.reader_filter;
@@ -1170,21 +1187,61 @@ impl Reader {
                 .into_iter()
                 .enumerate()
                 .map(|(i, (preset, label))| {
-                    chip(("dlg-tap", i).into(), label, tap_zones == preset).on_click(cx.listener(move |this, _, _, cx| {
+                    chip(("dlg-tap", i).into(), label, cur_tap == preset).on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
+                        let paged = this.mode == Mode::Paged;
                         this.store.update(cx, |s, cx| {
                             s.edit_prefs(cx, |p| {
-                                p.tap_zones = preset;
+                                if paged {
+                                    p.tap_zones = preset;
+                                } else {
+                                    p.vertical_tap_zones = Some(preset);
+                                }
                                 p.tap_zones_seen = preset == crate::store::TapZonePreset::Disabled;
                             })
                         });
-                        if this.mode == Mode::Paged {
-                            this.tap_hint = preset != crate::store::TapZonePreset::Disabled;
-                        }
+                        this.tap_hint = preset != crate::store::TapZonePreset::Disabled;
                         cx.notify();
                     }))
                 })
                 .collect();
+                let invert_chips = [
+                    (crate::store::TapInvert::None, "None"),
+                    (crate::store::TapInvert::Horizontal, "Horizontal"),
+                    (crate::store::TapInvert::Vertical, "Vertical"),
+                    (crate::store::TapInvert::Both, "Both"),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(i, (inv, label))| {
+                    chip(("dlg-tap-inv", i).into(), label, cur_invert == inv).on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let paged = this.mode == Mode::Paged;
+                        this.store.update(cx, |s, cx| {
+                            s.edit_prefs(cx, |p| {
+                                if paged {
+                                    p.tap_invert = inv;
+                                } else {
+                                    p.vertical_tap_invert = inv;
+                                }
+                            })
+                        });
+                        this.tap_hint = cur_tap != crate::store::TapZonePreset::Disabled;
+                        cx.notify();
+                    }))
+                })
+                .collect();
+                let show_chips = [(false, "Off"), (true, "On")]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (on, label))| {
+                        chip(("dlg-tap-show", i).into(), label, tap_always == on).on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.tap_zones_always_show = on));
+                            cx.notify();
+                        }))
+                    })
+                    .collect();
                 let pos_chips = [
                     (crate::store::ScrubberPosition::Auto, "Auto"),
                     (crate::store::ScrubberPosition::Bottom, "Bottom"),
@@ -1205,7 +1262,9 @@ impl Reader {
                     .flex()
                     .flex_col()
                     .gap(crate::u(16.))
-                    .child(group("Tap zones", tap_chips))
+                    .child(group(if paged { "Tap zones (paged)" } else { "Tap zones (long strip)" }, tap_chips))
+                    .child(group("Invert tap zones", invert_chips))
+                    .child(group("Show tap zones on open", show_chips))
                     .child(group("Scrubber position", pos_chips));
                 if scrubber_pos != crate::store::ScrubberPosition::Bottom {
                     let height_chips = [(50u8, "50%"), (65, "65%"), (75, "75%"), (90, "90%"), (100, "100%")]
@@ -1786,7 +1845,22 @@ impl Render for Reader {
                             this.chrome_gen += 1;
                             cx.notify();
                         } else {
-                            this.toggle_chrome(cx);
+                            let origin = crate::titlebar::origin(window);
+                            let nx = ((f32::from(ev.position().x) - origin.0) / f32::from(this.viewport.width).max(1.)).clamp(0., 1.);
+                            let ny = ((f32::from(ev.position().y) - origin.1) / f32::from(this.viewport.height).max(1.)).clamp(0., 1.);
+                            let (preset, invert) = this.tap_config(this.store.read(cx).prefs());
+                            let step = f32::from(this.viewport.height) * 0.85;
+                            match tap_action_for(preset, invert, nx, ny) {
+                                TapAction::Prev => {
+                                    this.strip.scroll_by(px(-step));
+                                    cx.notify();
+                                }
+                                TapAction::Next => {
+                                    this.strip.scroll_by(px(step));
+                                    cx.notify();
+                                }
+                                TapAction::Menu => this.toggle_chrome(cx),
+                            }
                         }
                     }))
                     .child(list(self.strip.clone(), move |ix, _window, cx| this.update(cx, |this, cx| this.strip_item(ix, cx))).size_full())
@@ -1867,7 +1941,8 @@ impl Render for Reader {
                         let origin = crate::titlebar::origin(window);
                         let nx = ((f32::from(ev.position().x) - origin.0) / f32::from(this.viewport.width).max(1.)).clamp(0., 1.);
                         let ny = ((f32::from(ev.position().y) - origin.1) / f32::from(this.viewport.height).max(1.)).clamp(0., 1.);
-                        let action = tap_zone_action(this.store.read(cx).prefs().tap_zones, nx, ny);
+                        let (preset, invert) = this.tap_config(this.store.read(cx).prefs());
+                        let action = tap_action_for(preset, invert, nx, ny);
                         if ev.click_count() >= 2 {
                             match action {
                                 TapAction::Menu => {
@@ -1910,7 +1985,7 @@ impl Render for Reader {
                 .when(!on, |d| d.text_color(rgb(crate::theme().on_surface_variant)).hover(|s| s.bg(rgb(crate::theme().surface_container_highest))))
                 .child(label)
         };
-        if self.tap_hint && self.mode == Mode::Paged {
+        if self.tap_hint {
             root = root.child(self.tap_zone_overlay(cx));
         }
         if !self.chrome && !self.scrubbing && !self.chapter_menu && !self.settings_open {
@@ -2138,6 +2213,18 @@ mod tests {
         assert_eq!(super::scrub_index(2., 10), 9);
         assert_eq!(super::dot_step(600., 30), 1);
         assert_eq!(super::dot_step(600., 200), 5);
+    }
+
+    #[test]
+    fn tap_invert_mirrors_zones() {
+        use super::{TapAction, tap_action_for};
+        use crate::store::{TapInvert, TapZonePreset};
+
+        assert_eq!(tap_action_for(TapZonePreset::RightAndLeft, TapInvert::None, 0.1, 0.5), TapAction::Prev);
+        assert_eq!(tap_action_for(TapZonePreset::RightAndLeft, TapInvert::Horizontal, 0.1, 0.5), TapAction::Next);
+        assert_eq!(tap_action_for(TapZonePreset::LShaped, TapInvert::Vertical, 0.5, 0.15), TapAction::Next);
+        assert_eq!(tap_action_for(TapZonePreset::Kindle, TapInvert::Both, 0.8, 0.2), TapAction::Prev);
+        assert_eq!(crate::store::Prefs::default().vertical_tap_zones(), TapZonePreset::Disabled);
     }
 
     #[test]
@@ -2404,6 +2491,14 @@ fn tap_zone_action(preset: crate::store::TapZonePreset, nx: f32, ny: f32) -> Tap
         }
     }
     TapAction::Menu
+}
+
+/// Mirrors the normalized tap position per `invert`, then resolves the preset's action.
+fn tap_action_for(preset: crate::store::TapZonePreset, invert: crate::store::TapInvert, nx: f32, ny: f32) -> TapAction {
+    use crate::store::TapInvert;
+    let nx = if matches!(invert, TapInvert::Horizontal | TapInvert::Both) { 1. - nx } else { nx };
+    let ny = if matches!(invert, TapInvert::Vertical | TapInvert::Both) { 1. - ny } else { ny };
+    tap_zone_action(preset, nx, ny)
 }
 
 /// Maps `(ScrubberPosition, Mode)` to `(vertical, on_left)`.
