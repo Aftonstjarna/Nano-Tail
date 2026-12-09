@@ -496,6 +496,82 @@ impl Render for Settings {
                 })
             })
         };
+        let theme_mode = prefs.theme_mode;
+        let mode_btn = |id: &'static str, label: &'static str, value: crate::store::ThemeMode, store: Entity<Store>| {
+            small_button(id, label, theme_mode == value).on_click(move |_, window, cx| {
+                store.update(cx, |s, cx| {
+                    s.edit_prefs(cx, |p| p.theme_mode = value);
+                    crate::theme::apply(&s.prefs(), crate::theme::system_dark(window));
+                });
+                window.refresh();
+            })
+        };
+        let theme_mode_row = div()
+            .w_full()
+            .py(u(14.))
+            .border_t_1()
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Theme mode"))
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Follow the desktop appearance, or keep light or dark.")),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap(u(6.))
+                    .child(mode_btn("theme-system", "System", crate::store::ThemeMode::System, self.store.clone()))
+                    .child(mode_btn("theme-light", "Light", crate::store::ThemeMode::Light, self.store.clone()))
+                    .child(mode_btn("theme-dark", "Dark", crate::store::ThemeMode::Dark, self.store.clone())),
+            );
+        let pure_black = prefs.pure_black;
+        let pure_btn = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
+            small_button(id, label, pure_black == value).on_click(move |_, window, cx| {
+                store.update(cx, |s, cx| {
+                    s.edit_prefs(cx, |p| p.pure_black = value);
+                    crate::theme::apply(&s.prefs(), crate::theme::system_dark(window));
+                });
+                window.refresh();
+            })
+        };
+        let pure_black_row = div()
+            .w_full()
+            .py(u(14.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Pure black"))
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Use pure black surfaces in dark mode.")),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap(u(6.))
+                    .child(pure_btn("black-off", "Off", false, self.store.clone()))
+                    .child(pure_btn("black-on", "On", true, self.store.clone())),
+            );
+        let appearance = div().flex().flex_col().child(theme_mode_row).when(crate::theme::is_dark(), |d| d.child(pure_black_row));
+
         let reading = div()
             .w_full()
             .py(u(14.))
@@ -976,6 +1052,8 @@ impl Render for Settings {
             .pt(u(28.))
             .pb(u(40.))
             .child(heading("Settings", ""))
+            .child(section("Appearance"))
+            .child(appearance)
             .child(section("Reading"))
             .child(reading)
             .when(paged_mode, |d| d.child(page_layout))
