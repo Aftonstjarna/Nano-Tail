@@ -93,6 +93,7 @@ pub struct Reader {
     swiping: bool,
     /// Last midpoint during a two-finger pinch gesture, for simultaneous panning
     pinch_pos: Option<Point<Pixels>>,
+    tap_hint: bool,
 }
 
 impl EventEmitter<ReaderEvent> for Reader {}
@@ -111,11 +112,13 @@ impl Reader {
     ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let vertical = crate::demo_mode() == "vertical" || store.read(cx).prefs().vertical_reader;
+        let prefs = store.read(cx).prefs();
+        let vertical = crate::demo_mode() == "vertical" || prefs.vertical_reader;
         let mode = if vertical { Mode::Vertical } else { Mode::Paged };
-        let rtl = store.read(cx).prefs().right_to_left;
-        let double_page = store.read(cx).prefs().double_page;
-        let page_gap = store.read(cx).prefs().page_gap;
+        let rtl = prefs.right_to_left;
+        let double_page = prefs.double_page;
+        let page_gap = prefs.page_gap;
+        let tap_hint = mode == Mode::Paged && !prefs.tap_zones_seen && prefs.tap_zones != crate::store::TapZonePreset::Disabled;
         let mut this = Reader {
             source,
             cache,
@@ -158,6 +161,7 @@ impl Reader {
             swipe_x: 0.,
             swiping: false,
             pinch_pos: None,
+            tap_hint,
         };
         if this.store.read(cx).prefs().reader_fullscreen && !window.is_fullscreen() {
             window.toggle_fullscreen();
@@ -165,11 +169,26 @@ impl Reader {
             this.refit = true;
         }
         this.show_chrome(Duration::from_secs(1), cx);
+        if tap_hint {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(4)).await;
+                let _ = this.update(cx, |this, cx| this.dismiss_tap_hint(cx));
+            })
+            .detach();
+        }
         this.open_chapter(index, page, cx);
         if crate::demo().is_some() {
             this.run_demo(window, cx);
         }
         this
+    }
+
+    fn dismiss_tap_hint(&mut self, cx: &mut Context<Self>) {
+        if self.tap_hint {
+            self.tap_hint = false;
+            self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.tap_zones_seen = true));
+            cx.notify();
+        }
     }
 
     fn show_chrome(&mut self, for_: Duration, cx: &mut Context<Self>) {
@@ -867,6 +886,82 @@ impl Reader {
         }
     }
 
+    fn tap_zone_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+        let preset = self.store.read(cx).prefs().tap_zones;
+        let rtl = self.rtl;
+        let rects = tap_zone_rects(preset).iter().enumerate().map(|(i, r)| {
+            let is_next = match r.action {
+                TapAction::Next => !rtl,
+                TapAction::Prev => rtl,
+                TapAction::Menu => false,
+            };
+            let tint = if is_next { crate::theme().primary } else { crate::theme().secondary };
+            let label = if is_next { "NEXT" } else { "PREV" };
+            div()
+                .id(("tap-zone-rect", i))
+                .absolute()
+                .left(relative(r.left))
+                .top(relative(r.top))
+                .w(relative(r.right - r.left))
+                .h(relative(r.bottom - r.top))
+                .bg(crate::with_alpha(tint, 0x38))
+                .border_1()
+                .border_color(crate::with_alpha(tint, 0x90))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .px(crate::u(14.))
+                        .py(crate::u(6.))
+                        .rounded(crate::u(10.))
+                        .bg(crate::with_alpha(crate::theme().background, 0xCC))
+                        .text_size(crate::u(20.))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(rgb(crate::theme().on_surface))
+                        .child(label),
+                )
+        });
+        div()
+            .id("tap-zone-overlay")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.dismiss_tap_hint(cx);
+            }))
+            .children(rects)
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .px(crate::u(18.))
+                            .py(crate::u(10.))
+                            .rounded(crate::u(12.))
+                            .bg(crate::with_alpha(crate::theme().background, 0xD8))
+                            .border_1()
+                            .border_color(rgb(crate::theme().outline))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap_1()
+                            .child(div().text_size(crate::u(20.)).font_weight(gpui::FontWeight::BOLD).text_color(rgb(crate::theme().on_surface)).child("MENU"))
+                            .child(div().text_size(crate::u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Tap anywhere to dismiss")),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn toggle_chapter_menu(&mut self, cx: &mut Context<Self>) {
         self.chapter_menu = !self.chapter_menu;
         if self.chapter_menu {
@@ -1362,65 +1457,45 @@ impl Render for Reader {
             .child(body)
             .child(wheel);
         if self.mode == Mode::Paged {
-            root = root
-                .child(
-                    div()
-                        .id("middle")
-                        .absolute()
-                        .top_0()
-                        .left(relative(1. / 3.))
-                        .w(relative(1. / 3.))
-                        .h_full()
-                        .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
-                            if ev.click_count() >= 2 {
-                                let target = if this.zoom > 1.05 { 1.0 } else { 2.0 };
-                                this.set_zoom_at(target, ev.position(), window, cx);
-                                this.chrome = false;
-                                this.chrome_gen += 1;
-                                cx.notify();
-                            } else {
-                                this.toggle_chrome(cx);
+            root = root.child(
+                div()
+                    .id("tap-surface")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                        let origin = crate::titlebar::origin(window);
+                        let nx = ((f32::from(ev.position().x) - origin.0) / f32::from(this.viewport.width).max(1.)).clamp(0., 1.);
+                        let ny = ((f32::from(ev.position().y) - origin.1) / f32::from(this.viewport.height).max(1.)).clamp(0., 1.);
+                        let action = tap_zone_action(this.store.read(cx).prefs().tap_zones, nx, ny);
+                        if ev.click_count() >= 2 {
+                            match action {
+                                TapAction::Menu => {
+                                    let target = if this.zoom > 1.05 { 1.0 } else { 2.0 };
+                                    this.set_zoom_at(target, ev.position(), window, cx);
+                                    this.chrome = false;
+                                    this.chrome_gen += 1;
+                                    cx.notify();
+                                }
+                                TapAction::Prev | TapAction::Next if this.zoom > 1.05 => {
+                                    this.set_zoom_at(1.0, ev.position(), window, cx);
+                                    this.chrome = false;
+                                    this.chrome_gen += 1;
+                                    cx.notify();
+                                }
+                                TapAction::Prev => this.go(-this.forward(), window, cx),
+                                TapAction::Next => this.go(this.forward(), window, cx),
                             }
-                        })),
-                )
-                .child(
-                    div()
-                        .id("prev")
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .w(relative(1. / 3.))
-                        .h_full()
-                        .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
-                            if this.zoom > 1.05 && ev.click_count() >= 2 {
-                                this.set_zoom_at(1.0, ev.position(), window, cx);
-                                this.chrome = false;
-                                this.chrome_gen += 1;
-                                cx.notify();
-                            } else {
-                                this.go(-this.forward(), window, cx);
+                        } else {
+                            match action {
+                                TapAction::Prev => this.go(-this.forward(), window, cx),
+                                TapAction::Next => this.go(this.forward(), window, cx),
+                                TapAction::Menu => this.toggle_chrome(cx),
                             }
-                        })),
-                )
-                .child(
-                    div()
-                        .id("next")
-                        .absolute()
-                        .top_0()
-                        .right_0()
-                        .w(relative(1. / 3.))
-                        .h_full()
-                        .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
-                            if this.zoom > 1.05 && ev.click_count() >= 2 {
-                                this.set_zoom_at(1.0, ev.position(), window, cx);
-                                this.chrome = false;
-                                this.chrome_gen += 1;
-                                cx.notify();
-                            } else {
-                                this.go(this.forward(), window, cx);
-                            }
-                        })),
-                );
+                        }
+                    })),
+            );
         }
         let mode_button = |id: &'static str, label: &'static str, on: bool| {
             div()
@@ -1436,6 +1511,9 @@ impl Render for Reader {
                 .when(!on, |d| d.text_color(rgb(crate::theme().on_surface_variant)).hover(|s| s.bg(rgb(crate::theme().surface_container_highest))))
                 .child(label)
         };
+        if self.tap_hint && self.mode == Mode::Paged {
+            root = root.child(self.tap_zone_overlay(cx));
+        }
         if !self.chrome && !self.scrubbing && !self.chapter_menu {
             return root;
         }
@@ -1711,6 +1789,96 @@ mod tests {
         p.scrubber_height_pct = 65;
         assert_eq!(p.scrubber_height(), 65);
     }
+
+    #[test]
+    fn tap_zone_presets_map_positions_correctly() {
+        use super::{TapAction, tap_zone_action};
+        use crate::store::TapZonePreset;
+
+        // Right & left: 25% edges, 50% center menu
+        assert_eq!(tap_zone_action(TapZonePreset::RightAndLeft, 0.10, 0.50), TapAction::Prev);
+        assert_eq!(tap_zone_action(TapZonePreset::RightAndLeft, 0.50, 0.50), TapAction::Menu);
+        assert_eq!(tap_zone_action(TapZonePreset::RightAndLeft, 0.90, 0.50), TapAction::Next);
+
+        // Edge: left & right edges are Next, bottom center is Prev, top center is Menu
+        assert_eq!(tap_zone_action(TapZonePreset::Edge, 0.10, 0.20), TapAction::Next);
+        assert_eq!(tap_zone_action(TapZonePreset::Edge, 0.90, 0.20), TapAction::Next);
+        assert_eq!(tap_zone_action(TapZonePreset::Edge, 0.50, 0.80), TapAction::Prev);
+        assert_eq!(tap_zone_action(TapZonePreset::Edge, 0.50, 0.30), TapAction::Menu);
+
+        // L-shaped: top band & left band are Prev, bottom band & right band are Next, center is Menu
+        assert_eq!(tap_zone_action(TapZonePreset::LShaped, 0.50, 0.15), TapAction::Prev);
+        assert_eq!(tap_zone_action(TapZonePreset::LShaped, 0.10, 0.50), TapAction::Prev);
+        assert_eq!(tap_zone_action(TapZonePreset::LShaped, 0.50, 0.50), TapAction::Menu);
+        assert_eq!(tap_zone_action(TapZonePreset::LShaped, 0.90, 0.50), TapAction::Next);
+        assert_eq!(tap_zone_action(TapZonePreset::LShaped, 0.50, 0.85), TapAction::Next);
+
+        // Kindle: top strip is Menu, lower left is Prev, lower right is Next
+        assert_eq!(tap_zone_action(TapZonePreset::Kindle, 0.50, 0.15), TapAction::Menu);
+        assert_eq!(tap_zone_action(TapZonePreset::Kindle, 0.20, 0.60), TapAction::Prev);
+        assert_eq!(tap_zone_action(TapZonePreset::Kindle, 0.60, 0.60), TapAction::Next);
+
+        // Disabled: whole page toggles menu
+        assert_eq!(tap_zone_action(TapZonePreset::Disabled, 0.10, 0.50), TapAction::Menu);
+        assert_eq!(tap_zone_action(TapZonePreset::Disabled, 0.90, 0.50), TapAction::Menu);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TapAction {
+    Prev,
+    Next,
+    Menu,
+}
+
+struct TapRect {
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+    action: TapAction,
+}
+
+const RIGHT_AND_LEFT_RECTS: &[TapRect] = &[
+    TapRect { left: 0.0, top: 0.0, right: 0.25, bottom: 1.0, action: TapAction::Prev },
+    TapRect { left: 0.75, top: 0.0, right: 1.0, bottom: 1.0, action: TapAction::Next },
+];
+
+const EDGE_RECTS: &[TapRect] = &[
+    TapRect { left: 0.0, top: 0.0, right: 0.25, bottom: 1.0, action: TapAction::Next },
+    TapRect { left: 0.75, top: 0.0, right: 1.0, bottom: 1.0, action: TapAction::Next },
+    TapRect { left: 0.25, top: 0.66, right: 0.75, bottom: 1.0, action: TapAction::Prev },
+];
+
+const L_SHAPED_RECTS: &[TapRect] = &[
+    TapRect { left: 0.0, top: 0.0, right: 1.0, bottom: 0.33, action: TapAction::Prev },
+    TapRect { left: 0.0, top: 0.33, right: 0.25, bottom: 0.66, action: TapAction::Prev },
+    TapRect { left: 0.75, top: 0.33, right: 1.0, bottom: 0.66, action: TapAction::Next },
+    TapRect { left: 0.0, top: 0.66, right: 1.0, bottom: 1.0, action: TapAction::Next },
+];
+
+const KINDLE_RECTS: &[TapRect] = &[
+    TapRect { left: 0.0, top: 0.33, right: 0.33, bottom: 1.0, action: TapAction::Prev },
+    TapRect { left: 0.33, top: 0.33, right: 1.0, bottom: 1.0, action: TapAction::Next },
+];
+
+fn tap_zone_rects(preset: crate::store::TapZonePreset) -> &'static [TapRect] {
+    match preset {
+        crate::store::TapZonePreset::RightAndLeft => RIGHT_AND_LEFT_RECTS,
+        crate::store::TapZonePreset::Edge => EDGE_RECTS,
+        crate::store::TapZonePreset::LShaped => L_SHAPED_RECTS,
+        crate::store::TapZonePreset::Kindle => KINDLE_RECTS,
+        crate::store::TapZonePreset::Disabled => &[],
+    }
+}
+
+fn tap_zone_action(preset: crate::store::TapZonePreset, nx: f32, ny: f32) -> TapAction {
+    for r in tap_zone_rects(preset) {
+        if nx >= r.left && nx <= r.right && ny >= r.top && ny <= r.bottom {
+            return r.action;
+        }
+    }
+    TapAction::Menu
 }
 
 /// Maps `(ScrubberPosition, Mode)` to `(vertical, on_left)`.

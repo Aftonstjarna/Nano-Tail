@@ -424,6 +424,17 @@ pub enum ScrubberPosition {
     Right,
 }
 
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum TapZonePreset {
+    #[default]
+    RightAndLeft,
+    Edge,
+    LShaped,
+    Kindle,
+    Disabled,
+}
+
 impl Prefs {
     /// Height percentage used by the vertical edge scrubber (`0` resolves to `75`).
     pub fn scrubber_height(&self) -> u8 {
@@ -464,6 +475,10 @@ pub struct Prefs {
     /// Vertical edge scrubber height as a percentage (0 = default 75, clamped 40..=100).
     #[serde(default)]
     pub scrubber_height_pct: u8,
+    #[serde(default)]
+    pub tap_zones: TapZonePreset,
+    #[serde(default)]
+    pub tap_zones_seen: bool,
     #[serde(default)]
     pub sidebar_collapsed: bool,
     #[serde(default)]

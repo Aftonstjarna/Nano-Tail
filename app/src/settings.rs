@@ -887,6 +887,49 @@ impl Render for Settings {
                     )),
             )
             .child(div().flex_none().flex().gap(u(6.)).children(height_chips));
+        let tap_zones = prefs.tap_zones;
+        let tap_zone_chips: Vec<_> = [
+            (crate::store::TapZonePreset::RightAndLeft, "Right & left"),
+            (crate::store::TapZonePreset::Edge, "Edge"),
+            (crate::store::TapZonePreset::LShaped, "L-shaped"),
+            (crate::store::TapZonePreset::Kindle, "Kindle"),
+            (crate::store::TapZonePreset::Disabled, "Disabled"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (value, label))| {
+            let store = self.store.clone();
+            small_button(("tap-zones", idx), label, tap_zones == value).on_click(move |_, _, cx| {
+                store.update(cx, |s, cx| {
+                    s.edit_prefs(cx, |p| {
+                        p.tap_zones = value;
+                        p.tap_zones_seen = value == crate::store::TapZonePreset::Disabled;
+                    })
+                })
+            })
+        })
+        .collect();
+        let tap_zones_row = div()
+            .w_full()
+            .py(u(14.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Tap zones"))
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
+                        "Tap regions in paged mode. Changing presets shows the guide once on next open.",
+                    )),
+            )
+            .child(div().flex_none().flex().flex_wrap().gap(u(6.)).children(tap_zone_chips));
         let full = self.store.read(cx).prefs().reader_fullscreen;
         let full_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
             small_button(id, label, full == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_fullscreen = value)))
@@ -1297,6 +1340,7 @@ impl Render for Settings {
             .child(page_spacing)
             .child(scrubber_pos_row)
             .when(scrubber_pos != crate::store::ScrubberPosition::Bottom, |d| d.child(scrubber_height_row))
+            .child(tap_zones_row)
             .child(fullscreen)
             .child(section("Fonts"))
             .child(div().w_full().border_t_1().border_color(rgb(crate::theme().outline_variant)).children(font_rows))

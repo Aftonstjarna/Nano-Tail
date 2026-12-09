@@ -158,6 +158,14 @@ fn settings(d: &Data) -> Settings {
                 crate::store::ScrubberPosition::Right => "right",
             })),
             ("scrubber_height_pct", int(p.scrubber_height_pct as i64)),
+            ("tap_zones", text(match p.tap_zones {
+                crate::store::TapZonePreset::RightAndLeft => "right_and_left",
+                crate::store::TapZonePreset::Edge => "edge",
+                crate::store::TapZonePreset::LShaped => "l_shaped",
+                crate::store::TapZonePreset::Kindle => "kindle",
+                crate::store::TapZonePreset::Disabled => "disabled",
+            })),
+            ("tap_zones_seen", flag(p.tap_zones_seen)),
             ("sidebar_collapsed", flag(p.sidebar_collapsed)),
             ("auto_download", flag(p.auto_download)),
             ("reader_fullscreen", flag(p.reader_fullscreen)),
@@ -263,6 +271,15 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
         _ => p.scrubber_position,
     };
     p.scrubber_height_pct = num("scrubber_height_pct", p.scrubber_height_pct as i64).clamp(0, u8::MAX as i64) as u8;
+    p.tap_zones = match scalars.get("tap_zones") {
+        Some(Sql::Text(v)) if v == "edge" => crate::store::TapZonePreset::Edge,
+        Some(Sql::Text(v)) if v == "l_shaped" => crate::store::TapZonePreset::LShaped,
+        Some(Sql::Text(v)) if v == "kindle" => crate::store::TapZonePreset::Kindle,
+        Some(Sql::Text(v)) if v == "disabled" => crate::store::TapZonePreset::Disabled,
+        Some(Sql::Text(_)) => crate::store::TapZonePreset::RightAndLeft,
+        _ => p.tap_zones,
+    };
+    p.tap_zones_seen = on("tap_zones_seen", p.tap_zones_seen);
     p.sidebar_collapsed = on("sidebar_collapsed", p.sidebar_collapsed);
     p.auto_download = on("auto_download", p.auto_download);
     p.reader_fullscreen = on("reader_fullscreen", p.reader_fullscreen);
@@ -847,6 +864,8 @@ mod tests {
                 page_gap: 16,
                 scrubber_position: crate::store::ScrubberPosition::Left,
                 scrubber_height_pct: 65,
+                tap_zones: crate::store::TapZonePreset::Edge,
+                tap_zones_seen: true,
                 sidebar_collapsed: true,
                 auto_download: true,
                 fonts: [("ui".to_string(), "Inter".to_string())].into(),
@@ -984,6 +1003,8 @@ mod tests {
         expected.prefs.page_gap = 0;
         expected.prefs.scrubber_position = crate::store::ScrubberPosition::Auto;
         expected.prefs.scrubber_height_pct = 0;
+        expected.prefs.tap_zones = crate::store::TapZonePreset::RightAndLeft;
+        expected.prefs.tap_zones_seen = false;
         expected.prefs.density = crate::store::Density::Touch;
         expected.prefs.theme_mode = crate::store::ThemeMode::System;
         expected.prefs.app_theme.clear();
