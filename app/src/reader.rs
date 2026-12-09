@@ -106,6 +106,10 @@ pub struct Reader {
     /// Last midpoint during a two-finger pinch gesture, for simultaneous panning
     pinch_pos: Option<Point<Pixels>>,
     tap_hint: bool,
+    /// Bumped to cancel a running double-tap zoom animation.
+    zoom_anim: u64,
+    /// Keeps the screen from dimming or locking while the reader is open.
+    _awake: Option<gpui::ActivityGuard>,
     /// Showing the second half of a split wide spread.
     split_second: bool,
 }
@@ -184,6 +188,8 @@ impl Reader {
             swiping: false,
             pinch_pos: None,
             tap_hint,
+            zoom_anim: 0,
+            _awake: None,
             split_second: false,
         };
         if this.store.read(cx).prefs().reader_fullscreen && !window.is_fullscreen() {
@@ -200,10 +206,36 @@ impl Reader {
             .detach();
         }
         this.open_chapter(index, page, cx);
+        if !this.store.read(cx).prefs().allow_screen_sleep {
+            this.keep_awake(true, cx);
+        }
         if crate::demo().is_some() {
             this.run_demo(window, cx);
         }
         this
+    }
+
+    /// Holds or releases the idle inhibitor that keeps the screen on while reading.
+    fn keep_awake(&mut self, on: bool, cx: &mut Context<Self>) {
+        if !on {
+            self._awake = None;
+            return;
+        }
+        if self._awake.is_some() {
+            return;
+        }
+        let request = cx.prevent_idle_sleep("Reading");
+        cx.spawn(async move |this, cx| {
+            if let Ok(guard) = request.await {
+                let _ = this.update(cx, |this, cx| {
+                    // The setting may have been turned off while the request was pending
+                    if !this.store.read(cx).prefs().allow_screen_sleep {
+                        this._awake = Some(guard);
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     fn dismiss_tap_hint(&mut self, cx: &mut Context<Self>) {
@@ -239,14 +271,51 @@ impl Reader {
     }
 
     fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        self.zoom_anim += 1;
         self.apply_zoom(zoom, point(0., 0.), cx);
     }
 
-    fn set_zoom_at(&mut self, zoom: f32, focal: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+    fn zoom_focal(&self, focal: Point<Pixels>, window: &Window) -> Point<f32> {
         let origin = crate::titlebar::origin(window);
         let center_x = origin.0 + f32::from(self.viewport.width) * 0.5;
         let center_y = origin.1 + f32::from(self.viewport.height) * 0.5;
-        self.apply_zoom(zoom, point(f32::from(focal.x) - center_x, f32::from(focal.y) - center_y), cx);
+        point(f32::from(focal.x) - center_x, f32::from(focal.y) - center_y)
+    }
+
+    fn set_zoom_at(&mut self, zoom: f32, focal: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        self.zoom_anim += 1;
+        let focal = self.zoom_focal(focal, window);
+        self.apply_zoom(zoom, focal, cx);
+    }
+
+    /// Eases the zoom to `target` around `focal` over a short animation, as on double-tap.
+    fn animate_zoom_at(&mut self, target: f32, focal: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        let focal = self.zoom_focal(focal, window);
+        let start = self.zoom;
+        let target = target.clamp(ZOOM_MIN, ZOOM_MAX);
+        self.zoom_anim += 1;
+        let anim = self.zoom_anim;
+        cx.spawn(async move |this, cx| {
+            let began = Instant::now();
+            loop {
+                cx.background_executor().timer(Duration::from_millis(16)).await;
+                let t = began.elapsed().as_secs_f32() / ZOOM_ANIM_SECS;
+                let done = this
+                    .update(cx, |this, cx| {
+                        if this.zoom_anim != anim {
+                            return true;
+                        }
+                        this.apply_zoom(start + (target - start) * ease_out_cubic(t), focal, cx);
+                        cx.notify();
+                        t >= 1.
+                    })
+                    .unwrap_or(true);
+                if done {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     fn apply_zoom(&mut self, zoom: f32, focal: Point<f32>, cx: &mut Context<Self>) {
@@ -1104,6 +1173,7 @@ impl Reader {
         let tap_always = prefs.tap_zones_always_show;
         let (split_wide, split_invert) = (prefs.split_wide_pages, prefs.split_wide_invert);
         let crop_on = if paged { prefs.crop_borders_paged } else { prefs.crop_borders_vertical };
+        let keep_on = !prefs.allow_screen_sleep;
         let scrubber_pos = prefs.scrubber_position;
         let scrubber_height = prefs.scrubber_height();
         let filter = prefs.reader_filter;
@@ -1403,6 +1473,19 @@ impl Reader {
                     })
                     .collect();
                 col = col.child(group("Bottom bar", bar_chips));
+                let awake_chips = [(false, "Off"), (true, "On")]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (on, label))| {
+                        chip(("dlg-awake", i).into(), label, keep_on == on).on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.allow_screen_sleep = !on));
+                            this.keep_awake(on, cx);
+                            cx.notify();
+                        }))
+                    })
+                    .collect();
+                col = col.child(group("Keep screen on", awake_chips));
                 col
             }
             SettingsTab::ColorFilter => {
@@ -1774,6 +1857,14 @@ fn is_wide((w, h): (u32, u32)) -> bool {
     w > h
 }
 
+/// Length of the double-tap zoom animation.
+const ZOOM_ANIM_SECS: f32 = 0.18;
+
+/// Fast start, gentle stop; `t` is clamped to `0..=1`.
+fn ease_out_cubic(t: f32) -> f32 {
+    1. - (1. - t.clamp(0., 1.)).powi(3)
+}
+
 /// Whether a split wide spread shows its left half. The first half is the right one for RTL, flipped by `invert`.
 fn split_shows_left(second: bool, rtl: bool, invert: bool) -> bool {
     let first_is_right = rtl ^ invert;
@@ -1979,7 +2070,7 @@ impl Render for Reader {
                     .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
                         if ev.click_count() >= 2 {
                             let target = if this.zoom > 1.05 { 1.0 } else { 2.0 };
-                            this.set_zoom_at(target, ev.position(), window, cx);
+                            this.animate_zoom_at(target, ev.position(), window, cx);
                             this.chrome = false;
                             this.chrome_gen += 1;
                             cx.notify();
@@ -2086,13 +2177,13 @@ impl Render for Reader {
                             match action {
                                 TapAction::Menu => {
                                     let target = if this.zoom > 1.05 { 1.0 } else { 2.0 };
-                                    this.set_zoom_at(target, ev.position(), window, cx);
+                                    this.animate_zoom_at(target, ev.position(), window, cx);
                                     this.chrome = false;
                                     this.chrome_gen += 1;
                                     cx.notify();
                                 }
                                 TapAction::Prev | TapAction::Next if this.zoom > 1.05 => {
-                                    this.set_zoom_at(1.0, ev.position(), window, cx);
+                                    this.animate_zoom_at(1.0, ev.position(), window, cx);
                                     this.chrome = false;
                                     this.chrome_gen += 1;
                                     cx.notify();
@@ -2352,6 +2443,17 @@ mod tests {
         assert_eq!(super::scrub_index(2., 10), 9);
         assert_eq!(super::dot_step(600., 30), 1);
         assert_eq!(super::dot_step(600., 200), 5);
+    }
+
+    #[test]
+    fn zoom_animation_eases_out_and_clamps() {
+        use super::ease_out_cubic as e;
+        assert_eq!(e(-1.), 0.);
+        assert_eq!(e(0.), 0.);
+        assert_eq!(e(1.), 1.);
+        assert_eq!(e(2.), 1.);
+        // Most of the movement happens early
+        assert!(e(0.5) > 0.8 && e(0.5) < 0.9);
     }
 
     #[test]

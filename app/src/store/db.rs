@@ -214,6 +214,7 @@ fn settings(d: &Data) -> Settings {
             ("split_wide_invert", flag(p.split_wide_invert)),
             ("crop_borders_paged", flag(p.crop_borders_paged)),
             ("crop_borders_vertical", flag(p.crop_borders_vertical)),
+            ("allow_screen_sleep", flag(p.allow_screen_sleep)),
             ("reader_bar_hidden", text(&p.reader_bar_hidden.iter().map(|b| match b {
                 crate::store::ReaderBarButton::Chapters => "chapters",
                 crate::store::ReaderBarButton::ReadingMode => "reading_mode",
@@ -362,6 +363,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.split_wide_invert = on("split_wide_invert", p.split_wide_invert);
     p.crop_borders_paged = on("crop_borders_paged", p.crop_borders_paged);
     p.crop_borders_vertical = on("crop_borders_vertical", p.crop_borders_vertical);
+    p.allow_screen_sleep = on("allow_screen_sleep", p.allow_screen_sleep);
     if let Some(Sql::Text(v)) = scalars.get("reader_bar_hidden") {
         p.reader_bar_hidden = v
             .split(',')
@@ -980,6 +982,7 @@ mod tests {
                 split_wide_invert: true,
                 crop_borders_paged: true,
                 crop_borders_vertical: true,
+                allow_screen_sleep: true,
                 reader_bar_hidden: vec![crate::store::ReaderBarButton::PageGap, crate::store::ReaderBarButton::Zoom],
                 sidebar_collapsed: true,
                 auto_download: true,
@@ -1126,6 +1129,7 @@ mod tests {
         expected.prefs.tap_zones_always_show = false;
         (expected.prefs.split_wide_pages, expected.prefs.split_wide_invert) = (false, false);
         (expected.prefs.crop_borders_paged, expected.prefs.crop_borders_vertical) = (false, false);
+        expected.prefs.allow_screen_sleep = false;
         expected.prefs.reader_bar_hidden.clear();
         expected.prefs.density = crate::store::Density::Touch;
         expected.prefs.theme_mode = crate::store::ThemeMode::System;

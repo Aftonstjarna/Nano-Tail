@@ -565,6 +565,9 @@ pub struct Prefs {
     /// Trims plain white or black page margins in long strip mode.
     #[serde(default)]
     pub crop_borders_vertical: bool,
+    /// Lets the screen dim and lock while the reader is open (it's kept on by default).
+    #[serde(default)]
+    pub allow_screen_sleep: bool,
     #[serde(default)]
     pub reader_bar_hidden: Vec<ReaderBarButton>,
     #[serde(default)]
