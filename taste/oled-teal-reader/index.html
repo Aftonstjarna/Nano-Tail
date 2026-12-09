@@ -1,0 +1,664 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Taste · OLED Teal Reader</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500&display=swap">
+<style>
+  /* Dark canvas frame around the pieces. */
+  :root {
+    --canvas: #141414;
+    --canvas-ink: #8a8a8a;
+    --canvas-ink-strong: #ededed;
+    --canvas-panel: rgba(28, 28, 28, .92);
+    --canvas-line: rgba(255, 255, 255, .1);
+  }
+  /* Taste values, named by role. Lift this block as is when building. */
+  :root {
+    --taste-ground: #000000;
+    --taste-surface: #131313;
+    --taste-chrome: #070f12;
+    --taste-float: #20282b;
+    --taste-ink: #ffffff;
+    --taste-ink-soft: #cacfd3;
+    --taste-line: #403f44;
+    --taste-accent: #5bd4ff;
+    --taste-container: #004d61;
+    --taste-on-container: #baf3ff;
+    --taste-sans: 'Roboto', system-ui, -apple-system, sans-serif;
+    --taste-ease: cubic-bezier(.2, 0, 0, 1);
+  }
+</style>
+<script src="canvas.js"></script>
+</head>
+<body>
+<!--
+TASTE · OLED TEAL READER
+Source:   3 mobile reader screenshots (465×1024 each, ~1.29× scale), UI chrome only (manga page artwork ignored) · captured 2026-12-09 (source.png is the reference: not committed, remove it before sharing)
+Feels:    pure-black OLED quiet with electric sky-cyan focus and deep ocean-teal pills; utilitarian, dense, zero decoration
+Rules:    - Pure #000000 library ground, #070f12 teal-tinted reader bars, #131313 sheets, #20282b floating controls; no drop shadows
+          - Active accent #5bd4ff for focus bars and tracks; selected states use #004d61 container fill with #baf3ff ink
+          - Roboto 400 at 22/28 for screen titles; 500 at 14/20 for tabs, chips, and headings; 500 at 12/16 for nav and badges
+          - Controls use 8px radius on chips and covers, 24px top radius on sheets, 999px pills on nav indicators and scrubbers
+          - 1px #403f44 outlines on unselected chips and tab dividers; cover grids keep 12px outer margins and 12px gutters at 2:3 ratio
+          - ≈ State transitions: 180ms cubic-bezier(.2,0,0,1) on fill and ink only; no elevation shadows or bounce
+Swaps:    none (Roboto is Apache-2.0; falls back to system-ui offline); timing marked ≈ because source is static screenshots
+Avoid:    grey backgrounds where OLED black belongs, drop shadows, heavy 700+ weights, saturated gradients, decorative borders
+-->
+
+<template id="source" data-name="Source · three mobile screens (library, reader, settings)" data-w="720">
+  <style>
+    :host { display: block; background: var(--taste-ground); color: var(--taste-ink-soft); font: 400 12px/16px var(--taste-sans); }
+    .wrap { padding: 20px; display: grid; gap: 12px; }
+    img { display: block; width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--taste-line); }
+    .meta { color: #9e9fa3; font-variant-numeric: tabular-nums; }
+  </style>
+  <div class="wrap">
+    <img src="source.png" alt="Three reference mobile screens: library grid, reader with scrubber overlay, and reading mode settings sheet">
+    <div class="meta">3 × 465×1024 px (~1.29× display scale) · reference only, excluded from git via .gitignore</div>
+  </div>
+</template>
+
+<template id="palette" data-name="Palette · OLED black, tinted surfaces, cyan-teal accents and badges" data-w="640">
+  <style>
+    :host { display: block; background: var(--taste-ground); color: var(--taste-ink); font: 400 12px/16px var(--taste-sans); }
+    .wrap { padding: 24px; }
+    .strip { display: flex; height: 112px; border-radius: 10px; overflow: hidden; outline: 1px solid var(--taste-line); }
+    .keys { display: grid; grid-template-columns: repeat(auto-fill, minmax(136px, 1fr)); gap: 14px 16px; margin-top: 20px; }
+    .keys i { display: block; width: 16px; height: 16px; border-radius: 4px; margin-bottom: 6px; outline: 1px solid var(--taste-line); }
+    .hex { font-weight: 500; font-variant-numeric: tabular-nums; letter-spacing: .01em; }
+    .role { color: var(--taste-ink-soft); font-size: 11px; line-height: 15px; }
+  </style>
+  <div class="wrap">
+    <div class="strip">
+      <div style="flex:40;background:#000000"></div>
+      <div style="flex:24;background:#131313"></div>
+      <div style="flex:12;background:#070f12"></div>
+      <div style="flex:5;background:#0c0c0c"></div>
+      <div style="flex:4;background:#20282b"></div>
+      <div style="flex:3;background:#403f44"></div>
+      <div style="flex:4;background:#004d61"></div>
+      <div style="flex:3;background:#5bd4ff"></div>
+      <div style="flex:2;background:#ffffff"></div>
+      <div style="flex:1;background:#cacfd3"></div>
+      <div style="flex:1;background:#93f6bd"></div>
+      <div style="flex:1;background:#f1bab7"></div>
+    </div>
+    <div class="keys">
+      <div><i style="background:#000000"></i><div class="hex">#000000</div><div class="role">ground · library, scrim</div></div>
+      <div><i style="background:#131313"></i><div class="hex">#131313</div><div class="role">surface · settings sheet</div></div>
+      <div><i style="background:#070f12"></i><div class="hex">#070f12</div><div class="role">chrome · reader bars</div></div>
+      <div><i style="background:#0c0c0c"></i><div class="hex">#0c0c0c</div><div class="role">nav · bottom bar</div></div>
+      <div><i style="background:#20282b"></i><div class="hex">#20282b</div><div class="role">float · scrubber pills</div></div>
+      <div><i style="background:#403f44"></i><div class="hex">#403f44</div><div class="role">line · chip borders, dividers</div></div>
+      <div><i style="background:#004d61"></i><div class="hex">#004d61</div><div class="role">container · selected pills</div></div>
+      <div><i style="background:#5bd4ff"></i><div class="hex">#5bd4ff</div><div class="role">accent · active tabs, unread</div></div>
+      <div><i style="background:#ffffff"></i><div class="hex">#ffffff</div><div class="role">ink · primary titles</div></div>
+      <div><i style="background:#cacfd3"></i><div class="hex">#cacfd3</div><div class="role">ink · headings, inactive nav</div></div>
+      <div><i style="background:#93f6bd"></i><div class="hex">#93f6bd</div><div class="role">status · downloaded badge</div></div>
+      <div><i style="background:#f1bab7"></i><div class="hex">#f1bab7</div><div class="role">alert · update count badge</div></div>
+    </div>
+  </div>
+</template>
+
+<template id="fonts" data-name="Fonts · Roboto in two weights" data-w="560">
+  <style>
+    :host { display: block; background: var(--taste-surface); color: var(--taste-ink); font-family: var(--taste-sans); }
+    .card { padding: 26px; display: grid; grid-template-columns: auto 1fr; gap: 8px 26px; align-items: end; }
+    .aa { font-size: 112px; line-height: .82; letter-spacing: -.03em; font-weight: 500; color: var(--taste-ink); }
+    .set { font-size: 14px; line-height: 21px; letter-spacing: .01em; color: var(--taste-ink-soft); word-break: break-all; font-variant-numeric: tabular-nums; }
+    .weights { grid-column: 1 / -1; margin-top: 18px; border-top: 1px solid var(--taste-line); }
+    .weights div { display: flex; justify-content: space-between; align-items: baseline; padding: 11px 0; border-bottom: 1px solid var(--taste-line); font-size: 18px; line-height: 24px; }
+    .weights span { font-size: 12px; font-weight: 400; color: #9e9fa3; }
+    .name { grid-column: 1 / -1; margin-top: 10px; font-size: 12px; color: var(--taste-accent); }
+  </style>
+  <div class="card">
+    <div class="aa">Aa</div>
+    <div class="set">ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz 0123456789</div>
+    <div class="weights">
+      <div style="font-weight:500">Reading mode <span>500 · tabs, chips, headings, badges</span></div>
+      <div style="font-weight:400">Starlight Harbor <span>400 · screen titles, subtitles, cover labels</span></div>
+    </div>
+    <div class="name">Roboto · Apache-2.0 (no swap; system-ui fallback offline)</div>
+  </div>
+</template>
+
+<template id="type-scale" data-name="Type scale · screen title to count badge" data-w="680">
+  <style>
+    :host { display: block; background: var(--taste-ground); color: var(--taste-ink); font-family: var(--taste-sans); }
+    .row { display: grid; grid-template-columns: 1fr 224px; align-items: baseline; gap: 20px; padding: 15px 24px; border-top: 1px solid var(--taste-line); }
+    .row:first-child { border-top: 0; padding-top: 24px; }
+    .row:last-child { padding-bottom: 24px; }
+    .label { font-size: 12px; line-height: 16px; color: #9e9fa3; font-variant-numeric: tabular-nums; }
+  </style>
+  <div class="row"><span style="font: 400 22px/28px var(--taste-sans)">Starlight Harbor</span><span class="label">screen title · 400 · 22/28 · 0</span></div>
+  <div class="row"><span style="font: 400 15px/20px var(--taste-sans); color: var(--taste-ink-soft)">Vol. 3 Ch. 14</span><span class="label">subtitle · 400 · 15/20 · 0</span></div>
+  <div class="row"><span style="font: 500 14px/20px var(--taste-sans); letter-spacing: .01em; color: var(--taste-ink-soft)">Paged (right to left)</span><span class="label">tab &amp; chip · 500 · 14/20 · 0.01em</span></div>
+  <div class="row"><span style="font: 500 12px/16px var(--taste-sans); letter-spacing: .01em">Night Market Chronicle</span><span class="label">card &amp; nav · 500 · 12/16 · 0.01em</span></div>
+  <div class="row"><span style="font: 500 11px/14px var(--taste-sans); letter-spacing: .02em; font-variant-numeric: tabular-nums; display: inline-block; justify-self: start; background: var(--taste-accent); color: #00384d; padding: 2px 7px; border-radius: 4px">117</span><span class="label">count badge · 500 · 11/14 · 0.02em</span></div>
+</template>
+
+<template id="signature" data-name="Signature · reader overlay with floating pill scrubber" data-w="500">
+  <style>
+    :host { display: block; background: var(--taste-ground); color: var(--taste-ink); font-family: var(--taste-sans); }
+    .shell { padding: 20px; display: grid; place-items: center; }
+    .frame { width: 360px; background: var(--taste-ground); border: 1px solid #1b2226; border-radius: 18px; overflow: hidden; }
+    .topbar { background: var(--taste-chrome); padding: 12px 10px 6px; display: grid; grid-template-columns: 36px 1fr 36px 36px; align-items: center; gap: 4px; }
+    .title { font-size: 18px; line-height: 23px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .sub { font-size: 13px; line-height: 17px; color: var(--taste-ink-soft); font-variant-numeric: tabular-nums; }
+    .icon-btn { width: 36px; height: 36px; border: 0; border-radius: 999px; background: transparent; color: var(--taste-ink); display: grid; place-items: center; cursor: pointer; transition: background-color 180ms var(--taste-ease); }
+    .icon-btn:hover { background: rgb(255 255 255 / .08); }
+    .icon-btn:focus-visible { outline: 2px solid var(--taste-accent); outline-offset: 2px; }
+    .chevron { background: var(--taste-chrome); height: 22px; display: grid; place-items: center; color: var(--taste-accent); }
+    .stage { position: relative; height: 128px; padding: 10px; background: radial-gradient(ellipse at 50% 35%, #0c171c 0%, #030608 70%, #000000 100%); box-shadow: inset 0 0 0 1px rgb(255 255 255 / .05); }
+    .scrubber-row { position: absolute; left: 10px; right: 10px; bottom: 14px; display: grid; grid-template-columns: 44px 1fr 44px; align-items: center; gap: 8px; }
+    .circle-btn { width: 44px; height: 44px; border: 0; border-radius: 999px; background: var(--taste-float); color: var(--taste-ink); display: grid; place-items: center; cursor: pointer; transition: background-color 180ms var(--taste-ease); }
+    .circle-btn:hover { background: #293438; }
+    .circle-btn:focus-visible { outline: 2px solid var(--taste-accent); outline-offset: 2px; }
+    .pill { height: 54px; border-radius: 999px; background: var(--taste-float); padding: 0 14px; display: grid; grid-template-columns: 24px 1fr 24px; align-items: center; gap: 8px; }
+    .num { font-size: 12px; font-weight: 500; text-align: center; font-variant-numeric: tabular-nums; color: var(--taste-ink); user-select: none; }
+    .track { position: relative; height: 40px; display: flex; align-items: center; cursor: pointer; touch-action: none; border-radius: 999px; border: 0; padding: 0; background: transparent; }
+    .track:focus-visible { outline: 2px solid var(--taste-accent); outline-offset: 3px; }
+    .seg-done, .seg-todo { height: 14px; border-radius: 999px; display: flex; align-items: center; justify-content: space-evenly; overflow: hidden; transition: width 120ms var(--taste-ease); }
+    .seg-todo { background: var(--taste-container); }
+    .seg-done { background: var(--taste-accent); }
+    .dot-d { width: 3px; height: 3px; border-radius: 999px; background: #00384d; flex: 0 0 auto; }
+    .dot-t { width: 3px; height: 3px; border-radius: 999px; background: #48a7c4; flex: 0 0 auto; }
+    .thumb { position: absolute; top: -2px; width: 4px; height: 44px; border-radius: 999px; background: var(--taste-accent); transform: translateX(-2px); pointer-events: none; transition: left 120ms var(--taste-ease); }
+    .bottombar { background: var(--taste-chrome); height: 56px; display: grid; grid-template-columns: repeat(4, 1fr); place-items: center; }
+    @media (prefers-reduced-motion: reduce) { .icon-btn, .circle-btn, .seg-done, .seg-todo, .thumb { transition: none; } }
+  </style>
+  <div class="shell">
+    <div class="frame">
+      <div class="topbar">
+        <button class="icon-btn" type="button" aria-label="Back">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M19 12H5m6-6-6 6 6 6"/></svg>
+        </button>
+        <div>
+          <div class="title">Starlight Harbor</div>
+          <div class="sub">Vol. 3 Ch. 14</div>
+        </div>
+        <button class="icon-btn" type="button" aria-label="Bookmark">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M6 4h12v16l-6-4-6 4z"/></svg>
+        </button>
+        <button class="icon-btn" type="button" aria-label="More options">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>
+        </button>
+      </div>
+      <div class="chevron" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="m7 10 5 5 5-5"/></svg>
+      </div>
+      <div class="stage">
+        <div class="scrubber-row">
+          <button class="circle-btn" type="button" data-step="-1" aria-label="Previous chapter">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
+          </button>
+          <div class="pill">
+            <span class="num" data-total>14</span>
+            <button class="track" type="button" role="slider" aria-label="Page scrubber" aria-valuemin="1" aria-valuemax="14" aria-valuenow="5">
+              <div class="seg-todo" style="width: 64%"><span class="dot-t"></span><span class="dot-t"></span><span class="dot-t"></span><span class="dot-t"></span><span class="dot-t"></span><span class="dot-t"></span></div>
+              <div class="seg-done" style="width: 36%"><span class="dot-d"></span><span class="dot-d"></span><span class="dot-d"></span></div>
+              <div class="thumb" style="left: 64%"></div>
+            </button>
+            <span class="num" data-page>5</span>
+          </div>
+          <button class="circle-btn" type="button" data-step="1" aria-label="Next chapter">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="m6 18 8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="bottombar">
+        <button class="icon-btn" type="button" aria-label="Reading mode">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="6" y="3" width="12" height="18" rx="2"/><circle cx="12" cy="12" r="2.2"/></svg>
+        </button>
+        <button class="icon-btn" type="button" aria-label="Orientation">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="7" y="5" width="10" height="14" rx="1.5" transform="rotate(-24 12 12)"/></svg>
+        </button>
+        <button class="icon-btn" type="button" aria-label="Page layout">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 5h7a2 2 0 0 1 2 2v12a2 2 0 0 0-2-2H3zm18 0h-7a2 2 0 0 0-2 2v12a2 2 0 0 1 2-2h7z"/></svg>
+        </button>
+        <button class="icon-btn" type="button" aria-label="Settings">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.78 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.73 0-1.25.4-1.51 1z"/></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+</template>
+<script>
+  taste.setup('signature', (root) => {
+    const track = root.querySelector('.track');
+    const done = root.querySelector('.seg-done');
+    const todo = root.querySelector('.seg-todo');
+    const thumb = root.querySelector('.thumb');
+    const pageEl = root.querySelector('[data-page]');
+    const total = 14;
+    let page = 5;
+    const render = (p) => {
+      page = Math.max(1, Math.min(total, Math.round(p)));
+      const rightPct = Math.max(12, Math.min(88, Math.round((page / total) * 100)));
+      const leftPct = 100 - rightPct;
+      todo.style.width = leftPct + '%';
+      done.style.width = rightPct + '%';
+      thumb.style.left = leftPct + '%';
+      pageEl.textContent = String(page);
+      track.setAttribute('aria-valuenow', String(page));
+    };
+    const fromX = (clientX) => {
+      const r = track.getBoundingClientRect();
+      if (!r.width) return;
+      const ratio = 1 - Math.max(0, Math.min(1, (clientX - r.left) / r.width));
+      render(1 + ratio * (total - 1));
+    };
+    let dragging = false;
+    const onDown = (e) => { dragging = true; track.setPointerCapture?.(e.pointerId); fromX(e.clientX); };
+    const onMove = (e) => { if (dragging) fromX(e.clientX); };
+    const onUp = () => { dragging = false; };
+    track.addEventListener('pointerdown', onDown);
+    track.addEventListener('pointermove', onMove);
+    track.addEventListener('pointerup', onUp);
+    root.querySelectorAll('[data-step]').forEach((btn) => {
+      btn.addEventListener('click', () => render(page + Number(btn.dataset.step)));
+    });
+    return () => {
+      track.removeEventListener('pointerdown', onDown);
+      track.removeEventListener('pointermove', onMove);
+      track.removeEventListener('pointerup', onUp);
+    };
+  });
+</script>
+
+<template id="filter-chips" data-name="Filter chips · outlined rest, hover, press, focus and selected" data-w="600">
+  <style>
+    :host { display: block; background: var(--taste-surface); color: var(--taste-ink-soft); font-family: var(--taste-sans); }
+    .wrap { padding: 26px; display: grid; gap: 22px; }
+    .sec-title { font-size: 14px; line-height: 20px; font-weight: 500; color: var(--taste-ink-soft); margin-bottom: 10px; }
+    .states { display: grid; grid-template-columns: repeat(5, auto); justify-content: start; gap: 8px 14px; align-items: center; }
+    .state-lbl { font-size: 11px; color: #9e9fa3; }
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+    .chip { height: 32px; padding: 0 16px; border-radius: 8px; font: 500 14px/1 var(--taste-sans); letter-spacing: .01em;
+            color: var(--taste-ink-soft); background: var(--taste-surface); border: 1px solid var(--taste-line); cursor: pointer;
+            transition: background-color 180ms var(--taste-ease), color 180ms var(--taste-ease), border-color 180ms var(--taste-ease); }
+    .chip:hover, .chip.is-hover { background: #1d2022; border-color: #5a5d62; color: var(--taste-ink); }
+    .chip:active, .chip.is-press { background: #262b2e; }
+    .chip:focus-visible, .chip.is-focus { outline: 2px solid var(--taste-accent); outline-offset: 2px; }
+    .chip[aria-pressed="true"], .chip.is-selected { background: var(--taste-container); border-color: transparent; color: var(--taste-on-container); }
+    @media (prefers-reduced-motion: reduce) { .chip { transition: none; } }
+  </style>
+  <div class="wrap">
+    <div>
+      <div class="sec-title">States</div>
+      <div class="states">
+        <span class="state-lbl">rest</span><span class="state-lbl">hover</span><span class="state-lbl">press</span><span class="state-lbl">focus</span><span class="state-lbl">selected</span>
+        <button class="chip" type="button">Portrait</button>
+        <button class="chip is-hover" type="button">Portrait</button>
+        <button class="chip is-press" type="button">Portrait</button>
+        <button class="chip is-focus" type="button">Portrait</button>
+        <button class="chip is-selected" type="button" aria-pressed="true">Default</button>
+      </div>
+    </div>
+    <div>
+      <div class="sec-title">Reading mode (interactive)</div>
+      <div class="chips" role="group" aria-label="Reading mode">
+        <button class="chip" type="button" aria-pressed="true">Default</button>
+        <button class="chip" type="button" aria-pressed="false">Paged (left to right)</button>
+        <button class="chip" type="button" aria-pressed="false">Paged (right to left)</button>
+        <button class="chip" type="button" aria-pressed="false">Long strip</button>
+        <button class="chip" type="button" aria-pressed="false">Long strip with gaps</button>
+      </div>
+    </div>
+  </div>
+</template>
+<script>
+  taste.setup('filter-chips', (root) => {
+    const group = root.querySelector('.chips');
+    const btns = [...group.querySelectorAll('.chip')];
+    const onClick = (e) => {
+      const btn = e.target.closest('.chip');
+      if (!btn) return;
+      btns.forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+    };
+    group.addEventListener('click', onClick);
+    return () => group.removeEventListener('click', onClick);
+  });
+</script>
+
+<template id="tabs" data-name="Tabs · cyan underline on OLED black and sheet surface" data-w="560">
+  <style>
+    :host { display: block; background: var(--taste-ground); color: var(--taste-ink); font-family: var(--taste-sans); }
+    .wrap { padding: 24px; display: grid; gap: 24px; }
+    .bar { display: flex; gap: 28px; border-bottom: 1px solid var(--taste-line); padding: 0 12px; }
+    .sheet-box { background: var(--taste-surface); border-radius: 24px 24px 12px 12px; padding-top: 8px; overflow: hidden; border: 1px solid #222; }
+    .sheet-bar { display: grid; grid-template-columns: repeat(3, 1fr); border-bottom: 1px solid #26262a; }
+    .tab { position: relative; border: 0; background: transparent; color: var(--taste-ink-soft); font: 500 14px/20px var(--taste-sans);
+           letter-spacing: .01em; padding: 12px 6px 14px; cursor: pointer; transition: color 180ms var(--taste-ease); }
+    .tab:hover { color: var(--taste-ink); }
+    .tab:focus-visible { outline: 2px solid var(--taste-accent); outline-offset: -2px; border-radius: 4px; }
+    .tab[aria-selected="true"] { color: var(--taste-accent); }
+    .tab[aria-selected="true"]::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: 0; height: 3px; border-radius: 3px 3px 0 0; background: var(--taste-accent); }
+    .sheet-bar .tab[aria-selected="true"]::after { left: 20px; right: 20px; }
+    .sheet-note { padding: 16px 20px 20px; font-size: 13px; color: #9e9fa3; }
+    @media (prefers-reduced-motion: reduce) { .tab { transition: none; } }
+  </style>
+  <div class="wrap">
+    <div class="bar" role="tablist" aria-label="Library categories">
+      <button class="tab" type="button" role="tab" aria-selected="true">All</button>
+      <button class="tab" type="button" role="tab" aria-selected="false">Unread (Complete)</button>
+      <button class="tab" type="button" role="tab" aria-selected="false">Favorites</button>
+      <button class="tab" type="button" role="tab" aria-selected="false">To read</button>
+    </div>
+    <div class="sheet-box">
+      <div class="sheet-bar" role="tablist" aria-label="Sheet sections">
+        <button class="tab" type="button" role="tab" aria-selected="true">Reading mode</button>
+        <button class="tab" type="button" role="tab" aria-selected="false">General</button>
+        <button class="tab" type="button" role="tab" aria-selected="false">Custom filter</button>
+      </div>
+      <div class="sheet-note">Sheet surface uses #131313 with 24px top corner radius and #5bd4ff active tab indicator.</div>
+    </div>
+  </div>
+</template>
+<script>
+  taste.setup('tabs', (root) => {
+    const lists = [...root.querySelectorAll('[role="tablist"]')];
+    const cleanups = lists.map((list) => {
+      const onClick = (e) => {
+        const t = e.target.closest('[role="tab"]');
+        if (!t) return;
+        list.querySelectorAll('[role="tab"]').forEach((x) => x.setAttribute('aria-selected', String(x === t)));
+      };
+      list.addEventListener('click', onClick);
+      return () => list.removeEventListener('click', onClick);
+    });
+    return () => cleanups.forEach((fn) => fn());
+  });
+</script>
+
+<template id="cover-grid" data-name="Cover cards · 2:3 art, dual count badges and resume pill" data-w="560">
+  <style>
+    :host { display: block; background: var(--taste-ground); color: var(--taste-ink); font-family: var(--taste-sans); }
+    .grid { padding: 24px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+    .card { display: grid; gap: 7px; align-content: start; }
+    .thumb { position: relative; aspect-ratio: 2 / 3; border-radius: 8px; overflow: hidden; background: #0f161a; }
+    .thumb svg { display: block; width: 100%; height: 100%; }
+    .badges { position: absolute; top: 6px; left: 6px; display: inline-flex; border-radius: 4px; overflow: hidden;
+              font-size: 11px; line-height: 14px; font-weight: 500; font-variant-numeric: tabular-nums; }
+    .badge-mint { background: #93f6bd; color: #0a2e1d; padding: 2px 5px; }
+    .badge-cyan { background: var(--taste-accent); color: #00384d; padding: 2px 5px; }
+    .play { position: absolute; right: 7px; bottom: 7px; width: 34px; height: 34px; border: 0; border-radius: 8px;
+            background: rgb(0 77 97 / .9); color: var(--taste-on-container); display: grid; place-items: center; cursor: pointer;
+            transition: background-color 180ms var(--taste-ease); }
+    .play:hover { background: #006680; }
+    .play:focus-visible { outline: 2px solid var(--taste-accent); outline-offset: 2px; }
+    .caption { font-size: 12px; line-height: 16px; font-weight: 500; color: var(--taste-ink); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    @media (prefers-reduced-motion: reduce) { .play { transition: none; } }
+  </style>
+  <div class="grid">
+    <div class="card">
+      <div class="thumb">
+        <svg viewBox="0 0 160 240" role="img" aria-label="Deep plum-indigo tonal card fill">
+          <defs><linearGradient id="g1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#352047"/><stop offset="1" stop-color="#171426"/></linearGradient></defs>
+          <rect width="160" height="240" fill="url(#g1)"/>
+          <polygon points="-20,180 180,70 180,125 -20,235" fill="#7c4b74" opacity=".24"/>
+          <polygon points="20,240 160,155 160,240" fill="#d4836a" opacity=".16"/>
+        </svg>
+        <div class="badges"><span class="badge-cyan">80</span></div>
+        <button class="play" type="button" aria-label="Resume Harbor Lights"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></button>
+      </div>
+      <div class="caption">Harbor Lights After Five</div>
+    </div>
+
+    <div class="card">
+      <div class="thumb">
+        <svg viewBox="0 0 160 240" role="img" aria-label="Ocean blue-teal tonal card fill">
+          <defs><linearGradient id="g2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#007ab8"/><stop offset="1" stop-color="#06283b"/></linearGradient></defs>
+          <rect width="160" height="240" fill="url(#g2)"/>
+          <polygon points="0,120 160,28 160,92 0,184" fill="#5bd4ff" opacity=".14"/>
+          <polygon points="-10,210 170,130 170,240 -10,240" fill="#001a26" opacity=".48"/>
+        </svg>
+        <div class="badges"><span class="badge-mint">10</span><span class="badge-cyan">9</span></div>
+        <button class="play" type="button" aria-label="Resume Kuroi Nocturne"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></button>
+      </div>
+      <div class="caption">Kuroi Nocturne at Dusk</div>
+    </div>
+
+    <div class="card">
+      <div class="thumb">
+        <svg viewBox="0 0 160 240" role="img" aria-label="Dark emerald-slate tonal card fill">
+          <defs><linearGradient id="g3" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d444a"/><stop offset="1" stop-color="#0c1b20"/></linearGradient></defs>
+          <rect width="160" height="240" fill="url(#g3)"/>
+          <polygon points="0,70 160,15 160,64 0,119" fill="#93f6bd" opacity=".1"/>
+          <polygon points="0,175 160,120 160,240 0,240" fill="#071216" opacity=".55"/>
+        </svg>
+        <div class="badges"><span class="badge-mint">88</span><span class="badge-cyan">113</span></div>
+        <button class="play" type="button" aria-label="Resume Glass Conservatory"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></button>
+      </div>
+      <div class="caption">Glass Conservatory Notes</div>
+    </div>
+  </div>
+</template>
+
+<template id="bottom-nav" data-name="Bottom bar · teal pill indicator and coral count badges" data-w="520">
+  <style>
+    :host { display: block; background: var(--taste-ground); color: var(--taste-ink); font-family: var(--taste-sans); }
+    .wrap { padding: 24px 20px; }
+    .nav { background: #0c0c0c; height: 76px; border-radius: 12px; display: grid; grid-template-columns: repeat(5, 1fr); align-items: center; padding: 0 6px; }
+    .item { position: relative; border: 0; background: transparent; color: var(--taste-ink-soft); display: grid; justify-items: center; gap: 4px; padding: 6px 0; cursor: pointer; font-family: var(--taste-sans); }
+    .item:focus-visible { outline: 2px solid var(--taste-accent); outline-offset: 2px; border-radius: 8px; }
+    .pill { width: 58px; height: 32px; border-radius: 999px; display: grid; place-items: center; transition: background-color 180ms var(--taste-ease), color 180ms var(--taste-ease); }
+    .item:hover .pill { background: rgb(255 255 255 / .06); }
+    .item[aria-current="page"] .pill { background: var(--taste-container); color: var(--taste-on-container); }
+    .lbl { font-size: 12px; line-height: 16px; font-weight: 500; letter-spacing: .01em; transition: color 180ms var(--taste-ease); }
+    .item[aria-current="page"] .lbl { color: var(--taste-accent); }
+    .badge { position: absolute; top: 4px; left: 53%; background: #f1bab7; color: #5c1614; font-size: 11px; line-height: 14px; font-weight: 500;
+             padding: 1px 6px; border-radius: 999px; font-variant-numeric: tabular-nums; }
+    @media (prefers-reduced-motion: reduce) { .pill, .lbl { transition: none; } }
+  </style>
+  <div class="wrap">
+    <nav class="nav" aria-label="Primary sections">
+      <button class="item" type="button">
+        <span class="pill"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="4" width="16" height="14" rx="2"/><path d="M10 8v6l5-3z"/></svg></span>
+        <span class="lbl">Video</span>
+      </button>
+      <button class="item" type="button" aria-current="page">
+        <span class="pill"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M4 6H2v14a2 2 0 0 0 2 2h14v-2H4zm16-4H8a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zm-1 9-2.5-1.5L14 11V4h5z"/></svg></span>
+        <span class="lbl">Library</span>
+      </button>
+      <button class="item" type="button">
+        <span class="pill"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg></span>
+        <span class="lbl">Updates</span>
+        <span class="badge">50</span>
+      </button>
+      <button class="item" type="button">
+        <span class="pill"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><polygon points="10,14 15,9 14,14" fill="currentColor" stroke="none"/></svg></span>
+        <span class="lbl">Browse</span>
+        <span class="badge">2</span>
+      </button>
+      <button class="item" type="button">
+        <span class="pill"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="6" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="18" cy="12" r="1.8"/></svg></span>
+        <span class="lbl">More</span>
+      </button>
+    </nav>
+  </div>
+</template>
+<script>
+  taste.setup('bottom-nav', (root) => {
+    const nav = root.querySelector('.nav');
+    const items = [...nav.querySelectorAll('.item')];
+    const onClick = (e) => {
+      const btn = e.target.closest('.item');
+      if (!btn) return;
+      items.forEach((b) => (b === btn ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')));
+    };
+    nav.addEventListener('click', onClick);
+    return () => nav.removeEventListener('click', onClick);
+  });
+</script>
+
+<template id="toast" data-name="Notification banner · slate surface alert on black" data-w="480">
+  <style>
+    :host { display: block; background: var(--taste-ground); color: var(--taste-ink); font-family: var(--taste-sans); }
+    .wrap { padding: 24px; }
+    .banner { background: #1a1e21; border-radius: 18px; padding: 14px 16px; display: grid; grid-template-columns: 36px 1fr auto; gap: 14px; align-items: start; }
+    .avatar { width: 36px; height: 36px; border-radius: 999px; background: #0f1215; display: grid; place-items: center; }
+    .title { font-size: 14px; line-height: 20px; font-weight: 500; color: var(--taste-ink); }
+    .sub { font-size: 13px; line-height: 18px; color: #9e9fa3; margin-top: 2px; }
+    .right { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: #9e9fa3; }
+    .exp { width: 24px; height: 24px; border: 0; border-radius: 999px; background: transparent; color: #9e9fa3; display: grid; place-items: center; cursor: pointer;
+           transition: background-color 180ms var(--taste-ease), color 180ms var(--taste-ease); }
+    .exp:hover { background: rgb(255 255 255 / .08); color: var(--taste-ink); }
+    .exp:focus-visible { outline: 2px solid var(--taste-accent); outline-offset: 2px; }
+    @media (prefers-reduced-motion: reduce) { .exp { transition: none; } }
+  </style>
+  <div class="wrap">
+    <div class="banner">
+      <div class="avatar" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="#d82b3a"><path d="M5 17 17 5l-2 7 4 3-7 3-2 4z"/></svg>
+      </div>
+      <div>
+        <div class="title">Library sync paused</div>
+        <div class="sub">connection timed out</div>
+      </div>
+      <div class="right">
+        <span>Just now</span>
+        <button class="exp" type="button" aria-label="Expand notification">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="m7 10 5 5 5-5"/></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<template id="application" data-name="Application · desktop reader preferences popover" data-w="580">
+  <style>
+    :host { display: block; background: var(--taste-ground); color: var(--taste-ink); font-family: var(--taste-sans); }
+    .wrap { padding: 26px; display: grid; place-items: center; }
+    .popover { width: 100%; max-width: 480px; background: var(--taste-surface); border: 1px solid #26262a; border-radius: 16px; overflow: hidden; }
+    .tabs { display: grid; grid-template-columns: repeat(3, 1fr); border-bottom: 1px solid #26262a; }
+    .tab { position: relative; border: 0; background: transparent; color: var(--taste-ink-soft); font: 500 14px/20px var(--taste-sans); padding: 14px 8px; cursor: pointer;
+           transition: color 180ms var(--taste-ease); }
+    .tab:hover { color: var(--taste-ink); }
+    .tab:focus-visible { outline: 2px solid var(--taste-accent); outline-offset: -2px; border-radius: 4px; }
+    .tab[aria-selected="true"] { color: var(--taste-accent); }
+    .tab[aria-selected="true"]::after { content: ""; position: absolute; left: 22px; right: 22px; bottom: 0; height: 3px; border-radius: 3px 3px 0 0; background: var(--taste-accent); }
+    .body { padding: 20px; display: grid; gap: 18px; }
+    .sec { display: grid; gap: 10px; }
+    .sec-h { font-size: 14px; line-height: 20px; font-weight: 500; color: var(--taste-ink-soft); }
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+    .chip { height: 32px; padding: 0 15px; border-radius: 8px; font: 500 14px/1 var(--taste-sans); color: var(--taste-ink-soft); background: var(--taste-surface);
+            border: 1px solid var(--taste-line); cursor: pointer; transition: background-color 180ms var(--taste-ease), color 180ms var(--taste-ease), border-color 180ms var(--taste-ease); }
+    .chip:hover { background: #1d2022; border-color: #5a5d62; color: var(--taste-ink); }
+    .chip:focus-visible { outline: 2px solid var(--taste-accent); outline-offset: 2px; }
+    .chip[aria-pressed="true"] { background: var(--taste-container); border-color: transparent; color: var(--taste-on-container); }
+    .slider-pill { height: 46px; border-radius: 999px; background: var(--taste-float); padding: 0 16px; display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 14px; }
+    .track { position: relative; height: 34px; border: 0; padding: 0; background: transparent; display: flex; align-items: center; cursor: pointer; }
+    .track:focus-visible { outline: 2px solid var(--taste-accent); outline-offset: 3px; border-radius: 999px; }
+    .fill { height: 12px; border-radius: 999px 0 0 999px; background: var(--taste-accent); }
+    .rest { height: 12px; border-radius: 0 999px 999px 0; background: var(--taste-container); }
+    .bar { position: absolute; top: 1px; width: 4px; height: 32px; border-radius: 999px; background: var(--taste-accent); transform: translateX(-2px); pointer-events: none; }
+    .val { font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--taste-on-container); min-width: 34px; text-align: right; }
+    .toggle-row { display: flex; justify-content: space-between; align-items: center; }
+    .switch { width: 46px; height: 28px; border-radius: 999px; border: 1px solid var(--taste-line); background: var(--taste-float); padding: 3px; display: flex; align-items: center; cursor: pointer;
+              transition: background-color 180ms var(--taste-ease), border-color 180ms var(--taste-ease); }
+    .switch:focus-visible { outline: 2px solid var(--taste-accent); outline-offset: 2px; }
+    .knob { width: 20px; height: 20px; border-radius: 999px; background: var(--taste-ink-soft); transition: transform 180ms var(--taste-ease), background-color 180ms var(--taste-ease); }
+    .switch[aria-checked="true"] { background: var(--taste-container); border-color: transparent; }
+    .switch[aria-checked="true"] .knob { transform: translateX(18px); background: var(--taste-accent); }
+    .foot { display: flex; justify-content: space-between; align-items: center; padding-top: 4px; }
+    .hint { font-size: 12px; color: #9e9fa3; }
+    .done { height: 34px; padding: 0 18px; border-radius: 999px; border: 0; background: var(--taste-container); color: var(--taste-on-container);
+            font: 500 13px/1 var(--taste-sans); cursor: pointer; transition: background-color 180ms var(--taste-ease); }
+    .done:hover { background: #006179; }
+    .done:focus-visible { outline: 2px solid var(--taste-accent); outline-offset: 2px; }
+    @media (prefers-reduced-motion: reduce) { .tab, .chip, .switch, .knob, .done { transition: none; } }
+  </style>
+  <div class="wrap">
+    <div class="popover">
+      <div class="tabs" role="tablist" aria-label="Popover panels">
+        <button class="tab" type="button" role="tab" aria-selected="true">Layout</button>
+        <button class="tab" type="button" role="tab" aria-selected="false">General</button>
+        <button class="tab" type="button" role="tab" aria-selected="false">Color filter</button>
+      </div>
+      <div class="body">
+        <div class="sec">
+          <div class="sec-h">Scale type</div>
+          <div class="chips" role="group" aria-label="Scale type">
+            <button class="chip" type="button" aria-pressed="true">Fit screen</button>
+            <button class="chip" type="button" aria-pressed="false">Fit width</button>
+            <button class="chip" type="button" aria-pressed="false">Fit height</button>
+            <button class="chip" type="button" aria-pressed="false">Original</button>
+          </div>
+        </div>
+        <div class="sec">
+          <div class="sec-h">Side padding</div>
+          <div class="slider-pill">
+            <button class="track" type="button" role="slider" aria-label="Side padding" aria-valuemin="0" aria-valuemax="48" aria-valuenow="16">
+              <div class="fill" style="width: 33%"></div>
+              <div class="rest" style="width: 67%"></div>
+              <div class="bar" style="left: 33%"></div>
+            </button>
+            <span class="val">16 px</span>
+          </div>
+        </div>
+        <div class="toggle-row">
+          <span class="sec-h">Keep screen awake</span>
+          <button class="switch" type="button" role="switch" aria-checked="true" aria-label="Keep screen awake"><span class="knob"></span></button>
+        </div>
+        <div class="foot">
+          <span class="hint" data-status>Synced per series</span>
+          <button class="done" type="button">Done</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+<script>
+  taste.setup('application', (root) => {
+    const tabs = [...root.querySelectorAll('[role="tab"]')];
+    const chips = [...root.querySelectorAll('.chip')];
+    const sw = root.querySelector('[role="switch"]');
+    const track = root.querySelector('.track');
+    const fill = root.querySelector('.fill');
+    const rest = root.querySelector('.rest');
+    const bar = root.querySelector('.bar');
+    const val = root.querySelector('.val');
+    const status = root.querySelector('[data-status]');
+    const done = root.querySelector('.done');
+    const setPad = (px) => {
+      const clamped = Math.max(0, Math.min(48, Math.round(px)));
+      const pct = Math.round((clamped / 48) * 100);
+      fill.style.width = pct + '%';
+      rest.style.width = (100 - pct) + '%';
+      bar.style.left = pct + '%';
+      val.textContent = clamped + ' px';
+      track.setAttribute('aria-valuenow', String(clamped));
+    };
+    const onTab = (e) => {
+      const t = e.target.closest('[role="tab"]');
+      if (t) tabs.forEach((x) => x.setAttribute('aria-selected', String(x === t)));
+    };
+    const onChip = (e) => {
+      const c = e.target.closest('.chip');
+      if (c) chips.forEach((x) => x.setAttribute('aria-pressed', String(x === c)));
+    };
+    const onSwitch = () => sw.setAttribute('aria-checked', String(sw.getAttribute('aria-checked') !== 'true'));
+    const onTrack = (e) => {
+      const r = track.getBoundingClientRect();
+      if (!r.width) return;
+      setPad(((e.clientX - r.left) / r.width) * 48);
+    };
+    const onDone = () => { status.textContent = 'Saved locally'; };
+    root.querySelector('.tabs').addEventListener('click', onTab);
+    root.querySelector('.chips').addEventListener('click', onChip);
+    sw.addEventListener('click', onSwitch);
+    track.addEventListener('pointerdown', onTrack);
+    done.addEventListener('click', onDone);
+    return () => {
+      sw.removeEventListener('click', onSwitch);
+      track.removeEventListener('pointerdown', onTrack);
+      done.removeEventListener('click', onDone);
+    };
+  });
+</script>
+</body>
+</html>
