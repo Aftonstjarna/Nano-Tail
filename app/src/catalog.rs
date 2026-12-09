@@ -17,8 +17,6 @@ use gpui::{
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-const PAD: f32 = 40.;
-const GAP: f32 = 16.;
 const CARD_MIN: f32 = 300.;
 
 #[derive(Clone, Copy)]
@@ -347,7 +345,7 @@ impl Catalog {
         });
         div()
             .w_full()
-            .px(u(PAD))
+            .px(u(crate::page_pad()))
             .pt(u(24.))
             .flex()
             .flex_col()
@@ -478,7 +476,7 @@ impl Catalog {
         let remove = small_button(SharedString::from(format!("rm-{}", row_key(&e))), "Remove", false).on_click(cx.listener(move |this, _, _, cx| this.remove(&row, cx)));
         let body = div()
             .w_full()
-            .px(u(PAD))
+            .px(u(crate::page_pad()))
             .child(
                 div()
                     .w_full()
@@ -584,7 +582,7 @@ impl Catalog {
                 };
                 div()
                     .id(name)
-                    .px(u(PAD))
+                    .px(u(crate::page_pad()))
                     .pt(u(24.))
                     .pb(u(10.))
                     .flex()
@@ -613,7 +611,7 @@ impl Catalog {
             Some(Item::Row(r)) => {
                 let cards: Vec<AnyElement> =
                     (r * self.cols..((r + 1) * self.cols).min(self.available.len())).map(|i| self.card(i, cx)).collect();
-                div().flex().gap(u(GAP)).px(u(PAD)).pb(u(GAP)).children(cards).into_any_element()
+                div().flex().gap(u(crate::catalog_gap())).px(u(crate::page_pad())).pb(u(crate::catalog_gap())).children(cards).into_any_element()
             }
             Some(Item::Empty) => {
                 let text = if self.store.read(cx).repos().is_empty() {
@@ -621,7 +619,7 @@ impl Catalog {
                 } else {
                     "No extensions match."
                 };
-                div().px(u(PAD)).py_4().text_color(rgb(MUTED)).child(text).into_any_element()
+                div().px(u(crate::page_pad())).py_4().text_color(rgb(MUTED)).child(text).into_any_element()
             }
             None => div().into_any_element(),
         }
@@ -741,7 +739,7 @@ impl Render for Catalog {
         // An installed row is 73 tall
         let at: Vec<(String, f32)> = self.installed.iter().enumerate().map(|(i, e)| (row_key(e), i as f32 * 73.)).collect();
         self.moves.step(&self.store.read(cx).prefs().pinned, at);
-        (self.cols, self.card_w) = grid(crate::content_width(window), PAD, GAP, CARD_MIN);
+        (self.cols, self.card_w) = grid(crate::content_width(window), crate::page_pad(), crate::catalog_gap(), CARD_MIN);
         let (lang, nsfw) = (self.lang.clone(), self.nsfw);
         let top = &self.top_langs;
 
@@ -783,7 +781,7 @@ impl Render for Catalog {
                 .flex_col()
                 .child(
                     div()
-                        .px(u(PAD))
+                        .px(u(crate::page_pad()))
                         .pt(u(16.))
                         .flex()
                         .flex_wrap()
@@ -822,7 +820,7 @@ impl Render for Catalog {
             .flex_col()
             .child(
                 div()
-                    .px(u(PAD))
+                    .px(u(crate::page_pad()))
                     .pt(u(28.))
                     .flex()
                     .items_end()

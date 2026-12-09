@@ -40,7 +40,6 @@ pub struct Dial {
 
 impl EventEmitter<Picked> for Dial {}
 
-const PAD: f32 = 6.;
 const SEARCH_H: f32 = 36.;
 const ARROW_H: f32 = 24.;
 const ROW: f32 = 34.;
@@ -101,7 +100,7 @@ impl Dial {
             let run = gpui::TextRun { len: l.len(), font: style.font(), color: style.color, background_color: None, underline: None, strikethrough: None };
             f32::from(window.text_system().shape_line(l.clone(), u(15.), &[run], None).width) / crate::zoom()
         });
-        self.drawer_w = (widest.fold(0., f32::max) + 2. * (PAD + ROW_INSET + 13.)).clamp(150., 340.);
+        self.drawer_w = (widest.fold(0., f32::max) + 2. * (crate::dial_pad() + ROW_INSET + 13.)).clamp(150., 340.);
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -111,7 +110,7 @@ impl Dial {
         let pick = row.and_then(|r| shown.get(r).map(|&i| (r, i)));
         let fly = pick.map(|(r, i)| {
             let (top, _, _) = place(r as f32, self.at as f32, shown.len());
-            (self.labels[i].clone(), self.drawer_x + PAD + ROW_INSET, PAD + SEARCH_H + ARROW_H + top)
+            (self.labels[i].clone(), self.drawer_x + crate::dial_pad() + ROW_INSET, crate::dial_pad() + SEARCH_H + ARROW_H + top)
         });
         if let Some((_, i)) = pick {
             self.selected = i;
@@ -253,7 +252,7 @@ impl Dial {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .w(u(self.drawer_w))
-            .p(u(PAD))
+            .p(u(crate::dial_pad()))
             .rounded(u(14.))
             .border_1()
             .border_color(rgb(LINE))
@@ -328,7 +327,7 @@ impl Render for Dial {
                     d.opacity(1. - t).left(u(dx - 24. * t))
                 });
                 let flier = fly.clone().map(|(label, x, y)| {
-                    let w = self.drawer_w - 2. * PAD - 2. * ROW_INSET;
+                    let w = self.drawer_w - 2. * crate::dial_pad() - 2. * ROW_INSET;
                     div().absolute().h(u(ROW)).flex().items_center().justify_center().overflow_hidden().text_color(rgb(TEXT)).whitespace_nowrap().child(label).with_animation(
                         ("dial-fly", moves),
                         Animation::new(LEAVE).with_easing(ease_out_quint()),

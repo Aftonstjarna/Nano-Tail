@@ -397,11 +397,21 @@ pub fn visible_chapters(chapters: &[Value], hidden: &[String]) -> Vec<Value> {
 }
 
 /// Plain settings with no side effects, changed through `edit_prefs`.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Density {
+    #[default]
+    Touch,
+    Classic,
+}
+
 #[derive(Serialize, Deserialize, Default, Clone)]
 pub struct Prefs {
     /// Unset means sized for this machine.
     #[serde(default)]
     pub host_heap_mb: Option<u32>,
+    #[serde(default)]
+    pub density: Density,
     #[serde(default)]
     pub vertical_reader: bool,
     /// Paged mode turns pages right to left, as most manga reads.

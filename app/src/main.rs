@@ -58,7 +58,7 @@ use reader::{Reader, ReaderEvent};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 /// mimalloc hands freed decode buffers back to macOS. The system allocator sat on 341 MB.
@@ -96,7 +96,48 @@ pub fn u(v: f32) -> gpui::Pixels {
     px(v * zoom())
 }
 
-static SIDEBAR: AtomicU32 = AtomicU32::new(sidebar::WIDE.to_bits());
+static DENSITY: AtomicU8 = AtomicU8::new(0);
+
+pub fn density() -> crate::store::Density {
+    match DENSITY.load(Ordering::Relaxed) {
+        1 => crate::store::Density::Classic,
+        _ => crate::store::Density::Touch,
+    }
+}
+
+pub fn set_density(d: crate::store::Density) {
+    DENSITY.store(matches!(d, crate::store::Density::Classic) as u8, Ordering::Relaxed);
+}
+
+pub fn page_pad() -> f32 {
+    match density() { _ => 40. }
+}
+pub fn panel_pad() -> f32 {
+    match density() { _ => 24. }
+}
+pub fn library_gap() -> f32 {
+    match density() { _ => 20. }
+}
+pub fn catalog_gap() -> f32 {
+    match density() { _ => 16. }
+}
+pub fn grid_gap() -> f32 {
+    match density() { _ => 24. }
+}
+pub fn dial_pad() -> f32 {
+    match density() { _ => 6. }
+}
+pub fn sidebar_wide() -> f32 {
+    match density() { _ => 232. }
+}
+pub fn sidebar_narrow() -> f32 {
+    match density() { _ => 64. }
+}
+pub fn series_panel_width() -> f32 {
+    match density() { _ => 440. }
+}
+
+static SIDEBAR: AtomicU32 = AtomicU32::new(232f32.to_bits());
 
 fn set_sidebar_width(w: f32) {
     SIDEBAR.store(w.to_bits(), Ordering::Relaxed);
@@ -624,10 +665,11 @@ impl Root {
         let store = cx.new(|_| store);
         sync::run(store.clone(), cx);
         set_zoom(store.read(cx).zoom());
+        set_density(store.read(cx).prefs().density);
         downloads::apply(&store.read(cx).prefs().download_dir, store.read(cx).prefs().download_format);
         page_cache::set_cap_mb(store.read(cx).page_cache_mb());
         solver::set_url(store.read(cx).solver_url());
-        set_sidebar_width(if store.read(cx).prefs().sidebar_collapsed { sidebar::NARROW } else { sidebar::WIDE });
+        set_sidebar_width(if store.read(cx).prefs().sidebar_collapsed { sidebar_narrow() } else { sidebar_wide() });
         let registry = cx.new(|cx| Registry::new(host, data_dir.clone(), cx));
         let repos = store.read(cx).repos().to_vec();
         registry.update(cx, |r, cx| r.load_cached_index(repos, cx));
@@ -895,7 +937,8 @@ impl Root {
         let open = self.manga.is_some();
         let view = self.manga.as_ref().map(|(m, _)| m.clone()).or_else(|| self.closing.clone()).filter(|_| self.migrate.is_none());
         let panel = view.map(|view| {
-            let (from, to) = if open { (0., manga::PANEL) } else { (manga::PANEL, 0.) };
+            let panel_w = series_panel_width();
+            let (from, to) = if open { (0., panel_w) } else { (panel_w, 0.) };
             div()
                 .flex_none()
                 .relative()
@@ -905,7 +948,7 @@ impl Root {
                 .border_color(rgb(RULE))
                 .bg(rgb(PANEL_BG))
                 // A fixed width pinned to the right, so it slides in whole instead of rewrapping.
-                .child(div().absolute().top_0().bottom_0().right_0().w(u(manga::PANEL)).child(view))
+                .child(div().absolute().top_0().bottom_0().right_0().w(u(panel_w)).child(view))
                 .with_animation(("panel", self.panel_moves), Animation::new(SLIDE).with_easing(gpui::ease_out_quint()), move |d, t| {
                     let w = from + (to - from) * t;
                     PANEL.store(w.to_bits(), Ordering::Relaxed);

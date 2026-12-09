@@ -15,7 +15,6 @@ use gpui::{
 use std::collections::HashMap;
 use serde_json::{Value, json};
 
-const PAD: f32 = 40.;
 const CARD: f32 = 120.;
 
 enum Results {
@@ -209,7 +208,7 @@ impl Render for GlobalSearch {
             // Without this a sideways swipe over a row also moves the page up and down
             .restrict_scroll_to_axis()
             .track_scroll(&self.scroll)
-            .px(u(PAD))
+            .px(u(crate::page_pad()))
             .pt(u(28.))
             .pb(u(40.))
             .child(div().flex().flex_wrap().items_end().gap_4().child(div().flex_1().min_w_0().child(heading("Search", note))).child(div().w(u(360.)).max_w_full().child(self.input.clone())))

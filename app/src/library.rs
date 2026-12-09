@@ -19,8 +19,6 @@ use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use std::sync::Arc;
 
-const PAD: f32 = 40.;
-const GAP: f32 = 20.;
 /// How many recent chapters the Updates page lists.
 const UPDATES: usize = 100;
 const CONTINUE_READING_SIZE: usize = 10;
@@ -416,19 +414,19 @@ impl Library {
                         Some((done, total)) => format!("CHECKING {done}/{total}"),
                         None => format!("{fresh} NEW IN YOUR LIBRARY"),
                     };
-                    return div().px(u(PAD)).pt(u(32.)).child(heading("Updates", note)).into_any_element();
+                    return div().px(u(crate::page_pad())).pt(u(32.)).child(heading("Updates", note)).into_any_element();
                 }
-                div().px(u(PAD)).pt(u(32.)).child(heading("Library", note)).into_any_element()
+                div().px(u(crate::page_pad())).pt(u(32.)).child(heading("Library", note)).into_any_element()
             }
             Some(Item::Shelf) => self.shelf(cx),
             Some(Item::Controls) => self.controls(cx),
             Some(Item::NoMatch) => {
                 let text = if self.updates_page { "No new chapters yet. Series you add to your library show up here when they update." } else { "Nothing here with this filter." };
-                div().mx(u(PAD)).mt(u(24.)).p(u(40.)).rounded(u(12.)).border_1().border_color(rgb(LINE)).flex().justify_center().text_color(rgb(MUTED)).child(text).into_any_element()
+                div().mx(u(crate::page_pad())).mt(u(24.)).p(u(40.)).rounded(u(12.)).border_1().border_color(rgb(LINE)).flex().justify_center().text_color(rgb(MUTED)).child(text).into_any_element()
             }
             Some(Item::Line(row)) => self.line(row, cx),
             Some(Item::Empty) => div()
-                .px(u(PAD))
+                .px(u(crate::page_pad()))
                 .pt(u(24.))
                 .flex()
                 .flex_col()
@@ -441,7 +439,7 @@ impl Library {
                 let start = row * self.cols;
                 let end = (start + self.cols).min(self.shown.len());
                 let cards: Vec<AnyElement> = (start..end).map(|i| self.card(self.shown[i], cx)).collect();
-                div().flex().gap(u(GAP)).px(u(PAD)).pt(u(24.)).children(cards).into_any_element()
+                div().flex().gap(u(crate::library_gap())).px(u(crate::page_pad())).pt(u(24.)).children(cards).into_any_element()
             }
             Some(Item::Day(i)) => {
                 let day = &self.drops[i].day;
@@ -453,12 +451,12 @@ impl Library {
                 } else {
                     day_label(self.drops[i].at)
                 };
-                div().px(u(PAD)).pt(u(28.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child(label).into_any_element()
+                div().px(u(crate::page_pad())).pt(u(28.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child(label).into_any_element()
             }
             Some(Item::Drops(start, end)) => {
                 let w = self.drop_w;
                 let cards: Vec<AnyElement> = (start..end).map(|i| div().w(u(w)).flex_none().child(self.drop_card(i, cx)).into_any_element()).collect();
-                div().w_full().px(u(PAD)).pb(u(12.)).flex().gap(u(12.)).children(cards).into_any_element()
+                div().w_full().px(u(crate::page_pad())).pb(u(12.)).flex().gap(u(12.)).children(cards).into_any_element()
             }
             None => div().into_any_element(),
         }
@@ -476,7 +474,7 @@ impl Library {
     }
 
     fn shelf(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let avail = self.width / crate::zoom() - 2. * PAD;
+        let avail = self.width / crate::zoom() - 2. * crate::page_pad();
         let n = ((avail + 14.) / 314.).floor().clamp(1., 3.) as usize;
         let w = (avail - 14. * (n - 1) as f32) / n as f32;
         let cards: Vec<AnyElement> = self.shelf.clone().into_iter().take(CONTINUE_READING_SIZE).map(|ix| {
@@ -605,7 +603,7 @@ impl Library {
 
         div()
             .w_full()
-            .px(u(PAD))
+            .px(u(crate::page_pad()))
             .pt(u(30.))
             .flex()
             .flex_col()
@@ -670,7 +668,7 @@ impl Library {
     fn controls(&mut self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .w_full()
-            .px(u(PAD))
+            .px(u(crate::page_pad()))
             .pt(u(36.))
             .flex()
             .flex_wrap()
@@ -826,7 +824,7 @@ impl Library {
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(i, ev.position, cx)))
             .child(crate::long_press_target(cx.listener(move |this, ev: &gpui::LongPressEvent, _, cx| this.menu(i, ev.start_position, cx))))
             .on_click(cx.listener(move |this, _, _, cx| this.open(i, cx)));
-        div().w_full().px(u(PAD)).child(row).into_any_element()
+        div().w_full().px(u(crate::page_pad())).child(row).into_any_element()
     }
 
     fn card(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -992,7 +990,7 @@ impl Render for Library {
         let width = crate::content_width(window);
         let (was_width, was_cols) = (self.width, self.cols);
         self.width = width;
-        (self.cols, self.card_w) = grid(width, PAD, GAP, CARD_W);
+        (self.cols, self.card_w) = grid(width, crate::page_pad(), crate::library_gap(), CARD_W);
         let undo_count = self.store.read(cx).history_undo().len();
         self.undo_count = undo_count;
         let data_key = (self.data_gen, self.updates_page);
@@ -1094,7 +1092,7 @@ impl Render for Library {
             if self.drops.is_empty() {
                 items.push(Item::NoMatch);
             }
-            let avail = self.width / crate::zoom() - 2. * PAD;
+            let avail = self.width / crate::zoom() - 2. * crate::page_pad();
             let cols = ((avail + 12.) / 472.).floor().max(1.) as usize;
             self.drop_w = (avail - 12. * (cols - 1) as f32) / cols as f32;
             let mut start = 0;

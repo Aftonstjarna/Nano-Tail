@@ -139,6 +139,7 @@ fn settings(d: &Data) -> Settings {
     let mut out = Settings {
         scalars: vec![
             ("host_heap_mb", opt(p.host_heap_mb)),
+            ("density", text(if p.density == crate::store::Density::Classic { "classic" } else { "touch" })),
             ("vertical_reader", flag(p.vertical_reader)),
             ("right_to_left", flag(p.right_to_left)),
             ("double_page", flag(p.double_page)),
@@ -223,6 +224,11 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     };
     let p = &mut d.prefs;
     p.host_heap_mb = opt("host_heap_mb", p.host_heap_mb);
+    p.density = match scalars.get("density") {
+        Some(Sql::Text(v)) if v == "classic" => crate::store::Density::Classic,
+        Some(Sql::Text(_)) => crate::store::Density::Touch,
+        _ => p.density,
+    };
     p.vertical_reader = on("vertical_reader", p.vertical_reader);
     p.right_to_left = on("right_to_left", p.right_to_left);
     p.double_page = on("double_page", p.double_page);
@@ -801,6 +807,7 @@ mod tests {
             page_cache_mb: Some(512),
             prefs: Prefs {
                 host_heap_mb: Some(2048),
+                density: crate::store::Density::Classic,
                 vertical_reader: true,
                 right_to_left: true,
                 double_page: true,
@@ -940,6 +947,7 @@ mod tests {
         expected.prefs.pinned.clear();
         expected.prefs.double_page = false;
         expected.prefs.page_gap = 0;
+        expected.prefs.density = crate::store::Density::Touch;
         (expected.prefs.migrate_skip_chapters, expected.prefs.migrate_skip_categories, expected.prefs.migrate_delete_downloads) = (false, false, false);
         for l in expected.trackers.values_mut() {
             l.score_format.clear();

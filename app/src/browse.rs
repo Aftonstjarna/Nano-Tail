@@ -20,8 +20,6 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::ops::Range;
 
-const GAP: f32 = 24.;
-const PAD: f32 = 40.;
 
 pub struct OpenManga {
     pub source: Source,
@@ -337,7 +335,7 @@ pub(crate) fn segment(id: impl Into<gpui::ElementId>, label: impl Into<SharedStr
 impl Render for Browse {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = crate::content_width(window);
-        let (cols, card_w) = grid(width, PAD, GAP, CARD_W);
+        let (cols, card_w) = grid(width, crate::page_pad(), crate::grid_gap(), CARD_W);
         self.card_w = card_w;
         let rows = self.mangas.len().div_ceil(cols);
         let registry = self.registry.read(cx);
@@ -479,7 +477,7 @@ impl Render for Browse {
             .flex_col()
             .child(
                 div()
-                    .px(u(PAD))
+                    .px(u(crate::page_pad()))
                     .pt(u(28.))
                     .pb(u(12.))
                     .flex()
@@ -509,7 +507,7 @@ impl Render for Browse {
             .when(self.failed && !broken, |d| {
                 d.child(
                     div()
-                        .px(u(PAD))
+                        .px(u(crate::page_pad()))
                         .pt(u(16.))
                         .flex()
                         .items_center()
@@ -538,7 +536,7 @@ impl Render for Browse {
                                 let start = row * cols;
                                 let end = (start + cols).min(this.mangas.len());
                                 let cards: Vec<_> = (start..end).map(|i| this.card(i, cx)).collect();
-                                div().flex().gap(u(GAP)).px(u(PAD)).py(u(GAP / 2.)).children(cards)
+                                div().flex().gap(u(crate::grid_gap())).px(u(crate::page_pad())).py(u(crate::grid_gap() / 2.)).children(cards)
                             })
                             .collect::<Vec<_>>()
                     }),

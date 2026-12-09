@@ -17,8 +17,6 @@ use gpui::{
 use std::ops::Range;
 use std::sync::Arc;
 
-const PAD: f32 = 40.;
-const GAP: f32 = 24.;
 
 pub struct History {
     /// Held here so the position survives the reader covering this screen
@@ -151,7 +149,7 @@ impl Render for History {
                 .collect();
             self.built = Some(self.data_gen);
         }
-        (self.cols, self.card_w) = grid(crate::content_width(window), PAD, GAP, CARD_W);
+        (self.cols, self.card_w) = grid(crate::content_width(window), crate::page_pad(), crate::grid_gap(), CARD_W);
         let (count, cols) = (self.rows.len(), self.cols);
         div()
             .size_full()
@@ -159,7 +157,7 @@ impl Render for History {
             .flex_col()
             .child(
                 div()
-                    .px(u(PAD))
+                    .px(u(crate::page_pad()))
                     .pt(u(28.))
                     .pb(u(12.))
                     .flex()
@@ -177,7 +175,7 @@ impl Render for History {
                     }),
             )
             .when(undo_count > 0, |d| {
-                d.child(div().px(u(PAD)).mb(u(8.)).child(crate::history_undo_banner(
+                d.child(div().px(u(crate::page_pad())).mb(u(8.)).child(crate::history_undo_banner(
                     "hist",
                     self.store.clone(),
                     undo_count,
@@ -185,7 +183,7 @@ impl Render for History {
             })
             .children((count == 0).then(|| {
                 div()
-                    .px(u(PAD))
+                    .px(u(crate::page_pad()))
                     .pt(u(20.))
                     .text_color(rgb(MUTED))
                     .child("Nothing read yet.")
@@ -200,7 +198,7 @@ impl Render for History {
                             .map(|row| {
                                 let cards: Vec<AnyElement> =
                                     (row * cols..((row + 1) * cols).min(this.rows.len())).map(|i| this.card(i, now, cx)).collect();
-                                div().flex().gap(u(GAP)).px(u(PAD)).py(u(GAP / 2.)).children(cards)
+                                div().flex().gap(u(crate::grid_gap())).px(u(crate::page_pad())).py(u(crate::grid_gap() / 2.)).children(cards)
                             })
                             .collect::<Vec<_>>()
                     }),

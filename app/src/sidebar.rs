@@ -4,9 +4,6 @@ use crate::store::SyncStatus;
 use crate::*;
 use gpui::{Animation, AnimationExt, StyledImage};
 
-pub const WIDE: f32 = 232.;
-pub const NARROW: f32 = 64.;
-
 struct Tip(SharedString);
 
 /// The source being dragged, and whether it is in the pinned group
@@ -344,7 +341,7 @@ impl Root {
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
             );
 
-        let (from, to) = if narrow { (WIDE, NARROW) } else { (NARROW, WIDE) };
+        let (from, to) = if narrow { (crate::sidebar_wide(), crate::sidebar_narrow()) } else { (crate::sidebar_narrow(), crate::sidebar_wide()) };
         // The first frame starts settled, so launching doesn't play the slide.
         let from = if self.sidebar_moves == 0 { to } else { from };
         div()

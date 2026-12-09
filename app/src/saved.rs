@@ -13,8 +13,6 @@ use gpui::{
 use serde_json::{Value, json};
 use std::ops::Range;
 
-const PAD: f32 = 40.;
-const GAP: f32 = 24.;
 
 struct Row {
     source: Source,
@@ -139,7 +137,7 @@ impl Saved {
 
 impl Render for Saved {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        (self.cols, self.card_w) = grid(crate::content_width(window), PAD, GAP, CARD_W);
+        (self.cols, self.card_w) = grid(crate::content_width(window), crate::page_pad(), crate::grid_gap(), CARD_W);
         let store = self.store.read(cx);
         self.shown = (0..self.rows.len()).filter(|&i| {
             let row = &self.rows[i];
@@ -152,8 +150,8 @@ impl Render for Saved {
             .size_full()
             .flex()
             .flex_col()
-            .child(div().px(u(PAD)).pt(u(28.)).pb(u(12.)).child(heading("Downloaded", format!("{count} series · {chapters} chapters"))))
-            .children((count == 0 && self.scanned).then(|| div().px(u(PAD)).pt(u(20.)).text_color(rgb(MUTED)).child("Nothing downloaded yet. Right-click a chapter on a series' page to download it.")))
+            .child(div().px(u(crate::page_pad())).pt(u(28.)).pb(u(12.)).child(heading("Downloaded", format!("{count} series · {chapters} chapters"))))
+            .children((count == 0 && self.scanned).then(|| div().px(u(crate::page_pad())).pt(u(20.)).text_color(rgb(MUTED)).child("Nothing downloaded yet. Right-click a chapter on a series' page to download it.")))
             .child(
                 uniform_list(
                     "saved",
@@ -162,7 +160,7 @@ impl Render for Saved {
                         range
                             .map(|row| {
                                 let cards: Vec<AnyElement> = (row * cols..((row + 1) * cols).min(this.shown.len())).map(|k| this.card(this.shown[k], cx)).collect();
-                                div().flex().gap(u(GAP)).px(u(PAD)).py(u(GAP / 2.)).children(cards)
+                                div().flex().gap(u(crate::grid_gap())).px(u(crate::page_pad())).py(u(crate::grid_gap() / 2.)).children(cards)
                             })
                             .collect::<Vec<_>>()
                     }),

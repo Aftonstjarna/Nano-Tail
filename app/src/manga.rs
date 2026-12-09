@@ -17,14 +17,12 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 const DATE_W: f32 = 96.;
-const PAD: f32 = 24.;
 /// Tags shown before the rest are folded away.
 const TAGS_SHOWN: usize = 6;
 /// A description longer than this is folded to DESC_FOLD_H until opened, and can be folded again.
 const DESC_FOLD_CHARS: usize = 240;
 const DESC_FOLD_H: f32 = 84.;
 /// The series panel's width beside the grid.
-pub const PANEL: f32 = 440.;
 
 pub enum MangaEvent {
     Back,
@@ -770,7 +768,7 @@ impl MangaView {
             Some(Item::Bar) => self.bar(cx),
             Some(Item::Header) => div()
                 .w_full()
-                .px(u(PAD))
+                .px(u(crate::panel_pad()))
                 .pt(u(14.))
                 .child(
                     mono(div())
@@ -800,7 +798,7 @@ impl MangaView {
                 let open = self.row_menu.is_some_and(|(m, _)| m == i);
                 div()
                     .w_full()
-                    .px(u(PAD))
+                    .px(u(crate::panel_pad()))
                     .child(
                         div()
                             .id(("chapter", i))
@@ -882,7 +880,7 @@ impl MangaView {
                     .into_any_element()
             }
             Some(Item::Empty) => div()
-                .px(u(PAD))
+                .px(u(crate::panel_pad()))
                 .py_6()
                 .text_color(rgb(MUTED))
                 .child(if self.status.is_empty() { "No chapters match." } else { "" })
@@ -919,7 +917,7 @@ impl MangaView {
             }));
         div()
             .w_full()
-            .px(u(PAD))
+            .px(u(crate::panel_pad()))
             .child(
                 div()
                     .w_full()
@@ -1075,7 +1073,7 @@ impl MangaView {
             .flex()
             .flex_col()
             .gap(u(14.))
-            .px(u(PAD))
+            .px(u(crate::panel_pad()))
             .pt(u(22.))
             .pb(u(28.))
             .when(updating, |d| {

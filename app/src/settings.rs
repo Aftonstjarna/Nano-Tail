@@ -7,7 +7,6 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, rgb, uniform_list,
 };
 
-const PAD: f32 = 40.;
 
 pub struct Settings {
     store: Entity<Store>,
@@ -973,7 +972,7 @@ impl Render for Settings {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .px(u(PAD))
+            .px(u(crate::page_pad()))
             .pt(u(28.))
             .pb(u(40.))
             .child(heading("Settings", ""))
