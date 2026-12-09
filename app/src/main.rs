@@ -996,9 +996,24 @@ impl Root {
             Tab::History => self.history.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
             Tab::Settings => self.settings.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
         };
-        // The series slides open beside the grid, so you keep your place in it.
+        // In Touch density, open series take the full content area for a two-pane view; Classic uses the slide-over panel.
+        let two_pane = density() == crate::store::Density::Touch;
         let open = self.manga.is_some();
-        let view = self.manga.as_ref().map(|(m, _)| m.clone()).or_else(|| self.closing.clone()).filter(|_| self.migrate.is_none());
+        let active_manga = self.manga.as_ref().map(|(m, _)| m.clone()).filter(|_| self.migrate.is_none());
+        let screen: AnyElement = if two_pane {
+            if let Some(view) = active_manga {
+                view.into_any_element()
+            } else {
+                screen
+            }
+        } else {
+            screen
+        };
+        let view = if two_pane {
+            None
+        } else {
+            self.manga.as_ref().map(|(m, _)| m.clone()).or_else(|| self.closing.clone()).filter(|_| self.migrate.is_none())
+        };
         let panel = view.map(|view| {
             let panel_w = series_panel_width();
             let (from, to) = if open { (0., panel_w) } else { (panel_w, 0.) };

@@ -102,6 +102,7 @@ pub struct MangaView {
     dl_closed: Option<std::time::Instant>,
     /// How far each tracker icon's colour has filled, for the ones that have been hovered
     link_fills: std::collections::HashMap<i64, Fill>,
+    two_pane_seen: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -199,6 +200,7 @@ impl MangaView {
             dl_closed: None,
             link_fills: Default::default(),
             updating: false,
+            two_pane_seen: false,
             _subs: subs,
         };
         view.update(cx);
@@ -1406,29 +1408,73 @@ impl Render for MangaView {
             }
             self.built = Some(self.data_gen);
         }
-        let mut items = vec![Item::Hero, Item::Bar, Item::Header];
+        let two_pane = crate::density() == crate::store::Density::Touch;
+        let mut items = if two_pane {
+            vec![Item::Header]
+        } else {
+            vec![Item::Hero, Item::Bar, Item::Header]
+        };
+        let prefix = items.len();
         if self.rows.is_empty() {
             items.push(Item::Empty);
         }
         items.extend((0..self.rows.len()).map(Item::Row));
         let old = self.list.item_count();
-        if old == 0 {
+        if old == 0 || self.two_pane_seen != two_pane {
+            self.two_pane_seen = two_pane;
             self.list.reset(items.len());
         } else if items.len() != old {
             // Only the rows changed, so keep the scroll position.
-            self.list.splice(3..old, items.len() - 3);
+            self.list.splice(prefix..old, items.len() - prefix);
         }
-        self.list.remeasure_items(0..3.min(items.len()));
+        self.list.remeasure_items(0..prefix.min(items.len()));
         self.items = items;
-        let this = cx.entity();
         let menu = self.row_menu(cx);
-        div()
-            .relative()
-            .size_full()
-            .pb(u(24.))
-            .child(list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
-            .children(menu)
-            .children(self.tracking.clone())
+        let tracking = self.tracking.clone();
+        if two_pane {
+            let hero = self.hero(cx);
+            let bar = self.bar(cx);
+            let this = cx.entity();
+            div()
+                .relative()
+                .size_full()
+                .flex()
+                .flex_row()
+                .child(
+                    div()
+                        .id("manga-info-pane")
+                        .flex_none()
+                        .w(u(crate::series_panel_width()))
+                        .max_w(gpui::relative(0.45))
+                        .h_full()
+                        .overflow_y_scroll()
+                        .border_r_1()
+                        .border_color(rgb(crate::theme().outline_variant))
+                        .bg(rgb(crate::theme().surface_container))
+                        .pb(u(24.))
+                        .child(hero)
+                        .child(bar),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .pb(u(24.))
+                        .child(list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full()),
+                )
+                .children(menu)
+                .children(tracking)
+        } else {
+            let this = cx.entity();
+            div()
+                .relative()
+                .size_full()
+                .pb(u(24.))
+                .child(list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
+                .children(menu)
+                .children(tracking)
+        }
     }
 }
 
