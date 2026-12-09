@@ -784,7 +784,7 @@ fn snapshot(cfg: &Config, cursor: i64) -> Result<Option<Reply>, String> {
         return Ok(None);
     }
     let etag = res.headers().get("ETag").and_then(|v| v.to_str().ok()).unwrap_or("").trim_matches('"').to_string();
-    let cursor = etag.strip_prefix("seq=").and_then(|v| v.parse().ok()).ok_or("The server sent no sync cursor")?;
+    let cursor = etag.strip_prefix("seq=").and_then(|v| v.parse().ok()).ok_or("The sync server sent an incomplete reply. Try again.")?;
     let bytes = res.body_mut().with_config().limit(512 << 20).read_to_vec().map_err(|e| e.to_string())?;
     decode(bytes, cursor, false).map(Some)
 }
@@ -803,7 +803,7 @@ fn merge(cfg: &Config, body: &Msg, full: bool) -> Result<Reply, String> {
         .send(&gz[..])
         .map_err(status_error)?;
     let header = |k: &str| res.headers().get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
-    let cursor = header("X-Sync-Cursor").and_then(|v| v.parse().ok()).ok_or("The server sent no sync cursor")?;
+    let cursor = header("X-Sync-Cursor").and_then(|v| v.parse().ok()).ok_or("The sync server sent an incomplete reply. Try again.")?;
     let full_requested = header("X-Sync-Full-Requested").is_some_and(|v| v.eq_ignore_ascii_case("true"));
     let bytes = res.body_mut().with_config().limit(512 << 20).read_to_vec().map_err(|e| e.to_string())?;
     decode(bytes, cursor, full_requested)

@@ -413,7 +413,7 @@ pub fn finish_login(tracker: i64, state: &str, verifier: &str) -> Result<Login, 
     } else {
         let mut login = Login { access: get("access_token"), ..Login::default() };
         if login.access.is_empty() {
-            return Err("AniList sent no token. Try again.".into());
+            return Err("AniList didn't finish signing you in. Try again.".into());
         }
         let me = graphql(ANILIST_GRAPHQL, &login, "query { Viewer { id name mediaListOptions { scoreFormat } } }", json!({}))?;
         login.user = me["Viewer"]["name"].as_str().unwrap_or_default().to_string();
@@ -496,7 +496,7 @@ pub fn password_login(tracker: i64, user: &str, password: &str) -> Result<Login,
         let body = json!({ "username": user, "password": password }).to_string();
         let res = agent().put(format!("{MU}/account/login")).header("Content-Type", "application/json").send(body).map_err(refused)?;
         let v = read(Ok(res))?;
-        let mut login = Login { access: v["context"]["session_token"].as_str().ok_or("MangaUpdates sent no session")?.to_string(), ..Login::default() };
+        let mut login = Login { access: v["context"]["session_token"].as_str().ok_or("MangaUpdates didn't finish signing you in. Try again.")?.to_string(), ..Login::default() };
         login.user_id = v["context"]["uid"].as_i64().unwrap_or(0);
         login.user = call(&login, "GET", &format!("{MU}/account/profile"), None)?["username"].as_str().unwrap_or(user).to_string();
         Ok(login)
