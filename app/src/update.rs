@@ -1,7 +1,7 @@
 //! Looks for a newer Nano release on GitHub and shows a banner linking to it.
 
 use crate::store::{Store, now_ms};
-use crate::{ACCENT, ACCENT_TEXT, FAINT, LINE, MUTED, SURFACE, TEXT, u};
+use crate::{u};
 use gpui::{
     AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
     StatefulInteractiveElement, Styled, Subscription, Window, div, px, rgb,
@@ -139,18 +139,18 @@ impl Render for Banner {
             .flex()
             .items_center()
             .rounded(u(20.))
-            .bg(rgb(SURFACE))
+            .bg(rgb(crate::theme().surface_container_high))
             .border_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(crate::theme().outline))
             .text_size(u(13.))
-            .text_color(rgb(MUTED))
-            .child(div().size(u(8.)).rounded_full().bg(rgb(ACCENT)))
-            .child(div().flex().gap(u(4.)).child("Nano").child(div().font_weight(FontWeight::MEDIUM).text_color(rgb(TEXT)).child(version.clone())).child("is available"))
+            .text_color(rgb(crate::theme().on_surface_variant))
+            .child(div().size(u(8.)).rounded_full().bg(rgb(crate::theme().primary)))
+            .child(div().flex().gap(u(4.)).child("Nano").child(div().font_weight(FontWeight::MEDIUM).text_color(rgb(crate::theme().on_surface)).child(version.clone())).child("is available"))
             .child(
                 div()
                     .id("update-download")
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(ACCENT_TEXT))
+                    .text_color(rgb(crate::theme().primary_text))
                     .cursor_pointer()
                     .hover(|s| s.underline())
                     .child("Download")
@@ -166,9 +166,9 @@ impl Render for Banner {
                     .justify_center()
                     .rounded_full()
                     .text_size(u(18.))
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(crate::theme().on_surface_faint))
                     .cursor_pointer()
-                    .hover(|s| s.text_color(rgb(TEXT)))
+                    .hover(|s| s.text_color(rgb(crate::theme().on_surface)))
                     .child("×")
                     .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.dismissed_update = version.clone()))),
             )

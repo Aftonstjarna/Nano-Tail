@@ -4,7 +4,7 @@ use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover, grid};
 use crate::images::ImageCache;
 use crate::registry::Registry;
 use crate::store::Store;
-use crate::{FAINT, MUTED, Source, heading, u};
+use crate::{Source, heading, u};
 use gpui::{
     UniformListScrollHandle,
     AnyElement, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
@@ -126,7 +126,7 @@ impl Saved {
             .cursor_pointer()
             .child(div().mb(u(4.)).child(cover(image, &title, w, w * CARD_H / CARD_W, 0)))
             .child(div().text_size(u(13.5)).font_weight(FontWeight::SEMIBOLD).truncate().child(title))
-            .child(div().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(FAINT)).truncate().child(format!("{count} {}", if count == 1 { "chapter" } else { "chapters" })))
+            .child(div().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).truncate().child(format!("{count} {}", if count == 1 { "chapter" } else { "chapters" })))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let row = &this.rows[i];
                 cx.emit(OpenSaved { source: row.source.clone(), manga: row.manga.clone(), chapters: row.chapters.clone() });
@@ -151,7 +151,7 @@ impl Render for Saved {
             .flex()
             .flex_col()
             .child(div().px(u(crate::page_pad())).pt(u(28.)).pb(u(12.)).child(heading("Downloaded", format!("{count} series · {chapters} chapters"))))
-            .children((count == 0 && self.scanned).then(|| div().px(u(crate::page_pad())).pt(u(20.)).text_color(rgb(MUTED)).child("Nothing downloaded yet. Right-click a chapter on a series' page to download it.")))
+            .children((count == 0 && self.scanned).then(|| div().px(u(crate::page_pad())).pt(u(20.)).text_color(rgb(crate::theme().on_surface_variant)).child("Nothing downloaded yet. Right-click a chapter on a series' page to download it.")))
             .child(
                 uniform_list(
                     "saved",

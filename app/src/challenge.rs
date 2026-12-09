@@ -3,7 +3,7 @@
 use crate::catalog::small_button;
 use crate::host::Host;
 use crate::store::Store;
-use crate::{LINE, RULE, TEXT, u};
+use crate::{u};
 use futures::channel::oneshot;
 use gpui::{
     App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Render, Size,
@@ -289,11 +289,11 @@ impl Render for Check {
                 .flex()
                 .items_center()
                 .rounded(u(20.))
-                .bg(rgb(crate::SURFACE))
+                .bg(rgb(crate::theme().surface_container_high))
                 .border_1()
-                .border_color(rgb(LINE))
+                .border_color(rgb(crate::theme().outline))
                 .text_size(u(13.))
-                .text_color(rgb(crate::MUTED))
+                .text_color(rgb(crate::theme().on_surface_variant))
                 .child(format!("Checking {}…", self.site))
                 .child(small_button("check-show", "Show now", false).on_click(cx.listener(|this, _, _, cx| {
                     this.shown = true;
@@ -306,7 +306,7 @@ impl Render for Check {
             .occlude()
             .absolute()
             .inset_0()
-            .bg(gpui::rgba(0x0000008C))
+            .bg(gpui::rgba(crate::theme().scrim))
             .flex()
             .items_center()
             .justify_center()
@@ -316,9 +316,9 @@ impl Render for Check {
                     .h(px(h))
                     .flex()
                     .flex_col()
-                    .bg(rgb(crate::SURFACE))
+                    .bg(rgb(crate::theme().surface_container_high))
                     .border_1()
-                    .border_color(rgb(LINE))
+                    .border_color(rgb(crate::theme().outline))
                     .rounded(u(12.))
                     .overflow_hidden()
                     .child(
@@ -329,8 +329,8 @@ impl Render for Check {
                             .flex()
                             .items_center()
                             .border_b_1()
-                            .border_color(rgb(RULE))
-                            .child(div().flex_1().min_w_0().truncate().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(TEXT)).child(self.title))
+                            .border_color(rgb(crate::theme().outline_variant))
+                            .child(div().flex_1().min_w_0().truncate().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(crate::theme().on_surface)).child(self.title))
                             .child(small_button("check-close", "Close", false).on_click(cx.listener(|this, _, _, cx| {
                                 let _ = this.root.update(cx, |r, cx| {
                                     r.check = None;

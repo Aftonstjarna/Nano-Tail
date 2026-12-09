@@ -6,7 +6,7 @@ use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput};
 use crate::registry::Registry;
 use crate::store::Store;
-use crate::{FAINT, MUTED, Source, TEXT, heading, u};
+use crate::{Source, heading, u};
 use gpui::{
     ScrollHandle,
     AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -108,9 +108,9 @@ impl GlobalSearch {
         let source = self.rows[i].0.clone();
         let label = if source.lang.is_empty() || source.lang == "en" { source.name.clone() } else { format!("{} · {}", source.name, source.lang) };
         let body: AnyElement = match &self.rows[i].1 {
-            Results::Loading => div().h(u(CARD * CARD_H / CARD_W)).flex().items_center().text_color(rgb(FAINT)).child("Searching…").into_any_element(),
-            Results::Failed(e) => div().text_size(u(13.)).text_color(rgb(crate::ACCENT_TEXT)).child(e.clone()).into_any_element(),
-            Results::Found(list) if list.is_empty() => div().text_size(u(13.)).text_color(rgb(FAINT)).child("Nothing found").into_any_element(),
+            Results::Loading => div().h(u(CARD * CARD_H / CARD_W)).flex().items_center().text_color(rgb(crate::theme().on_surface_faint)).child("Searching…").into_any_element(),
+            Results::Failed(e) => div().text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(e.clone()).into_any_element(),
+            Results::Found(list) if list.is_empty() => div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_faint)).child("Nothing found").into_any_element(),
             Results::Found(list) => {
                 let list = list.clone();
                 let cards: Vec<AnyElement> = list
@@ -167,8 +167,8 @@ impl GlobalSearch {
             div()
                 .id(SharedString::from(format!("g-all-{i}")))
                 .cursor_pointer()
-                .text_color(rgb(crate::ACCENT_TEXT))
-                .hover(|s| s.text_color(rgb(TEXT)))
+                .text_color(rgb(crate::theme().primary_text))
+                .hover(|s| s.text_color(rgb(crate::theme().on_surface)))
                 .child("See all ›")
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(SeeAll { source_id: source_id.clone(), query: query.clone() })))
         });
@@ -177,7 +177,7 @@ impl GlobalSearch {
             .flex()
             .flex_col()
             .gap(u(10.))
-            .child(div().flex().gap(u(14.)).font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(MUTED)).child(label.to_uppercase()).children(see_all))
+            .child(div().flex().gap(u(14.)).font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(crate::theme().on_surface_variant)).child(label.to_uppercase()).children(see_all))
             .child(body)
             .into_any_element()
     }
@@ -213,7 +213,7 @@ impl Render for GlobalSearch {
             .pb(u(40.))
             .child(div().flex().flex_wrap().items_end().gap_4().child(div().flex_1().min_w_0().child(heading("Search", note))).child(div().w(u(360.)).max_w_full().child(self.input.clone())))
             .when(self.query.is_empty(), |d| {
-                d.child(div().pt(u(24.)).text_color(rgb(MUTED)).child("Type a title and press Enter to search every source you browse at once."))
+                d.child(div().pt(u(24.)).text_color(rgb(crate::theme().on_surface_variant)).child("Type a title and press Enter to search every source you browse at once."))
             })
             .children(rows)
     }

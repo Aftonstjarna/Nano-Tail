@@ -8,7 +8,7 @@ use crate::input::{InputEvent, TextInput};
 use crate::registry::Registry;
 use crate::segmented::Segmented;
 use crate::store::Store;
-use crate::{ACCENT, ACCENT_TEXT, BG, FAINT, HOVER, LINE, MUTED, RULE, SURFACE, TEXT, heading};
+use crate::{heading};
 use gpui::{
     AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState,
     ObjectFit, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription,
@@ -215,24 +215,24 @@ impl Catalog {
             .local
             .iter()
             .map(|l| {
-                let mono = |t: String| div().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(FAINT)).child(t);
+                let mono = |t: String| div().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).child(t);
                 div()
                     .py(u(14.))
                     .flex()
                     .gap_4()
                     .border_b_1()
-                    .border_color(rgb(RULE))
+                    .border_color(rgb(crate::theme().outline_variant))
                     .child(
                         div()
                             .size(u(44.))
                             .flex_none()
                             .rounded(u(11.))
-                            .bg(rgb(BG))
+                            .bg(rgb(crate::theme().background))
                             .flex()
                             .items_center()
                             .justify_center()
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(crate::theme().on_surface_variant))
                             .child(l.name.chars().next().unwrap_or('?').to_uppercase().to_string()),
                     )
                     .child(
@@ -260,9 +260,9 @@ impl Catalog {
                 .right_0()
                 .bottom_0()
                 .w(u(460.))
-                .bg(rgb(SURFACE))
+                .bg(rgb(crate::theme().surface_container_high))
                 .border_l_1()
-                .border_color(rgb(LINE))
+                .border_color(rgb(crate::theme().outline))
                 .flex()
                 .flex_col()
                 .child(
@@ -272,7 +272,7 @@ impl Catalog {
                         .pb(u(12.))
                         .flex()
                         .items_center()
-                        .child(div().flex_1().min_w_0().truncate().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(TEXT)).child(if one { "Install from file".to_string() } else { format!("Install {} extensions", self.local.len()) }))
+                        .child(div().flex_1().min_w_0().truncate().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(crate::theme().on_surface)).child(if one { "Install from file".to_string() } else { format!("Install {} extensions", self.local.len()) }))
                         .child(small_button("local-close", "Close", false).on_click(cx.listener(|this, _, _, cx| {
                             this.local.clear();
                             cx.notify();
@@ -286,7 +286,7 @@ impl Catalog {
                         .flex()
                         .flex_col()
                         .gap(u(12.))
-                        .child(div().text_size(u(13.)).text_color(rgb(ACCENT_TEXT)).child(if one {
+                        .child(div().text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(if one {
                             "This jar didn't come from a repo you added. Only install it if you built it or trust whoever did, since it runs with full access to your computer."
                         } else {
                             "These jars didn't come from a repo you added. Only install them if you built them or trust whoever did, since they run with full access to your computer."
@@ -323,7 +323,7 @@ impl Catalog {
                 .items_center()
                 .gap_4()
                 .border_b_1()
-                .border_color(rgb(RULE))
+                .border_color(rgb(crate::theme().outline_variant))
                 .child(
                     div()
                         .flex_1()
@@ -332,10 +332,10 @@ impl Catalog {
                         .flex_col()
                         .gap(u(2.))
                         .child(div().flex().items_baseline().gap_3().child(div().font_weight(FontWeight::SEMIBOLD).child(repo.name.clone())).child(
-                            div().min_w_0().truncate().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(FAINT)).child(repo.url.trim_end_matches("/index.json").to_string()),
+                            div().min_w_0().truncate().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).child(repo.url.trim_end_matches("/index.json").to_string()),
                         ))
-                        .child(div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child(format!("signed by {}…", &repo.key[..16])))
-                        .children(error.map(|e| div().text_size(u(13.)).text_color(rgb(ACCENT_TEXT)).child(e))),
+                        .child(div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(crate::theme().on_surface_faint)).child(format!("signed by {}…", &repo.key[..16])))
+                        .children(error.map(|e| div().text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(e))),
                 )
                 .child(small_button(SharedString::from(format!("rm-repo-{url}")), "Remove", false).on_click(cx.listener(move |this, _, _, cx| {
                     let url = url.clone();
@@ -362,10 +362,10 @@ impl Catalog {
                     })
                     .child(small_button("pick-jar", "Install from file…", false).on_click(cx.listener(|this, _, _, cx| this.pick_jar(cx)))),
             )
-            .child(div().pt(u(8.)).text_size(u(13.)).text_color(rgb(if self.repo_error.is_some() { ACCENT_TEXT } else { FAINT })).child(
+            .child(div().pt(u(8.)).text_size(u(13.)).text_color(rgb(if self.repo_error.is_some() { crate::theme().primary_text } else { crate::theme().on_surface_faint })).child(
                 self.repo_error.clone().unwrap_or_else(|| "The same repo addresses Mihon uses. Nano only installs extensions signed with the key a repo had when you added it.".into()),
             ))
-            .child(div().mt(u(20.)).flex().flex_col().border_t_1().border_color(rgb(RULE)).children(rows))
+            .child(div().mt(u(20.)).flex().flex_col().border_t_1().border_color(rgb(crate::theme().outline_variant)).children(rows))
             .into_any_element()
     }
 
@@ -422,12 +422,12 @@ impl Catalog {
             .flex_none()
             .rounded(u(size / 4.))
             .overflow_hidden()
-            .bg(rgb(SURFACE))
+            .bg(rgb(crate::theme().surface_container_high))
             .flex()
             .items_center()
             .justify_center()
             .font_weight(FontWeight::BOLD)
-            .text_color(rgb(MUTED))
+            .text_color(rgb(crate::theme().on_surface_variant))
             .map(|d| match image {
                 Some(image) => d.child(img(image).size_full().object_fit(ObjectFit::Cover)),
                 None => d.child(e.name.chars().next().unwrap_or('?').to_uppercase().to_string()),
@@ -468,8 +468,8 @@ impl Catalog {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(HOVER)))
-            .child(gpui::svg().path("icons/pin.svg").size(u(16.)).text_color(rgb(if pinned { ACCENT } else { FAINT })))
+            .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
+            .child(gpui::svg().path("icons/pin.svg").size(u(16.)).text_color(rgb(if pinned { crate::theme().primary } else { crate::theme().on_surface_faint })))
             .tooltip(move |_, cx| cx.new(|_| crate::Tip(if pinned { "Unpin" } else { "Pin to top" }.into())).into())
             .on_click(cx.listener(move |this, _, _, cx| this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.toggle_pin(&pkg_pin)))));
         let row = e.clone();
@@ -484,7 +484,7 @@ impl Catalog {
                     .flex()
                     .gap_4()
                     .border_b_1()
-                    .border_color(rgb(RULE))
+                    .border_color(rgb(crate::theme().outline_variant))
                     .child(icon)
                     .child(
                         div()
@@ -503,11 +503,11 @@ impl Catalog {
                                         div()
                                             .font_family(crate::fonts::mono())
                                             .text_size(u(12.))
-                                            .text_color(rgb(FAINT))
+                                            .text_color(rgb(crate::theme().on_surface_faint))
                                             .child(if multi { format!("v{have}") } else { format!("{} · v{have}", e.langs.join(" ")) }),
                                     ),
                             )
-                            .children(error.map(|err| div().text_size(u(13.)).text_color(rgb(ACCENT_TEXT)).child(err))),
+                            .children(error.map(|err| div().text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(err))),
                     )
                     .children(update)
                     .child(pin)
@@ -515,7 +515,7 @@ impl Catalog {
                     .child(remove),
             )
             .into_any_element();
-        self.moves.slide(&row_key(&e), &e.pkg, BG, body)
+        self.moves.slide(&row_key(&e), &e.pkg, crate::theme().background, body)
     }
 
     fn card(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -537,7 +537,7 @@ impl Catalog {
             .gap_3()
             .rounded(u(10.))
             .border_1()
-            .border_color(rgb(RULE))
+            .border_color(rgb(crate::theme().outline_variant))
             .child(icon)
             .child(
                 div()
@@ -559,15 +559,15 @@ impl Catalog {
                                         .px(u(5.))
                                         .rounded(u(4.))
                                         .border_1()
-                                        .border_color(rgb(LINE))
+                                        .border_color(rgb(crate::theme().outline))
                                         .font_family(crate::fonts::mono())
                                         .text_size(u(10.))
-                                        .text_color(rgb(MUTED))
+                                        .text_color(rgb(crate::theme().on_surface_variant))
                                         .child("18+"),
                                 )
                             }),
                     )
-                    .child(div().truncate().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(FAINT)).child(format!("{} · v{}", e.langs.join(" "), e.version))),
+                    .child(div().truncate().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).child(format!("{} · v{}", e.langs.join(" "), e.version))),
             )
             .child(button)
             .into_any_element()
@@ -594,10 +594,10 @@ impl Catalog {
                             .path("icons/chevron.svg")
                             .flex_none()
                             .size(u(14.))
-                            .text_color(rgb(FAINT))
+                            .text_color(rgb(crate::theme().on_surface_faint))
                             .when(!open, |d| d.with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2)))),
                     )
-                    .child(div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child(format!("{name} · {count}")))
+                    .child(div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(crate::theme().on_surface_faint)).child(format!("{name} · {count}")))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         match section {
                             Section::Installed => this.installed_open = !this.installed_open,
@@ -619,7 +619,7 @@ impl Catalog {
                 } else {
                     "No extensions match."
                 };
-                div().px(u(crate::page_pad())).py_4().text_color(rgb(MUTED)).child(text).into_any_element()
+                div().px(u(crate::page_pad())).py_4().text_color(rgb(crate::theme().on_surface_variant)).child(text).into_any_element()
             }
             None => div().into_any_element(),
         }
@@ -639,8 +639,8 @@ pub fn chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: 
         .font_family(crate::fonts::mono())
         .text_size(u(12.))
         .cursor_pointer()
-        .when(on, |d| d.bg(rgb(TEXT)).border_color(rgb(TEXT)).text_color(rgb(BG)))
-        .when(!on, |d| d.border_color(rgb(LINE)).text_color(rgb(MUTED)).hover(|s| s.bg(rgb(HOVER))))
+        .when(on, |d| d.bg(rgb(crate::theme().on_surface)).border_color(rgb(crate::theme().on_surface)).text_color(rgb(crate::theme().background)))
+        .when(!on, |d| d.border_color(rgb(crate::theme().outline)).text_color(rgb(crate::theme().on_surface_variant)).hover(|s| s.bg(rgb(crate::theme().surface_container_highest))))
         .child(label.into())
 }
 
@@ -656,10 +656,10 @@ pub fn small_button(id: impl Into<gpui::ElementId>, label: impl Into<gpui::Share
         .text_size(u(13.))
         .cursor_pointer()
         .border_1()
-        .border_color(rgb(LINE))
-        .text_color(rgb(if primary { ACCENT_TEXT } else { MUTED }))
+        .border_color(rgb(crate::theme().outline))
+        .text_color(rgb(if primary { crate::theme().primary_text } else { crate::theme().on_surface_variant }))
         .font_weight(if primary { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-        .hover(|s| s.bg(rgb(HOVER)))
+        .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
         .child(label.into())
 }
 

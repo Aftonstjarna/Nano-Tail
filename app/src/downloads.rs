@@ -443,7 +443,7 @@ async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncA
 
 impl gpui::Render for Downloads {
     fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
-        use crate::{ACCENT, ACCENT_TEXT, FAINT, LINE, MUTED, RULE, heading, u};
+        use crate::{heading, u};
         use gpui::{InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, relative, rgb};
         let failed = self.states.values().filter(|s| matches!(s, State::Failed(_))).count();
         let note = match (self.queue.len(), failed) {
@@ -452,15 +452,15 @@ impl gpui::Render for Downloads {
             (n, f) => format!("{n} in queue · {f} failed"),
         };
         let button = |id: &'static str, label: &'static str| {
-            div().id(id).h(u(32.)).px(u(14.)).rounded(u(16.)).border_1().border_color(rgb(LINE)).flex().items_center().text_size(u(13.)).text_color(rgb(MUTED)).cursor_pointer().hover(|s| s.bg(rgb(crate::HOVER)).text_color(rgb(crate::TEXT))).child(label)
+            div().id(id).h(u(32.)).px(u(14.)).rounded(u(16.)).border_1().border_color(rgb(crate::theme().outline)).flex().items_center().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).cursor_pointer().hover(|s| s.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(crate::theme().on_surface))).child(label)
         };
         let rows = self.queue.iter().enumerate().map(|(i, job)| {
             let url = job.url();
             let state = self.states.get(&url).cloned().unwrap_or(State::Queued);
             let (text, fraction, color) = match &state {
-                State::Queued => ("Waiting".to_string(), 0., FAINT),
-                State::Running(d, n) => (format!("{d} of {n} pages"), *d as f32 / (*n).max(1) as f32, MUTED),
-                State::Failed(e) => (e.clone(), 0., ACCENT_TEXT),
+                State::Queued => ("Waiting".to_string(), 0., crate::theme().on_surface_faint),
+                State::Running(d, n) => (format!("{d} of {n} pages"), *d as f32 / (*n).max(1) as f32, crate::theme().on_surface_variant),
+                State::Failed(e) => (e.clone(), 0., crate::theme().primary_text),
             };
             div()
                 .py(u(12.))
@@ -468,7 +468,7 @@ impl gpui::Render for Downloads {
                 .items_center()
                 .gap_4()
                 .border_b_1()
-                .border_color(rgb(RULE))
+                .border_color(rgb(crate::theme().outline_variant))
                 .child(
                     div()
                         .flex_1()
@@ -476,8 +476,8 @@ impl gpui::Render for Downloads {
                         .flex()
                         .flex_col()
                         .gap(u(6.))
-                        .child(div().flex().items_baseline().gap_3().child(div().flex_none().font_weight(gpui::FontWeight::SEMIBOLD).child(job.title.clone())).child(div().min_w_0().truncate().text_color(rgb(MUTED)).child(job.chapter["name"].as_str().unwrap_or("Chapter").to_string())))
-                        .child(div().h(u(3.)).rounded(u(2.)).bg(rgb(LINE)).child(div().h_full().rounded(u(2.)).w(relative(fraction)).bg(rgb(ACCENT))))
+                        .child(div().flex().items_baseline().gap_3().child(div().flex_none().font_weight(gpui::FontWeight::SEMIBOLD).child(job.title.clone())).child(div().min_w_0().truncate().text_color(rgb(crate::theme().on_surface_variant)).child(job.chapter["name"].as_str().unwrap_or("Chapter").to_string())))
+                        .child(div().h(u(3.)).rounded(u(2.)).bg(rgb(crate::theme().outline)).child(div().h_full().rounded(u(2.)).w(relative(fraction)).bg(rgb(crate::theme().primary))))
                         .child(div().truncate().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(color)).child(text)),
                 )
                 .child(button("cancel", "Cancel").id(("cancel", i)).on_click(cx.listener(move |this, _, _, cx| this.cancel(&url, cx))))
@@ -508,7 +508,7 @@ impl gpui::Render for Downloads {
             )
             .child(div().pt(u(20.)).children(rows))
             .when(empty, |d| {
-                d.child(div().pt(u(8.)).text_color(rgb(MUTED)).child("Download chapters from a series' page: right-click a chapter, or use Download unread. They're kept in Mihon's folder layout."))
+                d.child(div().pt(u(8.)).text_color(rgb(crate::theme().on_surface_variant)).child("Download chapters from a series' page: right-click a chapter, or use Download unread. They're kept in Mihon's folder layout."))
             })
     }
 }

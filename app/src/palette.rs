@@ -136,7 +136,7 @@ impl Root {
         for (i, e) in entries.into_iter().enumerate() {
             if e.group != last {
                 last = e.group;
-                rows.push(div().px(u(10.)).pt(u(10.)).pb(u(4.)).text_size(u(12.)).font_weight(FontWeight::MEDIUM).text_color(rgb(MUTED)).child(e.group).into_any_element());
+                rows.push(div().px(u(10.)).pt(u(10.)).pb(u(4.)).text_size(u(12.)).font_weight(FontWeight::MEDIUM).text_color(rgb(crate::theme().on_surface_variant)).child(e.group).into_any_element());
             }
             let on = i == selected;
             rows.push(
@@ -148,12 +148,12 @@ impl Root {
                     .px(u(10.))
                     .py(u(8.))
                     .rounded(u(8.))
-                    .text_color(rgb(if on { TEXT } else { BODY }))
-                    .when(on, |d| d.bg(rgb(HOVER)))
-                    .hover(|d| d.bg(rgb(HOVER)))
+                    .text_color(rgb(if on { crate::theme().on_surface } else { crate::theme().body }))
+                    .when(on, |d| d.bg(rgb(crate::theme().surface_container_highest)))
+                    .hover(|d| d.bg(rgb(crate::theme().surface_container_highest)))
                     .cursor_pointer()
                     .child(div().flex_1().min_w_0().truncate().child(e.label))
-                    .child(div().flex_none().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child(e.hint))
+                    .child(div().flex_none().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(crate::theme().on_surface_faint)).child(e.hint))
                     .on_click(cx.listener(move |this, _, window, cx| this.pick(Some(i), window, cx)))
                     .into_any_element(),
             );
@@ -164,7 +164,7 @@ impl Root {
                 .id("palette")
                 .absolute()
                 .inset_0()
-                .bg(gpui::rgba(0x0000008C))
+                .bg(gpui::rgba(crate::theme().scrim))
                 .flex()
                 .justify_center()
                 .pt(u(110.))
@@ -195,12 +195,12 @@ impl Root {
                         .flex_col()
                         .rounded(u(14.))
                         .border_1()
-                        .border_color(rgb(LINE))
-                        .bg(rgb(SURFACE))
+                        .border_color(rgb(crate::theme().outline))
+                        .bg(rgb(crate::theme().surface_container_high))
                         .shadow_lg()
                         .overflow_hidden()
                         .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(div().p(u(10.)).border_b_1().border_color(rgb(LINE)).child(p.input.clone()))
+                        .child(div().p(u(10.)).border_b_1().border_color(rgb(crate::theme().outline)).child(p.input.clone()))
                         .child(
                             div()
                                 .id("palette-list")
@@ -208,7 +208,7 @@ impl Root {
                                 .min_h_0()
                                 .overflow_y_scroll()
                                 .p(u(6.))
-                                .when(empty, |d| d.child(div().p(u(24.)).flex().justify_center().text_color(rgb(MUTED)).child("Nothing matches.")))
+                                .when(empty, |d| d.child(div().p(u(24.)).flex().justify_center().text_color(rgb(crate::theme().on_surface_variant)).child("Nothing matches.")))
                                 .children(rows),
                         ),
                 )

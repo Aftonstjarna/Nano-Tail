@@ -11,7 +11,7 @@ struct Dragged(String, bool);
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().px(u(8.)).py(u(4.)).rounded(u(6.)).bg(rgb(SURFACE)).border_1().border_color(rgb(LINE)).text_size(u(12.)).text_color(rgb(TEXT)).child(self.0.clone())
+        div().px(u(8.)).py(u(4.)).rounded(u(6.)).bg(rgb(crate::theme().surface_container_high)).border_1().border_color(rgb(crate::theme().outline)).text_size(u(12.)).text_color(rgb(crate::theme().on_surface)).child(self.0.clone())
     }
 }
 
@@ -29,9 +29,9 @@ fn item(id: impl Into<gpui::ElementId>, short: AnyElement, label: SharedString, 
         .gap(u(10.))
         .when(narrow, |d| d.justify_center().px_0())
         .cursor_pointer()
-        .text_color(rgb(if on { TEXT } else { BODY }))
-        .when(on, |d| d.bg(rgb(SURFACE)).font_weight(FontWeight::MEDIUM))
-        .hover(|s| s.bg(rgb(HOVER)))
+        .text_color(rgb(if on { crate::theme().on_surface } else { crate::theme().body }))
+        .when(on, |d| d.bg(rgb(crate::theme().surface_container_high)).font_weight(FontWeight::MEDIUM))
+        .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
         .child(short)
         .when(!narrow, |d| d.child(div().flex_1().min_w_0().truncate().child(label)))
         .when(narrow, |d| d.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into()))
@@ -83,7 +83,7 @@ impl Reflow {
 }
 
 fn grip() -> impl IntoElement {
-    let dots = || div().flex().flex_col().gap(u(2.)).children((0..3).map(|_| div().size(u(2.)).rounded(u(1.)).bg(rgb(FAINT))));
+    let dots = || div().flex().flex_col().gap(u(2.)).children((0..3).map(|_| div().size(u(2.)).rounded(u(1.)).bg(rgb(crate::theme().on_surface_faint))));
     div()
         .flex_none()
         .flex()
@@ -99,14 +99,14 @@ fn ja(text: &'static str, on: bool, narrow: bool) -> AnyElement {
     div()
         .font_family(CJK)
         .text_size(u(if narrow { 12. } else { 11. }))
-        .text_color(rgb(if on { TEXT } else if narrow { MUTED } else { FAINT }))
+        .text_color(rgb(if on { crate::theme().on_surface } else if narrow { crate::theme().on_surface_variant } else { crate::theme().on_surface_faint }))
         .when(!narrow, |d| d.w(u(26.)))
         .child(text)
         .into_any_element()
 }
 
 fn label(text: &'static str) -> impl IntoElement {
-    div().flex_none().px(u(10.)).pb(u(6.)).text_size(u(12.)).font_weight(FontWeight::MEDIUM).text_color(rgb(FAINT)).child(text)
+    div().flex_none().px(u(10.)).pb(u(6.)).text_size(u(12.)).font_weight(FontWeight::MEDIUM).text_color(rgb(crate::theme().on_surface_faint)).child(text)
 }
 
 impl Root {
@@ -119,7 +119,7 @@ impl Root {
 
     fn pin_menu(&self, pkg: String, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) -> AnyElement {
         let text = if self.store.read(cx).prefs().pinned.contains(&pkg) { "Unpin" } else { "Pin to top" };
-        let toggle = div().id("pin-toggle").px(u(12.)).py(u(7.)).rounded(u(6.)).text_size(u(13.)).cursor_pointer().hover(|s| s.bg(rgb(HOVER))).child(text);
+        let toggle = div().id("pin-toggle").px(u(12.)).py(u(7.)).rounded(u(6.)).text_size(u(13.)).cursor_pointer().hover(|s| s.bg(rgb(crate::theme().surface_container_highest))).child(text);
         let menu = div()
             .id("pin-menu")
             .occlude()
@@ -127,8 +127,8 @@ impl Root {
             .p(u(5.))
             .rounded(u(10.))
             .border_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(SURFACE))
+            .border_color(rgb(crate::theme().outline))
+            .bg(rgb(crate::theme().surface_container_high))
             .shadow_lg()
             .child(toggle.on_click(cx.listener(move |this, _, _, cx| {
                 this.pin_menu = None;
@@ -195,13 +195,13 @@ impl Root {
                         .rounded(u(12.))
                         .overflow_hidden()
                         .border_1()
-                        .border_color(rgb(if on { ACCENT } else { LINE }))
+                        .border_color(rgb(if on { crate::theme().primary } else { crate::theme().outline }))
                         .flex()
                         .items_center()
                         .justify_center()
                         .text_size(u(11.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(if on { TEXT } else { MUTED }))
+                        .text_color(rgb(if on { crate::theme().on_surface } else { crate::theme().on_surface_variant }))
                         .map(|d| match icon {
                             Some(image) => d.child(gpui::img(image).size_full().object_fit(gpui::ObjectFit::Cover)),
                             None => d.child(initial),
@@ -213,10 +213,10 @@ impl Root {
                         .rounded(u(4.))
                         .overflow_hidden()
                         .border_1()
-                        .border_color(rgb(if on { ACCENT } else { LINE }))
+                        .border_color(rgb(if on { crate::theme().primary } else { crate::theme().outline }))
                         .child(gpui::img(image).size_full().object_fit(gpui::ObjectFit::Cover))
                         .into_any_element(),
-                    (false, None) => div().flex_none().size(u(6.)).rounded(u(3.)).bg(rgb(if on { ACCENT } else { LINE })).into_any_element(),
+                    (false, None) => div().flex_none().size(u(6.)).rounded(u(3.)).bg(rgb(if on { crate::theme().primary } else { crate::theme().outline })).into_any_element(),
                 };
                 let name = if s.lang.is_empty() || s.lang == "all" || s.lang == "en" { s.name.clone() } else { format!("{} · {}", s.name, s.lang) };
                 let id = s.id.clone();
@@ -235,9 +235,9 @@ impl Root {
                         if from.0 == here || from.1 != pin {
                             d
                         } else if at(&from.0) < at(&here) {
-                            d.border_b_2().border_color(rgb(ACCENT))
+                            d.border_b_2().border_color(rgb(crate::theme().primary))
                         } else {
-                            d.border_t_2().border_color(rgb(ACCENT))
+                            d.border_t_2().border_color(rgb(crate::theme().primary))
                         }
                     })
                     .on_drop(cx.listener(move |this, from: &Dragged, _, cx| {
@@ -265,24 +265,24 @@ impl Root {
                     .into_any_element()
             })
             .collect();
-        source_rows = source_rows.into_iter().zip(&keys).map(|(row, (id, pkg))| self.side_moves.slide(id, pkg, crate::PANEL_BG, row)).collect();
+        source_rows = source_rows.into_iter().zip(&keys).map(|(row, (id, pkg))| self.side_moves.slide(id, pkg, crate::theme().surface_container, row)).collect();
         if divided {
             let divider = div().flex_none().h(u(divider_h)).map(|d| {
                 if narrow {
-                    d.flex().items_center().px(u(10.)).child(div().w_full().h(gpui::px(1.)).bg(rgb(RULE)))
+                    d.flex().items_center().px(u(10.)).child(div().w_full().h(gpui::px(1.)).bg(rgb(crate::theme().outline_variant)))
                 } else {
                     d.pt(u(12.)).child(label("Sources"))
                 }
             });
-            source_rows.insert(pinned, self.side_moves.slide("", "", crate::PANEL_BG, divider.into_any_element()));
+            source_rows.insert(pinned, self.side_moves.slide("", "", crate::theme().surface_container, divider.into_any_element()));
         }
         let pin_menu = self.pin_menu.clone().map(|(pkg, at)| self.pin_menu(pkg, at, cx));
 
         let sync = match &self.store.read(cx).sync_status {
             SyncStatus::Idle => None,
-            SyncStatus::Syncing => Some((0xC9A24Bu32, "Syncing…".to_string())),
-            SyncStatus::Done(ms) => Some((0x6FBF73, format!("Synced {}", store::ago(*ms, store::now_ms())))),
-            SyncStatus::Failed(_) => Some((ACCENT, "Sync failed".to_string())),
+            SyncStatus::Syncing => Some((crate::theme().warning, "Syncing…".to_string())),
+            SyncStatus::Done(ms) => Some((crate::theme().success, format!("Synced {}", store::ago(*ms, store::now_ms())))),
+            SyncStatus::Failed(_) => Some((crate::theme().primary, "Sync failed".to_string())),
         };
 
         let search = div()
@@ -292,19 +292,19 @@ impl Root {
             .px(u(10.))
             .rounded(u(8.))
             .border_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(SURFACE))
+            .border_color(rgb(crate::theme().outline))
+            .bg(rgb(crate::theme().surface_container_high))
             .flex()
             .items_center()
             .gap(u(8.))
             .when(narrow, |d| d.justify_center().px_0())
-            .text_color(rgb(MUTED))
+            .text_color(rgb(crate::theme().on_surface_variant))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(HOVER)))
+            .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
             .child(search_icon())
             .when(!narrow, |d| {
                 d.child(div().flex_1().child("Search")).child(
-                    div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).px(u(5.)).border_1().border_color(rgb(LINE)).rounded(u(4.)).child(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" }),
+                    div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(crate::theme().on_surface_faint)).px(u(5.)).border_1().border_color(rgb(crate::theme().outline)).rounded(u(4.)).child(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" }),
                 )
             })
             .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx)));
@@ -320,7 +320,7 @@ impl Root {
                     .items_baseline()
                     .gap_2()
                     .when(!narrow, |d| d.px(u(8.)))
-                    .child(div().font_family(CJK).font_weight(FontWeight::BLACK).text_size(u(22.)).text_color(rgb(ACCENT)).child("読"))
+                    .child(div().font_family(CJK).font_weight(FontWeight::BLACK).text_size(u(22.)).text_color(rgb(crate::theme().primary)).child("読"))
                     .when(!narrow, |d| d.child(div().font_family(crate::fonts::display()).font_weight(FontWeight::BLACK).text_size(u(24.)).child("NANO"))),
             )
             .child(
@@ -332,8 +332,8 @@ impl Root {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(HOVER)))
-                    .child(gpui::svg().path("icons/sidebar.svg").size(u(16.)).text_color(rgb(FAINT)))
+                    .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
+                    .child(gpui::svg().path("icons/sidebar.svg").size(u(16.)).text_color(rgb(crate::theme().on_surface_faint)))
                     .tooltip(move |_, cx| {
                         let key = if cfg!(target_os = "macos") { "⌘\\" } else { "Ctrl \\" };
                         cx.new(|_| Tip(format!("{} sidebar ({key})", if narrow { "Expand" } else { "Collapse" }).into())).into()
@@ -348,9 +348,9 @@ impl Root {
             .flex_none()
             .overflow_hidden()
             .h_full()
-            .bg(rgb(crate::PANEL_BG))
+            .bg(rgb(crate::theme().surface_container))
             .border_r_1()
-            .border_color(rgb(RULE))
+            .border_color(rgb(crate::theme().outline_variant))
             .flex()
             .flex_col()
             .gap(u(18.))
@@ -400,10 +400,10 @@ impl Root {
                     .px(u(10.))
                     .when(narrow, |d| d.justify_center().px_0())
                     .border_t_1()
-                    .border_color(rgb(RULE))
+                    .border_color(rgb(crate::theme().outline_variant))
                     .font_family(crate::fonts::mono())
                     .text_size(u(11.))
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(crate::theme().on_surface_faint))
                     .child(div().flex_none().size(u(6.)).rounded(u(3.)).bg(rgb(color)))
                     .when(!narrow, |d| d.child(text))
             }))

@@ -7,7 +7,7 @@ use crate::images::ImageCache;
 use crate::library::Resume;
 use crate::registry::Registry;
 use crate::store::{Series, Store, ago, now_ms};
-use crate::{FAINT, MUTED, heading};
+use crate::{heading};
 use gpui::{
     UniformListScrollHandle,
     AnyElement, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
@@ -106,12 +106,12 @@ impl History {
                         cx.stop_propagation();
                     })),
             )
-            .child(div().text_size(u(13.)).text_color(rgb(0xC9C1B3)).truncate().child(p.chapter_name.clone()))
+            .child(div().text_size(u(13.)).text_color(rgb(crate::theme().body)).truncate().child(p.chapter_name.clone()))
             .child(
                 div()
                     .font_family(crate::fonts::mono())
                     .text_size(u(12.))
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(crate::theme().on_surface_faint))
                     .truncate()
                     .child(if p.pages > 0 {
                         format!("p.{} / {} · {}", p.page + 1, p.pages, ago(p.at, now))
@@ -185,7 +185,7 @@ impl Render for History {
                 div()
                     .px(u(crate::page_pad()))
                     .pt(u(20.))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(crate::theme().on_surface_variant))
                     .child("Nothing read yet.")
             }))
             .child(

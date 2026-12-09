@@ -1,6 +1,6 @@
 //! Series descriptions come as plain text, Markdown or HTML. This renders the common parts and drops the rest.
 
-use crate::{ACCENT_TEXT, TEXT, u};
+use crate::{u};
 use gpui::{
     FontStyle, FontWeight, HighlightStyle, InteractiveText, IntoElement, ParentElement, SharedString, Styled, StyledText,
     UnderlineStyle, div, prelude::FluentBuilder, px, rgb,
@@ -168,14 +168,14 @@ fn highlights(b: &Block) -> Vec<(Range<usize>, HighlightStyle)> {
                 let mut h = HighlightStyle::default();
                 if bold {
                     h.font_weight = Some(FontWeight::SEMIBOLD);
-                    h.color = Some(rgb(TEXT).into());
+                    h.color = Some(rgb(crate::theme().on_surface).into());
                 }
                 if italic {
                     h.font_style = Some(FontStyle::Italic);
                 }
                 if link {
-                    h.color = Some(rgb(ACCENT_TEXT).into());
-                    h.underline = Some(UnderlineStyle { thickness: px(1.), color: Some(rgb(ACCENT_TEXT).into()), wavy: false });
+                    h.color = Some(rgb(crate::theme().primary_text).into());
+                    h.underline = Some(UnderlineStyle { thickness: px(1.), color: Some(rgb(crate::theme().primary_text).into()), wavy: false });
                 }
                 (s..e, h)
             })

@@ -4,13 +4,13 @@
 use crate::images::{self, ImageCache, Picture, picture_size};
 use crate::page_cache;
 use crate::store::{Progress, Store, now_ms};
-use crate::{BG, FAINT, HOVER, LINE, MUTED, SURFACE, Source, TEXT, drop_images, pill};
+use crate::{Source, drop_images, pill};
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, DispatchPhase, Entity, EventEmitter, FocusHandle, InteractiveElement,
     IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollEvent, ScrollSource, ScrollStrategy, SharedString, Size,
     StatefulInteractiveElement, Styled, TouchDragEvent, TouchPhase, UniformListScrollHandle, Window, canvas, div, img,
-    list, point, prelude::FluentBuilder, px, relative, rgb, rgba, uniform_list,
+    list, point, prelude::FluentBuilder, px, relative, rgb, uniform_list,
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -753,13 +753,13 @@ impl Reader {
             let half = crate::u(-size / 2.);
             if vertical { d.top(at(i)).mt(half).left(relative(0.5)).ml(half) } else { d.left(at(i)).ml(half).top(relative(0.5)).mt(half) }
         };
-        let rail = div().absolute().bg(rgb(LINE));
+        let rail = div().absolute().bg(rgb(crate::theme().outline));
         let rail = if vertical { rail.top_0().bottom_0().left(relative(0.5)).w(px(2.)).ml(px(-1.)) } else { rail.left_0().right_0().top(relative(0.5)).h(px(2.)).mt(px(-1.)) };
         let last_shown = self.last_visible(cx);
-        let dots = (0..n).filter(|i| i % step == 0 || *i == n - 1).map(|i| dot(i, 5., if i <= last_shown { MUTED } else { LINE }));
+        let dots = (0..n).filter(|i| i % step == 0 || *i == n - 1).map(|i| dot(i, 5., if i <= last_shown { crate::theme().on_surface_variant } else { crate::theme().outline }));
         let label = self.scrubbing.then(|| {
             let text = if last_shown > self.page { format!("{}–{}", self.page + 1, last_shown + 1) } else { format!("{}", self.page + 1) };
-            let l = div().absolute().font_family(crate::fonts::mono()).text_size(crate::u(12.)).text_color(rgb(TEXT)).bg(rgb(SURFACE)).px_1().rounded(crate::u(4.)).whitespace_nowrap().child(text);
+            let l = div().absolute().font_family(crate::fonts::mono()).text_size(crate::u(12.)).text_color(rgb(crate::theme().on_surface)).bg(rgb(crate::theme().surface_container_high)).px_1().rounded(crate::u(4.)).whitespace_nowrap().child(text);
             if vertical { l.right(crate::u(30.)).top(at(self.page)).mt(crate::u(-9.)) } else { l.bottom(crate::u(22.)).left(at(self.page)).ml(crate::u(-12.)) }
         });
 
@@ -835,7 +835,7 @@ impl Reader {
         .absolute()
         .size_full();
 
-        let track = div().relative().child(rail).children(dots).child(dot(self.page, 13., TEXT)).children(label).child(hit);
+        let track = div().relative().child(rail).children(dots).child(dot(self.page, 13., crate::theme().on_surface)).children(label).child(hit);
         let track = if vertical { track.w(crate::u(20.)).h_full() } else { track.h(crate::u(20.)).w(px(length)) };
         let pad = crate::u(10.);
         let hover = cx.listener(|this, hovered: &bool, _, cx| {
@@ -843,7 +843,7 @@ impl Reader {
                 this.extend_chrome(cx)
             }
         });
-        let bar = div().id("scrubber").on_hover(hover).flex().p(pad).rounded(crate::u(20.)).bg(rgba(0x1A1816D0)).child(track);
+        let bar = div().id("scrubber").on_hover(hover).flex().p(pad).rounded(crate::u(20.)).bg(crate::with_alpha(crate::theme().surface_container_high, 0xD0)).child(track);
         if vertical {
             bar.absolute().right(crate::u(16.)).top(crate::u(72.) - pad).bottom(crate::u(112.) - pad).into_any_element()
         } else {
@@ -881,8 +881,8 @@ impl Reader {
                             .rounded(crate::u(6.))
                             .cursor_pointer()
                             .text_size(crate::u(13.))
-                            .when(on, |d| d.bg(rgb(HOVER)).text_color(rgb(TEXT)).font_weight(gpui::FontWeight::SEMIBOLD))
-                            .when(!on, |d| d.text_color(rgb(MUTED)).hover(|s| s.bg(rgb(HOVER)).text_color(rgb(TEXT))))
+                            .when(on, |d| d.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(crate::theme().on_surface)).font_weight(gpui::FontWeight::SEMIBOLD))
+                            .when(!on, |d| d.text_color(rgb(crate::theme().on_surface_variant)).hover(|s| s.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(crate::theme().on_surface))))
                             .child(div().truncate().child(name))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
@@ -915,9 +915,9 @@ impl Reader {
                     .h(crate::u(380.).min(self.viewport.height * 0.6))
                     .p(crate::u(6.))
                     .rounded(crate::u(12.))
-                    .bg(rgb(SURFACE))
+                    .bg(rgb(crate::theme().surface_container_high))
                     .border_1()
-                    .border_color(rgb(LINE))
+                    .border_color(rgb(crate::theme().outline))
                     .child(list),
             )
             .into_any_element()
@@ -990,7 +990,7 @@ impl Reader {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(rgb(MUTED))
+                .text_color(rgb(crate::theme().on_surface_variant))
                 .child(format!("Page {}", ix + 1))
                 .into_any_element(),
         };
@@ -1247,7 +1247,7 @@ impl Render for Reader {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(crate::theme().on_surface_variant))
                         .child(self.status.clone())
                         .into_any_element(),
                 }
@@ -1257,7 +1257,7 @@ impl Render for Reader {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(rgb(MUTED))
+                .text_color(rgb(crate::theme().on_surface_variant))
                 .child(self.status.clone())
                 .into_any_element(),
             Mode::Vertical => {
@@ -1341,8 +1341,8 @@ impl Render for Reader {
             }))
             .size_full()
             .relative()
-            .bg(rgb(BG))
-            .text_color(rgb(TEXT))
+            .bg(rgb(crate::theme().background))
+            .text_color(rgb(crate::theme().on_surface))
             .child(body)
             .child(wheel);
         if self.mode == Mode::Paged {
@@ -1416,8 +1416,8 @@ impl Render for Reader {
                 .items_center()
                 .text_size(crate::u(13.))
                 .cursor_pointer()
-                .when(on, |d| d.bg(rgb(TEXT)).text_color(rgb(BG)).font_weight(gpui::FontWeight::SEMIBOLD))
-                .when(!on, |d| d.text_color(rgb(MUTED)).hover(|s| s.bg(rgb(HOVER))))
+                .when(on, |d| d.bg(rgb(crate::theme().on_surface)).text_color(rgb(crate::theme().background)).font_weight(gpui::FontWeight::SEMIBOLD))
+                .when(!on, |d| d.text_color(rgb(crate::theme().on_surface_variant)).hover(|s| s.bg(rgb(crate::theme().surface_container_highest))))
                 .child(label)
         };
         if !self.chrome && !self.scrubbing && !self.chapter_menu {
@@ -1432,13 +1432,13 @@ impl Render for Reader {
         let paged = self.mode == Mode::Paged;
         let show_gap = !paged || self.double_page;
         let gap_label = if self.page_gap == 0 { "Gap".to_string() } else { format!("Gap {}", self.page_gap) };
-        let corner = |id: &'static str| div().id(id).absolute().bottom(crate::u(28.)).flex().flex_col().gap_1().font_family(crate::fonts::mono()).text_size(crate::u(12.)).text_color(rgb(FAINT)).bg(rgba(0x0D0C0BB0)).px_2().py_1().rounded(crate::u(4.));
+        let corner = |id: &'static str| div().id(id).absolute().bottom(crate::u(28.)).flex().flex_col().gap_1().font_family(crate::fonts::mono()).text_size(crate::u(12.)).text_color(rgb(crate::theme().on_surface_faint)).bg(crate::with_alpha(crate::theme().background, 0xB0)).px_2().py_1().rounded(crate::u(4.));
         let hover = |this: &mut Self, hovered: &bool, _: &mut Window, cx: &mut Context<Self>| {
             if *hovered {
                 this.extend_chrome(cx)
             }
         };
-        root.child(corner("info").on_hover(cx.listener(hover)).left(crate::u(28.)).max_w(crate::u(320.)).child(div().text_color(rgb(TEXT)).child(position)).child(div().truncate().child(chapter)))
+        root.child(corner("info").on_hover(cx.listener(hover)).left(crate::u(28.)).max_w(crate::u(320.)).child(div().text_color(rgb(crate::theme().on_surface)).child(position)).child(div().truncate().child(chapter)))
             .child(corner("keys").on_hover(cx.listener(hover)).right(crate::u(28.)).child(keys))
             .child(
                 div().absolute().bottom(crate::u(24.)).left_0().right_0().flex().justify_center().child(
@@ -1450,9 +1450,9 @@ impl Render for Reader {
                         .gap_1()
                         .p_1()
                         .rounded(crate::u(24.))
-                        .bg(rgb(SURFACE))
+                        .bg(rgb(crate::theme().surface_container_high))
                         .border_1()
-                        .border_color(rgb(crate::LINE))
+                        .border_color(rgb(crate::theme().outline))
                         .child(mode_button("prev-ch", "‹", false).when(!has_prev, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             this.extend_chrome(cx);
@@ -1469,7 +1469,7 @@ impl Render for Reader {
                                 this.next_chapter(cx)
                             }
                         })))
-                        .child(div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(LINE)))
+                        .child(div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(crate::theme().outline)))
                         .child(mode_button("ltr", "Left to right", paged && !self.rtl).on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
                             this.extend_chrome(cx);
@@ -1490,7 +1490,7 @@ impl Render for Reader {
                             },
                         )))
                         .when(paged, |d| {
-                            d.child(div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(LINE)))
+                            d.child(div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(crate::theme().outline)))
                                 .child(mode_button("single", "Single", !self.double_page).on_click(cx.listener(|this, _, window, cx| {
                                     cx.stop_propagation();
                                     this.extend_chrome(cx);
@@ -1503,13 +1503,13 @@ impl Render for Reader {
                                 })))
                         })
                         .when(show_gap, |d| {
-                            d.when(!paged, |d| d.child(div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(LINE))))
+                            d.when(!paged, |d| d.child(div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(crate::theme().outline))))
                                 .child(mode_button("page-gap", "", self.page_gap > 0).child(gap_label).on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.cycle_page_gap(cx)
                                 })))
                         })
-                        .child(div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(LINE)))
+                        .child(div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(crate::theme().outline)))
                         .child(mode_button("zoom-out", "−", false).when(self.zoom <= ZOOM_MIN, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             this.set_zoom(this.zoom - ZOOM_STEP, cx)
@@ -1522,7 +1522,7 @@ impl Render for Reader {
                             cx.stop_propagation();
                             this.set_zoom(this.zoom + ZOOM_STEP, cx)
                         })))
-                        .child(div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(LINE)))
+                        .child(div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(crate::theme().outline)))
                         .child(mode_button("close", "Close", false).on_click(cx.listener(|_, _, _, cx| cx.emit(ReaderEvent::Close)))),
                 ),
             )

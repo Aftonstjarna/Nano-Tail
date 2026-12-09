@@ -2,7 +2,7 @@
 
 use crate::u;
 use crate::images::{self, ImageCache, Picture};
-use crate::{BG, SURFACE, Source, TEXT, drop_images};
+use crate::{Source, drop_images};
 use gpui::{
     AnyElement, Context, Entity, FontWeight, IntoElement, ObjectFit, ParentElement, RenderImage, SharedString, Styled,
     StyledImage, div, img, prelude::FluentBuilder, relative, rgb,
@@ -187,7 +187,7 @@ pub fn cover(image: Option<Arc<RenderImage>>, title: &str, w: f32, h: f32, badge
         .h(u(h))
         .rounded(u(4.))
         .overflow_hidden()
-        .bg(rgb(SURFACE))
+        .bg(rgb(crate::theme().surface_container_high))
         .map(|d| match image {
             Some(image) => d.child(img(image).size_full().object_fit(ObjectFit::Cover)),
             None => d.flex().items_end().p_3().child(
@@ -196,7 +196,7 @@ pub fn cover(image: Option<Arc<RenderImage>>, title: &str, w: f32, h: f32, badge
                     .font_weight(FontWeight::EXTRA_BOLD)
                     .text_size(u((w / 8.).clamp(14., 26.)))
                     .line_height(relative(1.))
-                    .text_color(rgb(TEXT))
+                    .text_color(rgb(crate::theme().on_surface))
                     .line_clamp(4)
                     .child(SharedString::from(title.to_uppercase())),
             ),
@@ -211,13 +211,13 @@ pub fn cover(image: Option<Arc<RenderImage>>, title: &str, w: f32, h: f32, badge
                     .h(u(24.))
                     .px(u(7.))
                     .rounded(u(12.))
-                    .bg(rgb(BG))
+                    .bg(rgb(crate::theme().background))
                     .flex()
                     .items_center()
                     .justify_center()
                     .font_family(crate::fonts::mono())
                     .text_size(u(12.))
-                    .text_color(rgb(TEXT))
+                    .text_color(rgb(crate::theme().on_surface))
                     .child(badge.to_string()),
             )
         })

@@ -6,7 +6,7 @@ use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput};
 use crate::registry::Registry;
 use crate::store::{Progress, Series, Store};
-use crate::{FAINT, LINE, MUTED, RULE, Source, TEXT, heading, u};
+use crate::{Source, heading, u};
 use gpui::{
     AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder, rgb,
@@ -232,9 +232,9 @@ impl Render for Migrate {
         for t in 0..self.targets.len() {
             let name = self.targets[t].0.name.clone();
             let body = match &self.targets[t].1 {
-                Found::Searching => div().text_size(u(13.)).text_color(rgb(FAINT)).child("searching…").into_any_element(),
-                Found::Failed(e) => div().text_size(u(13.)).text_color(rgb(FAINT)).truncate().child(e.clone()).into_any_element(),
-                Found::Results(list) if list.is_empty() => div().text_size(u(13.)).text_color(rgb(FAINT)).child("nothing found").into_any_element(),
+                Found::Searching => div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_faint)).child("searching…").into_any_element(),
+                Found::Failed(e) => div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_faint)).truncate().child(e.clone()).into_any_element(),
+                Found::Results(list) if list.is_empty() => div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_faint)).child("nothing found").into_any_element(),
                 Found::Results(list) => {
                     let list = list.clone();
                     let source = self.targets[t].0.clone();
@@ -256,7 +256,7 @@ impl Render for Migrate {
                                 .p(u(4.))
                                 .rounded(u(6.))
                                 .border_2()
-                                .border_color(rgb(if on { TEXT } else { 0x0D0C0B }))
+                                .border_color(rgb(if on { crate::theme().on_surface } else { 0x0D0C0B }))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.picked = Some((t, r));
                                     cx.notify();
@@ -292,11 +292,11 @@ impl Render for Migrate {
                 div()
                     .py(u(14.))
                     .border_b_1()
-                    .border_color(rgb(RULE))
+                    .border_color(rgb(crate::theme().outline_variant))
                     .flex()
                     .flex_col()
                     .gap(u(10.))
-                    .child(div().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(MUTED)).child(name.to_uppercase()))
+                    .child(div().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(crate::theme().on_surface_variant)).child(name.to_uppercase()))
                     .child(body),
             );
         }
@@ -346,7 +346,7 @@ impl Render for Migrate {
                     .restrict_scroll_to_axis()
                     .px(u(40.))
                     .pt(u(8.))
-                    .when(self.targets.is_empty(), |d| d.child(div().pt(u(24.)).text_color(rgb(MUTED)).child("No other sources installed. Add one in Extensions.")))
+                    .when(self.targets.is_empty(), |d| d.child(div().pt(u(24.)).text_color(rgb(crate::theme().on_surface_variant)).child("No other sources installed. Add one in Extensions.")))
                     .children(rows),
             )
             .child(
@@ -354,12 +354,12 @@ impl Render for Migrate {
                     .px(u(40.))
                     .pt(u(14.))
                     .border_t_1()
-                    .border_color(rgb(LINE))
+                    .border_color(rgb(crate::theme().outline))
                     .flex()
                     .flex_wrap()
                     .items_center()
                     .gap(u(8.))
-                    .child(div().mr(u(4.)).text_size(u(13.)).text_color(rgb(MUTED)).child("Include"))
+                    .child(div().mr(u(4.)).text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Include"))
                     .children(choices),
             )
             .child(
@@ -369,7 +369,7 @@ impl Render for Migrate {
                     .flex()
                     .items_center()
                     .gap(u(10.))
-                    .child(div().flex_1().text_size(u(13.)).text_color(rgb(MUTED)).child(if self.status.is_empty() {
+                    .child(div().flex_1().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(if self.status.is_empty() {
                         SharedString::from("Pick the matching series. Chapters are matched by number.")
                     } else {
                         self.status.clone()

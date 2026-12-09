@@ -3,7 +3,7 @@
 
 use crate::browse::Browse;
 use crate::input::TextInput;
-use crate::{ACCENT_TEXT, BG, FAINT, HOVER, LINE, MUTED, TEXT, u};
+use crate::{u};
 use gpui::{
     AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, rgb,
@@ -82,15 +82,15 @@ fn chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool
         .text_size(u(13.))
         .cursor_pointer()
         .border_1()
-        .when(on, |d| d.bg(rgb(TEXT)).border_color(rgb(TEXT)).text_color(rgb(BG)).font_weight(FontWeight::SEMIBOLD))
-        .when(!on, |d| d.border_color(rgb(LINE)).text_color(rgb(MUTED)).hover(|s| s.bg(rgb(HOVER))))
+        .when(on, |d| d.bg(rgb(crate::theme().on_surface)).border_color(rgb(crate::theme().on_surface)).text_color(rgb(crate::theme().background)).font_weight(FontWeight::SEMIBOLD))
+        .when(!on, |d| d.border_color(rgb(crate::theme().outline)).text_color(rgb(crate::theme().on_surface_variant)).hover(|s| s.bg(rgb(crate::theme().surface_container_highest))))
         .gap(u(6.))
-        .when(mark, |d| d.child(crate::check(13., BG)))
+        .when(mark, |d| d.child(crate::check(13., crate::theme().background)))
         .child(label.into())
 }
 
 fn title(name: &str) -> impl IntoElement {
-    div().text_size(u(13.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(TEXT)).child(name.to_string())
+    div().text_size(u(13.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(crate::theme().on_surface)).child(name.to_string())
 }
 
 fn id(p: Path, k: usize) -> SharedString {
@@ -108,8 +108,8 @@ fn control(p: Path, f: &Value, inputs: &HashMap<Path, Entity<TextInput>>, cx: &m
     };
     let options = |f: &Value| f["values"].as_array().cloned().unwrap_or_default();
     match f["type"].as_str().unwrap_or("") {
-        "header" => div().pt(u(6.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child(name.to_uppercase()).into_any_element(),
-        "separator" => div().h(u(1.)).bg(rgb(LINE)).into_any_element(),
+        "header" => div().pt(u(6.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(crate::theme().on_surface_faint)).child(name.to_uppercase()).into_any_element(),
+        "separator" => div().h(u(1.)).bg(rgb(crate::theme().outline)).into_any_element(),
         "text" => div()
             .flex()
             .flex_col()
@@ -124,7 +124,7 @@ fn control(p: Path, f: &Value, inputs: &HashMap<Path, Entity<TextInput>>, cx: &m
         "tristate" => {
             let state = f["state"].as_u64().unwrap_or(0);
             let c = chip(id(p, 0), if state == 2 { format!("✕ {name}") } else { name.to_string() }, state == 1, state == 1);
-            let c = if state == 2 { c.border_color(rgb(ACCENT_TEXT)).text_color(rgb(ACCENT_TEXT)).line_through() } else { c };
+            let c = if state == 2 { c.border_color(rgb(crate::theme().primary_text)).text_color(rgb(crate::theme().primary_text)).line_through() } else { c };
             c.on_click(set(0, cx)).into_any_element()
         }
         kind @ ("select" | "sort") => {

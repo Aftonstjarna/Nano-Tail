@@ -2,7 +2,6 @@
 // No IME yet.
 
 use crate::u;
-use crate::{FAINT, LINE, TEXT, ACCENT};
 use gpui::{
     ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     Hsla, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, ShapedLine, SharedString, StatefulInteractiveElement, Styled, TextRun, Window, canvas, div, rgb,
@@ -300,8 +299,8 @@ impl Render for TextInput {
             .px(u(if self.compact { 12. } else { 16. }))
             .rounded(u(if self.compact { 15. } else { 20. }))
             .border_1()
-            .border_color(rgb(if focused { 0x5A544B } else { LINE }))
-            .bg(rgb(0x141210))
+            .border_color(rgb(if focused { 0x5A544B } else { crate::theme().outline }))
+            .bg(rgb(crate::theme().input_bg))
             .flex()
             .items_center()
             .gap_2()
@@ -310,10 +309,10 @@ impl Render for TextInput {
             .child({
                 let blink_on = self.blink_on;
                 let caret = move || {
-                    div().flex_none().w(u(2.)).h(u(18.)).bg(rgb(ACCENT)).opacity(if blink_on { 1. } else { 0. })
+                    div().flex_none().w(u(2.)).h(u(18.)).bg(rgb(crate::theme().primary)).opacity(if blink_on { 1. } else { 0. })
                 };
                 let empty = self.text.is_empty();
-                let highlight: Hsla = rgb(ACCENT).into();
+                let highlight: Hsla = rgb(crate::theme().primary).into();
                 let (shaped, text) = (self.shaped.clone(), SharedString::from(shown.clone()));
                 let measure = canvas(|_, _, _| (), move |bounds, _, window, _| {
                     if text.is_empty() {
@@ -327,7 +326,7 @@ impl Render for TextInput {
                 })
                 .absolute()
                 .size_full();
-                let plain = |s: SharedString| div().flex_none().text_color(rgb(TEXT)).child(s);
+                let plain = |s: SharedString| div().flex_none().text_color(rgb(crate::theme().on_surface)).child(s);
                 div()
                     .relative()
                     .flex_1()
@@ -337,7 +336,7 @@ impl Render for TextInput {
                     .overflow_hidden()
                     .child(measure)
                     .children((focused && empty).then(caret))
-                    .children(empty.then(|| div().flex_none().text_color(rgb(FAINT)).child(self.placeholder.clone())))
+                    .children(empty.then(|| div().flex_none().text_color(rgb(crate::theme().on_surface_faint)).child(self.placeholder.clone())))
                     .children((!empty).then(|| plain(before)))
                     .children(selection.map(|_| plain(middle).bg(highlight.opacity(0.35))))
                     .children((focused && !empty && selection.is_none()).then(caret))

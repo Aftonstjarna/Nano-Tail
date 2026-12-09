@@ -65,20 +65,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-pub const BG: u32 = 0x0D0C0B;
-/// The side panel a series opens in.
-pub const PANEL_BG: u32 = 0x11100E;
-pub const SURFACE: u32 = 0x1A1816;
-pub const HOVER: u32 = 0x24211D;
-pub const BORDER: u32 = 0x24211D;
-pub const RULE: u32 = 0x1E1B18;
-pub const LINE: u32 = 0x3A352F;
-pub const TEXT: u32 = 0xEDE6D8;
-pub const BODY: u32 = 0xC9C1B3;
-pub const MUTED: u32 = 0xA39C90;
-pub const FAINT: u32 = 0x857E73;
-pub const ACCENT: u32 = 0xFF4A2B;
-pub const ACCENT_TEXT: u32 = 0xFF6A4D;
+mod theme;
+pub use theme::{Theme, theme, with_alpha};
 pub const APP_ID: &str = "io.github.aftonstjarna.NanoTail";
 
 /// UI zoom. Every UI size goes through `u`. Reader pages use real pixels and don't zoom.
@@ -193,7 +181,7 @@ impl gpui::AssetSource for Assets {
 }
 
 pub fn search_icon() -> impl IntoElement {
-    gpui::svg().path("icons/search.svg").flex_none().size(u(16.)).text_color(rgb(FAINT))
+    gpui::svg().path("icons/search.svg").flex_none().size(u(16.)).text_color(rgb(crate::theme().on_surface_faint))
 }
 
 /// The ✓ glyph falls back to a font where it looks like √, so draw it.
@@ -226,7 +214,7 @@ pub fn heading(title: &str, note: impl Into<SharedString>) -> impl IntoElement {
         .gap_4()
         .min_w_0()
         .child(div().flex_none().font_family(crate::fonts::display()).font_weight(FontWeight::EXTRA_BOLD).text_size(u(28.)).child(title.to_uppercase()))
-        .child(div().min_w_0().truncate().pb(u(5.)).font_family(crate::fonts::mono()).text_size(u(13.)).text_color(rgb(FAINT)).child(note.into()))
+        .child(div().min_w_0().truncate().pb(u(5.)).font_family(crate::fonts::mono()).text_size(u(13.)).text_color(rgb(crate::theme().on_surface_faint)).child(note.into()))
 }
 
 pub fn pill(id: &'static str, label: impl Into<SharedString>, primary: bool) -> gpui::Stateful<gpui::Div> {
@@ -241,9 +229,9 @@ pub fn pill(id: &'static str, label: impl Into<SharedString>, primary: bool) -> 
         .cursor_pointer()
         .child(label.into());
     if primary {
-        d.bg(rgb(ACCENT)).text_color(rgb(BG)).font_weight(FontWeight::SEMIBOLD).hover(|s| s.bg(rgb(ACCENT_TEXT)))
+        d.bg(rgb(crate::theme().primary)).text_color(rgb(crate::theme().background)).font_weight(FontWeight::SEMIBOLD).hover(|s| s.bg(rgb(crate::theme().primary_text)))
     } else {
-        d.border_1().border_color(rgb(LINE)).hover(|s| s.bg(rgb(HOVER)))
+        d.border_1().border_color(rgb(crate::theme().outline)).hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
     }
 }
 
@@ -255,11 +243,11 @@ impl Render for Tip {
             .px(u(8.))
             .py(u(4.))
             .rounded(u(6.))
-            .bg(rgb(SURFACE))
+            .bg(rgb(crate::theme().surface_container_high))
             .border_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(crate::theme().outline))
             .text_size(u(12.))
-            .text_color(rgb(TEXT))
+            .text_color(rgb(crate::theme().on_surface))
             .child(self.0.clone())
     }
 }
@@ -280,7 +268,7 @@ pub(crate) fn remove_history_button(
         .justify_center()
         .cursor_pointer()
         // Over a cover it needs its own backing to show on bright art
-        .when(overlay, |d| d.absolute().top(u(6.)).right(u(6.)).size(u(26.)).rounded(u(13.)).bg(gpui::rgba((BG << 8) | 0xC8)).hover(|s| s.bg(rgb(BG))))
+        .when(overlay, |d| d.absolute().top(u(6.)).right(u(6.)).size(u(26.)).rounded(u(13.)).bg(gpui::rgba((crate::theme().background << 8) | 0xC8)).hover(|s| s.bg(rgb(crate::theme().background))))
         .invisible()
         .group_hover(group, |s| s.visible())
         .tooltip(|_, cx| cx.new(|_| Tip("Remove from history".into())).into())
@@ -289,8 +277,8 @@ pub(crate) fn remove_history_button(
                 .path("icons/win-close.svg")
                 .flex_none()
                 .size(u(12.))
-                .text_color(rgb(if overlay { TEXT } else { MUTED }))
-                .group_hover("rm-btn", |s| s.size(u(15.)).text_color(rgb(TEXT))),
+                .text_color(rgb(if overlay { crate::theme().on_surface } else { crate::theme().on_surface_variant }))
+                .group_hover("rm-btn", |s| s.size(u(15.)).text_color(rgb(crate::theme().on_surface))),
         )
 }
 
@@ -340,8 +328,8 @@ pub(crate) fn history_undo_banner(
         .py(u(10.))
         .rounded(u(10.))
         .border_1()
-        .border_color(rgb(LINE))
-        .bg(rgb(SURFACE))
+        .border_color(rgb(crate::theme().outline))
+        .bg(rgb(crate::theme().surface_container_high))
         .flex()
         .items_center()
         .gap(u(12.))
@@ -350,7 +338,7 @@ pub(crate) fn history_undo_banner(
                 .flex_1()
                 .min_w_0()
                 .text_size(u(13.))
-                .text_color(rgb(BODY))
+                .text_color(rgb(crate::theme().body))
                 .child(message),
         )
         .child(
@@ -370,8 +358,8 @@ pub(crate) fn history_undo_banner(
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .text_color(rgb(MUTED))
-                .hover(|s| s.bg(rgb(HOVER)).text_color(rgb(TEXT)))
+                .text_color(rgb(crate::theme().on_surface_variant))
+                .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(crate::theme().on_surface)))
                 .child(gpui::svg().path("icons/win-close.svg").size(u(12.)))
                 .on_click(move |_, _, cx| {
                     store.update(cx, |s, cx| s.dismiss_history_undo(cx));
@@ -918,7 +906,7 @@ impl Render for Root {
 impl Root {
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         window.set_rem_size(u(16.));
-        let root = div().relative().size_full().flex().bg(rgb(BG)).text_color(rgb(TEXT)).font_family(fonts::sans()).text_size(u(14.));
+        let root = div().relative().size_full().flex().bg(rgb(crate::theme().background)).text_color(rgb(crate::theme().on_surface)).font_family(fonts::sans()).text_size(u(14.));
         if let Some((reader, _)) = &self.reader {
             return root.child(reader.clone()).children(self.check.clone());
         }
@@ -945,8 +933,8 @@ impl Root {
                 .h_full()
                 .overflow_hidden()
                 .border_l_1()
-                .border_color(rgb(RULE))
-                .bg(rgb(PANEL_BG))
+                .border_color(rgb(crate::theme().outline_variant))
+                .bg(rgb(crate::theme().surface_container))
                 // A fixed width pinned to the right, so it slides in whole instead of rewrapping.
                 .child(div().absolute().top_0().bottom_0().right_0().w(u(panel_w)).child(view))
                 .with_animation(("panel", self.panel_moves), Animation::new(SLIDE).with_easing(gpui::ease_out_quint()), move |d, t| {

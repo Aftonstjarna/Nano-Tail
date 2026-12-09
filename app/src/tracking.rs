@@ -6,7 +6,7 @@ use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput};
 use crate::store::{Store, Track};
 use crate::track::{self, Found};
-use crate::{ACCENT_TEXT, FAINT, LINE, MUTED, RULE, SURFACE, TEXT, u};
+use crate::{u};
 use gpui::{
     AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, rgb,
@@ -289,7 +289,7 @@ impl Tracking {
             }))
         };
         let (url, tracker) = (t.url.clone(), t.tracker);
-        let label = |s: &'static str| div().text_size(u(12.)).font_weight(FontWeight::MEDIUM).text_color(rgb(MUTED)).child(s);
+        let label = |s: &'static str| div().text_size(u(12.)).font_weight(FontWeight::MEDIUM).text_color(rgb(crate::theme().on_surface_variant)).child(s);
         div()
             .flex()
             .flex_col()
@@ -358,14 +358,14 @@ impl Tracking {
                 .px(u(10.))
                 .rounded(u(6.))
                 .cursor_pointer()
-                .hover(|s| s.bg(rgb(crate::HOVER)))
-                .child(div().flex_none().rounded(u(5.)).border_1().border_color(rgb(LINE)).child(cover(image, "", 44., 64., 0)))
+                .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
+                .child(div().flex_none().rounded(u(5.)).border_1().border_color(rgb(crate::theme().outline)).child(cover(image, "", 44., 64., 0)))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .child(div().text_size(u(14.)).font_weight(FontWeight::MEDIUM).line_clamp(2).child(f.title.clone()))
-                        .child(div().text_size(u(12.)).text_color(rgb(MUTED)).child(detail)),
+                        .child(div().text_size(u(12.)).text_color(rgb(crate::theme().on_surface_variant)).child(detail)),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.bind(tracker, found.clone(), cx))));
         }
@@ -419,7 +419,7 @@ impl Render for Tracking {
                         }))
                         .into_any_element()
                 } else {
-                    div().text_size(u(13.)).text_color(rgb(MUTED)).child(format!("Sign in to {} in Settings to track this series.", track::name(tracker))).into_any_element()
+                    div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(format!("Sign in to {} in Settings to track this series.", track::name(tracker))).into_any_element()
                 };
                 div()
                     .py(u(16.))
@@ -427,7 +427,7 @@ impl Render for Tracking {
                     .flex_col()
                     .gap(u(12.))
                     .border_b_1()
-                    .border_color(rgb(RULE))
+                    .border_color(rgb(crate::theme().outline_variant))
                     .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child(track::name(tracker)))
                     .child(body)
                     .into_any_element()
@@ -449,9 +449,9 @@ impl Render for Tracking {
             .right_0()
             .bottom_0()
             .left_0()
-            .bg(rgb(SURFACE))
+            .bg(rgb(crate::theme().surface_container_high))
             .border_l_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(crate::theme().outline))
             .flex()
             .flex_col()
             .child(
@@ -461,7 +461,7 @@ impl Render for Tracking {
                     .pb(u(8.))
                     .flex()
                     .items_center()
-                    .child(div().flex_1().min_w_0().truncate().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(TEXT)).child("Tracking"))
+                    .child(div().flex_1().min_w_0().truncate().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(crate::theme().on_surface)).child("Tracking"))
                     .child(small_button("tracking-close", "Close", false).on_click(cx.listener(|_, _, _, cx| cx.emit(Close)))),
             )
             .child(
@@ -472,10 +472,10 @@ impl Render for Tracking {
                     .overflow_y_scroll()
                     .px(u(24.))
                     .pb(u(24.))
-                    .when(!self.status.is_empty(), |d| d.child(div().py(u(8.)).text_size(u(13.)).text_color(rgb(ACCENT_TEXT)).child(self.status.clone())))
-                    .when_some(error, |d, e| d.child(div().py(u(8.)).text_size(u(13.)).text_color(rgb(ACCENT_TEXT)).child(e)))
+                    .when(!self.status.is_empty(), |d| d.child(div().py(u(8.)).text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(self.status.clone())))
+                    .when_some(error, |d, e| d.child(div().py(u(8.)).text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(e)))
                     .children(sections)
-                    .child(div().pt(u(14.)).text_size(u(12.)).text_color(rgb(FAINT)).child(
+                    .child(div().pt(u(14.)).text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).child(
                         "Chapters you read here update your list there. Tracking syncs with your phone through SyncYomi.",
                     )),
             )

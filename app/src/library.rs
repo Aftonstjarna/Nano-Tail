@@ -8,7 +8,7 @@ use crate::registry::Registry;
 use crate::store::{Series, Store, ago, now_ms};
 use crate::segmented::Segmented;
 use gpui::{AnimationExt, App, ClickEvent, Div, MouseButton, MouseDownEvent, Pixels, Point, Task, px};
-use crate::{ACCENT, ACCENT_TEXT, FAINT, LINE, MUTED, RULE, SURFACE, Source, TEXT, heading, pill};
+use crate::{Source, heading, pill};
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, SharedString, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState,
     ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div, list,
@@ -236,8 +236,8 @@ pub(crate) fn shelf_arrow(
                 .cursor_pointer()
                 .invisible()
                 .group_hover(group, |s| s.visible())
-                .hover(|s| s.bg(rgb(SURFACE)))
-                .child(div().text_size(u(22.)).text_color(rgb(TEXT)).child(glyph))
+                .hover(|s| s.bg(rgb(crate::theme().surface_container_high)))
+                .child(div().text_size(u(22.)).text_color(rgb(crate::theme().on_surface)).child(glyph))
                 .on_click(on_click),
         )
 }
@@ -422,7 +422,7 @@ impl Library {
             Some(Item::Controls) => self.controls(cx),
             Some(Item::NoMatch) => {
                 let text = if self.updates_page { "No new chapters yet. Series you add to your library show up here when they update." } else { "Nothing here with this filter." };
-                div().mx(u(crate::page_pad())).mt(u(24.)).p(u(40.)).rounded(u(12.)).border_1().border_color(rgb(LINE)).flex().justify_center().text_color(rgb(MUTED)).child(text).into_any_element()
+                div().mx(u(crate::page_pad())).mt(u(24.)).p(u(40.)).rounded(u(12.)).border_1().border_color(rgb(crate::theme().outline)).flex().justify_center().text_color(rgb(crate::theme().on_surface_variant)).child(text).into_any_element()
             }
             Some(Item::Line(row)) => self.line(row, cx),
             Some(Item::Empty) => div()
@@ -432,7 +432,7 @@ impl Library {
                 .flex_col()
                 .items_start()
                 .gap_4()
-                .child(div().text_color(rgb(MUTED)).child("Nothing saved yet. Open a series in Browse and add it to your library."))
+                .child(div().text_color(rgb(crate::theme().on_surface_variant)).child("Nothing saved yet. Open a series in Browse and add it to your library."))
                 .child(pill("go-browse", "Browse sources", true).on_click(cx.listener(|_, _, _, cx| cx.emit(GoBrowse))))
                 .into_any_element(),
             Some(Item::Row(row)) => {
@@ -451,7 +451,7 @@ impl Library {
                 } else {
                     day_label(self.drops[i].at)
                 };
-                div().px(u(crate::page_pad())).pt(u(28.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child(label).into_any_element()
+                div().px(u(crate::page_pad())).pt(u(28.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(crate::theme().on_surface_faint)).child(label).into_any_element()
             }
             Some(Item::Drops(start, end)) => {
                 let w = self.drop_w;
@@ -463,7 +463,7 @@ impl Library {
     }
 
     fn section_title(text: &'static str) -> impl IntoElement {
-        div().font_family(crate::fonts::mono()).text_size(u(13.)).font_weight(FontWeight::MEDIUM).text_color(rgb(MUTED)).child(text)
+        div().font_family(crate::fonts::mono()).text_size(u(13.)).font_weight(FontWeight::MEDIUM).text_color(rgb(crate::theme().on_surface_variant)).child(text)
     }
 
     fn page_continue_read(&mut self, dir: i32, cx: &mut Context<Self>) {
@@ -499,10 +499,10 @@ impl Library {
                 .p(u(12.))
                 .rounded(u(12.))
                 .border_1()
-                .border_color(rgb(LINE))
-                .bg(rgb(SURFACE))
+                .border_color(rgb(crate::theme().outline))
+                .bg(rgb(crate::theme().surface_container_high))
                 .cursor_pointer()
-                .hover(|d| d.bg(rgb(crate::HOVER)))
+                .hover(|d| d.bg(rgb(crate::theme().surface_container_highest)))
                 .child(
                     div()
                         .id(("shelf-cover", ix))
@@ -564,7 +564,7 @@ impl Library {
                             .child(
                                 div()
                                     .text_size(u(13.))
-                                    .text_color(rgb(MUTED))
+                                    .text_color(rgb(crate::theme().on_surface_variant))
                                     .truncate()
                                     .child(if p.pages > 0 {
                                         format!("{} · page {} of {}", p.chapter_name, p.page + 1, p.pages)
@@ -574,12 +574,12 @@ impl Library {
                         )
                         .child(div().flex_1())
                             .child(
-                                div().h(u(3.)).rounded(u(2.)).bg(rgb(LINE)).child(
+                                div().h(u(3.)).rounded(u(2.)).bg(rgb(crate::theme().outline)).child(
                                     div()
                                         .h_full()
                                         .rounded(u(2.))
                                         .w(relative(page))
-                                        .bg(rgb(ACCENT)),
+                                        .bg(rgb(crate::theme().primary)),
                                 ),
                             )
                         .child(
@@ -589,7 +589,7 @@ impl Library {
                                 .gap_2()
                                 .font_family(crate::fonts::mono())
                                 .text_size(u(11.))
-                                .text_color(rgb(FAINT))
+                                .text_color(rgb(crate::theme().on_surface_faint))
                                 .child(div().truncate().child(s.source_name.clone()))
                                 .child(div().flex_none().child(ago(p.at, now_ms()))),
                         ),
@@ -708,19 +708,19 @@ impl Library {
             .px(u(16.))
             .rounded(u(20.))
             .border_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(crate::theme().outline))
             .flex()
             .items_center()
             .gap(u(8.))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(SURFACE)))
-            .child(div().flex_1().min_w_0().truncate().text_size(u(13.)).text_color(rgb(crate::BODY)).child(self.sort.label()))
+            .hover(|s| s.bg(rgb(crate::theme().surface_container_high)))
+            .child(div().flex_1().min_w_0().truncate().text_size(u(13.)).text_color(rgb(crate::theme().body)).child(self.sort.label()))
             .child(
                 gpui::svg()
                     .path("icons/chevron.svg")
                     .flex_none()
                     .size(u(14.))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(crate::theme().on_surface_variant))
                     .when(open, |d| d.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI)))),
             )
             .on_click(cx.listener(|this, _, _, cx| {
@@ -739,9 +739,9 @@ impl Library {
                 .rounded(u(7.))
                 .text_size(u(13.))
                 .cursor_pointer()
-                .text_color(rgb(if on { ACCENT_TEXT } else { crate::BODY }))
-                .when(on, |d| d.bg(rgb(crate::HOVER)))
-                .hover(|d| d.bg(rgb(crate::HOVER)).text_color(rgb(if on { ACCENT_TEXT } else { TEXT })))
+                .text_color(rgb(if on { crate::theme().primary_text } else { crate::theme().body }))
+                .when(on, |d| d.bg(rgb(crate::theme().surface_container_highest)))
+                .hover(|d| d.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(if on { crate::theme().primary_text } else { crate::theme().on_surface })))
                 .child(sort.label())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.sort = sort;
@@ -757,8 +757,8 @@ impl Library {
             .p(u(5.))
             .rounded(u(10.))
             .border_1()
-            .border_color(rgb(LINE))
-            .bg(rgb(SURFACE))
+            .border_color(rgb(crate::theme().outline))
+            .bg(rgb(crate::theme().surface_container_high))
             .shadow_lg()
             .occlude()
             .children(items)
@@ -797,19 +797,19 @@ impl Library {
             .items_center()
             .gap(u(16.))
             .border_b_1()
-            .border_color(rgb(RULE))
+            .border_color(rgb(crate::theme().outline_variant))
             .cursor_pointer()
-            .hover(|d| d.bg(rgb(SURFACE)))
+            .hover(|d| d.bg(rgb(crate::theme().surface_container_high)))
             .child(div().flex_none().child(cover(image, "", 40., 56., 0)))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .child(div().font_weight(FontWeight::MEDIUM).truncate().child(s.title().to_string()))
-                    .child(div().text_size(u(13.)).text_color(rgb(MUTED)).truncate().child(chapter)),
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).truncate().child(chapter)),
             )
-            .child(div().w(u(160.)).flex_none().truncate().text_size(u(13.)).text_color(rgb(MUTED)).child(s.source_name.clone()))
-            .child(div().w(u(110.)).flex_none().text_size(u(13.)).text_color(rgb(MUTED)).child(when))
+            .child(div().w(u(160.)).flex_none().truncate().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(s.source_name.clone()))
+            .child(div().w(u(110.)).flex_none().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(when))
             .child(
                 div()
                     .w(u(70.))
@@ -818,8 +818,8 @@ impl Library {
                     .justify_end()
                     .font_family(crate::fonts::mono())
                     .text_size(u(12.))
-                    .text_color(rgb(ACCENT_TEXT))
-                    .map(|d| if unread > 0 { d.child(format!("{unread} new")) } else { d.child(crate::check(16., ACCENT_TEXT)) }),
+                    .text_color(rgb(crate::theme().primary_text))
+                    .map(|d| if unread > 0 { d.child(format!("{unread} new")) } else { d.child(crate::check(16., crate::theme().primary_text)) }),
             )
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(i, ev.position, cx)))
             .child(crate::long_press_target(cx.listener(move |this, ev: &gpui::LongPressEvent, _, cx| this.menu(i, ev.start_position, cx))))
@@ -847,7 +847,7 @@ impl Library {
             .cursor_pointer()
             .child(card_cover(cover(image, &title, self.card_w, self.card_w * CARD_H / CARD_W, st.unread), st.read_fraction, st.caught_up))
             .child(div().text_size(u(13.5)).font_weight(FontWeight::MEDIUM).truncate().child(title))
-            .child(div().mt(u(-5.)).text_size(u(12.)).text_color(rgb(FAINT)).truncate().child(sub))
+            .child(div().mt(u(-5.)).text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).truncate().child(sub))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(i, ev.position, cx)))
             .child(crate::long_press_target(cx.listener(move |this, ev: &gpui::LongPressEvent, _, cx| this.menu(i, ev.start_position, cx))))
             .on_click(cx.listener(move |this, _, _, cx| this.open(i, cx)))
@@ -875,8 +875,8 @@ impl Library {
                     .items_center()
                     .gap(u(8.))
                     .text_size(u(13.5))
-                    .text_color(rgb(if new { crate::BODY } else { FAINT }))
-                    .child(div().flex_none().size(u(5.)).rounded(u(3.)).bg(rgb(if new { ACCENT } else { LINE })))
+                    .text_color(rgb(if new { crate::theme().body } else { crate::theme().on_surface_faint }))
+                    .child(div().flex_none().size(u(5.)).rounded(u(3.)).bg(rgb(if new { crate::theme().primary } else { crate::theme().outline })))
                     .child(div().min_w_0().truncate().child(s.chapters[ci]["name"].as_str().unwrap_or("Chapter").to_string()))
                     .into_any_element()
             })
@@ -891,10 +891,10 @@ impl Library {
                 .rounded(u(11.))
                 .flex()
                 .items_center()
-                .bg(rgb(ACCENT))
+                .bg(rgb(crate::theme().primary))
                 .font_family(crate::fonts::mono())
                 .text_size(u(11.))
-                .text_color(rgb(crate::BG))
+                .text_color(rgb(crate::theme().background))
                 .child(format!("{} new", fresh.len()))
         };
         let card = div()
@@ -907,9 +907,9 @@ impl Library {
             .p(u(12.))
             .rounded(u(12.))
             .border_1()
-            .border_color(rgb(RULE))
+            .border_color(rgb(crate::theme().outline_variant))
             .cursor_pointer()
-            .hover(|d| d.bg(rgb(SURFACE)))
+            .hover(|d| d.bg(rgb(crate::theme().surface_container_high)))
             .when(fresh.is_empty(), |d| d.opacity(0.6))
             .child(div().flex_none().child(cover(image, "", 52., 74., 0)))
             .child(
@@ -925,10 +925,10 @@ impl Library {
                             .items_baseline()
                             .gap(u(10.))
                             .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(s.title().to_string()))
-                            .child(div().flex_none().text_size(u(12.)).text_color(rgb(FAINT)).child(s.source_name.clone())),
+                            .child(div().flex_none().text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).child(s.source_name.clone())),
                     )
                     .children(lines)
-                    .when(more > 0, |d| d.child(div().pl(u(13.)).text_size(u(12.5)).text_color(rgb(FAINT)).child(format!("+{more} more")))),
+                    .when(more > 0, |d| d.child(div().pl(u(13.)).text_size(u(12.5)).text_color(rgb(crate::theme().on_surface_faint)).child(format!("+{more} more")))),
             )
             .child(div().flex_none().child(badge))
             .when_some(open, |d, ci| d.on_click(cx.listener(move |this, _, _, cx| this.resume(si, Some(ci), cx))));
@@ -950,7 +950,7 @@ fn card_cover(cover: AnyElement, read: Option<f32>, caught_up: bool) -> impl Int
     // Marking everything read leaves no reading progress, but it's still caught up
     div().relative().child(cover).when_some(read.or(caught_up.then_some(1.)), |d, f| {
         let label = if caught_up { "CAUGHT UP" } else { "READING" };
-        d.when(caught_up, |d| d.child(div().absolute().inset_0().rounded(u(4.)).bg(gpui::rgba(0x0D0C0B99))))
+        d.when(caught_up, |d| d.child(div().absolute().inset_0().rounded(u(4.)).bg(crate::with_alpha(crate::theme().background, 0x99))))
             .child(
                 div()
                     .absolute()
@@ -961,10 +961,10 @@ fn card_cover(cover: AnyElement, read: Option<f32>, caught_up: bool) -> impl Int
                     .rounded(u(12.))
                     .flex()
                     .items_center()
-                    .bg(rgb(if caught_up { 0x0D0C0B } else { ACCENT }))
+                    .bg(rgb(if caught_up { 0x0D0C0B } else { crate::theme().primary }))
                     .font_family(crate::fonts::mono())
                     .text_size(u(10.5))
-                    .text_color(rgb(if caught_up { TEXT } else { 0x0D0C0B }))
+                    .text_color(rgb(if caught_up { crate::theme().on_surface } else { 0x0D0C0B }))
                     .child(label),
             )
             .child(
@@ -975,8 +975,8 @@ fn card_cover(cover: AnyElement, read: Option<f32>, caught_up: bool) -> impl Int
                     .right_0()
                     .h(u(3.))
                     .rounded_b(u(4.))
-                    .bg(gpui::rgba(0x0D0C0B80))
-                    .child(div().h_full().w(relative(f)).bg(rgb(ACCENT))),
+                    .bg(crate::with_alpha(crate::theme().background, 0x80))
+                    .child(div().h_full().w(relative(f)).bg(rgb(crate::theme().primary))),
             )
     })
 }

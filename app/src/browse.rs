@@ -9,7 +9,7 @@ use crate::input::{InputEvent, TextInput};
 use crate::segmented::Segmented;
 use crate::registry::Registry;
 use crate::store::Store;
-use crate::{BG, HOVER, LINE, MUTED, SURFACE, Source, TEXT, heading};
+use crate::{Source, heading};
 use gpui::{
     UniformListScrollHandle,
     Animation, AnimationExt, AppContext,
@@ -327,8 +327,8 @@ pub(crate) fn segment(id: impl Into<gpui::ElementId>, label: impl Into<SharedStr
         .flex_none()
         .text_size(u(13.))
         .cursor_pointer()
-        .when(on, |d| d.bg(rgb(TEXT)).text_color(rgb(BG)).font_weight(FontWeight::SEMIBOLD))
-        .when(!on, |d| d.text_color(rgb(MUTED)).hover(|s| s.bg(rgb(HOVER))))
+        .when(on, |d| d.bg(rgb(crate::theme().on_surface)).text_color(rgb(crate::theme().background)).font_weight(FontWeight::SEMIBOLD))
+        .when(!on, |d| d.text_color(rgb(crate::theme().on_surface_variant)).hover(|s| s.bg(rgb(crate::theme().surface_container_highest))))
         .child(label.into())
 }
 
@@ -374,9 +374,9 @@ impl Render for Browse {
                 .right_0()
                 .bottom_0()
                 .w(u(400.))
-                .bg(rgb(SURFACE))
+                .bg(rgb(crate::theme().surface_container_high))
                 .border_l_1()
-                .border_color(rgb(LINE))
+                .border_color(rgb(crate::theme().outline))
                 .flex()
                 .flex_col()
                 .child(div().px(u(24.)).pt(u(24.)).pb(u(12.)).flex().items_center().child(div().flex_1().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).child("Filters")).child(
@@ -391,7 +391,7 @@ impl Render for Browse {
                         .px(u(24.))
                         .py(u(16.))
                         .border_t_1()
-                        .border_color(rgb(LINE))
+                        .border_color(rgb(crate::theme().outline))
                         .flex()
                         .justify_end()
                         .gap(u(10.))
@@ -401,7 +401,7 @@ impl Render for Browse {
         });
 
         let refresh = self.source.is_some().then(|| {
-            let icon = gpui::svg().path("icons/refresh.svg").size(u(16.)).text_color(rgb(MUTED)).group_hover("browse-refresh", |s| s.text_color(rgb(TEXT)));
+            let icon = gpui::svg().path("icons/refresh.svg").size(u(16.)).text_color(rgb(crate::theme().on_surface_variant)).group_hover("browse-refresh", |s| s.text_color(rgb(crate::theme().on_surface)));
             let icon = if self.loading {
                 icon.with_animation("browse-refresh-spin", Animation::new(std::time::Duration::from_millis(900)).repeat(), |s, t| {
                     s.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::TAU * t)))
@@ -444,15 +444,15 @@ impl Render for Browse {
             .justify_center()
             .gap_2()
             .pb(u(80.))
-            .child(div().text_size(u(48.)).text_color(rgb(MUTED)).child("( x_x )"))
-            .child(div().text_size(u(18.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(TEXT)).child("The shelf won't open"))
-            .child(div().max_w(u(560.)).text_color(rgb(crate::ACCENT_TEXT)).child(self.status.clone()))
-            .child(div().pt(u(12.)).flex().gap_2().child(segment("retry", "Try again", false).border_1().border_color(rgb(LINE)).on_click(cx.listener(|this, _, _, cx| {
+            .child(div().text_size(u(48.)).text_color(rgb(crate::theme().on_surface_variant)).child("( x_x )"))
+            .child(div().text_size(u(18.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(crate::theme().on_surface)).child("The shelf won't open"))
+            .child(div().max_w(u(560.)).text_color(rgb(crate::theme().primary_text)).child(self.status.clone()))
+            .child(div().pt(u(12.)).flex().gap_2().child(segment("retry", "Try again", false).border_1().border_color(rgb(crate::theme().outline)).on_click(cx.listener(|this, _, _, cx| {
                 this.failed = false;
                 this.load_next_page(cx);
             })))
             .when(self.status == crate::NEEDS_SITE && self.source.as_ref().is_some_and(|s| !s.base_url.is_empty()), |d| {
-                d.child(segment("open-site", "Open the site", false).border_1().border_color(rgb(LINE)).on_click(cx.listener(|this, _, _, cx| {
+                d.child(segment("open-site", "Open the site", false).border_1().border_color(rgb(crate::theme().outline)).on_click(cx.listener(|this, _, _, cx| {
                     if let Some(s) = &this.source {
                         crate::challenge::browse(cx, s.host.clone(), s.base_url.clone(), crate::challenge::browser_user_agent(String::new()));
                     }
@@ -466,9 +466,9 @@ impl Render for Browse {
             .justify_center()
             .gap_2()
             .pb(u(80.))
-            .child(div().text_size(u(48.)).text_color(rgb(MUTED)).child("( o_O )"))
-            .child(div().text_size(u(18.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(TEXT)).child("The shelf is empty"))
-            .child(div().text_color(rgb(MUTED)).child(hint));
+            .child(div().text_size(u(48.)).text_color(rgb(crate::theme().on_surface_variant)).child("( o_O )"))
+            .child(div().text_size(u(18.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(crate::theme().on_surface)).child("The shelf is empty"))
+            .child(div().text_color(rgb(crate::theme().on_surface_variant)).child(hint));
 
         div()
             .size_full()
@@ -496,7 +496,7 @@ impl Render for Browse {
                         let n = filters::changed(&self.filters, &self.filter_defaults);
                         let label = if n > 0 { format!("Filters · {n}") } else { "Filters".into() };
                         d.child(
-                            div().p_1().rounded(u(20.)).border_1().border_color(rgb(LINE)).child(segment("filters", label, self.filters_open).on_click(cx.listener(|this, _, _, cx| {
+                            div().p_1().rounded(u(20.)).border_1().border_color(rgb(crate::theme().outline)).child(segment("filters", label, self.filters_open).on_click(cx.listener(|this, _, _, cx| {
                                 this.filters_open = !this.filters_open;
                                 cx.notify();
                             }))),
@@ -512,8 +512,8 @@ impl Render for Browse {
                         .flex()
                         .items_center()
                         .gap_3()
-                        .child(div().min_w_0().text_size(u(14.)).text_color(rgb(crate::ACCENT_TEXT)).child(self.status.clone()))
-                        .child(segment("retry", "Try again", false).border_1().border_color(rgb(LINE)).on_click(cx.listener(|this, _, _, cx| {
+                        .child(div().min_w_0().text_size(u(14.)).text_color(rgb(crate::theme().primary_text)).child(self.status.clone()))
+                        .child(segment("retry", "Try again", false).border_1().border_color(rgb(crate::theme().outline)).on_click(cx.listener(|this, _, _, cx| {
                             this.failed = false;
                             this.load_next_page(cx);
                         }))),

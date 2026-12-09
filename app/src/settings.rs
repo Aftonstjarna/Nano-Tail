@@ -1,7 +1,7 @@
 use crate::catalog::small_button;
 use crate::input::{InputEvent, TextInput};
 use crate::store::{Store, SyncStatus};
-use crate::{ACCENT_TEXT, BODY, FAINT, HOVER, LINE, MUTED, RULE, TEXT, fonts, heading, u};
+use crate::{fonts, heading, u};
 use gpui::{
     AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, rgb, uniform_list,
@@ -269,7 +269,7 @@ impl Render for Settings {
             .py(u(14.))
             .border_t_1()
             .border_b_1()
-            .border_color(rgb(RULE))
+            .border_color(rgb(crate::theme().outline_variant))
             .flex()
             .items_center()
             .gap_4()
@@ -281,7 +281,7 @@ impl Render for Settings {
                     .flex_col()
                     .gap(u(4.))
                     .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Cover cache"))
-                    .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
                         "Covers are kept for a week, so sites aren’t asked (or verified) again. Clear to fetch every cover fresh.",
                     )),
             )
@@ -303,7 +303,7 @@ impl Render for Settings {
             .w_full()
             .py(u(14.))
             .border_b_1()
-            .border_color(rgb(RULE))
+            .border_color(rgb(crate::theme().outline_variant))
             .flex()
             .items_center()
             .gap_4()
@@ -315,7 +315,7 @@ impl Render for Settings {
                     .flex_col()
                     .gap(u(4.))
                     .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Page cache"))
-                    .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
                         "Read pages stay on disk, up to the limit.",
                     )),
             )
@@ -330,7 +330,7 @@ impl Render for Settings {
                 .items_center()
                 .gap_4()
                 .border_b_1()
-                .border_color(rgb(RULE))
+                .border_color(rgb(crate::theme().outline_variant))
                 .child(div().flex_1().min_w_0().truncate().child(c.name.clone()))
                 .child(small_button(("delete-category", order as usize), "Delete", false).on_click(cx.listener(move |this, _, _, cx| {
                     this.store.update(cx, |s, cx| s.remove_category(order, cx));
@@ -340,7 +340,7 @@ impl Render for Settings {
         let categories = div()
             .w_full()
             .border_t_1()
-            .border_color(rgb(RULE))
+            .border_color(rgb(crate::theme().outline_variant))
             .children(category_rows)
             .child(
                 div()
@@ -351,7 +351,7 @@ impl Render for Settings {
                     .child(div().flex_1().max_w(u(420.)).child(self.new_category.clone()))
                     .child(small_button("add-category", "Add", true).on_click(cx.listener(|this, _, _, cx| this.add_category(cx)))),
             )
-            .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(
+            .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
                 "Shelves for your library, shown as tabs above it. Put a series in one from its page. They sync with your phone through SyncYomi.",
             ));
         let auto = self.store.read(cx).prefs().auto_download;
@@ -364,7 +364,7 @@ impl Render for Settings {
             .py(u(14.))
             .border_t_1()
             .border_b_1()
-            .border_color(rgb(RULE))
+            .border_color(rgb(crate::theme().outline_variant))
             .flex()
             .items_center()
             .gap_4()
@@ -376,7 +376,7 @@ impl Render for Settings {
                     .flex_col()
                     .gap(u(4.))
                     .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Download new chapters"))
-                    .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(format!(
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(format!(
                         "Downloads new library chapters to {folder}"
                     ))),
             )
@@ -390,11 +390,11 @@ impl Render for Settings {
                 .w_full()
                 .py(u(14.))
                 .border_b_1()
-                .border_color(rgb(RULE))
+                .border_color(rgb(crate::theme().outline_variant))
                 .flex()
                 .items_center()
                 .gap_4()
-                .child(div().flex_1().min_w_0().flex().flex_col().gap(u(4.)).child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child(title)).child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(note)))
+                .child(div().flex_1().min_w_0().flex().flex_col().gap(u(4.)).child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child(title)).child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(note)))
                 .child(controls.flex_none().flex().gap(u(6.)))
         };
         let location = row(
@@ -427,7 +427,7 @@ impl Render for Settings {
             .py(u(10.))
             .border_t_1()
             .border_b_1()
-            .border_color(rgb(RULE))
+            .border_color(rgb(crate::theme().outline_variant))
             .flex()
             .flex_col()
             .child(toggle("nsfw-all", "Hide all NSFW", "Everything from sources the extension repos flag as 18+, in every place below.", nsfw.all, false, false, |n| n.all = !n.all, self.store.clone()))
@@ -437,13 +437,13 @@ impl Render for Settings {
                     .mb(u(6.))
                     .pl(u(20.))
                     .border_l_1()
-                    .border_color(rgb(RULE))
+                    .border_color(rgb(crate::theme().outline_variant))
                     .flex()
                     .flex_col()
                     .children(parts.map(|(id, title, note, area, flip)| toggle(id, title, note, nsfw.get(area), nsfw.all, true, flip, self.store.clone()))),
             )
             .child(
-                div().mt(u(4.)).pt(u(10.)).border_t_1().border_color(rgb(RULE)).child(toggle(
+                div().mt(u(4.)).pt(u(10.)).border_t_1().border_color(rgb(crate::theme().outline_variant)).child(toggle(
                     "nsfw-mixed",
                     "Include mixed sources",
                     "Extensions that offer 18+ sources next to regular ones, like MangaDex, can't be split, so the whole extension counts.",
@@ -460,7 +460,7 @@ impl Render for Settings {
             .iter()
             .map(|c| {
                 let (order, on, store) = (c.order, marked.contains(&c.order), self.store.clone());
-                small_button(("nsfw-category", order as usize), c.name.clone(), on).when(on, |d| d.border_color(rgb(crate::ACCENT))).on_click(move |_, _, cx| {
+                small_button(("nsfw-category", order as usize), c.name.clone(), on).when(on, |d| d.border_color(rgb(crate::theme().primary))).on_click(move |_, _, cx| {
                     store.update(cx, |s, cx| {
                         s.edit_prefs(cx, |p| match p.nsfw_categories.iter().position(|o| *o == order) {
                             Some(i) => _ = p.nsfw_categories.remove(i),
@@ -474,14 +474,14 @@ impl Render for Settings {
             .w_full()
             .py(u(10.))
             .border_b_1()
-            .border_color(rgb(RULE))
+            .border_color(rgb(crate::theme().outline_variant))
             .flex()
             .flex_col()
             .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("NSFW categories"))
-            .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(MUTED)).child("Series in a highlighted category are hidden wherever the options above hide NSFW, and the category's tab leaves the Library."))
+            .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Series in a highlighted category are hidden wherever the options above hide NSFW, and the category's tab leaves the Library."))
             .child(div().flex().flex_wrap().gap(u(8.)).children(category_rows))
-            .children(cat_list.is_empty().then(|| div().text_size(u(13.)).text_color(rgb(FAINT)).child("No categories yet.")));
-        let nsfw_note = div().pt(u(8.)).text_size(u(13.)).text_color(rgb(MUTED)).child("Based on the content warning each extension repo gives its extensions. A source the repo doesn't flag isn't hidden.");
+            .children(cat_list.is_empty().then(|| div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_faint)).child("No categories yet.")));
+        let nsfw_note = div().pt(u(8.)).text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Based on the content warning each extension repo gives its extensions. A source the repo doesn't flag isn't hidden.");
         let prefs = self.store.read(cx).prefs();
         let current = (prefs.vertical_reader, prefs.right_to_left && !prefs.vertical_reader);
         let mode_chip = |id: &'static str, label: &'static str, value: (bool, bool), store: Entity<Store>| {
@@ -501,7 +501,7 @@ impl Render for Settings {
             .py(u(14.))
             .border_t_1()
             .border_b_1()
-            .border_color(rgb(RULE))
+            .border_color(rgb(crate::theme().outline_variant))
             .flex()
             .items_center()
             .gap_4()
@@ -513,7 +513,7 @@ impl Render for Settings {
                     .flex_col()
                     .gap(u(4.))
                     .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Reading mode"))
-                    .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
                         "How chapters open. Press V in the reader to switch between paged and vertical.",
                     )),
             )
@@ -527,7 +527,7 @@ impl Render for Settings {
             .w_full()
             .py(u(14.))
             .border_b_1()
-            .border_color(rgb(RULE))
+            .border_color(rgb(crate::theme().outline_variant))
             .flex()
             .items_center()
             .gap_4()
@@ -539,7 +539,7 @@ impl Render for Settings {
                     .flex_col()
                     .gap(u(4.))
                     .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Page layout"))
-                    .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
                         "Show one page or two pages side by side in paged mode. Press D in the reader to toggle.",
                     )),
             )
@@ -557,7 +557,7 @@ impl Render for Settings {
             .w_full()
             .py(u(14.))
             .border_b_1()
-            .border_color(rgb(RULE))
+            .border_color(rgb(crate::theme().outline_variant))
             .flex()
             .items_center()
             .gap_4()
@@ -569,7 +569,7 @@ impl Render for Settings {
                     .flex_col()
                     .gap(u(4.))
                     .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Page spacing"))
-                    .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
                         "Space between side-by-side pages in double mode and between pages in vertical mode. Press G in the reader to cycle.",
                     )),
             )
@@ -582,7 +582,7 @@ impl Render for Settings {
             .w_full()
             .py(u(14.))
             .border_b_1()
-            .border_color(rgb(RULE))
+            .border_color(rgb(crate::theme().outline_variant))
             .flex()
             .items_center()
             .gap_4()
@@ -594,7 +594,7 @@ impl Render for Settings {
                     .flex_col()
                     .gap(u(4.))
                     .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Fullscreen reader"))
-                    .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child("Go fullscreen when a chapter opens, and back when it closes. Press F in the reader to toggle it.")),
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Go fullscreen when a chapter opens, and back when it closes. Press F in the reader to toggle it.")),
             )
             .child(div().flex_none().flex().gap(u(6.)).child(full_chip("full-off", "Off", false, self.store.clone())).child(full_chip("full-on", "On", true, self.store.clone())));
 
@@ -617,7 +617,7 @@ impl Render for Settings {
                 .w_full()
                 .border_t_1()
                 .border_b_1()
-                .border_color(rgb(RULE))
+                .border_color(rgb(crate::theme().outline_variant))
                 .flex()
                 .flex_col()
                 .child(
@@ -635,7 +635,7 @@ impl Render for Settings {
                                 .flex_col()
                                 .gap(u(4.))
                                 .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Check for updates"))
-                                .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child("Look for a new Nano release when the app starts, at most once a day. A banner links to the download. Nothing is installed for you.")),
+                                .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Look for a new Nano release when the app starts, at most once a day. A banner links to the download. Nothing is installed for you.")),
                         )
                         .child(div().flex_none().flex().gap(u(6.)).child(chip("updates-off", "Off", true)).child(chip("updates-on", "On", false))),
                 )
@@ -644,7 +644,7 @@ impl Render for Settings {
                         .w_full()
                         .py(u(14.))
                         .border_t_1()
-                        .border_color(rgb(RULE))
+                        .border_color(rgb(crate::theme().outline_variant))
                         .flex()
                         .items_center()
                         .gap_4()
@@ -675,8 +675,8 @@ impl Render for Settings {
                                 let row = div().id(("font", ix)).w_full().h(u(34.)).px(u(12.)).rounded(u(6.)).flex().items_center().gap_3();
                                 let pick = |row: gpui::Stateful<gpui::Div>, on: bool| {
                                     row.cursor_pointer()
-                                        .when(on, |d| d.bg(rgb(HOVER)).font_weight(FontWeight::SEMIBOLD))
-                                        .when(!on, |d| d.text_color(rgb(MUTED)).hover(|s| s.bg(rgb(HOVER)).text_color(rgb(TEXT))))
+                                        .when(on, |d| d.bg(rgb(crate::theme().surface_container_highest)).font_weight(FontWeight::SEMIBOLD))
+                                        .when(!on, |d| d.text_color(rgb(crate::theme().on_surface_variant)).hover(|s| s.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(crate::theme().on_surface))))
                                 };
                                 if ix < lead {
                                     return pick(row, current.is_none())
@@ -691,9 +691,9 @@ impl Render for Settings {
                                         .on_click(cx.listener(move |this, _, _, cx| this.choose_font(slot, Some(name), cx)))
                                         .into_any_element()
                                 } else if this.downloading.contains(&name) {
-                                    row.text_color(rgb(FAINT)).child(div().text_size(u(12.)).child("Downloading…")).into_any_element()
+                                    row.text_color(rgb(crate::theme().on_surface_faint)).child(div().text_size(u(12.)).child("Downloading…")).into_any_element()
                                 } else {
-                                    row.text_color(rgb(FAINT))
+                                    row.text_color(rgb(crate::theme().on_surface_faint))
                                         .child(
                                             div()
                                                 .id(("font-download", ix))
@@ -704,8 +704,8 @@ impl Render for Settings {
                                                 .items_center()
                                                 .justify_center()
                                                 .cursor_pointer()
-                                                .hover(|s| s.bg(rgb(HOVER)))
-                                                .child(gpui::svg().path("icons/download.svg").size(u(16.)).text_color(rgb(MUTED)))
+                                                .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
+                                                .child(gpui::svg().path("icons/download.svg").size(u(16.)).text_color(rgb(crate::theme().on_surface_variant)))
                                                 .on_click(cx.listener(move |this, _, _, cx| this.download_font(name, cx))),
                                         )
                                         .into_any_element()
@@ -720,7 +720,7 @@ impl Render for Settings {
                     .flex_col()
                     .gap(u(8.))
                     .child(self.font_search.clone())
-                    .child(div().w_full().h(u(280.)).p(u(6.)).rounded(u(10.)).border_1().border_color(rgb(LINE)).child(rows))
+                    .child(div().w_full().h(u(280.)).p(u(6.)).rounded(u(10.)).border_1().border_color(rgb(crate::theme().outline)).child(rows))
             });
             let note = open.then(|| self.font_failed.clone()).flatten().map(|(name, why)| {
                 let page = format!("https://fonts.google.com/specimen/{}", name.replace(' ', "+"));
@@ -728,7 +728,7 @@ impl Render for Settings {
                     .flex()
                     .flex_col()
                     .gap(u(8.))
-                    .child(div().text_size(u(13.)).text_color(rgb(ACCENT_TEXT)).child(format!(
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(format!(
                         "Couldn’t download {name} ({why}). Download it yourself from Google Fonts and put its .ttf files in {}, then open this list again.",
                         fonts::folder()
                     )))
@@ -747,7 +747,7 @@ impl Render for Settings {
                 .w_full()
                 .py(u(14.))
                 .border_b_1()
-                .border_color(rgb(RULE))
+                .border_color(rgb(crate::theme().outline_variant))
                 .flex()
                 .flex_col()
                 .gap(u(10.))
@@ -772,7 +772,7 @@ impl Render for Settings {
                 .children(note)
                 .children(list)
         });
-        let fonts_note = div().pt(u(10.)).text_size(u(13.)).text_color(rgb(MUTED)).child("Search all of Google Fonts, then click a font’s download icon before using it. It saves to the Nano fonts folder.");
+        let fonts_note = div().pt(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Search all of Google Fonts, then click a font’s download icon before using it. It saves to the Nano fonts folder.");
 
         let chosen = self.store.read(cx).prefs().host_heap_mb;
         let auto = crate::host::auto_heap_mb();
@@ -791,7 +791,7 @@ impl Render for Settings {
             .py(u(14.))
             .border_t_1()
             .border_b_1()
-            .border_color(rgb(RULE))
+            .border_color(rgb(crate::theme().outline_variant))
             .flex()
             .items_center()
             .gap_4()
@@ -803,10 +803,10 @@ impl Render for Settings {
                     .flex_col()
                     .gap(u(4.))
                     .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Extension memory"))
-                    .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
                         "How much memory extensions can use.",
                     ))
-                    .when(restart, |d| d.child(div().text_size(u(13.)).text_color(rgb(ACCENT_TEXT)).child("Restart Nano to apply"))),
+                    .when(restart, |d| d.child(div().text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child("Restart Nano to apply"))),
             )
             .child(div().flex_none().flex().gap(u(6.)).children(heap_chips));
 
@@ -821,7 +821,7 @@ impl Render for Settings {
             .py(u(14.))
             .border_t_1()
             .border_b_1()
-            .border_color(rgb(RULE))
+            .border_color(rgb(crate::theme().outline_variant))
             .flex()
             .flex_col()
             .gap(u(10.))
@@ -838,7 +838,7 @@ impl Render for Settings {
                             .flex_col()
                             .gap(u(4.))
                             .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("SyncYomi"))
-                            .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(
+                            .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
                                 "Syncs library and progress. Use the same server and API key as on your phone.",
                             )),
                     )
@@ -849,7 +849,7 @@ impl Render for Settings {
                             .truncate()
                             .font_family(crate::fonts::mono())
                             .text_size(u(12.))
-                            .text_color(rgb(if sync_failed { ACCENT_TEXT } else { FAINT }))
+                            .text_color(rgb(if sync_failed { crate::theme().primary_text } else { crate::theme().on_surface_faint }))
                             .child(sync_label),
                     ),
             )
@@ -868,7 +868,7 @@ impl Render for Settings {
             .py(u(14.))
             .border_t_1()
             .border_b_1()
-            .border_color(rgb(RULE))
+            .border_color(rgb(crate::theme().outline_variant))
             .flex()
             .items_center()
             .gap_4()
@@ -880,10 +880,10 @@ impl Render for Settings {
                     .flex_col()
                     .gap(u(4.))
                     .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Backup"))
-                    .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
                         "Library, categories, progress and tracking as a Mihon .tachibk file.",
                     ))
-                    .when(!self.backup_note.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(ACCENT_TEXT)).child(self.backup_note.clone()))),
+                    .when(!self.backup_note.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(self.backup_note.clone()))),
             )
             .child(
                 div()
@@ -943,7 +943,7 @@ impl Render for Settings {
             });
             div()
                 .border_b_1()
-                .border_color(rgb(RULE))
+                .border_color(rgb(crate::theme().outline_variant))
                 .child(
                     div()
                         .py(u(12.))
@@ -951,7 +951,7 @@ impl Render for Settings {
                         .items_center()
                         .gap_4()
                         .child(div().flex_1().min_w_0().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child(crate::track::name(tracker)))
-                        .child(div().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(FAINT)).child(note))
+                        .child(div().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).child(note))
                         .child(button),
                 )
                 .children(form)
@@ -959,10 +959,10 @@ impl Render for Settings {
         let tracking = div()
             .w_full()
             .border_t_1()
-            .border_color(rgb(RULE))
+            .border_color(rgb(crate::theme().outline_variant))
             .children(trackers)
-            .when(!self.track_note.is_empty(), |d| d.child(div().pt(u(10.)).text_size(u(13.)).text_color(rgb(ACCENT_TEXT)).child(self.track_note.clone())))
-            .child(div().pt(u(10.)).text_size(u(13.)).text_color(rgb(MUTED)).child(
+            .when(!self.track_note.is_empty(), |d| d.child(div().pt(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(self.track_note.clone())))
+            .child(div().pt(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
                 "Link a series from its page under Tracking. Chapters you read in Nano then count on your list there.",
             ));
 
@@ -982,7 +982,7 @@ impl Render for Settings {
             .child(page_spacing)
             .child(fullscreen)
             .child(section("Fonts"))
-            .child(div().w_full().border_t_1().border_color(rgb(RULE)).children(font_rows))
+            .child(div().w_full().border_t_1().border_color(rgb(crate::theme().outline_variant)).children(font_rows))
             .child(fonts_note)
             .child(section("Categories"))
             .child(categories)
@@ -1010,7 +1010,7 @@ impl Render for Settings {
                     .py(u(14.))
                     .border_t_1()
                     .border_b_1()
-                    .border_color(rgb(RULE))
+                    .border_color(rgb(crate::theme().outline_variant))
                     .flex()
                     .items_center()
                     .gap_4()
@@ -1022,7 +1022,7 @@ impl Render for Settings {
                             .flex_col()
                             .gap(u(4.))
                             .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Solver"))
-                            .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(
+                            .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
                                 "Optional FlareSolverr or Byparr address, tried first.",
                             )),
                     )
@@ -1037,7 +1037,7 @@ impl Render for Settings {
 }
 
 fn section(title: &'static str) -> Div {
-    div().pt(u(28.)).pb(u(10.)).text_size(u(14.)).font_weight(FontWeight::MEDIUM).text_color(rgb(BODY)).child(title)
+    div().pt(u(28.)).pb(u(10.)).text_size(u(14.)).font_weight(FontWeight::MEDIUM).text_color(rgb(crate::theme().body)).child(title)
 }
 
 /// Saves a download setting and applies it to the queue straight away.
@@ -1065,12 +1065,12 @@ fn checkbox(id: impl Into<gpui::ElementId>, title: impl Into<gpui::SharedString>
                     .size(u(18.))
                     .rounded(u(5.))
                     .border_1()
-                    .border_color(rgb(if on { crate::ACCENT } else { MUTED }))
-                    .when(on, |d| d.bg(rgb(crate::ACCENT)))
+                    .border_color(rgb(if on { crate::theme().primary } else { crate::theme().on_surface_variant }))
+                    .when(on, |d| d.bg(rgb(crate::theme().primary)))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .when(on, |d| d.child(crate::check(13., crate::BG))),
+                    .when(on, |d| d.child(crate::check(13., crate::theme().background))),
             ),
         )
         .child(
@@ -1087,8 +1087,8 @@ fn checkbox(id: impl Into<gpui::ElementId>, title: impl Into<gpui::SharedString>
                         .gap(u(10.))
                         .line_height(line)
                         .child(div().text_size(u(if nested { 14. } else { 15. })).font_weight(if nested { FontWeight::MEDIUM } else { FontWeight::SEMIBOLD }).child(title))
-                        .when(nested && !note.is_empty(), |d| d.child(div().min_w_0().truncate().text_size(u(12.5)).text_color(rgb(FAINT)).child(note))),
+                        .when(nested && !note.is_empty(), |d| d.child(div().min_w_0().truncate().text_size(u(12.5)).text_color(rgb(crate::theme().on_surface_faint)).child(note))),
                 )
-                .when(!nested && !note.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(note))),
+                .when(!nested && !note.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(note))),
         )
 }
