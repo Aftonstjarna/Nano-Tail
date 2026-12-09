@@ -135,7 +135,7 @@ pub fn sidebar_wide() -> f32 {
 }
 pub fn sidebar_narrow() -> f32 {
     match density() {
-        crate::store::Density::Touch => 88.,
+        crate::store::Density::Touch => 96.,
         crate::store::Density::Classic => 64.,
     }
 }
@@ -634,7 +634,7 @@ mod tests {
         assert_eq!(grid_gap(), 16.);
         assert_eq!(dial_pad(), 10.);
         assert_eq!(sidebar_wide(), 232.);
-        assert_eq!(sidebar_narrow(), 88.);
+        assert_eq!(sidebar_narrow(), 96.);
         assert_eq!(series_panel_width(), 450.);
         assert_eq!(chip_height(), 40.);
         assert_eq!(touch_target(), 48.);
