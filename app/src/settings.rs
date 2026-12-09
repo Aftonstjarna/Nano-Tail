@@ -1,13 +1,28 @@
 use crate::catalog::small_button;
 use crate::input::{InputEvent, TextInput};
 use crate::store::{Store, SyncStatus};
-use crate::{FAINT, HOVER, LINE, MUTED, RULE, TEXT, ACCENT_TEXT, fonts, heading, u};
+use crate::{ACCENT_TEXT, FAINT, HOVER, LINE, MUTED, RULE, ACCENT, TEXT, fonts, heading, u};
 use gpui::{
     AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, rgb, uniform_list,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, rgb, uniform_list,
 };
 
 const PAD: f32 = 40.;
+
+struct DraggedCategory(i64);
+
+struct CategoryDragPreview(SharedString);
+
+impl Render for CategoryDragPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(u(10.))
+            .py(u(6.))
+            .rounded(u(6.))
+            .bg(rgb(crate::PANEL_BG))
+            .child(self.0.clone())
+    }
+}
 
 pub struct Settings {
     store: Entity<Store>,
@@ -323,20 +338,58 @@ impl Render for Settings {
             .child(div().flex_none().flex().gap(u(6.)).children(caps))
             .child(clear_pages);
         let categories = self.store.read(cx).categories();
+        let category_orders: Vec<i64> = categories.iter().map(|c| c.order).collect();
+
         let category_rows = categories.into_iter().map(|c| {
             let order = c.order;
+            let name: SharedString = c.name.clone().into();
+            let drag_orders = category_orders.clone();
+
             div()
+                .id(("category-row", order as usize))
                 .py(u(10.))
                 .flex()
                 .items_center()
                 .gap_4()
                 .border_b_1()
                 .border_color(rgb(RULE))
-                .child(div().flex_1().min_w_0().truncate().child(c.name.clone()))
-                .child(small_button(("delete-category", order as usize), "Delete", false).on_click(cx.listener(move |this, _, _, cx| {
-                    this.store.update(cx, |s, cx| s.remove_category(order, cx));
+                .child(
+                    div()
+                        .text_color(rgb(MUTED))
+                        .cursor_grab()
+                        .child("⠿")
+                )
+                .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                .child(
+                    small_button(("delete-category", order as usize), "Delete", false)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.store.update(cx, |s, cx| s.remove_category_by_order(order, cx));
+                            crate::sync::run(this.store.clone(), cx);
+                        }))
+                )
+                .on_drag(
+                    DraggedCategory(order),
+                    move |_, _, _, cx| cx.new(|_| CategoryDragPreview(name.clone())),
+                )
+                .drag_over::<DraggedCategory>(move |d, from, _, _| {
+                    let position = |order: i64| drag_orders.iter().position(|o| *o == order);
+                    match (position(from.0), position(order)) {
+                        (Some(from), Some(to)) if from < to => d.border_b_2().border_color(rgb(ACCENT)),
+                        (Some(from), Some(to)) if from > to => d.border_t_2().border_color(rgb(ACCENT)),
+                        _ => d
+                    }
+                })
+                .on_drop(cx.listener(move |this, from: &DraggedCategory, _, cx| {
+                    if from.0 == order {
+                        return;
+                    }
+
+                    this.store.update(cx, |s, cx| {
+                        s.reorder_category(from.0, order, cx);
+                    });
+
                     crate::sync::run(this.store.clone(), cx);
-                })))
+                }))
         });
         let categories = div()
             .w_full()
@@ -460,12 +513,12 @@ impl Render for Settings {
         let category_rows: Vec<_> = cat_list
             .iter()
             .map(|c| {
-                let (order, on, store) = (c.order, marked.contains(&c.order), self.store.clone());
-                small_button(("nsfw-category", order as usize), c.name.clone(), on).when(on, |d| d.border_color(rgb(crate::ACCENT))).on_click(move |_, _, cx| {
+                let (id, on, store) = (c.id, marked.contains(&c.id), self.store.clone());
+                small_button(("nsfw-category", id as usize), c.name.clone(), on).when(on, |d| d.border_color(rgb(crate::ACCENT))).on_click(move |_, _, cx| {
                     store.update(cx, |s, cx| {
-                        s.edit_prefs(cx, |p| match p.nsfw_categories.iter().position(|o| *o == order) {
+                        s.edit_prefs(cx, |p| match p.nsfw_categories.iter().position(|o| *o == id) {
                             Some(i) => _ = p.nsfw_categories.remove(i),
-                            None => p.nsfw_categories.push(order),
+                            None => p.nsfw_categories.push(id),
                         })
                     })
                 })
