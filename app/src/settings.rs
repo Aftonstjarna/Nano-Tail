@@ -823,6 +823,70 @@ impl Render for Settings {
                     )),
             )
             .child(div().flex_none().flex().gap(u(6.)).children(gap_chips));
+        let scrubber_pos = prefs.scrubber_position;
+        let scrubber_pos_btn = |id: &'static str, label: &'static str, value: crate::store::ScrubberPosition, store: Entity<Store>| {
+            small_button(id, label, scrubber_pos == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.scrubber_position = value)))
+        };
+        let scrubber_pos_row = div()
+            .w_full()
+            .py(u(14.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Scrubber position"))
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
+                        "Where the page scrubber appears in the reader. Auto uses the right edge in vertical mode.",
+                    )),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap(u(6.))
+                    .child(scrubber_pos_btn("scrubber-auto", "Auto", crate::store::ScrubberPosition::Auto, self.store.clone()))
+                    .child(scrubber_pos_btn("scrubber-bottom", "Bottom", crate::store::ScrubberPosition::Bottom, self.store.clone()))
+                    .child(scrubber_pos_btn("scrubber-left", "Left", crate::store::ScrubberPosition::Left, self.store.clone()))
+                    .child(scrubber_pos_btn("scrubber-right", "Right", crate::store::ScrubberPosition::Right, self.store.clone())),
+            );
+        let scrubber_height = prefs.scrubber_height();
+        let height_chips: Vec<_> = [(50u8, "50%"), (65, "65%"), (75, "75%"), (90, "90%"), (100, "100%")]
+            .into_iter()
+            .map(|(value, label)| {
+                let store = self.store.clone();
+                small_button(("scrubber-height", value as usize), label, scrubber_height == value)
+                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.scrubber_height_pct = value)))
+            })
+            .collect();
+        let scrubber_height_row = div()
+            .w_full()
+            .py(u(14.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Scrubber height"))
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
+                        "Vertical edge scrubber length as a percentage of available viewport height.",
+                    )),
+            )
+            .child(div().flex_none().flex().gap(u(6.)).children(height_chips));
         let full = self.store.read(cx).prefs().reader_fullscreen;
         let full_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
             small_button(id, label, full == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_fullscreen = value)))
@@ -1231,6 +1295,8 @@ impl Render for Settings {
             .child(reading)
             .when(paged_mode, |d| d.child(page_layout))
             .child(page_spacing)
+            .child(scrubber_pos_row)
+            .when(scrubber_pos != crate::store::ScrubberPosition::Bottom, |d| d.child(scrubber_height_row))
             .child(fullscreen)
             .child(section("Fonts"))
             .child(div().w_full().border_t_1().border_color(rgb(crate::theme().outline_variant)).children(font_rows))

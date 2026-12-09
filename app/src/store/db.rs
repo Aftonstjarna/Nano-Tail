@@ -151,6 +151,13 @@ fn settings(d: &Data) -> Settings {
             ("right_to_left", flag(p.right_to_left)),
             ("double_page", flag(p.double_page)),
             ("page_gap", int(p.page_gap as i64)),
+            ("scrubber_position", text(match p.scrubber_position {
+                crate::store::ScrubberPosition::Auto => "auto",
+                crate::store::ScrubberPosition::Bottom => "bottom",
+                crate::store::ScrubberPosition::Left => "left",
+                crate::store::ScrubberPosition::Right => "right",
+            })),
+            ("scrubber_height_pct", int(p.scrubber_height_pct as i64)),
             ("sidebar_collapsed", flag(p.sidebar_collapsed)),
             ("auto_download", flag(p.auto_download)),
             ("reader_fullscreen", flag(p.reader_fullscreen)),
@@ -248,6 +255,14 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.right_to_left = on("right_to_left", p.right_to_left);
     p.double_page = on("double_page", p.double_page);
     p.page_gap = num("page_gap", p.page_gap as i64).max(0) as u32;
+    p.scrubber_position = match scalars.get("scrubber_position") {
+        Some(Sql::Text(v)) if v == "bottom" => crate::store::ScrubberPosition::Bottom,
+        Some(Sql::Text(v)) if v == "left" => crate::store::ScrubberPosition::Left,
+        Some(Sql::Text(v)) if v == "right" => crate::store::ScrubberPosition::Right,
+        Some(Sql::Text(_)) => crate::store::ScrubberPosition::Auto,
+        _ => p.scrubber_position,
+    };
+    p.scrubber_height_pct = num("scrubber_height_pct", p.scrubber_height_pct as i64).clamp(0, u8::MAX as i64) as u8;
     p.sidebar_collapsed = on("sidebar_collapsed", p.sidebar_collapsed);
     p.auto_download = on("auto_download", p.auto_download);
     p.reader_fullscreen = on("reader_fullscreen", p.reader_fullscreen);
@@ -830,6 +845,8 @@ mod tests {
                 right_to_left: true,
                 double_page: true,
                 page_gap: 16,
+                scrubber_position: crate::store::ScrubberPosition::Left,
+                scrubber_height_pct: 65,
                 sidebar_collapsed: true,
                 auto_download: true,
                 fonts: [("ui".to_string(), "Inter".to_string())].into(),
@@ -965,6 +982,8 @@ mod tests {
         expected.prefs.pinned.clear();
         expected.prefs.double_page = false;
         expected.prefs.page_gap = 0;
+        expected.prefs.scrubber_position = crate::store::ScrubberPosition::Auto;
+        expected.prefs.scrubber_height_pct = 0;
         expected.prefs.density = crate::store::Density::Touch;
         expected.prefs.theme_mode = crate::store::ThemeMode::System;
         expected.prefs.app_theme.clear();

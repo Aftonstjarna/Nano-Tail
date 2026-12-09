@@ -414,6 +414,27 @@ pub enum ThemeMode {
     Dark,
 }
 
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum ScrubberPosition {
+    #[default]
+    Auto,
+    Bottom,
+    Left,
+    Right,
+}
+
+impl Prefs {
+    /// Height percentage used by the vertical edge scrubber (`0` resolves to `75`).
+    pub fn scrubber_height(&self) -> u8 {
+        if self.scrubber_height_pct == 0 {
+            75
+        } else {
+            self.scrubber_height_pct.clamp(40, 100)
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Default, Clone)]
 pub struct Prefs {
     /// Unset means sized for this machine.
@@ -438,6 +459,11 @@ pub struct Prefs {
     /// Space in px between side-by-side pages (double mode) and stacked pages (vertical mode).
     #[serde(default)]
     pub page_gap: u32,
+    #[serde(default)]
+    pub scrubber_position: ScrubberPosition,
+    /// Vertical edge scrubber height as a percentage (0 = default 75, clamped 40..=100).
+    #[serde(default)]
+    pub scrubber_height_pct: u8,
     #[serde(default)]
     pub sidebar_collapsed: bool,
     #[serde(default)]

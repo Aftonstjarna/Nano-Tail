@@ -720,10 +720,13 @@ impl Reader {
         if n < 2 {
             return;
         }
-        let t = match self.mode {
-            Mode::Paged if self.rtl => f32::from(bounds.origin.x + bounds.size.width - pos.x) / f32::from(bounds.size.width),
-            Mode::Paged => f32::from(pos.x - bounds.origin.x) / f32::from(bounds.size.width),
-            Mode::Vertical => f32::from(pos.y - bounds.origin.y) / f32::from(bounds.size.height),
+        let (vertical, _) = scrubber_layout(self.store.read(cx).prefs().scrubber_position, self.mode);
+        let t = if vertical {
+            f32::from(pos.y - bounds.origin.y) / f32::from(bounds.size.height)
+        } else if self.rtl && self.mode == Mode::Paged {
+            f32::from(bounds.origin.x + bounds.size.width - pos.x) / f32::from(bounds.size.width)
+        } else {
+            f32::from(pos.x - bounds.origin.x) / f32::from(bounds.size.width)
         };
         let i = scrub_index(t, n);
         if i == self.page {
@@ -742,11 +745,19 @@ impl Reader {
 
     fn scrubber(&self, cx: &mut Context<Self>) -> AnyElement {
         let n = self.pages.len();
-        let vertical = self.mode == Mode::Vertical;
+        let prefs = self.store.read(cx).prefs();
+        let (vertical, on_left) = scrubber_layout(prefs.scrubber_position, self.mode);
+        let height_pct = prefs.scrubber_height();
         let (vw, vh) = (f32::from(self.viewport.width), f32::from(self.viewport.height));
-        let length = if vertical { vh - f32::from(crate::u(72. + 112.)) } else { (vw * 0.6).min(f32::from(crate::u(640.))) };
+        let avail = (vh - f32::from(crate::u(72. + 112.))).max(f32::from(crate::u(120.)));
+        let (length, top_inset) = if vertical {
+            let len = (avail * (height_pct as f32 / 100.)).max(f32::from(crate::u(120.)));
+            (len, f32::from(crate::u(72.)) + (avail - len) / 2.)
+        } else {
+            ((vw * 0.6).min(f32::from(crate::u(640.))), 0.)
+        };
         let step = dot_step(length, n);
-        let flip = self.rtl && !vertical;
+        let flip = self.rtl && !vertical && self.mode == Mode::Paged;
         let at = |i: usize| relative(if flip { 1. - i as f32 / (n - 1) as f32 } else { i as f32 / (n - 1) as f32 });
         let dot = |i: usize, size: f32, color: u32| {
             let d = div().absolute().size(crate::u(size)).rounded_full().bg(rgb(color));
@@ -760,7 +771,11 @@ impl Reader {
         let label = self.scrubbing.then(|| {
             let text = if last_shown > self.page { format!("{}–{}", self.page + 1, last_shown + 1) } else { format!("{}", self.page + 1) };
             let l = div().absolute().font_family(crate::fonts::mono()).text_size(crate::u(12.)).text_color(rgb(crate::theme().on_surface)).bg(rgb(crate::theme().surface_container_high)).px_1().rounded(crate::u(4.)).whitespace_nowrap().child(text);
-            if vertical { l.right(crate::u(30.)).top(at(self.page)).mt(crate::u(-9.)) } else { l.bottom(crate::u(22.)).left(at(self.page)).ml(crate::u(-12.)) }
+            if vertical {
+                if on_left { l.left(crate::u(30.)) } else { l.right(crate::u(30.)) }.top(at(self.page)).mt(crate::u(-9.))
+            } else {
+                l.bottom(crate::u(22.)).left(at(self.page)).ml(crate::u(-12.))
+            }
         });
 
         // Listening on the whole window keeps a drag going when the pointer leaves the bar.
@@ -836,7 +851,7 @@ impl Reader {
         .size_full();
 
         let track = div().relative().child(rail).children(dots).child(dot(self.page, 13., crate::theme().on_surface)).children(label).child(hit);
-        let track = if vertical { track.w(crate::u(20.)).h_full() } else { track.h(crate::u(20.)).w(px(length)) };
+        let track = if vertical { track.w(crate::u(20.)).h(px(length)) } else { track.h(crate::u(20.)).w(px(length)) };
         let pad = crate::u(10.);
         let hover = cx.listener(|this, hovered: &bool, _, cx| {
             if *hovered {
@@ -845,7 +860,8 @@ impl Reader {
         });
         let bar = div().id("scrubber").on_hover(hover).flex().p(pad).rounded(crate::u(20.)).bg(crate::with_alpha(crate::theme().surface_container_high, 0xD0)).child(track);
         if vertical {
-            bar.absolute().right(crate::u(16.)).top(crate::u(72.) - pad).bottom(crate::u(112.) - pad).into_any_element()
+            let b = bar.absolute().top(px(top_inset) - pad);
+            if on_left { b.left(crate::u(16.)) } else { b.right(crate::u(16.)) }.into_any_element()
         } else {
             div().absolute().bottom(crate::u(84.)).left_0().right_0().flex().justify_center().child(bar).into_any_element()
         }
@@ -1670,5 +1686,39 @@ mod tests {
         // RTL (forward = -1): swipe left turns backward (-1), swipe right turns forward (1)
         assert_eq!(super::swipe_delta(-125., 800., -1), Some(-1));
         assert_eq!(super::swipe_delta(125., 800., -1), Some(1));
+    }
+
+    #[test]
+    fn scrubber_layout_and_height_behave_across_modes() {
+        use super::{Mode, scrubber_layout};
+        use crate::store::{Prefs, ScrubberPosition};
+
+        assert_eq!(scrubber_layout(ScrubberPosition::Auto, Mode::Paged), (false, false));
+        assert_eq!(scrubber_layout(ScrubberPosition::Auto, Mode::Vertical), (true, false));
+        assert_eq!(scrubber_layout(ScrubberPosition::Bottom, Mode::Paged), (false, false));
+        assert_eq!(scrubber_layout(ScrubberPosition::Bottom, Mode::Vertical), (false, false));
+        assert_eq!(scrubber_layout(ScrubberPosition::Left, Mode::Paged), (true, true));
+        assert_eq!(scrubber_layout(ScrubberPosition::Left, Mode::Vertical), (true, true));
+        assert_eq!(scrubber_layout(ScrubberPosition::Right, Mode::Paged), (true, false));
+        assert_eq!(scrubber_layout(ScrubberPosition::Right, Mode::Vertical), (true, false));
+
+        let mut p = Prefs::default();
+        assert_eq!(p.scrubber_height(), 75);
+        p.scrubber_height_pct = 10;
+        assert_eq!(p.scrubber_height(), 40);
+        p.scrubber_height_pct = 120;
+        assert_eq!(p.scrubber_height(), 100);
+        p.scrubber_height_pct = 65;
+        assert_eq!(p.scrubber_height(), 65);
+    }
+}
+
+/// Maps `(ScrubberPosition, Mode)` to `(vertical, on_left)`.
+fn scrubber_layout(pos: crate::store::ScrubberPosition, mode: Mode) -> (bool, bool) {
+    match pos {
+        crate::store::ScrubberPosition::Auto => (mode == Mode::Vertical, false),
+        crate::store::ScrubberPosition::Bottom => (false, false),
+        crate::store::ScrubberPosition::Left => (true, true),
+        crate::store::ScrubberPosition::Right => (true, false),
     }
 }
