@@ -1091,12 +1091,10 @@ impl Store {
         cx.notify();
     }
 
-    pub fn remove_category_by_order(&mut self, order: i64, cx: &mut Context<Self>) {
-        if let Some(id) = self.data.categories.iter().find(|c| c.order == order).map(|c| c.id) {
-            self.drop_category(id);
-            self.save_soon(cx);
-            cx.notify();
-        }
+    pub fn remove_category(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.drop_category(id);
+        self.save_soon(cx);
+        cx.notify();
     }
 
     fn drop_category(&mut self, id: i64) {
@@ -1171,14 +1169,16 @@ impl Store {
 
     pub fn reorder_category(
         &mut self,
-        from_order: i64,
-        to_order: i64,
+        from_id: i64,
+        to_id: i64,
         cx: &mut Context<Self>,
     ) {
-        let Some(from) = self.data.categories.iter().position(|c| c.order == from_order) else {
+        self.data.categories.sort_by_key(|c| c.order);
+
+        let Some(from) = self.data.categories.iter().position(|c| c.id == from_id) else {
             return;
         };
-        let Some(to) = self.data.categories.iter().position(|c| c.order == to_order) else {
+        let Some(to) = self.data.categories.iter().position(|c| c.id == to_id) else {
             return;
         };
 
@@ -1193,8 +1193,6 @@ impl Store {
         for (i, category) in self.data.categories.iter_mut().enumerate() {
             category.order = i as i64;
         }
-
-        self.data.categories.sort_by_key(|c| c.order);
 
         self.data.categories_changed = true;
         self.save_soon(cx);

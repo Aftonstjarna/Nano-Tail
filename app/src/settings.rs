@@ -412,20 +412,20 @@ impl Render for Settings {
             .child(clear_pages);
 
         let categories = self.store.read(cx).categories();
-        let category_orders: Vec<i64> = categories.iter().map(|c| c.order).collect();
+        let category_ids: Vec<i64> = categories.iter().map(|c| c.id).collect();
         let slots: Vec<(f32, f32)> = self.cat_drag.as_ref().map(|d| d.slots.clone()).unwrap_or_default();
         let held = self.cat_drag.as_ref().map(|d| d.from);
         let moves = self.cat_moves;
         let preview_w = self.cat_w.clone();
 
         let category_rows = categories.into_iter().enumerate().map(|(i, c)| {
-            let order = c.order;
+            let id = c.id;
             let name: SharedString = c.name.clone().into();
             let (a, b) = slots.get(i).copied().unwrap_or((0., 0.));
             let (preview_name, preview_w) = (name.clone(), preview_w.clone());
 
             let row = div()
-                .id(("category-row", order as usize))
+                .id(("category-row", id as usize))
                 .size_full()
                 .flex()
                 .items_center()
@@ -437,12 +437,12 @@ impl Render for Settings {
                 .when(held == Some(i), |d| d.opacity(0.3))
                 .child(div().flex_1().min_w_0().truncate().child(name))
                 .child(
-                    small_button(("delete-category", order as usize), "Delete", false).on_click(cx.listener(move |this, _, _, cx| {
-                        this.store.update(cx, |s, cx| s.remove_category_by_order(order, cx));
+                    small_button(("delete-category", id as usize), "Delete", false).on_click(cx.listener(move |this, _, _, cx| {
+                        this.store.update(cx, |s, cx| s.remove_category(id, cx));
                         crate::sync::run(this.store.clone(), cx);
                     })),
                 )
-                .on_drag(DraggedCategory(order), move |_, _, _, cx| {
+                .on_drag(DraggedCategory(id), move |_, _, _, cx| {
                     cx.new(|_| CategoryDragPreview(preview_name.clone(), preview_w.clone()))
                 });
 
@@ -459,15 +459,15 @@ impl Render for Settings {
                 )
         });
 
-        let (drag_orders, drop_orders) = (category_orders.clone(), category_orders);
+        let (drag_ids, drop_ids) = (category_ids.clone(), category_ids);
         let list = div()
             .w_full()
             .relative()
             // The pointer's Y picks the slot, and the rows slide to open it
             .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<DraggedCategory>, _, cx| {
                 this.cat_w.set(f32::from(ev.bounds.size.width));
-                let n = drag_orders.len();
-                let Some(from) = drag_orders.iter().position(|o| *o == ev.drag(cx).0) else { return };
+                let n = drag_ids.len();
+                let Some(from) = drag_ids.iter().position(|id| *id == ev.drag(cx).0) else { return };
                 let over = if ev.bounds.contains(&ev.event.position) {
                     let row = f32::from(ev.event.position.y - ev.bounds.origin.y) / f32::from(u(ROW_H));
                     (row.floor().max(0.) as usize).min(n - 1)
@@ -479,7 +479,7 @@ impl Render for Settings {
             .on_drop(cx.listener(move |this, from: &DraggedCategory, _, cx| {
                 let over = this.cat_drag.take().map(|d| d.over);
                 this.cat_moves += 1;
-                if let Some(to) = over.and_then(|i| drop_orders.get(i).copied()).filter(|to| *to != from.0) {
+                if let Some(to) = over.and_then(|i| drop_ids.get(i).copied()).filter(|to| *to != from.0) {
                     // The rows already sit in their new places, so the reorder lands without a jump
                     this.store.update(cx, |s, cx| s.reorder_category(from.0, to, cx));
                     crate::sync::run(this.store.clone(), cx);
