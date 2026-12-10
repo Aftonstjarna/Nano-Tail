@@ -1841,6 +1841,8 @@ impl Reader {
         let (cur_tap, cur_invert) = self.tap_config(prefs);
         let tap_always = prefs.tap_zones_always_show;
         let wheel_turn = prefs.wheel_turn_pages;
+        let (skip_read, skip_dupe) = (prefs.skip_read, prefs.skip_dupe);
+        let reader_fullscreen = prefs.reader_fullscreen;
         let (split_wide, split_invert) = (prefs.split_wide_pages, prefs.split_wide_invert);
         let crop_on = if paged { prefs.crop_borders_paged } else { prefs.crop_borders_vertical };
         let keep_on = !prefs.allow_screen_sleep;
@@ -2151,6 +2153,21 @@ impl Reader {
                         .collect();
                     toggles.push(group("Scroll wheel turns pages", wheel_chips));
                 }
+                toggles.push(group(
+                    "Skip chapters",
+                    vec![
+                        chip("dlg-skip-read".into(), "Read", skip_read).on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.skip_read = !p.skip_read));
+                            cx.notify();
+                        })),
+                        chip("dlg-skip-dupe".into(), "Duplicates", skip_dupe).on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.skip_dupe = !p.skip_dupe));
+                            cx.notify();
+                        })),
+                    ],
+                ));
                 div()
                     .flex()
                     .flex_col()
@@ -2226,7 +2243,24 @@ impl Reader {
                         }))
                     })
                     .collect();
-                col = col.child(group("Keep screen on", awake_chips));
+                let fullscreen_chips = [(false, "Off"), (true, "On")]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (on, label))| {
+                        chip(("dlg-fullscreen", i).into(), label, reader_fullscreen == on).on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_fullscreen = on));
+                            if window.is_fullscreen() != on {
+                                window.toggle_fullscreen();
+                            }
+                            cx.notify();
+                        }))
+                    })
+                    .collect();
+                col = col.child(compact_grid(vec![
+                    group("Keep screen on", awake_chips),
+                    group("Fullscreen on open", fullscreen_chips),
+                ]));
                 col
             }
             SettingsTab::ColorFilter => {

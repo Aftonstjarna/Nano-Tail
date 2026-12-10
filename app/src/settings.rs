@@ -1275,49 +1275,159 @@ impl Render for Settings {
             )
             .child(div().flex_none().flex().gap(u(6.)).children(height_chips));
         let tap_zones = prefs.tap_zones;
-        let tap_zone_chips: Vec<_> = [
+        let tap_zone_presets = [
             (crate::store::TapZonePreset::RightAndLeft, "Right & left"),
             (crate::store::TapZonePreset::Edge, "Edge"),
             (crate::store::TapZonePreset::LShaped, "L-shaped"),
             (crate::store::TapZonePreset::Kindle, "Kindle"),
             (crate::store::TapZonePreset::Disabled, "Disabled"),
             (crate::store::TapZonePreset::Custom, "Custom"),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(idx, (value, label))| {
-            let store = self.store.clone();
-            small_button(("tap-zones", idx), label, tap_zones == value).on_click(move |_, _, cx| {
-                store.update(cx, |s, cx| {
-                    s.edit_prefs(cx, |p| {
-                        p.tap_zones = value;
-                        p.tap_zones_seen = value == crate::store::TapZonePreset::Disabled;
+        ];
+        let tap_zone_chips: Vec<_> = tap_zone_presets
+            .into_iter()
+            .enumerate()
+            .map(|(idx, (value, label))| {
+                let store = self.store.clone();
+                small_button(("tap-zones", idx), label, tap_zones == value).on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| {
+                        s.edit_prefs(cx, |p| {
+                            p.tap_zones = value;
+                            p.tap_zones_seen = value == crate::store::TapZonePreset::Disabled;
+                        })
                     })
                 })
             })
-        })
-        .collect();
-        let tap_zones_row = div()
-            .w_full()
-            .py(u(14.))
-            .border_b_1()
-            .border_color(rgb(crate::theme().outline_variant))
-            .flex()
-            .items_center()
-            .gap_4()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(u(4.))
-                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Tap zones"))
-                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
-                        "Tap regions in paged mode. Changing presets shows the guide once on next open.",
-                    )),
-            )
-            .child(div().flex_none().flex().flex_wrap().gap(u(6.)).children(tap_zone_chips));
+            .collect();
+        let setting_row = |title: &'static str, note: &'static str, controls: gpui::Div| {
+            div()
+                .w_full()
+                .py(u(14.))
+                .border_b_1()
+                .border_color(rgb(crate::theme().outline_variant))
+                .flex()
+                .items_center()
+                .gap_4()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(u(4.))
+                        .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                        .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(note)),
+                )
+                .child(controls)
+        };
+        let tap_zones_row = setting_row(
+            "Tap zones (paged)",
+            "Tap regions in paged mode. Changing presets shows the guide once on next open.",
+            div().flex_none().flex().flex_wrap().gap(u(6.)).children(tap_zone_chips),
+        );
+        let vert_tap_zones = prefs.vertical_tap_zones();
+        let vert_tap_zone_chips: Vec<_> = tap_zone_presets
+            .into_iter()
+            .enumerate()
+            .map(|(idx, (value, label))| {
+                let store = self.store.clone();
+                small_button(("vert-tap-zones", idx), label, vert_tap_zones == value).on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| {
+                        s.edit_prefs(cx, |p| {
+                            p.vertical_tap_zones = Some(value);
+                            p.tap_zones_seen = value == crate::store::TapZonePreset::Disabled;
+                        })
+                    })
+                })
+            })
+            .collect();
+        let vert_tap_zones_row = setting_row(
+            "Tap zones (long strip)",
+            "Tap regions when reading in vertical long strip mode.",
+            div().flex_none().flex().flex_wrap().gap(u(6.)).children(vert_tap_zone_chips),
+        );
+        let make_invert_row = |id_prefix: &'static str, title: &'static str, note: &'static str, current_inv: crate::store::TapInvert, paged: bool| {
+            let store = self.store.clone();
+            let chips = [
+                (crate::store::TapInvert::None, "None"),
+                (crate::store::TapInvert::Horizontal, "Horizontal"),
+                (crate::store::TapInvert::Vertical, "Vertical"),
+                (crate::store::TapInvert::Both, "Both"),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(idx, (inv, label))| {
+                let store = store.clone();
+                small_button((id_prefix, idx), label, current_inv == inv).on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| {
+                        s.edit_prefs(cx, |p| {
+                            if paged {
+                                p.tap_invert = inv;
+                            } else {
+                                p.vertical_tap_invert = inv;
+                            }
+                        })
+                    })
+                })
+            });
+            setting_row(title, note, div().flex_none().flex().flex_wrap().gap(u(6.)).children(chips))
+        };
+        let tap_invert_row = make_invert_row(
+            "tap-inv-paged",
+            "Invert tap zones (paged)",
+            "Flip horizontal or vertical tap zone regions in paged mode.",
+            prefs.tap_invert,
+            true,
+        );
+        let vert_tap_invert_row = make_invert_row(
+            "tap-inv-vert",
+            "Invert tap zones (long strip)",
+            "Flip horizontal or vertical tap zone regions in long strip mode.",
+            prefs.vertical_tap_invert,
+            false,
+        );
+        let tap_always = prefs.tap_zones_always_show;
+        let tap_show_row = setting_row(
+            "Show tap zones on open",
+            "Briefly highlight the active tap regions whenever you open a chapter.",
+            div().flex_none().flex().gap(u(6.)).children([(false, "Off"), (true, "On")].into_iter().enumerate().map(|(i, (on, label))| {
+                let store = self.store.clone();
+                small_button(("tap-always", i), label, tap_always == on).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.tap_zones_always_show = on)))
+            })),
+        );
+        let (crop_paged, crop_vertical) = (prefs.crop_borders_paged, prefs.crop_borders_vertical);
+        let crop_row = setting_row(
+            "Crop borders",
+            "Trim plain white or black margins around pages.",
+            div()
+                .flex_none()
+                .flex()
+                .gap(u(6.))
+                .child(small_button("crop-paged", "Paged", crop_paged).on_click({
+                    let store = self.store.clone();
+                    move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.crop_borders_paged = !p.crop_borders_paged))
+                }))
+                .child(small_button("crop-vertical", "Long strip", crop_vertical).on_click({
+                    let store = self.store.clone();
+                    move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.crop_borders_vertical = !p.crop_borders_vertical))
+                })),
+        );
+        let (split_wide, split_invert) = (prefs.split_wide_pages, prefs.split_wide_invert);
+        let split_row = setting_row(
+            "Split wide pages",
+            "Show wide spreads one half at a time when reading in single-page mode.",
+            div().flex_none().flex().gap(u(6.)).children([(false, "Off"), (true, "On")].into_iter().enumerate().map(|(i, (on, label))| {
+                let store = self.store.clone();
+                small_button(("split-wide", i), label, split_wide == on).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.split_wide_pages = on)))
+            })),
+        );
+        let split_invert_row = setting_row(
+            "Split order",
+            "Reverse which half of a split wide spread appears first.",
+            div().flex_none().flex().gap(u(6.)).children([(false, "Normal"), (true, "Inverted")].into_iter().enumerate().map(|(i, (inv, label))| {
+                let store = self.store.clone();
+                small_button(("split-order", i), label, split_invert == inv).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.split_wide_invert = inv)))
+            })),
+        );
         let full = self.store.read(cx).prefs().reader_fullscreen;
         let full_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
             small_button(id, label, full == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_fullscreen = value)))
@@ -1342,6 +1452,16 @@ impl Render for Settings {
             )
             .child(div().flex_none().flex().gap(u(6.)).child(full_chip("full-off", "Off", false, self.store.clone())).child(full_chip("full-on", "On", true, self.store.clone())));
 
+        let keep_on = !prefs.allow_screen_sleep;
+        let awake_row = setting_row(
+            "Keep screen on",
+            "Prevent the display from dimming or locking while a chapter is open.",
+            div().flex_none().flex().gap(u(6.)).children([(false, "Off"), (true, "On")].into_iter().enumerate().map(|(i, (on, label))| {
+                let store = self.store.clone();
+                small_button(("keep-awake", i), label, keep_on == on).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.allow_screen_sleep = !on)))
+            })),
+        );
+
         let wheel_turn = self.store.read(cx).prefs().wheel_turn_pages;
         let wheel_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
             small_button(id, label, wheel_turn == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.wheel_turn_pages = value)))
@@ -1365,6 +1485,81 @@ impl Render for Settings {
                     .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("In paged mode, scrolling turns pages smoothly when not zoomed in.")),
             )
             .child(div().flex_none().flex().gap(u(6.)).child(wheel_chip("wheel-turn-off", "Off", false, self.store.clone())).child(wheel_chip("wheel-turn-on", "On", true, self.store.clone())));
+
+        let bar_buttons = [
+            (crate::store::ReaderBarButton::Chapters, "Chapters", prefs.reader_bar_shows(crate::store::ReaderBarButton::Chapters)),
+            (crate::store::ReaderBarButton::ReadingMode, "Reading mode", prefs.reader_bar_shows(crate::store::ReaderBarButton::ReadingMode)),
+            (crate::store::ReaderBarButton::PageLayout, "Page layout", prefs.reader_bar_shows(crate::store::ReaderBarButton::PageLayout)),
+            (crate::store::ReaderBarButton::PageGap, "Page spacing", prefs.reader_bar_shows(crate::store::ReaderBarButton::PageGap)),
+            (crate::store::ReaderBarButton::Zoom, "Zoom", prefs.reader_bar_shows(crate::store::ReaderBarButton::Zoom)),
+        ];
+        let bar_row = setting_row(
+            "Bottom bar",
+            "Choose which quick controls appear in the reader bottom toolbar.",
+            div().flex_none().flex().flex_wrap().gap(u(6.)).children(bar_buttons.into_iter().enumerate().map(|(i, (btn, label, visible))| {
+                let store = self.store.clone();
+                small_button(("reader-bar-btn", i), label, visible).on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| {
+                        s.edit_prefs(cx, |p| {
+                            if let Some(pos) = p.reader_bar_hidden.iter().position(|b| *b == btn) {
+                                p.reader_bar_hidden.remove(pos);
+                            } else {
+                                p.reader_bar_hidden.push(btn);
+                            }
+                        })
+                    })
+                })
+            })),
+        );
+
+        let filter = prefs.reader_filter;
+        let filter_enable_row = setting_row(
+            "Color filter",
+            "Overlay dimming or a color tint across pages while reading.",
+            div().flex_none().flex().gap(u(6.)).children([(false, "Off"), (true, "On")].into_iter().enumerate().map(|(i, (on, label))| {
+                let store = self.store.clone();
+                small_button(("filter-enable", i), label, filter.enabled == on).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_filter.enabled = on)))
+            })),
+        );
+        let filter_dim_row = setting_row(
+            "Filter dimming",
+            "Darken bright pages when the color filter is active.",
+            div().flex_none().flex().gap(u(6.)).children([(0u8, "0%"), (15, "15%"), (30, "30%"), (45, "45%"), (60, "60%")].into_iter().map(|(pct, label)| {
+                let store = self.store.clone();
+                small_button(("filter-dim", pct as usize), label, filter.dim == pct).on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| {
+                        s.edit_prefs(cx, |p| {
+                            p.reader_filter.dim = pct;
+                            if pct > 0 {
+                                p.reader_filter.enabled = true;
+                            }
+                        })
+                    })
+                })
+            })),
+        );
+        let filter_tint_row = setting_row(
+            "Color tint",
+            "Apply a warm, sepia, or cool overlay over reader pages.",
+            div().flex_none().flex().gap(u(6.)).children([
+                (crate::store::ReaderTint::None, "None"),
+                (crate::store::ReaderTint::Warm, "Warm"),
+                (crate::store::ReaderTint::Sepia, "Sepia"),
+                (crate::store::ReaderTint::Cool, "Cool"),
+            ].into_iter().enumerate().map(|(i, (tint, label))| {
+                let store = self.store.clone();
+                small_button(("filter-tint", i), label, filter.tint == tint).on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| {
+                        s.edit_prefs(cx, |p| {
+                            p.reader_filter.tint = tint;
+                            if tint != crate::store::ReaderTint::None {
+                                p.reader_filter.enabled = true;
+                            }
+                        })
+                    })
+                })
+            })),
+        );
 
         let (skip_read, skip_dupe) = { let p = self.store.read(cx).prefs(); (p.skip_read, p.skip_dupe) };
         let skip_row = div()
@@ -1823,7 +2018,7 @@ impl Render for Settings {
         };
         let show_appearance = show(SettingsTab::Appearance, "Appearance", "theme mode light dark system pure black custom density touch classic color scheme sidebar icons kanji tabs labels");
         let show_fonts = show(SettingsTab::Appearance, "Fonts", "font family sans serif mono cjk typeface");
-        let show_reading = show(SettingsTab::Reading, "Reading", "reading mode ltr rtl vertical paged single double page layout spacing gap scrubber position height tap zones fullscreen scroll wheel turn pages skip read duplicate chapters");
+        let show_reading = show(SettingsTab::Reading, "Reading", "reading mode ltr rtl vertical paged single double page layout spacing gap crop borders split wide pages order scrubber position height tap zones long strip invert always show fullscreen scroll wheel turn pages bottom bar keep screen on awake color filter dimming tint skip read duplicate chapters");
         let show_categories = show(SettingsTab::Library, "Categories", "category tabs organize library picker dial tabs shelves categorized display sort");
         let show_downloads = show(SettingsTab::Library, "Downloads", "auto download location folder cbz pages remove read bookmarked exclude categories slots speed limit ahead hash");
         let show_library_updates = show(SettingsTab::Library, "Library updates", "check new chapters interval update categories");
@@ -1918,12 +2113,24 @@ impl Render for Settings {
                     .child(reading)
                     .when(paged_mode, |d| d.child(page_layout))
                     .child(page_spacing)
+                    .child(crop_row)
+                    .when(paged_mode, |d| d.child(split_row))
+                    .when(paged_mode && split_wide, |d| d.child(split_invert_row))
                     .child(scrubber_pos_row)
                     .when(scrubber_pos != crate::store::ScrubberPosition::Bottom, |d| d.child(scrubber_height_row))
                     .child(tap_zones_row)
+                    .child(tap_invert_row)
+                    .child(vert_tap_zones_row)
+                    .child(vert_tap_invert_row)
+                    .child(tap_show_row)
                     .child(fullscreen)
+                    .child(awake_row)
                     .child(wheel_turn_row)
+                    .child(bar_row)
                     .child(skip_row)
+                    .child(filter_enable_row)
+                    .child(filter_dim_row)
+                    .child(filter_tint_row)
             })
             .when(show_fonts, |d| {
                 d.child(section("Fonts"))
