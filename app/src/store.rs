@@ -365,6 +365,32 @@ impl Series {
     fn last_active(&self) -> i64 {
         self.progress.as_ref().map_or(self.added_at, |p| p.at.max(self.added_at))
     }
+
+    /// The series' track scores averaged, each normalized to 0–100, or -1.0 when it has none.
+    /// Zero scores are ignored, as an unrated track has no opinion.
+    pub fn tracker_score(&self) -> f64 {
+        let scores: Vec<f64> = self
+            .tracks
+            .iter()
+            .filter_map(|t| {
+                let score = t.score as f64;
+                if score <= 0.0 {
+                    return None;
+                }
+                Some(match t.tracker {
+                    1 | 7 => score * 10.0, // MyAnimeList, MangaUpdates: 0–10
+                    3 => score * 5.0,       // Kitsu: 2–20
+                    2 | 11 => score,        // AniList, MangaBaka: 0–100
+                    _ => score * 10.0,      // any other tracker: assume 0–10
+                })
+            })
+            .collect();
+        if scores.is_empty() {
+            -1.0
+        } else {
+            scores.iter().sum::<f64>() / scores.len() as f64
+        }
+    }
 }
 
 pub fn scanlator(c: &Value) -> &str {
@@ -487,6 +513,64 @@ pub struct ReaderFilter {
     pub dim: u8,
     #[serde(default)]
     pub tint: ReaderTint,
+}
+
+/// How the library is ordered.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum LibrarySort {
+    #[default]
+    LastRead,
+    LatestChapter,
+    MostNew,
+    Title,
+    TotalChapters,
+    LastUpdate,
+    DateAdded,
+    TrackerScore,
+    Random,
+}
+
+/// A three-way library filter: leave it alone, keep only matches, or drop matches.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum TriState {
+    #[default]
+    Ignore,
+    Include,
+    Exclude,
+}
+
+impl TriState {
+    /// Whether a series whose trait is `matched` passes this filter.
+    pub fn allows(self, matched: bool) -> bool {
+        match self {
+            TriState::Ignore => true,
+            TriState::Include => matched,
+            TriState::Exclude => !matched,
+        }
+    }
+}
+
+/// The library's tri-state filters.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LibraryFilters {
+    pub downloaded: TriState,
+    pub unread: TriState,
+    pub started: TriState,
+    pub bookmarked: TriState,
+    pub completed: TriState,
+    pub tracked: TriState,
+}
+
+impl LibraryFilters {
+    /// How many filters are set (not Ignore).
+    pub fn active(&self) -> usize {
+        [self.downloaded, self.unread, self.started, self.bookmarked, self.completed, self.tracked]
+            .iter()
+            .filter(|s| **s != TriState::Ignore)
+            .count()
+    }
 }
 
 impl Prefs {
@@ -632,6 +716,18 @@ pub struct Prefs {
     /// Categories marked NSFW, by their `order`.
     #[serde(default)]
     pub nsfw_categories: Vec<i64>,
+    /// The library sort mode.
+    #[serde(default)]
+    pub library_sort: LibrarySort,
+    /// Sorts ascending; false keeps the newest first.
+    #[serde(default)]
+    pub library_sort_asc: bool,
+    /// Seed for the Random sort, refreshed each time it's picked.
+    #[serde(default)]
+    pub library_random_seed: i64,
+    /// The library's tri-state filters.
+    #[serde(default)]
+    pub library_filters: LibraryFilters,
 }
 
 impl Prefs {
@@ -1376,6 +1472,12 @@ impl Store {
         cx.notify();
     }
 
+    /// Saves a prefs change without notifying, so the library can re-sort or re-filter without rebuilding its data.
+    pub fn save_prefs(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Prefs)) {
+        f(&mut self.data.prefs);
+        self.save_soon(cx);
+    }
+
     /// Saves window geometry without notifying, so dragging or resizing the window doesn't
     /// rebuild the screens behind it.
     pub fn set_window_state(&mut self, maximized: bool, rect: Option<[f32; 4]>, cx: &mut Context<Self>) {
@@ -1956,6 +2058,46 @@ mod tests {
         let mut list = vec![s];
         clear_all_progress(&mut list, 300);
         assert!(list[0].chapter_progress.is_empty());
+    }
+
+    #[test]
+    fn tri_state_allows_matches_animetail_semantics() {
+        assert!(TriState::Ignore.allows(true) && TriState::Ignore.allows(false));
+        assert!(TriState::Include.allows(true) && !TriState::Include.allows(false));
+        assert!(!TriState::Exclude.allows(true) && TriState::Exclude.allows(false));
+    }
+
+    #[test]
+    fn library_filters_count_active() {
+        assert_eq!(LibraryFilters::default().active(), 0);
+        let f = LibraryFilters {
+            downloaded: TriState::Include,
+            unread: TriState::Exclude,
+            started: TriState::Ignore,
+            bookmarked: TriState::Ignore,
+            completed: TriState::Ignore,
+            tracked: TriState::Include,
+        };
+        assert_eq!(f.active(), 3);
+    }
+
+    #[test]
+    fn tracker_scores_normalize_to_a_hundred() {
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/a", "title": "A" }));
+        s.tracks = vec![
+            Track { tracker: 1, score: 8.0, ..Default::default() },   // MyAnimeList 0–10 → 80
+            Track { tracker: 2, score: 90.0, ..Default::default() },  // AniList 0–100 → 90
+            Track { tracker: 3, score: 16.0, ..Default::default() },  // Kitsu 2–20 → 80
+            Track { tracker: 7, score: 7.5, ..Default::default() },   // MangaUpdates 0–10 → 75
+            Track { tracker: 11, score: 60.0, ..Default::default() }, // MangaBaka 0–100 → 60
+        ];
+        assert_eq!(s.tracker_score(), 77.0);
+
+        // Zero scores are unrated, and a series with none has no score.
+        s.tracks = vec![Track { tracker: 1, score: 0.0, ..Default::default() }, Track { tracker: 2, score: 0.0, ..Default::default() }];
+        assert_eq!(s.tracker_score(), -1.0);
+        s.tracks.clear();
+        assert_eq!(s.tracker_score(), -1.0);
     }
 }
 
