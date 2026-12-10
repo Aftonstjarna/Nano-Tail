@@ -819,29 +819,49 @@ impl MangaView {
     fn row_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (i, at) = self.row_menu?;
         let read = self.read.get(i).copied().unwrap_or(false);
+        let has_partial = self.partial.get(i).copied().flatten().is_some_and(|p| p.partial());
         let bookmarked = self.bookmarks.contains(&self.url_of(i));
         let older = self.visible.len().saturating_sub(i + 1);
+        let older_unread = (i + 1..self.visible.len()).any(|j| !self.read.get(j).copied().unwrap_or(false));
+        let older_read = (i + 1..self.visible.len()).any(|j| {
+            self.read.get(j).copied().unwrap_or(false)
+                || self.partial.get(j).copied().flatten().is_some_and(|p| p.partial())
+        });
         let item = |id: &'static str, label: String| {
             div().id(id).px(u(12.)).py(u(7.)).rounded(u(6.)).text_size(u(13.)).cursor_pointer().hover(|s| s.bg(rgb(crate::theme().surface_container_highest))).child(label)
         };
         let menu = div()
             .id("chapter-actions")
             .occlude()
-            .w(u(230.))
+            .w(u(250.))
             .p(u(5.))
             .rounded(u(10.))
             .border_1()
             .border_color(rgb(crate::theme().outline))
             .bg(rgb(crate::theme().surface_container_high))
             .shadow_lg()
-            .child(item("mark", if read { "Mark as unread".into() } else { "Mark as read".into() }).on_click(cx.listener(move |this, _, _, cx| {
-                let url = this.url_of(i);
-                this.mark_chapters(vec![url], !read, cx);
-            })))
-            .when(older > 0, |d| {
-                d.child(item("mark-older", format!("Mark the {older} before it as read")).on_click(cx.listener(move |this, _, _, cx| {
+            .when(!read, |d| {
+                d.child(item("mark-read", "Mark as read".into()).on_click(cx.listener(move |this, _, _, cx| {
+                    let url = this.url_of(i);
+                    this.mark_chapters(vec![url], true, cx);
+                })))
+            })
+            .when(read || has_partial, |d| {
+                d.child(item("mark-unread", "Mark as unread".into()).on_click(cx.listener(move |this, _, _, cx| {
+                    let url = this.url_of(i);
+                    this.mark_chapters(vec![url], false, cx);
+                })))
+            })
+            .when(older > 0 && older_unread, |d| {
+                d.child(item("mark-older-read", format!("Mark the {older} before it as read")).on_click(cx.listener(move |this, _, _, cx| {
                     let urls: Vec<String> = (i + 1..this.visible.len()).map(|j| this.url_of(j)).collect();
                     this.mark_chapters(urls, true, cx);
+                })))
+            })
+            .when(older > 0 && older_read, |d| {
+                d.child(item("mark-older-unread", format!("Mark the {older} before it as unread")).on_click(cx.listener(move |this, _, _, cx| {
+                    let urls: Vec<String> = (i + 1..this.visible.len()).map(|j| this.url_of(j)).collect();
+                    this.mark_chapters(urls, false, cx);
                 })))
             })
             .child(item("bookmark", if bookmarked { "Remove bookmark".into() } else { "Bookmark".into() }).on_click(cx.listener(move |this, _, _, cx| {
@@ -1091,12 +1111,28 @@ impl MangaView {
             if self.selected.len() == 1 {
                 let i = *self.selected.iter().next().unwrap();
                 let older = self.visible.len().saturating_sub(i + 1);
-                if older > 0 {
+                let older_unread = (i + 1..self.visible.len()).any(|j| !self.read.get(j).copied().unwrap_or(false));
+                let older_read = (i + 1..self.visible.len()).any(|j| {
+                    self.read.get(j).copied().unwrap_or(false)
+                        || self.partial.get(j).copied().flatten().is_some_and(|p| p.partial())
+                });
+                if older > 0 && older_unread {
                     buttons.push(
-                        small("sel-prev", "Mark previous as read", false)
+                        small("sel-prev-read", "Mark previous as read", false)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let urls: Vec<String> = (i + 1..this.visible.len()).map(|j| this.url_of(j)).collect();
                                 this.mark_chapters(urls, true, cx);
+                                this.end_selection(cx);
+                            }))
+                            .into_any_element(),
+                    );
+                }
+                if older > 0 && older_read {
+                    buttons.push(
+                        small("sel-prev-unread", "Mark previous as unread", false)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let urls: Vec<String> = (i + 1..this.visible.len()).map(|j| this.url_of(j)).collect();
+                                this.mark_chapters(urls, false, cx);
                                 this.end_selection(cx);
                             }))
                             .into_any_element(),
