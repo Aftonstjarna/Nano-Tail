@@ -110,12 +110,22 @@ fn grip() -> impl IntoElement {
         .child(dots())
 }
 
-fn ja(text: &'static str, on: bool, narrow: bool) -> AnyElement {
-    div()
-        .font_family(CJK)
+fn ja(text: &'static str, icon: &'static str, on: bool, narrow: bool, icons: bool) -> AnyElement {
+    let color = if on { crate::theme().on_surface } else if narrow { crate::theme().on_surface_variant } else { crate::theme().on_surface_faint };
+    let slot = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(!narrow, |d| d.w(u(26.)));
+    if icons {
+        return slot
+            .child(gpui::svg().path(icon).size(u(if narrow { 18. } else { 16. })).text_color(rgb(color)))
+            .into_any_element();
+    }
+    slot.font_family(CJK)
         .text_size(u(if narrow { 12. } else { 11. }))
-        .text_color(rgb(if on { crate::theme().on_surface } else if narrow { crate::theme().on_surface_variant } else { crate::theme().on_surface_faint }))
-        .when(!narrow, |d| d.w(u(26.)))
+        .text_color(rgb(color))
         .child(text)
         .into_any_element()
 }
@@ -159,6 +169,7 @@ impl Root {
 
     pub(crate) fn sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let narrow = self.store.read(cx).prefs().sidebar_collapsed;
+        let tab_icons = self.store.read(cx).prefs().sidebar_icons;
         let in_screen = self.migrate.is_none();
         let sources = self.registry.read(cx).browsable(self.store.read(cx));
         let registry = self.registry.read(cx);
@@ -173,9 +184,9 @@ impl Root {
                 self.icons.get(&self.cache, Some(crate::covers::Fetch::Icon), url.map(String::as_str), |r: &mut Root| &mut r.icons, cx)
             })
             .collect();
-        let nav = |tab: Tab, jp: &'static str, en: &'static str, cx: &mut Context<Self>| {
+        let nav = |tab: Tab, jp: &'static str, icon: &'static str, en: &'static str, cx: &mut Context<Self>| {
             let on = in_screen && self.tab == tab;
-            item(en, ja(jp, on, narrow), en.into(), on, narrow).on_click(cx.listener(move |this, _, window, cx| this.show(tab, window, cx)))
+            item(en, ja(jp, icon, on, narrow, tab_icons), en.into(), on, narrow).on_click(cx.listener(move |this, _, window, cx| this.show(tab, window, cx)))
         };
 
         let browsing = in_screen && self.tab == Tab::Browse;
@@ -381,10 +392,10 @@ impl Root {
                     .flex_col()
                     .gap(u(2.))
                     .when(!narrow, |d| d.child(label("Reading")))
-                    .child(nav(Tab::Library, "書庫", "Library", cx))
-                    .child(nav(Tab::Updates, "新着", "Updates", cx))
-                    .child(nav(Tab::History, "履歴", "History", cx))
-                    .child(nav(Tab::Saved, "取得", "Downloaded", cx)),
+                    .child(nav(Tab::Library, "書庫", "icons/nav-library.svg", "Library", cx))
+                    .child(nav(Tab::Updates, "新着", "icons/nav-updates.svg", "Updates", cx))
+                    .child(nav(Tab::History, "履歴", "icons/nav-history.svg", "History", cx))
+                    .child(nav(Tab::Saved, "取得", "icons/nav-downloaded.svg", "Downloaded", cx)),
             )
             .when(source_rows.is_empty(), |d| d.child(div().flex_1()))
             .when(!source_rows.is_empty(), |d| {
@@ -403,9 +414,9 @@ impl Root {
                     .flex()
                     .flex_col()
                     .gap(u(2.))
-                    .child(nav(Tab::Downloads, "保存", "Downloads", cx))
-                    .child(nav(Tab::Extensions, "拡張", "Extensions", cx))
-                    .child(nav(Tab::Settings, "設定", "Settings", cx)),
+                    .child(nav(Tab::Downloads, "保存", "icons/nav-downloads.svg", "Downloads", cx))
+                    .child(nav(Tab::Extensions, "拡張", "icons/nav-extensions.svg", "Extensions", cx))
+                    .child(nav(Tab::Settings, "設定", "icons/nav-settings.svg", "Settings", cx)),
             )
             .children(sync.map(|(color, text)| {
                 div()

@@ -818,6 +818,12 @@ impl Render for Settings {
                 window.refresh();
             })
         };
+        let sidebar_icon_btn = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
+            small_button(id, label, prefs.sidebar_icons == value).on_click(move |_, window, cx| {
+                store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.sidebar_icons = value));
+                window.refresh();
+            })
+        };
         let density_row = div()
             .w_full()
             .py(u(14.))
@@ -844,6 +850,32 @@ impl Render for Settings {
                     .child(density_btn("density-touch", "Touch", crate::store::Density::Touch, self.store.clone()))
                     .child(density_btn("density-classic", "Classic", crate::store::Density::Classic, self.store.clone())),
             );
+        let sidebar_icons_row = div()
+            .w_full()
+            .py(u(14.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Sidebar tabs"))
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Use icons or kanji for the sidebar's navigation labels.")),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap(u(6.))
+                    .child(sidebar_icon_btn("nav-kanji", "Kanji", false, self.store.clone()))
+                    .child(sidebar_icon_btn("nav-icons", "Icons", true, self.store.clone())),
+            );
         let appearance = div()
             .flex()
             .flex_col()
@@ -851,7 +883,8 @@ impl Render for Settings {
             .when(crate::theme::is_dark(), |d| d.child(pure_black_row))
             .child(theme_row)
             .when(active_theme_id == "custom", |d| d.child(custom_elements))
-            .child(density_row);
+            .child(density_row)
+            .child(sidebar_icons_row);
 
         let reading = div()
             .w_full()
@@ -1441,7 +1474,7 @@ impl Render for Settings {
                 active_tab == tab
             }
         };
-        let show_appearance = show(SettingsTab::Appearance, "Appearance", "theme mode light dark system pure black custom density touch classic color scheme");
+        let show_appearance = show(SettingsTab::Appearance, "Appearance", "theme mode light dark system pure black custom density touch classic color scheme sidebar icons kanji tabs labels");
         let show_fonts = show(SettingsTab::Appearance, "Fonts", "font family sans serif mono cjk typeface");
         let show_reading = show(SettingsTab::Reading, "Reading", "reading mode ltr rtl vertical paged single double page layout spacing gap scrubber position height tap zones fullscreen");
         let show_categories = show(SettingsTab::Library, "Categories", "category tabs organize library");

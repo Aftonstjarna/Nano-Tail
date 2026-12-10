@@ -577,6 +577,9 @@ pub struct Prefs {
     pub reader_bar_hidden: Vec<ReaderBarButton>,
     #[serde(default)]
     pub sidebar_collapsed: bool,
+    /// Sidebar nav rows show icons in place of the kanji labels.
+    #[serde(default)]
+    pub sidebar_icons: bool,
     #[serde(default)]
     pub auto_download: bool,
     #[serde(default)]
