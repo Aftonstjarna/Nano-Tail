@@ -511,7 +511,7 @@ impl MangaView {
     fn categories_button(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let all = self.store.read(cx).categories();
         let mine = self.store.read(cx).get(&self.source.id, self.url()).map(|s| s.categories.clone()).unwrap_or_default();
-        let names: Vec<String> = all.iter().filter(|c| mine.contains(&c.order)).map(|c| c.name.clone()).collect();
+        let names: Vec<String> = all.iter().filter(|c| mine.contains(&c.id)).map(|c| c.name.clone()).collect();
         let label = match names.len() {
             0 => "No category".to_string(),
             1 => names[0].clone(),
@@ -526,10 +526,10 @@ impl MangaView {
             }
         }));
         let rows = all.into_iter().map(|c| {
-            let on = mine.contains(&c.order);
-            let order = c.order;
+            let on = mine.contains(&c.id);
+            let id = c.id;
             div()
-                .id(("category", order as usize))
+                .id(("category", id as usize))
                 .px(u(12.))
                 .py(u(8.))
                 .flex()
@@ -553,10 +553,10 @@ impl MangaView {
                 .child(div().flex_1().min_w_0().truncate().text_size(u(13.)).child(c.name))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.edit(cx, |s| {
-                        if let Some(i) = s.categories.iter().position(|o| *o == order) {
+                        if let Some(i) = s.categories.iter().position(|o| *o == id) {
                             s.categories.remove(i);
                         } else {
-                            s.categories.push(order);
+                            s.categories.push(id);
                         }
                     })
                 }))
