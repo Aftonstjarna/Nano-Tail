@@ -482,6 +482,24 @@ impl Render for Settings {
             "Pages is a folder of images, as Mihon keeps them. CBZ is one archive per chapter. Applies to new downloads, and both read the same.".into(),
             div().child(format_chip("format-pages", "Pages", crate::downloads::Format::Pages, self.store.clone())).child(format_chip("format-cbz", "CBZ", crate::downloads::Format::Cbz, self.store.clone())),
         );
+        let slots = self.store.read(cx).prefs().download_slots;
+        let slot_chip = |id: &'static str, label: &'static str, value: u32, store: Entity<Store>| {
+            small_button(id, label, slots == value).on_click(move |_, _, cx| set_downloads(&store, cx, |p| p.download_slots = value))
+        };
+        let slots_row = row(
+            "Download slots",
+            "Chapters downloading at once.".into(),
+            div().child(slot_chip("slots-1", "1", 1, self.store.clone())).child(slot_chip("slots-2", "2", 2, self.store.clone())).child(slot_chip("slots-3", "3", 3, self.store.clone())).child(slot_chip("slots-4", "4", 4, self.store.clone())).child(slot_chip("slots-5", "5", 5, self.store.clone())),
+        );
+        let speed = self.store.read(cx).prefs().download_speed_limit;
+        let speed_chip = |id: &'static str, label: &'static str, value: i64, store: Entity<Store>| {
+            small_button(id, label, speed == value).on_click(move |_, _, cx| set_downloads(&store, cx, |p| p.download_speed_limit = value))
+        };
+        let speed_row = row(
+            "Speed limit",
+            "Paces page downloads; Off is unlimited.".into(),
+            div().child(speed_chip("speed-0", "Off", 0, self.store.clone())).child(speed_chip("speed-256", "256 KiB/s", 256, self.store.clone())).child(speed_chip("speed-512", "512 KiB/s", 512, self.store.clone())).child(speed_chip("speed-1024", "1 MiB/s", 1024, self.store.clone())).child(speed_chip("speed-2048", "2 MiB/s", 2048, self.store.clone())),
+        );
         let remove_after = self.store.read(cx).prefs().remove_after_read;
         let remove_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
             small_button(id, label, remove_after == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.remove_after_read = value)))
@@ -1642,7 +1660,7 @@ impl Render for Settings {
         let show_fonts = show(SettingsTab::Appearance, "Fonts", "font family sans serif mono cjk typeface");
         let show_reading = show(SettingsTab::Reading, "Reading", "reading mode ltr rtl vertical paged single double page layout spacing gap scrubber position height tap zones fullscreen");
         let show_categories = show(SettingsTab::Library, "Categories", "category tabs organize library picker dial tabs shelves categorized display sort");
-        let show_downloads = show(SettingsTab::Library, "Downloads", "auto download location folder cbz pages remove read bookmarked exclude categories");
+        let show_downloads = show(SettingsTab::Library, "Downloads", "auto download location folder cbz pages remove read bookmarked exclude categories slots speed limit");
         let show_nsfw = show(SettingsTab::Library, "NSFW", "nsfw adult mature hide filter");
         let show_tracking = show(SettingsTab::Services, "Tracking", "tracker anilist mal mangabaka mangaupdates shiksha login");
         let show_sync = show(SettingsTab::Services, "Sync", "sync server host key device");
@@ -1744,7 +1762,7 @@ impl Render for Settings {
                     .child(fonts_note)
             })
             .when(show_categories, |d| d.child(section("Categories")).child(categories))
-            .when(show_downloads, |d| d.child(section("Downloads")).child(downloads).child(unread_row).child(include_cats).child(skip_cats).child(location).child(kind).child(remove_read_row).child(remove_bookmarked_row).child(exclude_cats))
+            .when(show_downloads, |d| d.child(section("Downloads")).child(downloads).child(unread_row).child(include_cats).child(skip_cats).child(location).child(kind).child(slots_row).child(speed_row).child(remove_read_row).child(remove_bookmarked_row).child(exclude_cats))
             .when(show_nsfw, |d| d.child(section("NSFW")).child(nsfw_rows).child(nsfw_categories).child(nsfw_note))
             .when(show_tracking, |d| d.child(section("Tracking")).child(tracking))
             .when(show_sync, |d| d.child(section("Sync")).child(sync))
@@ -1791,8 +1809,13 @@ fn section(title: &'static str) -> Div {
 /// Saves a download setting and applies it to the queue straight away.
 fn set_downloads(store: &Entity<Store>, cx: &mut gpui::App, f: impl FnOnce(&mut crate::store::Prefs)) {
     store.update(cx, |s, cx| s.edit_prefs(cx, f));
-    let prefs = store.read(cx).prefs();
-    crate::downloads::apply(&prefs.download_dir, prefs.download_format);
+    let (dir, format, speed, slots) = {
+        let p = store.read(cx).prefs();
+        (p.download_dir.clone(), p.download_format, p.download_speed_limit, p.download_slots)
+    };
+    crate::downloads::apply(&dir, format);
+    crate::downloads::set_speed(speed);
+    crate::downloads::get(cx).update(cx, |d, cx| d.set_slots(slots, cx));
 }
 
 /// A checkbox row. A nested one is a compact line with its note beside the title. A locked one shows its state greyed out and can't be changed.

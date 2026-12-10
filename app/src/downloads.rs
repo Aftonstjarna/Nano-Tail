@@ -276,7 +276,8 @@ pub enum State {
     Failed(String),
 }
 
-/// The download queue. One chapter at a time, one page at a time, so sources aren't hammered.
+/// The download queue. Several chapters download at once, one page at a time each, so sources
+/// aren't hammered. The speed limit, when set, paces the pages.
 pub struct Downloads {
     /// Held here so the position survives the reader covering this screen
     scroll: gpui::ScrollHandle,
@@ -284,11 +285,20 @@ pub struct Downloads {
     pub states: HashMap<String, State>,
     pub completed_gen: u64,
     pub last_completed: Option<(String, String, String)>,
-    running: bool,
-    /// Holds the queue: `next` won't start another chapter until resumed. The one in flight finishes.
+    /// The chapters downloading now, one per slot.
+    running: HashSet<String>,
+    slots: u32,
+    /// Holds the queue: `next` won't start another chapter until resumed. The ones in flight finish.
     paused: bool,
-    /// Set when the running chapter is cancelled.
+    /// Set when a running chapter is cancelled.
     cancelled: HashSet<String>,
+}
+
+/// KiB per second to download, or 0 for no limit.
+static SPEED: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+pub fn set_speed(limit: i64) {
+    SPEED.store(limit, std::sync::atomic::Ordering::Relaxed);
 }
 
 struct Shared(Entity<Downloads>);
@@ -296,7 +306,7 @@ impl Global for Shared {}
 
 pub fn init(cx: &mut App) {
     clear_scratch();
-    let entity = cx.new(|_| Downloads { scroll: Default::default(), queue: VecDeque::new(), states: HashMap::new(), completed_gen: 0, last_completed: None, running: false, paused: false, cancelled: HashSet::new() });
+    let entity = cx.new(|_| Downloads { scroll: Default::default(), queue: VecDeque::new(), states: HashMap::new(), completed_gen: 0, last_completed: None, running: HashSet::new(), slots: 1, paused: false, cancelled: HashSet::new() });
     cx.set_global(Shared(entity));
 }
 
@@ -308,6 +318,14 @@ impl Downloads {
     pub fn touches_series(&self, source_id: &str, title: &str) -> bool {
         self.queue.iter().any(|j| j.source.id == source_id && j.title == title)
     }
+
+    /// Applies the saved slot count at launch and when it changes.
+    pub fn set_slots(&mut self, slots: u32, cx: &mut Context<Self>) {
+        self.slots = slots.clamp(1, 5);
+        cx.notify();
+        self.next(cx);
+    }
+
     pub fn enqueue(&mut self, jobs: Vec<Job>, cx: &mut Context<Self>) {
         for job in jobs {
             let url = job.url();
@@ -322,12 +340,10 @@ impl Downloads {
     }
 
     pub fn cancel(&mut self, url: &str, cx: &mut Context<Self>) {
-        if let Some(i) = self.queue.iter().position(|j| j.url() == url) {
-            if i == 0 && self.running {
-                self.cancelled.insert(url.to_string());
-            } else {
-                self.queue.remove(i);
-            }
+        if self.running.contains(url) {
+            self.cancelled.insert(url.to_string());
+        } else if let Some(i) = self.queue.iter().position(|j| j.url() == url) {
+            self.queue.remove(i);
         }
         self.states.remove(url);
         cx.notify();
@@ -340,34 +356,35 @@ impl Downloads {
         }
     }
 
-    /// Puts a queued chapter next in line, after the one already downloading.
+    /// Puts a queued chapter next in line, after the ones already downloading.
     pub fn move_to_top(&mut self, url: &str, cx: &mut Context<Self>) {
+        if self.running.contains(url) {
+            return;
+        }
         if let Some(i) = self.queue.iter().position(|j| j.url() == url) {
-            if i <= 1 && self.running {
-                return;
-            }
-            if i == 0 && !self.running {
+            let at = self.queue.iter().filter(|j| self.running.contains(&j.url())).count();
+            if i <= at {
                 return;
             }
             let job = self.queue.remove(i).unwrap();
-            self.queue.insert(if self.running { 1 } else { 0 }, job);
+            self.queue.insert(at, job);
             cx.notify();
         }
     }
 
-    /// Puts a queued chapter at the back of the queue. The running one can't move.
+    /// Puts a queued chapter at the back of the queue.
     pub fn move_to_bottom(&mut self, url: &str, cx: &mut Context<Self>) {
+        if self.running.contains(url) {
+            return;
+        }
         if let Some(i) = self.queue.iter().position(|j| j.url() == url) {
-            if self.running && i == 0 {
-                return;
-            }
             let job = self.queue.remove(i).unwrap();
             self.queue.push_back(job);
             cx.notify();
         }
     }
 
-    /// Stops the queue from starting new chapters; the one already downloading finishes.
+    /// Stops the queue from starting new chapters; the ones already downloading finish.
     pub fn pause(&mut self, cx: &mut Context<Self>) {
         self.paused = true;
         cx.notify();
@@ -390,22 +407,23 @@ impl Downloads {
         self.next(cx);
     }
 
+    /// Starts queued chapters while slots are free and the queue isn't paused.
     fn next(&mut self, cx: &mut Context<Self>) {
-        if self.running || self.paused {
-            return;
-        }
-        let Some(job) = self.queue.iter().find(|j| self.states.get(&j.url()) == Some(&State::Queued)).cloned() else { return };
-        // The job being worked on sits at the front, so cancel can tell it apart.
-        if let Some(i) = self.queue.iter().position(|j| j.url() == job.url()) {
+        while !self.paused && self.running.len() < self.slots as usize {
+            let Some(i) = self.queue.iter().position(|j| self.states.get(&j.url()) == Some(&State::Queued)) else { break };
             let job = self.queue.remove(i).unwrap();
-            self.queue.push_front(job);
-        }
-        self.running = true;
-        cx.spawn(async move |this, cx| {
             let url = job.url();
+            self.running.insert(url.clone());
+            self.spawn(job, cx);
+        }
+    }
+
+    fn spawn(&mut self, job: Job, cx: &mut Context<Self>) {
+        let url = job.url();
+        cx.spawn(async move |this, cx| {
             let result = download(&job, &this, cx).await;
             let _ = this.update(cx, |this, cx| {
-                this.running = false;
+                this.running.remove(&url);
                 let cancelled = this.cancelled.remove(&url);
                 match result {
                     Ok(()) => {
@@ -419,11 +437,8 @@ impl Downloads {
                         delete(&job.source, &job.title, &job.chapter);
                     }
                     Err(e) => {
-                        // Failed ones go to the back so the rest keep going.
-                        if let Some(i) = this.queue.iter().position(|j| j.url() == url) {
-                            let job = this.queue.remove(i).unwrap();
-                            this.queue.push_back(job);
-                        }
+                        // The job is no longer in the queue (next removed it), so put it back to show.
+                        this.queue.push_back(job.clone());
                         this.states.insert(url, State::Failed(e));
                     }
                 }
@@ -477,6 +492,10 @@ async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncA
                         .await?
                 }
             };
+            let limit = SPEED.load(std::sync::atomic::Ordering::Relaxed);
+            if limit > 0 {
+                cx.background_executor().timer(std::time::Duration::from_secs_f64(bytes.len() as f64 / (limit as f64 * 1024.0))).await;
+            }
             let ext = image::guess_format(&bytes).ok().and_then(|f| f.extensions_str().first().copied()).ok_or("A page isn't an image")?;
             let file = tmp.join(format!("{stem}.{ext}"));
             cx.background_executor().spawn(async move { std::fs::write(file, bytes) }).await.map_err(|e| e.to_string())?;

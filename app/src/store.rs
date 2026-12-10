@@ -709,6 +709,12 @@ pub struct Prefs {
     /// Categories auto-download never touches.
     #[serde(default)]
     pub auto_download_exclude: Vec<i64>,
+    /// Chapters downloading at once; 0 means one.
+    #[serde(default)]
+    pub download_slots: u32,
+    /// Download cap in KiB/s, 0 for none.
+    #[serde(default)]
+    pub download_speed_limit: i64,
     #[serde(default)]
     pub fonts: std::collections::HashMap<String, String>,
     #[serde(default)]

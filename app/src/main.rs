@@ -732,6 +732,9 @@ impl Root {
         set_density(store.read(cx).prefs().density);
         theme::apply(&store.read(cx).prefs(), theme::system_dark(window));
         downloads::apply(&store.read(cx).prefs().download_dir, store.read(cx).prefs().download_format);
+        let (speed, slots) = { let p = store.read(cx).prefs(); (p.download_speed_limit, p.download_slots) };
+        downloads::set_speed(speed);
+        downloads::get(cx).update(cx, |d, cx| d.set_slots(slots, cx));
         page_cache::set_cap_mb(store.read(cx).page_cache_mb());
         solver::set_url(store.read(cx).solver_url());
         set_sidebar_width(if store.read(cx).prefs().sidebar_collapsed { sidebar_narrow() } else { sidebar_wide() });
