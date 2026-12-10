@@ -1485,6 +1485,9 @@ impl Render for Library {
         }
         let view_key = (self.category, self.filter, self.sort);
         if self.built_view != Some(view_key) {
+            // The visible list is about to change, so any selection over it no longer lines up.
+            self.selected.clear();
+            self.move_menu = None;
             let labels: Vec<String> = std::iter::once("All".to_string()).chain(self.shelves.iter().map(|c| c.name.clone())).collect();
             let at = self.category.and_then(|o| self.shelves.iter().position(|c| c.order == o)).map_or(0, |p| p + 1);
             self.dial_labels = Some((labels, at));
