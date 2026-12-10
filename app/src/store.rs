@@ -558,6 +558,44 @@ pub struct CustomTheme {
     pub badges: String,
 }
 
+impl CustomTheme {
+    /// Returns true when no element has been selected or entered yet.
+    pub fn is_empty(&self) -> bool {
+        self.base.is_empty() && self.primary.is_empty() && self.container.is_empty() && self.badges.is_empty()
+    }
+
+    /// Returns true when every element points to the same built-in preset theme.
+    pub fn is_uniform_preset(&self) -> bool {
+        !self.base.is_empty() && !self.base.starts_with('#') && self.base == self.primary && self.base == self.container && self.base == self.badges
+    }
+
+    /// Seeds all four elements from the given built-in preset theme id.
+    pub fn seed_from(&mut self, theme_id: &str) {
+        self.base = theme_id.to_string();
+        self.primary = theme_id.to_string();
+        self.container = theme_id.to_string();
+        self.badges = theme_id.to_string();
+    }
+
+    pub fn slot(&self, idx: usize) -> &str {
+        match idx {
+            0 => &self.base,
+            1 => &self.primary,
+            2 => &self.container,
+            _ => &self.badges,
+        }
+    }
+
+    pub fn set_slot(&mut self, idx: usize, val: String) {
+        match idx {
+            0 => self.base = val,
+            1 => self.primary = val,
+            2 => self.container = val,
+            _ => self.badges = val,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
 pub enum ColorBlendMode {

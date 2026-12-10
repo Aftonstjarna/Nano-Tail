@@ -4,12 +4,14 @@ use crate::input::{InputEvent, TextInput};
 use crate::store::{DohProvider, Store, SyncStatus};
 use crate::{fonts, heading, u};
 use gpui::{
-    AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, rgb, uniform_list,
+    AppContext, Bounds, Context, DispatchPhase, Div, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, RenderImage,
+    StatefulInteractiveElement, Styled, TouchDragEvent, TouchPhase, Window, canvas, div, img,
+    prelude::FluentBuilder, relative, rgb, uniform_list,
 };
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -60,6 +62,13 @@ pub struct Settings {
     downloading: Vec<&'static str>,
     font_failed: Option<(&'static str, String)>,
     slider_drag: Rc<Cell<Option<&'static str>>>,
+    last_preset: &'static str,
+    custom_hex: [Entity<TextInput>; 4],
+    custom_hex_synced: [String; 4],
+    custom_wheel_open: Option<usize>,
+    custom_wheel_hsv: [(f32, f32, f32); 4],
+    wheel_drag: Rc<Cell<Option<usize>>>,
+    last_sys_dark: bool,
 }
 
 impl Settings {
@@ -90,9 +99,16 @@ impl Settings {
             this.store.update(cx, |s, cx| s.set_solver_url(&url, cx));
         })
         .detach();
-        let (ua_text, doh_url_text, doh_boot_text, export_dir_text) = {
+        let (ua_text, doh_url_text, doh_boot_text, export_dir_text, init_app_theme, init_custom_theme) = {
             let p = store.read(cx).prefs();
-            (p.custom_user_agent.clone(), p.doh_custom_url.clone(), p.doh_bootstrap.clone(), p.export_dir.clone())
+            (
+                p.custom_user_agent.clone(),
+                p.doh_custom_url.clone(),
+                p.doh_bootstrap.clone(),
+                p.export_dir.clone(),
+                p.app_theme.clone(),
+                p.custom_theme.clone(),
+            )
         };
         let user_agent = plain("Default (Chrome desktop)", &ua_text, cx);
         let doh_url = plain("https://dns.example/dns-query", &doh_url_text, cx);
@@ -120,6 +136,53 @@ impl Settings {
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         let font_search = plain("Search Google Fonts", "", cx);
         cx.observe(&font_search, |this, _, cx| this.filter_fonts(cx)).detach();
+        let last_preset = {
+            let id = crate::theme::active_id(&init_app_theme);
+            if id == "custom" { "classic" } else { id }
+        };
+        let init_dark = crate::theme::is_dark();
+        let init_hex_strings: [String; 4] = std::array::from_fn(|slot| {
+            crate::theme::format_hex(crate::theme::custom_slot_rgb(&init_custom_theme, slot, init_dark))
+        });
+        let custom_wheel_hsv: [(f32, f32, f32); 4] = std::array::from_fn(|slot| {
+            crate::theme::rgb_to_hsv(crate::theme::custom_slot_rgb(&init_custom_theme, slot, init_dark))
+        });
+        let custom_hex: [Entity<TextInput>; 4] = std::array::from_fn(|slot| {
+            let hex = init_hex_strings[slot].clone();
+            cx.new(|cx| {
+                let mut t = TextInput::new("#RRGGBB", cx);
+                t.text = hex;
+                t.icon = false;
+                t.compact = true;
+                t
+            })
+        });
+        for (slot, input) in custom_hex.iter().enumerate() {
+            cx.observe(input, move |this, input, cx| {
+                let raw = input.read(cx).text.trim().to_string();
+                if raw == this.custom_hex_synced[slot] {
+                    return;
+                }
+                this.custom_hex_synced[slot] = raw.clone();
+                if let Some(rgb) = crate::theme::parse_hex(&raw) {
+                    this.custom_wheel_hsv[slot] = crate::theme::rgb_to_hsv(rgb);
+                    let hex = crate::theme::format_hex(rgb);
+                    this.store.update(cx, |s, cx| {
+                        s.edit_prefs(cx, |p| p.custom_theme.set_slot(slot, hex));
+                        crate::theme::apply(&s.prefs(), this.last_sys_dark);
+                    });
+                    cx.refresh_windows();
+                }
+            })
+            .detach();
+            cx.subscribe(input, move |this, input, _: &InputEvent, cx| {
+                let raw = input.read(cx).text.clone();
+                if let Some(rgb) = crate::theme::parse_hex(&raw) {
+                    this.sync_custom_slot(slot, rgb, cx);
+                }
+            })
+            .detach();
+        }
         Settings {
             store,
             host,
@@ -155,7 +218,54 @@ impl Settings {
             downloading: vec![],
             font_failed: None,
             slider_drag: Rc::new(Cell::new(None)),
+            last_preset,
+            custom_hex,
+            custom_hex_synced: init_hex_strings,
+            custom_wheel_open: None,
+            custom_wheel_hsv,
+            wheel_drag: Rc::new(Cell::new(None)),
+            last_sys_dark: init_dark,
         }
+    }
+
+    fn sync_custom_slot(&mut self, slot: usize, rgb: u32, cx: &mut Context<Self>) {
+        let hex = crate::theme::format_hex(rgb);
+        self.custom_hex_synced[slot] = hex.clone();
+        self.custom_wheel_hsv[slot] = crate::theme::rgb_to_hsv(rgb);
+        self.custom_hex[slot].update(cx, |i, cx| {
+            i.clear(cx);
+            i.text = hex;
+            cx.notify();
+        });
+    }
+
+    fn sync_all_custom_slots(&mut self, dark: bool, preset_only: bool, cx: &mut Context<Self>) {
+        let custom = self.store.read(cx).prefs().custom_theme.clone();
+        for slot in 0..4 {
+            if preset_only && crate::theme::parse_hex(custom.slot(slot)).is_some() {
+                continue;
+            }
+            let rgb = crate::theme::custom_slot_rgb(&custom, slot, dark);
+            self.sync_custom_slot(slot, rgb, cx);
+        }
+    }
+
+    fn apply_custom_hsv(&mut self, slot: usize, h: f32, s: f32, v: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let hsv = (h.rem_euclid(360.0), s.clamp(0.0, 1.0), v.clamp(0.0, 1.0));
+        self.custom_wheel_hsv[slot] = hsv;
+        let rgb = crate::theme::hsv_to_rgb(hsv.0, hsv.1, hsv.2);
+        let hex = crate::theme::format_hex(rgb);
+        self.custom_hex_synced[slot] = hex.clone();
+        self.custom_hex[slot].update(cx, |i, cx| {
+            i.clear(cx);
+            i.text = hex.clone();
+            cx.notify();
+        });
+        self.store.update(cx, |s, cx| {
+            s.edit_prefs(cx, |p| p.custom_theme.set_slot(slot, hex));
+            crate::theme::apply(&s.prefs(), crate::theme::system_dark(window));
+        });
+        window.refresh();
     }
 
     fn add_category(&mut self, cx: &mut Context<Self>) {
@@ -1114,7 +1224,11 @@ impl Render for Settings {
             .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Series in a highlighted category are hidden wherever the options above hide NSFW, and the category's tab leaves the Library."))
             .child(div().flex().flex_wrap().gap(u(8.)).children(category_rows));
         let nsfw_note = div().pt(u(8.)).text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Based on the content warning each extension repo gives its extensions. A source the repo doesn't flag isn't hidden.");
-        let prefs = self.store.read(cx).prefs();
+        let sys_dark = crate::theme::system_dark(window);
+        self.last_sys_dark = sys_dark;
+        let entity = cx.entity();
+        let last_preset = self.last_preset;
+        let prefs = self.store.read(cx).prefs().clone();
         let current = (prefs.vertical_reader, prefs.right_to_left && !prefs.vertical_reader);
         let mode_chip = |id: &'static str, label: &'static str, value: (bool, bool), store: Entity<Store>| {
             small_button(id, label, current == value).on_click(move |_, _, cx| {
@@ -1129,11 +1243,15 @@ impl Render for Settings {
             })
         };
         let theme_mode = prefs.theme_mode;
-        let mode_btn = |id: &'static str, label: &'static str, value: crate::store::ThemeMode, store: Entity<Store>| {
+        let mode_btn = |id: &'static str, label: &'static str, value: crate::store::ThemeMode| {
+            let entity = entity.clone();
             small_button(id, label, theme_mode == value).on_click(move |_, window, cx| {
-                store.update(cx, |s, cx| {
-                    s.edit_prefs(cx, |p| p.theme_mode = value);
-                    crate::theme::apply(&s.prefs(), crate::theme::system_dark(window));
+                entity.update(cx, |this, cx| {
+                    this.store.update(cx, |s, cx| {
+                        s.edit_prefs(cx, |p| p.theme_mode = value);
+                        crate::theme::apply(&s.prefs(), crate::theme::system_dark(window));
+                    });
+                    this.sync_all_custom_slots(crate::theme::is_dark(), true, cx);
                 });
                 window.refresh();
             })
@@ -1162,15 +1280,14 @@ impl Render for Settings {
                     .flex_none()
                     .flex()
                     .gap(u(6.))
-                    .child(mode_btn("theme-system", "System", crate::store::ThemeMode::System, self.store.clone()))
-                    .child(mode_btn("theme-light", "Light", crate::store::ThemeMode::Light, self.store.clone()))
-                    .child(mode_btn("theme-dark", "Dark", crate::store::ThemeMode::Dark, self.store.clone())),
+                    .child(mode_btn("theme-system", "System", crate::store::ThemeMode::System))
+                    .child(mode_btn("theme-light", "Light", crate::store::ThemeMode::Light))
+                    .child(mode_btn("theme-dark", "Dark", crate::store::ThemeMode::Dark)),
             );
         let active_theme_id = crate::theme::active_id(&prefs.app_theme);
-        let sys_dark = crate::theme::system_dark(window);
         let theme_card = |i: usize, id: &'static str, name: &'static str, p: crate::Theme| {
             let selected = active_theme_id == id;
-            let store = self.store.clone();
+            let entity = entity.clone();
             let mini_card = |badge_bg: u32, badge_fg: u32| {
                 div()
                     .flex_1()
@@ -1199,9 +1316,29 @@ impl Render for Settings {
                 .gap(u(6.))
                 .cursor_pointer()
                 .on_click(move |_, window, cx| {
-                    store.update(cx, |s, cx| {
-                        s.edit_prefs(cx, |p| p.app_theme = id.to_string());
-                        crate::theme::apply(&s.prefs(), crate::theme::system_dark(window));
+                    entity.update(cx, |this, cx| {
+                        let prev = crate::theme::active_id(&this.store.read(cx).prefs().app_theme);
+                        if id == "custom" {
+                            if prev != "custom" {
+                                this.last_preset = prev;
+                            }
+                            this.store.update(cx, |s, cx| {
+                                s.edit_prefs(cx, |p| {
+                                    if prev != "custom" && (p.custom_theme.is_empty() || p.custom_theme.is_uniform_preset()) {
+                                        p.custom_theme.seed_from(prev);
+                                    }
+                                    p.app_theme = id.to_string();
+                                });
+                                crate::theme::apply(&s.prefs(), crate::theme::system_dark(window));
+                            });
+                            this.sync_all_custom_slots(crate::theme::is_dark(), false, cx);
+                        } else {
+                            this.last_preset = id;
+                            this.store.update(cx, |s, cx| {
+                                s.edit_prefs(cx, |p| p.app_theme = id.to_string());
+                                crate::theme::apply(&s.prefs(), crate::theme::system_dark(window));
+                            });
+                        }
                     });
                     window.refresh();
                 })
@@ -1287,6 +1424,9 @@ impl Render for Settings {
                 )
         };
         let mut custom_preview_prefs = prefs.clone();
+        if active_theme_id != "custom" && (custom_preview_prefs.custom_theme.is_empty() || custom_preview_prefs.custom_theme.is_uniform_preset()) {
+            custom_preview_prefs.custom_theme.seed_from(active_theme_id);
+        }
         custom_preview_prefs.app_theme = "custom".into();
         let custom_preview = crate::theme::resolve_prefs(&custom_preview_prefs, sys_dark).0;
         let mut theme_previews: Vec<_> = crate::theme::THEMES
@@ -1315,22 +1455,250 @@ impl Render for Settings {
                     .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Color scheme used across the app.")),
             )
             .child(div().flex().flex_wrap().gap(u(12.)).children(theme_previews));
-        let base_fallback = crate::theme::active_id(&prefs.custom_theme.base);
-        let element_row = |row_ix: usize,
-                           title: &'static str,
-                           note: &'static str,
-                           selected_id: &'static str,
-                           swatch: fn(crate::Theme) -> u32,
-                           set_fn: fn(&mut crate::store::CustomTheme, &'static str)| {
-            let store = self.store.clone();
+        let base_fallback = if crate::theme::parse_hex(&prefs.custom_theme.base).is_some() {
+            "default"
+        } else {
+            crate::theme::active_id(&prefs.custom_theme.base)
+        };
+        let active_dark = crate::theme::is_dark();
+        let copy_entity = entity.clone();
+        let custom_toolbar = div()
+            .w_full()
+            .pt(u(12.))
+            .pb(u(4.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(div().text_size(u(13.)).font_weight(FontWeight::MEDIUM).text_color(rgb(crate::theme().on_surface_variant)).child("Customize elements from a preset, hex code, or color wheel"))
+            .child(
+                small_button("custom-copy-preset", format!("Copy from {}", crate::theme::theme_name(last_preset)), false).on_click(move |_, window, cx| {
+                    copy_entity.update(cx, |this, cx| {
+                        this.store.update(cx, |s, cx| {
+                            s.edit_prefs(cx, |p| p.custom_theme.seed_from(last_preset));
+                            crate::theme::apply(&s.prefs(), crate::theme::system_dark(window));
+                        });
+                        this.sync_all_custom_slots(crate::theme::is_dark(), false, cx);
+                    });
+                    window.refresh();
+                }),
+            );
+        let element_row = |row_ix: usize, title: &'static str, note: &'static str, selected_id: &'static str, swatch: fn(crate::Theme) -> u32| {
+            let raw_val = prefs.custom_theme.slot(row_ix);
+            let is_hex = crate::theme::parse_hex(raw_val).is_some();
+            let slot_rgb = crate::theme::custom_slot_rgb(&prefs.custom_theme, row_ix, active_dark);
+            let wheel_open = self.custom_wheel_open == Some(row_ix);
+            let wheel_toggle_entity = entity.clone();
+            let wheel_btn = div()
+                .id(("custom-wheel-btn", row_ix))
+                .h(u(30.))
+                .px(u(10.))
+                .rounded(u(15.))
+                .flex()
+                .items_center()
+                .gap(u(6.))
+                .cursor_pointer()
+                .text_size(u(12.))
+                .border_1()
+                .when(wheel_open || is_hex, |d| {
+                    d.bg(rgb(crate::theme().secondary_container))
+                        .border_color(rgb(crate::theme().primary))
+                        .text_color(rgb(crate::theme().on_secondary_container))
+                        .font_weight(FontWeight::SEMIBOLD)
+                })
+                .when(!wheel_open && !is_hex, |d| {
+                    d.border_color(rgb(crate::theme().outline))
+                        .text_color(rgb(crate::theme().on_surface_variant))
+                        .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
+                })
+                .on_click(move |_, _, cx| {
+                    wheel_toggle_entity.update(cx, |this, cx| {
+                        if this.custom_wheel_open == Some(row_ix) {
+                            this.custom_wheel_open = None;
+                        } else {
+                            let cur = crate::theme::hsv_to_rgb(
+                                this.custom_wheel_hsv[row_ix].0,
+                                this.custom_wheel_hsv[row_ix].1,
+                                this.custom_wheel_hsv[row_ix].2,
+                            );
+                            if cur != slot_rgb {
+                                this.custom_wheel_hsv[row_ix] = crate::theme::rgb_to_hsv(slot_rgb);
+                            }
+                            this.custom_wheel_open = Some(row_ix);
+                        }
+                        cx.notify();
+                    });
+                })
+                .child(div().size(u(12.)).rounded_full().border_1().border_color(rgb(crate::theme().outline)).bg(rgb(slot_rgb)))
+                .child("Color wheel");
+            let wheel_panel = wheel_open.then(|| {
+                let (h, s, v) = self.custom_wheel_hsv[row_ix];
+                let rad = h.to_radians();
+                let nx = 0.5 + 0.5 * s * rad.cos();
+                let ny = 0.5 + 0.5 * s * rad.sin();
+                let drag_state = self.wheel_drag.clone();
+                let drag_entity = entity.clone();
+                let hit = canvas(|_, _, _| (), move |bounds, _, window, _| {
+                    let act = drag_state.clone();
+                    let ent = drag_entity.clone();
+                    window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Capture && ev.button == MouseButton::Left && bounds.contains(&ev.position) {
+                            cx.stop_propagation();
+                            act.set(Some(row_ix));
+                            let (nh, ns) = wheel_hs(ev.position, bounds);
+                            ent.update(cx, |this, cx| {
+                                let cur_v = this.custom_wheel_hsv[row_ix].2;
+                                this.apply_custom_hsv(row_ix, nh, ns, cur_v, window, cx);
+                            });
+                        }
+                    });
+                    let act = drag_state.clone();
+                    let ent = drag_entity.clone();
+                    window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Capture && ev.pressed_button == Some(MouseButton::Left) && act.get() == Some(row_ix) {
+                            let (nh, ns) = wheel_hs(ev.position, bounds);
+                            ent.update(cx, |this, cx| {
+                                let cur_v = this.custom_wheel_hsv[row_ix].2;
+                                this.apply_custom_hsv(row_ix, nh, ns, cur_v, window, cx);
+                            });
+                        }
+                    });
+                    let act = drag_state.clone();
+                    window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Capture && ev.button == MouseButton::Left && act.get() == Some(row_ix) {
+                            act.set(None);
+                            cx.stop_propagation();
+                        }
+                    });
+                    let act = drag_state;
+                    let ent = drag_entity;
+                    window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Capture {
+                            match ev.phase {
+                                TouchPhase::Started if bounds.contains(&ev.start_position) => {
+                                    window.prevent_default();
+                                    cx.stop_propagation();
+                                    act.set(Some(row_ix));
+                                    let (nh, ns) = wheel_hs(ev.position, bounds);
+                                    ent.update(cx, |this, cx| {
+                                        let cur_v = this.custom_wheel_hsv[row_ix].2;
+                                        this.apply_custom_hsv(row_ix, nh, ns, cur_v, window, cx);
+                                    });
+                                }
+                                TouchPhase::Moved if act.get() == Some(row_ix) => {
+                                    cx.stop_propagation();
+                                    let (nh, ns) = wheel_hs(ev.position, bounds);
+                                    ent.update(cx, |this, cx| {
+                                        let cur_v = this.custom_wheel_hsv[row_ix].2;
+                                        this.apply_custom_hsv(row_ix, nh, ns, cur_v, window, cx);
+                                    });
+                                }
+                                TouchPhase::Ended | TouchPhase::Cancelled if act.get() == Some(row_ix) => {
+                                    act.set(None);
+                                    cx.stop_propagation();
+                                }
+                                _ => {}
+                            }
+                        }
+                    });
+                })
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full();
+                let val_pct = (v * 100.0).round() as i32;
+                let slider_entity = entity.clone();
+                let val_slider = crate::slider::slider(
+                    "custom-wheel-val",
+                    "Brightness",
+                    val_pct,
+                    0,
+                    100,
+                    false,
+                    crate::theme().primary,
+                    format!("{val_pct}%"),
+                    self.slider_drag.clone(),
+                    Rc::new(move |next, window, cx| {
+                        slider_entity.update(cx, |this, cx| {
+                            let (ch, cs, _) = this.custom_wheel_hsv[row_ix];
+                            this.apply_custom_hsv(row_ix, ch, cs, next as f32 / 100.0, window, cx);
+                        });
+                    }),
+                    None,
+                );
+                let shade_alpha = ((1.0 - v).clamp(0.0, 1.0) * 255.0).round() as u8;
+                let (r, g, b) = ((slot_rgb >> 16) & 0xFF, (slot_rgb >> 8) & 0xFF, slot_rgb & 0xFF);
+                div()
+                    .w_full()
+                    .p(u(12.))
+                    .rounded(u(10.))
+                    .bg(rgb(crate::theme().surface_container))
+                    .border_1()
+                    .border_color(rgb(crate::theme().outline_variant))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(u(16.))
+                    .child(
+                        div()
+                            .id(("custom-wheel-pad", row_ix))
+                            .relative()
+                            .flex_none()
+                            .size(u(160.))
+                            .rounded_full()
+                            .cursor_pointer()
+                            .on_click(|_, _, cx| cx.stop_propagation())
+                            .child(img(color_wheel_image()).size_full().rounded_full())
+                            .when(shade_alpha > 0, |d| d.child(div().absolute().inset_0().rounded_full().bg(crate::theme::with_alpha(0x000000, shade_alpha))))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(relative(nx))
+                                    .top(relative(ny))
+                                    .ml(u(-7.))
+                                    .mt(u(-7.))
+                                    .size(u(14.))
+                                    .rounded_full()
+                                    .bg(rgb(slot_rgb))
+                                    .border_2()
+                                    .border_color(rgb(crate::theme::contrast_fg(slot_rgb))),
+                            )
+                            .child(hit),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(u(200.))
+                            .flex()
+                            .flex_col()
+                            .gap(u(10.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(u(10.))
+                                    .child(div().size(u(34.)).rounded(u(8.)).border_1().border_color(rgb(crate::theme().outline)).bg(rgb(slot_rgb)))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(u(2.))
+                                            .child(div().font_family(fonts::mono()).text_size(u(13.)).font_weight(FontWeight::SEMIBOLD).child(crate::theme::format_hex(slot_rgb)))
+                                            .child(div().font_family(fonts::mono()).text_size(u(11.)).text_color(rgb(crate::theme().on_surface_faint)).child(format!("R {r} · G {g} · B {b}"))),
+                                    ),
+                            )
+                            .child(val_slider)
+                            .child(div().text_size(u(12.)).text_color(rgb(crate::theme().on_surface_variant)).child("Drag the wheel for hue and saturation, adjust brightness, or type a #RRGGBB hex color.")),
+                    )
+            });
             let chips: Vec<_> = crate::theme::THEMES
                 .iter()
                 .enumerate()
                 .map(|(ti, info)| {
                     let t = crate::theme::resolve(info.id, prefs.theme_mode, sys_dark, prefs.pure_black).0;
-                    let on = selected_id == info.id;
+                    let on = !is_hex && selected_id == info.id;
                     let tid = info.id;
-                    let store = store.clone();
+                    let chip_entity = entity.clone();
                     div()
                         .id(("custom-el", row_ix * 64 + ti))
                         .h(u(30.))
@@ -1354,9 +1722,13 @@ impl Render for Settings {
                                 .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
                         })
                         .on_click(move |_, window, cx| {
-                            store.update(cx, |s, cx| {
-                                s.edit_prefs(cx, |p| set_fn(&mut p.custom_theme, tid));
-                                crate::theme::apply(&s.prefs(), crate::theme::system_dark(window));
+                            chip_entity.update(cx, |this, cx| {
+                                this.store.update(cx, |s, cx| {
+                                    s.edit_prefs(cx, |p| p.custom_theme.set_slot(row_ix, tid.into()));
+                                    crate::theme::apply(&s.prefs(), crate::theme::system_dark(window));
+                                });
+                                let rgb = crate::theme::custom_slot_rgb(&this.store.read(cx).prefs().custom_theme, row_ix, crate::theme::is_dark());
+                                this.sync_custom_slot(row_ix, rgb, cx);
                             });
                             window.refresh();
                         })
@@ -1375,27 +1747,58 @@ impl Render for Settings {
                 .child(
                     div()
                         .flex()
-                        .flex_col()
-                        .gap(u(4.))
-                        .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child(title))
-                        .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(note)),
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(u(220.))
+                                .flex()
+                                .flex_col()
+                                .gap(u(4.))
+                                .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                                .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(note)),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap(u(8.))
+                                .child(wheel_btn)
+                                .child(div().w(u(108.)).child(self.custom_hex[row_ix].clone())),
+                        ),
                 )
+                .when_some(wheel_panel, |d, panel| d.child(panel))
                 .child(div().flex().flex_wrap().gap(u(6.)).children(chips))
         };
-        let pick_id = |s: &str| if s.is_empty() { base_fallback } else { crate::theme::active_id(s) };
+        let pick_id = |s: &str| {
+            if s.is_empty() || crate::theme::parse_hex(s).is_some() {
+                base_fallback
+            } else {
+                crate::theme::active_id(s)
+            }
+        };
         let custom_elements = div()
             .flex()
             .flex_col()
-            .child(element_row(0, "Surfaces & text", "Background, rail, panels, and typography.", base_fallback, |t| t.background, |c, v| c.base = v.into()))
-            .child(element_row(1, "Primary accent", "Active tabs, links, buttons, and focus outlines.", pick_id(&prefs.custom_theme.primary), |t| t.primary, |c, v| c.primary = v.into()))
-            .child(element_row(2, "Nav pill & active chips", "Selected sidebar item and toggled chips.", pick_id(&prefs.custom_theme.container), |t| t.secondary_container, |c, v| c.container = v.into()))
-            .child(element_row(3, "Unread & download badges", "Cover count pills across Library and Browse.", pick_id(&prefs.custom_theme.badges), |t| t.secondary, |c, v| c.badges = v.into()));
+            .child(custom_toolbar)
+            .child(element_row(0, "Surfaces & text", "Background, rail, panels, and typography.", base_fallback, |t| t.background))
+            .child(element_row(1, "Primary accent", "Active tabs, links, buttons, and focus outlines.", pick_id(&prefs.custom_theme.primary), |t| t.primary))
+            .child(element_row(2, "Nav pill & active chips", "Selected sidebar item and toggled chips.", pick_id(&prefs.custom_theme.container), |t| t.secondary_container))
+            .child(element_row(3, "Unread & download badges", "Cover count pills across Library and Browse.", pick_id(&prefs.custom_theme.badges), |t| t.secondary));
         let pure_black = prefs.pure_black;
-        let pure_btn = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
+        let pure_btn = |id: &'static str, label: &'static str, value: bool| {
+            let entity = entity.clone();
             small_button(id, label, pure_black == value).on_click(move |_, window, cx| {
-                store.update(cx, |s, cx| {
-                    s.edit_prefs(cx, |p| p.pure_black = value);
-                    crate::theme::apply(&s.prefs(), crate::theme::system_dark(window));
+                entity.update(cx, |this, cx| {
+                    this.store.update(cx, |s, cx| {
+                        s.edit_prefs(cx, |p| p.pure_black = value);
+                        crate::theme::apply(&s.prefs(), crate::theme::system_dark(window));
+                    });
+                    this.sync_all_custom_slots(crate::theme::is_dark(), true, cx);
                 });
                 window.refresh();
             })
@@ -1423,8 +1826,8 @@ impl Render for Settings {
                     .flex_none()
                     .flex()
                     .gap(u(6.))
-                    .child(pure_btn("black-off", "Off", false, self.store.clone()))
-                    .child(pure_btn("black-on", "On", true, self.store.clone())),
+                    .child(pure_btn("black-off", "Off", false))
+                    .child(pure_btn("black-on", "On", true)),
             );
         let density = prefs.density;
         let density_btn = |id: &'static str, label: &'static str, value: crate::store::Density, store: Entity<Store>| {
@@ -2759,7 +3162,7 @@ impl Render for Settings {
                 active_tab == tab
             }
         };
-        let show_appearance = show(SettingsTab::Appearance, "Appearance", "theme mode light dark system pure black custom density touch classic color scheme sidebar icons kanji tabs labels");
+        let show_appearance = show(SettingsTab::Appearance, "Appearance", "theme mode light dark system pure black custom hex color wheel density touch classic color scheme sidebar icons kanji tabs labels");
         let show_fonts = show(SettingsTab::Appearance, "Fonts", "font family sans serif mono cjk typeface");
         let show_categories = show(SettingsTab::Library, "Categories", "category tabs organize library picker dial tabs shelves categorized display sort");
         let show_nsfw = show(SettingsTab::Library, "NSFW", "nsfw adult mature hide filter content warning safe mixed 18+");
@@ -3580,9 +3983,51 @@ fn section_matches(query: &str, title: &str, keywords: &str) -> bool {
     tokens.iter().all(|t| haystack.contains(t))
 }
 
+fn wheel_hs(pos: Point<Pixels>, bounds: Bounds<Pixels>) -> (f32, f32) {
+    let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+    let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+    let radius = (f32::from(bounds.size.width).min(f32::from(bounds.size.height)) * 0.5).max(1.0);
+    let dx = f32::from(pos.x) - cx;
+    let dy = f32::from(pos.y) - cy;
+    let sat = ((dx * dx + dy * dy).sqrt() / radius).clamp(0.0, 1.0);
+    let hue = if sat <= 1e-4 { 0.0 } else { dy.atan2(dx).to_degrees().rem_euclid(360.0) };
+    (hue, sat)
+}
+
+fn color_wheel_image() -> Arc<RenderImage> {
+    static WHEEL: OnceLock<Arc<RenderImage>> = OnceLock::new();
+    WHEEL
+        .get_or_init(|| {
+            let size = 160u32;
+            let center = size as f32 * 0.5;
+            let radius = center - 1.5;
+            let img = image::RgbaImage::from_fn(size, size, |x, y| {
+                let dx = x as f32 + 0.5 - center;
+                let dy = y as f32 + 0.5 - center;
+                let dist = (dx * dx + dy * dy).sqrt();
+                let alpha = (radius - dist + 0.5).clamp(0.0, 1.0);
+                if alpha <= 0.0 {
+                    return image::Rgba([0, 0, 0, 0]);
+                }
+                let sat = (dist / radius).min(1.0);
+                let hue = dy.atan2(dx).to_degrees().rem_euclid(360.0);
+                let rgb = crate::theme::hsv_to_rgb(hue, sat, 1.0);
+                let r = ((rgb >> 16) & 0xFF) as u8;
+                let g = ((rgb >> 8) & 0xFF) as u8;
+                let b = (rgb & 0xFF) as u8;
+                let a = (alpha * 255.0).round() as u8;
+                // GPUI uploads RenderImage frames in BGRA order.
+                image::Rgba([b, g, r, a])
+            });
+            Arc::new(RenderImage::new(vec![image::Frame::new(img)]))
+        })
+        .clone()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{row_matches, section_matches};
+    use super::{row_matches, section_matches, wheel_hs};
+    use gpui::{Bounds, point, px, size};
 
     #[test]
     fn settings_search_matches_tokens_case_insensitively() {
@@ -3597,5 +4042,24 @@ mod tests {
         assert!(row_matches("scroll", "Reading", "scroll wheel sensitivity threshold notches speed turns pages"));
         assert!(!row_matches("scroll", "Reading", "tap zones paged preset custom"));
         assert!(!row_matches("scroll", "Reading", "color filter rgba tint overlay"));
+    }
+
+    #[test]
+    fn wheel_hs_maps_polar_coordinates_and_clamps() {
+        let bounds = Bounds::new(point(px(10.), px(20.)), size(px(160.), px(160.)));
+        let (h_c, s_c) = wheel_hs(point(px(90.), px(100.)), bounds);
+        assert_eq!(h_c, 0.0);
+        assert!(s_c < 1e-4);
+
+        let (h_right, s_right) = wheel_hs(point(px(170.), px(100.)), bounds);
+        assert!(h_right.abs() < 1e-3 || (h_right - 360.0).abs() < 1e-3);
+        assert!((s_right - 1.0).abs() < 1e-3);
+
+        let (h_bottom, s_bottom) = wheel_hs(point(px(90.), px(180.)), bounds);
+        assert!((h_bottom - 90.0).abs() < 1e-3);
+        assert!((s_bottom - 1.0).abs() < 1e-3);
+
+        let (_, s_out) = wheel_hs(point(px(400.), px(100.)), bounds);
+        assert_eq!(s_out, 1.0);
     }
 }

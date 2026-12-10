@@ -252,6 +252,94 @@ pub fn active_id(app_theme: &str) -> &'static str {
     }
 }
 
+pub fn theme_name(id: &str) -> &'static str {
+    find_theme(id).name
+}
+
+/// Parses a `#RRGGBB` or `RRGGBB` hex string into a 24-bit `0xRRGGBB` value.
+pub fn parse_hex(s: &str) -> Option<u32> {
+    let hex = s.trim();
+    let hex = hex.strip_prefix('#').unwrap_or(hex);
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(hex, 16).ok()
+}
+
+pub fn format_hex(rgb: u32) -> String {
+    format!("#{:06X}", rgb & 0xFFFFFF)
+}
+
+/// Converts a 24-bit RGB color to `(hue in 0.0..360.0, sat in 0.0..=1.0, val in 0.0..=1.0)`.
+pub fn rgb_to_hsv(rgb: u32) -> (f32, f32, f32) {
+    let r = ((rgb >> 16) & 0xFF) as f32 / 255.0;
+    let g = ((rgb >> 8) & 0xFF) as f32 / 255.0;
+    let b = (rgb & 0xFF) as f32 / 255.0;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let delta = max - min;
+    let h = if delta <= 1e-6 {
+        0.0
+    } else if (max - r).abs() <= 1e-6 {
+        60.0 * (((g - b) / delta).rem_euclid(6.0))
+    } else if (max - g).abs() <= 1e-6 {
+        60.0 * (((b - r) / delta) + 2.0)
+    } else {
+        60.0 * (((r - g) / delta) + 4.0)
+    };
+    let s = if max <= 1e-6 { 0.0 } else { delta / max };
+    (h.rem_euclid(360.0), s, max)
+}
+
+/// Converts `(hue in degrees, sat in 0..=1, val in 0..=1)` to a 24-bit `0xRRGGBB` color.
+pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> u32 {
+    let h = h.rem_euclid(360.0);
+    let s = s.clamp(0.0, 1.0);
+    let v = v.clamp(0.0, 1.0);
+    let c = v * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = v - c;
+    let (r1, g1, b1) = if h < 60.0 {
+        (c, x, 0.0)
+    } else if h < 120.0 {
+        (x, c, 0.0)
+    } else if h < 180.0 {
+        (0.0, c, x)
+    } else if h < 240.0 {
+        (0.0, x, c)
+    } else if h < 300.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    let to_u8 = |ch: f32| ((ch + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    ((to_u8(r1) as u32) << 16) | ((to_u8(g1) as u32) << 8) | (to_u8(b1) as u32)
+}
+
+/// WCAG relative luminance of a 24-bit sRGB color.
+pub fn relative_luminance(rgb: u32) -> f32 {
+    let lin = |shift: u32| {
+        let c = ((rgb >> shift) & 0xFF) as f32 / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * lin(16) + 0.7152 * lin(8) + 0.0722 * lin(0)
+}
+
+/// Picks a high-contrast dark or light foreground color for `bg`.
+pub fn contrast_fg(bg: u32) -> u32 {
+    if relative_luminance(bg) > 0.20 { 0x111114 } else { 0xFFFFFF }
+}
+
+fn mix_rgb(a: u32, b: u32, t: f32) -> u32 {
+    let t = t.clamp(0.0, 1.0);
+    let mix_ch = |shift: u32| {
+        let ca = ((a >> shift) & 0xFF) as f32;
+        let cb = ((b >> shift) & 0xFF) as f32;
+        (ca + (cb - ca) * t).round().clamp(0.0, 255.0) as u8
+    };
+    ((mix_ch(16) as u32) << 16) | ((mix_ch(8) as u32) << 8) | (mix_ch(0) as u32)
+}
+
 pub fn system_dark(window: &gpui::Window) -> bool {
     matches!(window.appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark)
 }
@@ -269,23 +357,104 @@ pub fn apply_pure_black(mut t: Theme, dark: bool, pure_black: bool) -> Theme {
 }
 
 pub fn compose_custom(custom: &crate::store::CustomTheme, dark: bool) -> Theme {
-    let pick = |id: &str| {
-        let info = find_theme(if id.is_empty() { &custom.base } else { id });
-        if dark { info.dark } else { info.light }
+    let pick_preset = |id: &str| {
+        let resolved_id = if id.is_empty() { &custom.base } else { id };
+        if parse_hex(resolved_id).is_some() {
+            if dark { DEFAULT_DARK } else { DEFAULT_LIGHT }
+        } else {
+            let info = find_theme(resolved_id);
+            if dark { info.dark } else { info.light }
+        }
     };
-    let mut t = pick(&custom.base);
-    let primary = pick(&custom.primary);
-    t.primary = primary.primary;
-    t.primary_text = primary.primary_text;
-    let container = pick(&custom.container);
-    t.secondary_container = container.secondary_container;
-    t.on_secondary_container = container.on_secondary_container;
-    let badges = pick(&custom.badges);
-    t.secondary = badges.secondary;
-    t.on_secondary = badges.on_secondary;
-    t.tertiary = badges.tertiary;
-    t.on_tertiary = badges.on_tertiary;
+
+    let base_is_hex = parse_hex(&custom.base).is_some();
+    let mut t = if let Some(bg) = parse_hex(&custom.base) {
+        let light_bg = relative_luminance(bg) > 0.25;
+        let mut base = if light_bg { DEFAULT_LIGHT } else { DEFAULT_DARK };
+        base.background = bg;
+        if !light_bg {
+            base.surface_container = mix_rgb(bg, 0xFFFFFF, 0.05);
+            base.surface_container_high = mix_rgb(bg, 0xFFFFFF, 0.09);
+            base.surface_container_highest = mix_rgb(bg, 0xFFFFFF, 0.14);
+            base.input_bg = mix_rgb(bg, 0x000000, 0.18);
+            base.border = mix_rgb(bg, 0xFFFFFF, 0.14);
+            base.outline_variant = mix_rgb(bg, 0xFFFFFF, 0.11);
+            base.outline = mix_rgb(bg, 0xFFFFFF, 0.28);
+            base.on_surface = mix_rgb(0xFFFFFF, bg, 0.08);
+            base.body = mix_rgb(0xFFFFFF, bg, 0.22);
+            base.on_surface_variant = mix_rgb(0xFFFFFF, bg, 0.34);
+            base.on_surface_faint = mix_rgb(0xFFFFFF, bg, 0.48);
+            base.tracker_muted = base.on_surface_faint;
+        } else {
+            base.surface_container = mix_rgb(bg, 0x000000, 0.05);
+            base.surface_container_high = mix_rgb(bg, 0x000000, 0.09);
+            base.surface_container_highest = mix_rgb(bg, 0x000000, 0.14);
+            base.input_bg = mix_rgb(bg, 0xFFFFFF, 0.65);
+            base.border = mix_rgb(bg, 0x000000, 0.15);
+            base.outline_variant = mix_rgb(bg, 0x000000, 0.11);
+            base.outline = mix_rgb(bg, 0x000000, 0.30);
+            base.on_surface = mix_rgb(0x111114, bg, 0.06);
+            base.body = mix_rgb(0x111114, bg, 0.22);
+            base.on_surface_variant = mix_rgb(0x111114, bg, 0.38);
+            base.on_surface_faint = mix_rgb(0x111114, bg, 0.52);
+            base.tracker_muted = base.on_surface_faint;
+        }
+        base
+    } else {
+        pick_preset(&custom.base)
+    };
+
+    if let Some(c) = parse_hex(&custom.primary) {
+        t.primary = c;
+        t.primary_text = c;
+    } else if !custom.primary.is_empty() || !base_is_hex {
+        let primary = pick_preset(&custom.primary);
+        t.primary = primary.primary;
+        t.primary_text = primary.primary_text;
+    }
+
+    if let Some(c) = parse_hex(&custom.container) {
+        t.secondary_container = c;
+        t.on_secondary_container = contrast_fg(c);
+    } else if !custom.container.is_empty() || !base_is_hex {
+        let container = pick_preset(&custom.container);
+        t.secondary_container = container.secondary_container;
+        t.on_secondary_container = container.on_secondary_container;
+    }
+
+    if let Some(c) = parse_hex(&custom.badges) {
+        t.secondary = c;
+        t.on_secondary = contrast_fg(c);
+        let (h, s, v) = rgb_to_hsv(c);
+        t.tertiary = if s > 0.08 {
+            hsv_to_rgb((h + 45.0).rem_euclid(360.0), s, v)
+        } else {
+            mix_rgb(c, if relative_luminance(c) > 0.25 { 0x000000 } else { 0xFFFFFF }, 0.22)
+        };
+        t.on_tertiary = contrast_fg(t.tertiary);
+    } else if !custom.badges.is_empty() || !base_is_hex {
+        let badges = pick_preset(&custom.badges);
+        t.secondary = badges.secondary;
+        t.on_secondary = badges.on_secondary;
+        t.tertiary = badges.tertiary;
+        t.on_tertiary = badges.on_tertiary;
+    }
+
     t
+}
+
+/// Returns the active 24-bit RGB color for custom theme slot `0..=3`.
+pub fn custom_slot_rgb(custom: &crate::store::CustomTheme, slot: usize, dark: bool) -> u32 {
+    if let Some(c) = parse_hex(custom.slot(slot)) {
+        return c;
+    }
+    let t = compose_custom(custom, dark);
+    match slot {
+        0 => t.background,
+        1 => t.primary,
+        2 => t.secondary_container,
+        _ => t.secondary,
+    }
 }
 
 pub fn resolve(app_theme: &str, mode: ThemeMode, system_is_dark: bool, pure_black: bool) -> (Theme, bool) {
@@ -445,5 +614,59 @@ mod tests {
         assert!(!dark);
         assert_eq!(light.background, palettes::NORD_LIGHT.background);
         assert_eq!(light.primary, TIDAL_WAVE_LIGHT.primary);
+    }
+
+    #[test]
+    fn hex_parse_and_format() {
+        assert_eq!(parse_hex("#5ED4FC"), Some(0x5ED4FC));
+        assert_eq!(parse_hex("  5ed4fc "), Some(0x5ED4FC));
+        assert_eq!(parse_hex("#000000"), Some(0x000000));
+        assert_eq!(parse_hex("#123"), None);
+        assert_eq!(parse_hex("#1234567"), None);
+        assert_eq!(parse_hex("#GGGGGG"), None);
+        assert_eq!(format_hex(0x005ed4fc), "#5ED4FC");
+    }
+
+    #[test]
+    fn hsv_rgb_round_trip() {
+        for &rgb in &[0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0x00FFFF, 0xFF00FF, 0x000000, 0xFFFFFF, 0x808080, 0x5ED4FC, 0x2B4C7E] {
+            let (h, s, v) = rgb_to_hsv(rgb);
+            let back = hsv_to_rgb(h, s, v);
+            assert_eq!(back, rgb, "round trip mismatch for #{rgb:06X}: hsv=({h}, {s}, {v}) -> #{back:06X}");
+        }
+    }
+
+    #[test]
+    fn custom_theme_supports_hex_colors_and_mixed_slots() {
+        let mut prefs = Prefs::default();
+        prefs.app_theme = "custom".into();
+        prefs.theme_mode = ThemeMode::Dark;
+        prefs.custom_theme = crate::store::CustomTheme {
+            base: "#121820".into(),
+            primary: "#FF66AA".into(),
+            container: "#204060".into(),
+            badges: "tidal_wave".into(),
+        };
+
+        let (t, dark) = resolve_prefs(&prefs, false);
+        assert!(dark);
+        assert_eq!(t.background, 0x121820);
+        assert!(relative_luminance(t.on_surface) > 0.7);
+        assert_eq!(t.primary, 0xFF66AA);
+        assert_eq!(t.secondary_container, 0x204060);
+        assert_eq!(t.on_secondary_container, 0xFFFFFF);
+        assert_eq!(t.secondary, TIDAL_WAVE_DARK.secondary);
+
+        prefs.custom_theme.base = "#F5F7FA".into();
+        prefs.custom_theme.badges = "#E03A1B".into();
+        prefs.pure_black = true;
+        let (light_base, _) = resolve_prefs(&prefs, false);
+        assert_eq!(light_base.background, 0x000000);
+        prefs.pure_black = false;
+        let (light_base, _) = resolve_prefs(&prefs, false);
+        assert_eq!(light_base.background, 0xF5F7FA);
+        assert!(relative_luminance(light_base.on_surface) < 0.1);
+        assert_eq!(light_base.secondary, 0xE03A1B);
+        assert_eq!(light_base.on_secondary, 0xFFFFFF);
     }
 }
