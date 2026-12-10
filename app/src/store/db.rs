@@ -246,8 +246,7 @@ fn settings(d: &Data) -> Settings {
             ("custom_theme.badges", text(&p.custom_theme.badges)),
             ("reader_filter.enabled", flag(p.reader_filter.enabled)),
             ("reader_filter.dim", int(p.reader_filter.dim as i64)),
-            (
-                "reader_filter.tint",
+            ("reader_filter.tint",
                 text(match p.reader_filter.tint {
                     crate::store::ReaderTint::None => "none",
                     crate::store::ReaderTint::Warm => "warm",
@@ -255,6 +254,13 @@ fn settings(d: &Data) -> Settings {
                     crate::store::ReaderTint::Cool => "cool",
                 }),
             ),
+            ("reader_background", text(match p.reader_background {
+                crate::store::ReaderBackground::Theme => "theme",
+                crate::store::ReaderBackground::Black => "black",
+                crate::store::ReaderBackground::Gray => "gray",
+                crate::store::ReaderBackground::White => "white",
+            })),
+            ("show_page_number", flag(p.show_page_number)),
             ("vertical_reader", flag(p.vertical_reader)),
             ("right_to_left", flag(p.right_to_left)),
             ("double_page", flag(p.double_page)),
@@ -454,6 +460,13 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
         "cool" => crate::store::ReaderTint::Cool,
         _ => crate::store::ReaderTint::None,
     };
+    p.reader_background = match txt("reader_background", "").as_str() {
+        "black" => crate::store::ReaderBackground::Black,
+        "gray" => crate::store::ReaderBackground::Gray,
+        "white" => crate::store::ReaderBackground::White,
+        _ => crate::store::ReaderBackground::Theme,
+    };
+    p.show_page_number = on("show_page_number", p.show_page_number);
     p.vertical_reader = on("vertical_reader", p.vertical_reader);
     p.right_to_left = on("right_to_left", p.right_to_left);
     p.double_page = on("double_page", p.double_page);
@@ -1161,6 +1174,8 @@ mod tests {
                     dim: 30,
                     tint: crate::store::ReaderTint::Warm,
                 },
+                reader_background: crate::store::ReaderBackground::Black,
+                show_page_number: true,
                 vertical_reader: true,
                 right_to_left: true,
                 double_page: true,
@@ -1398,6 +1413,8 @@ mod tests {
         expected.prefs.pure_black = false;
         expected.prefs.custom_theme = Default::default();
         expected.prefs.reader_filter = Default::default();
+        expected.prefs.reader_background = Default::default();
+        expected.prefs.show_page_number = false;
         (expected.prefs.migrate_skip_chapters, expected.prefs.migrate_skip_categories, expected.prefs.migrate_delete_downloads) = (false, false, false);
         expected.prefs.library_sort = crate::store::LibrarySort::LastRead;
         expected.prefs.library_group = crate::store::LibraryGroup::Default;

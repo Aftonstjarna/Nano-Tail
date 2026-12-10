@@ -1843,6 +1843,7 @@ impl Reader {
         let wheel_turn = prefs.wheel_turn_pages;
         let (skip_read, skip_dupe) = (prefs.skip_read, prefs.skip_dupe);
         let reader_fullscreen = prefs.reader_fullscreen;
+        let (reader_background, show_page_number) = (prefs.reader_background, prefs.show_page_number);
         let (split_wide, split_invert) = (prefs.split_wide_pages, prefs.split_wide_invert);
         let crop_on = if paged { prefs.crop_borders_paged } else { prefs.crop_borders_vertical };
         let keep_on = !prefs.allow_screen_sleep;
@@ -2231,6 +2232,23 @@ impl Reader {
                     })
                     .collect();
                 col = col.child(group("Bottom bar", bar_chips));
+                let bg_chips = [
+                    (crate::store::ReaderBackground::Theme, "Theme"),
+                    (crate::store::ReaderBackground::Black, "Black"),
+                    (crate::store::ReaderBackground::Gray, "Gray"),
+                    (crate::store::ReaderBackground::White, "White"),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(i, (bg, label))| {
+                    chip(("dlg-bg", i).into(), label, reader_background == bg).on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_background = bg));
+                        cx.notify();
+                    }))
+                })
+                .collect();
+                col = col.child(group("Background", bg_chips));
                 let awake_chips = [(false, "Off"), (true, "On")]
                     .into_iter()
                     .enumerate()
@@ -2257,9 +2275,21 @@ impl Reader {
                         }))
                     })
                     .collect();
+                let page_num_chips = [(false, "Off"), (true, "On")]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (on, label))| {
+                        chip(("dlg-page-num", i).into(), label, show_page_number == on).on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_page_number = on));
+                            cx.notify();
+                        }))
+                    })
+                    .collect();
                 col = col.child(compact_grid(vec![
                     group("Keep screen on", awake_chips),
                     group("Fullscreen on open", fullscreen_chips),
+                    group("Show page number", page_num_chips),
                 ]));
                 col
             }
@@ -2959,7 +2989,11 @@ impl Render for Reader {
         .left_0()
         .size_full();
 
-        let (dim_rgba, tint_rgba) = filter_overlay_rgba(self.store.read(cx).prefs().reader_filter);
+        let (dim_rgba, tint_rgba, reader_bg, show_page_number) = {
+            let p = self.store.read(cx).prefs();
+            let (d, t) = filter_overlay_rgba(p.reader_filter);
+            (d, t, p.reader_background, p.show_page_number)
+        };
         let mut root = div()
             .id("reader")
             .track_focus(&self.focus)
@@ -2992,8 +3026,8 @@ impl Render for Reader {
             }))
             .size_full()
             .relative()
-            .bg(rgb(crate::theme().background))
-            .text_color(rgb(crate::theme().on_surface))
+            .bg(rgb(reader_bg_color(reader_bg, crate::theme().background)))
+            .text_color(rgb(reader_fg_color(reader_bg, crate::theme().on_surface)))
             .child(body)
             .when_some(dim_rgba, |d, c| d.child(div().absolute().top_0().left_0().size_full().bg(gpui::rgba(c))))
             .when_some(tint_rgba, |d, c| d.child(div().absolute().top_0().left_0().size_full().bg(gpui::rgba(c))))
@@ -3061,6 +3095,28 @@ impl Render for Reader {
             root = root.child(self.tap_zone_overlay(cx));
         }
         if !self.chrome && !self.scrubbing && !self.chapter_menu && !self.settings_open && self.page_menu.is_none() {
+            if show_page_number && len > 0 {
+                root = root.child(
+                    div()
+                        .absolute()
+                        .bottom(crate::u(12.))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .px(crate::u(10.))
+                                .py(crate::u(3.))
+                                .rounded(crate::u(10.))
+                                .bg(crate::with_alpha(0x000000, 0x99))
+                                .font_family(crate::fonts::mono())
+                                .text_size(crate::u(12.))
+                                .text_color(rgb(0xF0F0F0))
+                                .child(position),
+                        ),
+                );
+            }
             return root;
         }
         let root = if self.settings_open {
@@ -3685,6 +3741,38 @@ mod tests {
         assert_eq!(settings_dialog_layout(680., 500., 1.0), (2, 520.));
         assert_eq!(settings_dialog_layout(1280., 720., 1.0), (3, 680.));
         assert_eq!(settings_dialog_layout(1000., 700., 1.5), (2, 520.));
+    }
+
+    #[test]
+    fn reader_background_colors_pick_readable_contrast() {
+        use super::{reader_bg_color, reader_fg_color};
+        use crate::store::ReaderBackground;
+
+        assert_eq!(reader_bg_color(ReaderBackground::Theme, 0x112233), 0x112233);
+        assert_eq!(reader_fg_color(ReaderBackground::Theme, 0xAABBCC), 0xAABBCC);
+        assert_eq!(reader_bg_color(ReaderBackground::Black, 0x112233), 0x000000);
+        assert_eq!(reader_fg_color(ReaderBackground::Black, 0xAABBCC), 0xE6E7EB);
+        assert_eq!(reader_bg_color(ReaderBackground::Gray, 0x112233), 0x202125);
+        assert_eq!(reader_fg_color(ReaderBackground::Gray, 0xAABBCC), 0xE6E7EB);
+        assert_eq!(reader_bg_color(ReaderBackground::White, 0x112233), 0xFFFFFF);
+        assert_eq!(reader_fg_color(ReaderBackground::White, 0xAABBCC), 0x1A1B1E);
+    }
+}
+
+fn reader_bg_color(bg: crate::store::ReaderBackground, theme_bg: u32) -> u32 {
+    match bg {
+        crate::store::ReaderBackground::Theme => theme_bg,
+        crate::store::ReaderBackground::Black => 0x000000,
+        crate::store::ReaderBackground::Gray => 0x202125,
+        crate::store::ReaderBackground::White => 0xFFFFFF,
+    }
+}
+
+fn reader_fg_color(bg: crate::store::ReaderBackground, theme_fg: u32) -> u32 {
+    match bg {
+        crate::store::ReaderBackground::Theme => theme_fg,
+        crate::store::ReaderBackground::White => 0x1A1B1E,
+        crate::store::ReaderBackground::Black | crate::store::ReaderBackground::Gray => 0xE6E7EB,
     }
 }
 

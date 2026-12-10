@@ -1560,6 +1560,33 @@ impl Render for Settings {
                 })
             })),
         );
+        let reader_bg = prefs.reader_background;
+        let bg_row = setting_row(
+            "Reader background",
+            "Canvas color behind pages while reading.",
+            div().flex_none().flex().gap(u(6.)).children([
+                (crate::store::ReaderBackground::Theme, "Theme"),
+                (crate::store::ReaderBackground::Black, "Black"),
+                (crate::store::ReaderBackground::Gray, "Gray"),
+                (crate::store::ReaderBackground::White, "White"),
+            ].into_iter().enumerate().map(|(i, (bg, label))| {
+                let store = self.store.clone();
+                small_button(("reader-bg", i), label, reader_bg == bg).on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_background = bg))
+                })
+            })),
+        );
+        let show_page_num = prefs.show_page_number;
+        let page_num_row = setting_row(
+            "Show page number",
+            "Keep a small page counter visible while controls are hidden.",
+            div().flex_none().flex().gap(u(6.)).children([(false, "Off"), (true, "On")].into_iter().enumerate().map(|(i, (on, label))| {
+                let store = self.store.clone();
+                small_button(("show-page-num", i), label, show_page_num == on).on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_page_number = on))
+                })
+            })),
+        );
 
         let (skip_read, skip_dupe) = { let p = self.store.read(cx).prefs(); (p.skip_read, p.skip_dupe) };
         let skip_row = div()
@@ -2018,7 +2045,7 @@ impl Render for Settings {
         };
         let show_appearance = show(SettingsTab::Appearance, "Appearance", "theme mode light dark system pure black custom density touch classic color scheme sidebar icons kanji tabs labels");
         let show_fonts = show(SettingsTab::Appearance, "Fonts", "font family sans serif mono cjk typeface");
-        let show_reading = show(SettingsTab::Reading, "Reading", "reading mode ltr rtl vertical paged single double page layout spacing gap crop borders split wide pages order scrubber position height tap zones long strip invert always show fullscreen scroll wheel turn pages bottom bar keep screen on awake color filter dimming tint skip read duplicate chapters");
+        let show_reading = show(SettingsTab::Reading, "Reading", "reading mode ltr rtl vertical paged single double page layout spacing gap crop borders split wide pages order scrubber position height tap zones long strip invert always show fullscreen scroll wheel turn pages bottom bar background black gray white page number keep screen on awake color filter dimming tint skip read duplicate chapters");
         let show_categories = show(SettingsTab::Library, "Categories", "category tabs organize library picker dial tabs shelves categorized display sort");
         let show_downloads = show(SettingsTab::Library, "Downloads", "auto download location folder cbz pages remove read bookmarked exclude categories slots speed limit ahead hash");
         let show_library_updates = show(SettingsTab::Library, "Library updates", "check new chapters interval update categories");
@@ -2124,6 +2151,8 @@ impl Render for Settings {
                     .child(vert_tap_invert_row)
                     .child(tap_show_row)
                     .child(fullscreen)
+                    .child(bg_row)
+                    .child(page_num_row)
                     .child(awake_row)
                     .child(wheel_turn_row)
                     .child(bar_row)

@@ -483,6 +483,16 @@ pub enum ReaderBarButton {
     Zoom,
 }
 
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum ReaderBackground {
+    #[default]
+    Theme,
+    Black,
+    Gray,
+    White,
+}
+
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq, Eq, Debug)]
 pub struct CustomTheme {
     #[serde(default)]
@@ -624,6 +634,10 @@ pub struct Prefs {
     pub custom_theme: CustomTheme,
     #[serde(default)]
     pub reader_filter: ReaderFilter,
+    #[serde(default)]
+    pub reader_background: ReaderBackground,
+    #[serde(default)]
+    pub show_page_number: bool,
     #[serde(default)]
     pub vertical_reader: bool,
     /// Paged mode turns pages right to left, as most manga reads.
