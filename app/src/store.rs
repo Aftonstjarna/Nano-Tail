@@ -1018,10 +1018,6 @@ impl Store {
         self.save_soon(cx);
     }
 
-    pub fn get_categories(&self) -> &Vec<Category> {
-        &self.data.categories
-    }
-
     /// In display order.
     pub fn categories(&self) -> Vec<Category> {
         let mut list = self.data.categories.clone();
