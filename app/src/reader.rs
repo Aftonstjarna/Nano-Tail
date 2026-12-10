@@ -9,7 +9,7 @@ use gpui::{
     Animation, AnimationExt, AnyElement, Bounds, ClickEvent, Context, DispatchPhase, Entity, EventEmitter,
     FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollEvent, ScrollSource,
-    ScrollStrategy, SharedString, Size, StatefulInteractiveElement, Styled, TouchDragEvent, TouchPhase,
+    ScrollStrategy, SharedString, Size, StatefulInteractiveElement, Styled, StyledImage, TouchDragEvent, TouchPhase,
     UniformListScrollHandle, Window, canvas, div, img, list, point, prelude::FluentBuilder, px, relative, rgb,
     uniform_list,
 };
@@ -127,6 +127,10 @@ pub struct Reader {
     _awake: Option<gpui::ActivityGuard>,
     /// Showing the second half of a split wide spread.
     split_second: bool,
+    /// Last pixel-affecting filter applied to decoded pages.
+    applied_filter: crate::store::ReaderFilter,
+    /// Active slider id while dragging in reader settings.
+    slider_drag: Rc<Cell<Option<&'static str>>>,
 }
 
 impl EventEmitter<ReaderEvent> for Reader {}
@@ -217,6 +221,8 @@ impl Reader {
             zoom_anim: 0,
             _awake: None,
             split_second: false,
+            applied_filter: prefs.reader_filter,
+            slider_drag: Rc::new(Cell::new(None)),
         };
         if this.store.read(cx).prefs().reader_fullscreen && !window.is_fullscreen() {
             window.toggle_fullscreen();
@@ -915,6 +921,14 @@ impl Reader {
         self.sync(Some(window), cx);
     }
 
+    fn sync_pixel_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cur = self.store.read(cx).prefs().reader_filter;
+        if pixel_filter_key(cur) != pixel_filter_key(self.applied_filter) {
+            self.applied_filter = cur;
+            self.reload_pages(window, cx);
+        }
+    }
+
     fn set_double_page(&mut self, double: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.double_page == double {
             return;
@@ -1081,13 +1095,13 @@ impl Reader {
             Mode::Vertical => (self.column_width(cx) * self.scale * self.decoded_zoom, 0.),
         };
         let generation = self.generation;
-        let (crop, image_scale) = {
+        let (crop, image_scale, filter) = {
             let p = self.store.read(cx).prefs();
             let crop = match mode {
                 Mode::Paged => p.crop_borders_paged,
                 Mode::Vertical => p.crop_borders_vertical,
             };
-            (crop, p.image_scale)
+            (crop, p.image_scale, p.reader_filter)
         };
         cx.spawn(async move |this, cx| {
             let result: Result<Picture, String> = async {
@@ -1119,14 +1133,20 @@ impl Reader {
                 cx.background_executor()
                     .spawn(async move {
                         let crop_or_not = move |img| if crop { images::crop_borders(img) } else { img };
+                        let finish = move |tiles: Vec<image::DynamicImage>| -> Vec<image::DynamicImage> {
+                            if !filter.needs_pixel_pass() {
+                                return tiles;
+                            }
+                            tiles.into_iter().map(|t| images::apply_page_filter(t, filter)).collect()
+                        };
                         let result = match mode {
                             Mode::Paged => match image_scale {
-                                crate::store::ImageScale::FitScreen => images::decode_bytes(bytes, move |img| images::fit(w as u32, h as u32)(crop_or_not(img))).await,
-                                crate::store::ImageScale::FitWidth => images::decode_bytes(bytes, move |img| images::fit_width(w as u32)(crop_or_not(img))).await,
-                                crate::store::ImageScale::FitHeight => images::decode_bytes(bytes, move |img| images::fit(u32::MAX, h as u32)(crop_or_not(img))).await,
-                                crate::store::ImageScale::Original => images::decode_bytes(bytes, move |img| images::fit_width(u32::MAX)(crop_or_not(img))).await,
+                                crate::store::ImageScale::FitScreen => images::decode_bytes(bytes, move |img| finish(images::fit(w as u32, h as u32)(crop_or_not(img)))).await,
+                                crate::store::ImageScale::FitWidth => images::decode_bytes(bytes, move |img| finish(images::fit_width(w as u32)(crop_or_not(img)))).await,
+                                crate::store::ImageScale::FitHeight => images::decode_bytes(bytes, move |img| finish(images::fit(u32::MAX, h as u32)(crop_or_not(img)))).await,
+                                crate::store::ImageScale::Original => images::decode_bytes(bytes, move |img| finish(images::fit_width(u32::MAX)(crop_or_not(img)))).await,
                             },
-                            Mode::Vertical => images::decode_bytes(bytes, move |img| images::fit_width(w as u32)(crop_or_not(img))).await,
+                            Mode::Vertical => images::decode_bytes(bytes, move |img| finish(images::fit_width(w as u32)(crop_or_not(img)))).await,
                         };
                         if result.is_err() {
                             page_cache::remove(&cache_key); // an error page, not an image
@@ -2362,64 +2382,164 @@ impl Reader {
                 col
             }
             SettingsTab::ColorFilter => {
-                let enable_chips = [(false, "Off"), (true, "On")]
+                let bool_group = |id: &'static str, title: &'static str, on: bool, f: fn(&mut crate::store::Prefs, bool)| {
+                    let chips = [(false, "Off"), (true, "On")]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (val, label))| {
+                            chip((id, i).into(), label, on == val).on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| f(p, val)));
+                                this.sync_pixel_filter(window, cx);
+                                cx.notify();
+                            }))
+                        })
+                        .collect();
+                    group(title, chips)
+                };
+                let mut col = div().flex().flex_col().gap(crate::u(14.)).child(compact_grid(vec![
+                    bool_group("dlg-cb", "Custom brightness", filter.custom_brightness, |p, on| p.reader_filter.custom_brightness = on),
+                    bool_group("dlg-cf", "Color filter", filter.enabled, |p, on| {
+                        p.reader_filter.enabled = on;
+                        if on && (p.reader_filter.r, p.reader_filter.g, p.reader_filter.b, p.reader_filter.a) == (0, 0, 0, 0) {
+                            (p.reader_filter.r, p.reader_filter.g, p.reader_filter.b, p.reader_filter.a) = (255, 170, 68, 36);
+                        }
+                    }),
+                    bool_group("dlg-gs", "Grayscale", filter.grayscale, |p, on| p.reader_filter.grayscale = on),
+                    bool_group("dlg-inv", "Invert colors", filter.inverted, |p, on| p.reader_filter.inverted = on),
+                ]));
+                let entity = cx.entity().downgrade();
+                let commit: Rc<dyn Fn(&mut Window, &mut gpui::App)> = {
+                    let e = entity.clone();
+                    Rc::new(move |window, cx| {
+                        let _ = e.update(cx, |this, cx| this.sync_pixel_filter(window, cx));
+                    })
+                };
+                if filter.custom_brightness {
+                    let e = entity.clone();
+                    let label = if filter.brightness == 0 { "0%".to_string() } else { format!("{:+}%", filter.brightness) };
+                    col = col.child(crate::slider::slider(
+                        "dlg-bright",
+                        "Brightness",
+                        filter.brightness as i32,
+                        -75,
+                        100,
+                        true,
+                        crate::theme().primary,
+                        label,
+                        self.slider_drag.clone(),
+                        Rc::new(move |v, _, cx| {
+                            let _ = e.update(cx, |this, cx| {
+                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_filter.brightness = v.clamp(-75, 100) as i8));
+                                cx.notify();
+                            });
+                        }),
+                        Some(commit.clone()),
+                    ));
+                }
+                if filter.enabled {
+                    let presets = [
+                        ("Warm", (255u8, 170u8, 68u8, 36u8)),
+                        ("Sepia", (200, 150, 80, 48)),
+                        ("Cool", (85, 136, 255, 30)),
+                        ("Clear", (0, 0, 0, 0)),
+                    ]
                     .into_iter()
                     .enumerate()
-                    .map(|(i, (on, label))| {
-                        chip(("dlg-filter-on", i).into(), label, filter.enabled == on).on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_filter.enabled = on));
-                            cx.notify();
-                        }))
-                    })
-                    .collect();
-                let dim_chips = [(0u8, "0%"), (15, "15%"), (30, "30%"), (45, "45%"), (60, "60%")]
-                    .into_iter()
-                    .map(|(pct, label)| {
-                        chip(("dlg-filter-dim", pct as usize).into(), label, filter.dim == pct).on_click(cx.listener(move |this, _, _, cx| {
+                    .map(|(i, (label, rgba))| {
+                        let cur = (filter.r, filter.g, filter.b, filter.a);
+                        chip(("dlg-cf-preset", i).into(), label, cur == rgba && rgba != (0, 0, 0, 0)).on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.store.update(cx, |s, cx| {
                                 s.edit_prefs(cx, |p| {
-                                    p.reader_filter.dim = pct;
-                                    if pct > 0 {
-                                        p.reader_filter.enabled = true;
-                                    }
+                                    (p.reader_filter.r, p.reader_filter.g, p.reader_filter.b, p.reader_filter.a) = rgba;
                                 })
                             });
+                            this.sync_pixel_filter(window, cx);
                             cx.notify();
                         }))
                     })
                     .collect();
-                let tint_chips = [
-                    (crate::store::ReaderTint::None, "None"),
-                    (crate::store::ReaderTint::Warm, "Warm"),
-                    (crate::store::ReaderTint::Sepia, "Sepia"),
-                    (crate::store::ReaderTint::Cool, "Cool"),
-                ]
-                .into_iter()
-                .enumerate()
-                .map(|(i, (tint, label))| {
-                    chip(("dlg-filter-tint", i).into(), label, filter.tint == tint).on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.store.update(cx, |s, cx| {
-                            s.edit_prefs(cx, |p| {
-                                p.reader_filter.tint = tint;
-                                if tint != crate::store::ReaderTint::None {
-                                    p.reader_filter.enabled = true;
-                                }
-                            })
-                        });
-                        cx.notify();
-                    }))
-                })
-                .collect();
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(crate::u(16.))
-                    .child(group("Filter", enable_chips))
-                    .child(group("Dimming", dim_chips))
-                    .child(group("Color tint", tint_chips))
+                    let swatch_rgba = ((filter.r as u32) << 24) | ((filter.g as u32) << 16) | ((filter.b as u32) << 8) | (filter.a as u32);
+                    col = col.child(
+                        div()
+                            .flex()
+                            .items_end()
+                            .justify_between()
+                            .gap(crate::u(12.))
+                            .child(group("Presets", presets))
+                            .child(
+                                div()
+                                    .w(crate::u(32.))
+                                    .h(crate::u(crate::chip_height()))
+                                    .rounded(crate::u(8.))
+                                    .border_1()
+                                    .border_color(rgb(crate::theme().outline))
+                                    .bg(gpui::rgba(swatch_rgba)),
+                            ),
+                    );
+                    let make_channel = |id: &'static str, label: &'static str, val: u8, accent: u32, idx: usize| {
+                        let e = entity.clone();
+                        crate::slider::slider(
+                            id,
+                            label,
+                            val as i32,
+                            0,
+                            255,
+                            false,
+                            accent,
+                            val.to_string(),
+                            self.slider_drag.clone(),
+                            Rc::new(move |v, _, cx| {
+                                let byte = v.clamp(0, 255) as u8;
+                                let _ = e.update(cx, |this, cx| {
+                                    this.store.update(cx, |s, cx| {
+                                        s.edit_prefs(cx, |p| match idx {
+                                            0 => p.reader_filter.r = byte,
+                                            1 => p.reader_filter.g = byte,
+                                            2 => p.reader_filter.b = byte,
+                                            _ => p.reader_filter.a = byte,
+                                        })
+                                    });
+                                    cx.notify();
+                                });
+                            }),
+                            Some(commit.clone()),
+                        )
+                    };
+                    let r_slider = make_channel("dlg-cf-r", "Red", filter.r, 0xE05252, 0);
+                    let g_slider = make_channel("dlg-cf-g", "Green", filter.g, 0x4CAF50, 1);
+                    let b_slider = make_channel("dlg-cf-b", "Blue", filter.b, 0x4B8BF5, 2);
+                    let a_slider = make_channel("dlg-cf-a", "Alpha", filter.a, crate::theme().primary, 3);
+                    if compact_cols >= 2 {
+                        col = col
+                            .child(div().flex().gap(crate::u(16.)).child(div().flex_1().min_w_0().child(r_slider)).child(div().flex_1().min_w_0().child(g_slider)))
+                            .child(div().flex().gap(crate::u(16.)).child(div().flex_1().min_w_0().child(b_slider)).child(div().flex_1().min_w_0().child(a_slider)));
+                    } else {
+                        col = col.child(r_slider).child(g_slider).child(b_slider).child(a_slider);
+                    }
+                    let mode_chips = [
+                        (crate::store::ColorBlendMode::Default, "Default"),
+                        (crate::store::ColorBlendMode::Multiply, "Multiply"),
+                        (crate::store::ColorBlendMode::Screen, "Screen"),
+                        (crate::store::ColorBlendMode::Overlay, "Overlay"),
+                        (crate::store::ColorBlendMode::Lighten, "Lighten"),
+                        (crate::store::ColorBlendMode::Darken, "Darken"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (mode, label))| {
+                        chip(("dlg-cf-blend", i).into(), label, filter.blend_mode == mode).on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_filter.blend_mode = mode));
+                            this.sync_pixel_filter(window, cx);
+                            cx.notify();
+                        }))
+                    })
+                    .collect();
+                    col = col.child(group("Blend mode", mode_chips));
+                }
+                col
             }
         };
         div()
@@ -2488,7 +2608,14 @@ impl Reader {
                             .child(tab_btn("dlg-tab-display", "Display", SettingsTab::Display))
                             .child(tab_btn("dlg-tab-filter", "Color filter", SettingsTab::ColorFilter)),
                     )
-                    .child(body),
+                    .child(
+                        div()
+                            .id("reader-settings-body")
+                            .max_h(self.viewport.height * 0.68)
+                            .overflow_y_scroll()
+                            .pr(crate::u(4.))
+                            .child(body),
+                    ),
             )
             .into_any_element()
     }
@@ -2639,8 +2766,9 @@ impl Reader {
                 )
                 .into_any_element();
         }
+        let grayscale = self.store.read(cx).prefs().reader_filter.grayscale;
         let body = match self.cache.update(cx, |c, _| c.get(&self.key(ix))) {
-            Some(picture) => picture_element(&picture, col).into_any_element(),
+            Some(picture) => picture_element(&picture, col, grayscale).into_any_element(),
             None => div()
                 .w(px(col))
                 .h(px(col * 1.42))
@@ -2829,10 +2957,10 @@ fn fit_pair((lw, lh): (u32, u32), (rw, rh): (u32, u32), gap: f32, viewport: Size
 }
 
 /// Sizes every tile explicitly. GPUI's own aspect ratio let tall pages run past the window.
-fn picture_element(picture: &Picture, width: f32) -> impl IntoElement {
-    div().flex().flex_col().children(picture.iter().map(|tile| {
+fn picture_element(picture: &Picture, width: f32, grayscale: bool) -> impl IntoElement {
+    div().flex().flex_col().children(picture.iter().map(move |tile| {
         let s = tile.size(0);
-        img(tile.clone()).w(px(width)).h(px(width * s.height.0 as f32 / s.width.0.max(1) as f32))
+        img(tile.clone()).grayscale(grayscale).w(px(width)).h(px(width * s.height.0 as f32 / s.width.0.max(1) as f32))
     }))
 }
 
@@ -2899,6 +3027,7 @@ impl Render for Reader {
             }
         }
 
+        let grayscale = self.store.read(cx).prefs().reader_filter.grayscale;
         let body: AnyElement = match self.mode {
             Mode::Paged => {
                 let first = if len == 0 { None } else { self.cache.update(cx, |c, _| c.get(&self.key(self.page))) };
@@ -2930,8 +3059,8 @@ impl Render for Reader {
                                     .when(gap > 0., |d| d.gap(px(gap)))
                                     .left(px(self.pan.x + self.swipe_x + self.turn_slide))
                                     .top(px(self.pan.y))
-                                    .child(picture_element(&left_pic, lw))
-                                    .child(picture_element(&right_pic, rw)),
+                                    .child(picture_element(&left_pic, lw, grayscale))
+                                    .child(picture_element(&right_pic, rw, grayscale)),
                             )
                             .into_any_element()
                     }
@@ -2960,7 +3089,7 @@ impl Render for Reader {
                                     .overflow_hidden()
                                     .left(px(self.pan.x + self.swipe_x + self.turn_slide))
                                     .top(px(self.pan.y))
-                                    .child(div().absolute().top_0().left(px(offset)).child(picture_element(&picture, half_w * 2.))),
+                                    .child(div().absolute().top_0().left(px(offset)).child(picture_element(&picture, half_w * 2., grayscale))),
                             )
                             .into_any_element()
                     }
@@ -2976,7 +3105,7 @@ impl Render for Reader {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(div().relative().flex_none().left(px(self.pan.x + self.swipe_x + self.turn_slide)).top(px(self.pan.y)).child(picture_element(&picture, width)))
+                            .child(div().relative().flex_none().left(px(self.pan.x + self.swipe_x + self.turn_slide)).top(px(self.pan.y)).child(picture_element(&picture, width, grayscale)))
                             .into_any_element()
                     }
                     _ => div()
@@ -3607,20 +3736,23 @@ mod tests {
 
     #[test]
     fn reader_color_filter_computes_dim_and_tint_layers() {
-        use crate::store::{ReaderFilter, ReaderTint};
+        use crate::store::{ColorBlendMode, ReaderFilter};
 
-        assert_eq!(super::filter_overlay_rgba(ReaderFilter { enabled: false, dim: 45, tint: ReaderTint::Warm }), (None, None));
-        assert_eq!(super::filter_overlay_rgba(ReaderFilter { enabled: true, dim: 0, tint: ReaderTint::None }), (None, None));
+        assert_eq!(super::filter_overlay_rgba(ReaderFilter::default()), (None, None));
         assert_eq!(
-            super::filter_overlay_rgba(ReaderFilter { enabled: true, dim: 30, tint: ReaderTint::Warm }),
+            super::filter_overlay_rgba(ReaderFilter { custom_brightness: true, brightness: 45, enabled: false, ..Default::default() }),
+            (None, None)
+        );
+        assert_eq!(
+            super::filter_overlay_rgba(ReaderFilter { custom_brightness: true, brightness: -30, enabled: true, r: 255, g: 170, b: 68, a: 36, blend_mode: ColorBlendMode::Default, ..Default::default() }),
             (Some(76), Some(0xFFAA4424))
         );
         assert_eq!(
-            super::filter_overlay_rgba(ReaderFilter { enabled: true, dim: 99, tint: ReaderTint::Sepia }),
-            (Some((75 * 255) / 100), Some(0xC8965030))
+            super::filter_overlay_rgba(ReaderFilter { custom_brightness: true, brightness: -99, enabled: true, r: 200, g: 150, b: 80, a: 48, blend_mode: ColorBlendMode::Multiply, ..Default::default() }),
+            (Some((75 * 255) / 100), None)
         );
         assert_eq!(
-            super::filter_overlay_rgba(ReaderFilter { enabled: true, dim: 0, tint: ReaderTint::Cool }),
+            super::filter_overlay_rgba(ReaderFilter { enabled: true, r: 85, g: 136, b: 255, a: 30, blend_mode: ColorBlendMode::Default, ..Default::default() }),
             (None, Some(0x5588FF1E))
         );
     }
@@ -4248,18 +4380,19 @@ fn scrubber_layout(pos: crate::store::ScrubberPosition, mode: Mode) -> (bool, bo
     }
 }
 
-/// Returns `(dim_rgba, tint_rgba)` as `0xRRGGBBAA` overlays when the reader color filter is enabled.
+/// Pixel-affecting fields of `ReaderFilter`, used to avoid reloading decoded pages when only overlay layers change.
+fn pixel_filter_key(f: crate::store::ReaderFilter) -> (bool, i8, bool, u8, u8, u8, u8, crate::store::ColorBlendMode) {
+    let bright = if f.custom_brightness && f.brightness > 0 { f.brightness } else { 0 };
+    let tint_active = f.enabled && f.a > 0 && f.blend_mode != crate::store::ColorBlendMode::Default;
+    let rgba = if tint_active { (f.r, f.g, f.b, f.a, f.blend_mode) } else { (0, 0, 0, 0, crate::store::ColorBlendMode::Default) };
+    (f.inverted, bright, tint_active, rgba.0, rgba.1, rgba.2, rgba.3, rgba.4)
+}
+
+/// Returns `(dim_rgba, tint_rgba)` as `0xRRGGBBAA` overlays for negative brightness and `Default` blend mode.
 fn filter_overlay_rgba(f: crate::store::ReaderFilter) -> (Option<u32>, Option<u32>) {
-    if !f.enabled {
-        return (None, None);
-    }
-    let dim = (f.dim > 0).then(|| (f.dim.min(75) as u32 * 255) / 100);
-    let tint = match f.tint {
-        crate::store::ReaderTint::None => None,
-        crate::store::ReaderTint::Warm => Some(0xFFAA4424),
-        crate::store::ReaderTint::Sepia => Some(0xC8965030),
-        crate::store::ReaderTint::Cool => Some(0x5588FF1E),
-    };
+    let dim = (f.custom_brightness && f.brightness < 0).then(|| ((-f.brightness).min(75) as u32 * 255) / 100);
+    let tint = (f.enabled && f.a > 0 && f.blend_mode == crate::store::ColorBlendMode::Default)
+        .then(|| ((f.r as u32) << 24) | ((f.g as u32) << 16) | ((f.b as u32) << 8) | (f.a as u32));
     (dim, tint)
 }
 

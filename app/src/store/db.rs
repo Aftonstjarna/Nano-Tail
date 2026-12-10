@@ -245,16 +245,26 @@ fn settings(d: &Data) -> Settings {
             ("custom_theme.primary", text(&p.custom_theme.primary)),
             ("custom_theme.container", text(&p.custom_theme.container)),
             ("custom_theme.badges", text(&p.custom_theme.badges)),
+            ("reader_filter.custom_brightness", flag(p.reader_filter.custom_brightness)),
+            ("reader_filter.brightness", int(p.reader_filter.brightness as i64)),
             ("reader_filter.enabled", flag(p.reader_filter.enabled)),
-            ("reader_filter.dim", int(p.reader_filter.dim as i64)),
-            ("reader_filter.tint",
-                text(match p.reader_filter.tint {
-                    crate::store::ReaderTint::None => "none",
-                    crate::store::ReaderTint::Warm => "warm",
-                    crate::store::ReaderTint::Sepia => "sepia",
-                    crate::store::ReaderTint::Cool => "cool",
+            ("reader_filter.r", int(p.reader_filter.r as i64)),
+            ("reader_filter.g", int(p.reader_filter.g as i64)),
+            ("reader_filter.b", int(p.reader_filter.b as i64)),
+            ("reader_filter.a", int(p.reader_filter.a as i64)),
+            (
+                "reader_filter.blend_mode",
+                text(match p.reader_filter.blend_mode {
+                    crate::store::ColorBlendMode::Default => "default",
+                    crate::store::ColorBlendMode::Multiply => "multiply",
+                    crate::store::ColorBlendMode::Screen => "screen",
+                    crate::store::ColorBlendMode::Overlay => "overlay",
+                    crate::store::ColorBlendMode::Lighten => "lighten",
+                    crate::store::ColorBlendMode::Darken => "darken",
                 }),
             ),
+            ("reader_filter.grayscale", flag(p.reader_filter.grayscale)),
+            ("reader_filter.inverted", flag(p.reader_filter.inverted)),
             ("reader_background", text(match p.reader_background {
                 crate::store::ReaderBackground::Theme => "theme",
                 crate::store::ReaderBackground::Black => "black",
@@ -461,13 +471,43 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.custom_theme.container = txt("custom_theme.container", &p.custom_theme.container);
     p.custom_theme.badges = txt("custom_theme.badges", &p.custom_theme.badges);
     p.reader_filter.enabled = on("reader_filter.enabled", p.reader_filter.enabled);
-    p.reader_filter.dim = num("reader_filter.dim", p.reader_filter.dim as i64).clamp(0, 75) as u8;
-    p.reader_filter.tint = match txt("reader_filter.tint", "").as_str() {
-        "warm" => crate::store::ReaderTint::Warm,
-        "sepia" => crate::store::ReaderTint::Sepia,
-        "cool" => crate::store::ReaderTint::Cool,
-        _ => crate::store::ReaderTint::None,
+    p.reader_filter.custom_brightness = on("reader_filter.custom_brightness", p.reader_filter.custom_brightness);
+    p.reader_filter.brightness = num("reader_filter.brightness", p.reader_filter.brightness as i64).clamp(-75, 100) as i8;
+    p.reader_filter.r = num("reader_filter.r", p.reader_filter.r as i64).clamp(0, 255) as u8;
+    p.reader_filter.g = num("reader_filter.g", p.reader_filter.g as i64).clamp(0, 255) as u8;
+    p.reader_filter.b = num("reader_filter.b", p.reader_filter.b as i64).clamp(0, 255) as u8;
+    p.reader_filter.a = num("reader_filter.a", p.reader_filter.a as i64).clamp(0, 255) as u8;
+    p.reader_filter.blend_mode = match txt("reader_filter.blend_mode", "").as_str() {
+        "multiply" => crate::store::ColorBlendMode::Multiply,
+        "screen" => crate::store::ColorBlendMode::Screen,
+        "overlay" => crate::store::ColorBlendMode::Overlay,
+        "lighten" => crate::store::ColorBlendMode::Lighten,
+        "darken" => crate::store::ColorBlendMode::Darken,
+        _ => crate::store::ColorBlendMode::Default,
     };
+    p.reader_filter.grayscale = on("reader_filter.grayscale", p.reader_filter.grayscale);
+    p.reader_filter.inverted = on("reader_filter.inverted", p.reader_filter.inverted);
+    // Migrate legacy dim/tint filter settings once on load if the new keys aren't present yet.
+    if !scalars.contains_key("reader_filter.custom_brightness") {
+        let legacy_dim = num("reader_filter.dim", 0).clamp(0, 75);
+        if p.reader_filter.enabled && legacy_dim > 0 {
+            p.reader_filter.custom_brightness = true;
+            p.reader_filter.brightness = -(legacy_dim as i8);
+        }
+    }
+    if !scalars.contains_key("reader_filter.a") {
+        let rgba = match txt("reader_filter.tint", "").as_str() {
+            "warm" => Some((255, 170, 68, 36)),
+            "sepia" => Some((200, 150, 80, 48)),
+            "cool" => Some((85, 136, 255, 30)),
+            _ => None,
+        };
+        if let Some((r, g, b, a)) = rgba {
+            (p.reader_filter.r, p.reader_filter.g, p.reader_filter.b, p.reader_filter.a) = (r, g, b, a);
+        } else if p.reader_filter.custom_brightness {
+            p.reader_filter.enabled = false;
+        }
+    }
     p.reader_background = match txt("reader_background", "").as_str() {
         "black" => crate::store::ReaderBackground::Black,
         "gray" => crate::store::ReaderBackground::Gray,
@@ -1199,9 +1239,16 @@ mod tests {
                     badges: "green_apple".into(),
                 },
                 reader_filter: crate::store::ReaderFilter {
+                    custom_brightness: true,
+                    brightness: -30,
                     enabled: true,
-                    dim: 30,
-                    tint: crate::store::ReaderTint::Warm,
+                    r: 255,
+                    g: 170,
+                    b: 68,
+                    a: 36,
+                    blend_mode: crate::store::ColorBlendMode::Multiply,
+                    grayscale: true,
+                    inverted: true,
                 },
                 reader_background: crate::store::ReaderBackground::Black,
                 show_page_number: true,

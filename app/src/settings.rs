@@ -6,6 +6,8 @@ use gpui::{
     AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, rgb, uniform_list,
 };
+use std::cell::Cell;
+use std::rc::Rc;
 
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,6 +45,7 @@ pub struct Settings {
     font_search: Entity<TextInput>,
     downloading: Vec<&'static str>,
     font_failed: Option<(&'static str, String)>,
+    slider_drag: Rc<Cell<Option<&'static str>>>,
 }
 
 impl Settings {
@@ -85,7 +88,7 @@ impl Settings {
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         let font_search = plain("Search Google Fonts", "", cx);
         cx.observe(&font_search, |this, _, cx| this.filter_fonts(cx)).detach();
-        Settings { store, tab: SettingsTab::Appearance, search, covers_cleared: false, pages_cleared: false, sync_host, sync_key, solver, new_category, signing_in: None, track_note: String::new(), login_open: None, login_user, login_pass, backup_note: String::new(), font_open: None, font_files: vec![], font_matches: vec![], font_search, downloading: vec![], font_failed: None }
+        Settings { store, tab: SettingsTab::Appearance, search, covers_cleared: false, pages_cleared: false, sync_host, sync_key, solver, new_category, signing_in: None, track_note: String::new(), login_open: None, login_user, login_pass, backup_note: String::new(), font_open: None, font_files: vec![], font_matches: vec![], font_search, downloading: vec![], font_failed: None, slider_drag: Rc::new(Cell::new(None)) }
     }
 
     fn add_category(&mut self, cx: &mut Context<Self>) {
@@ -1513,52 +1516,165 @@ impl Render for Settings {
         );
 
         let filter = prefs.reader_filter;
-        let filter_enable_row = setting_row(
+        let bool_filter_row = |id: &'static str, title: &'static str, note: &'static str, on: bool, f: fn(&mut crate::store::Prefs, bool)| {
+            setting_row(
+                title,
+                note,
+                div().flex_none().flex().gap(u(6.)).children([(false, "Off"), (true, "On")].into_iter().enumerate().map(|(i, (val, label))| {
+                    let store = self.store.clone();
+                    small_button((id, i), label, on == val).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| f(p, val))))
+                })),
+            )
+        };
+        let brightness_enable_row = bool_filter_row(
+            "filter-cb",
+            "Custom brightness",
+            "Adjust reader brightness from -75% (dim overlay) to +100%.",
+            filter.custom_brightness,
+            |p, on| p.reader_filter.custom_brightness = on,
+        );
+        let bright_label = if filter.brightness == 0 { "0%".to_string() } else { format!("{:+}%", filter.brightness) };
+        let brightness_slider_row = div()
+            .w_full()
+            .py(u(10.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .child(crate::slider::slider(
+                "set-bright",
+                "Brightness",
+                filter.brightness as i32,
+                -75,
+                100,
+                true,
+                crate::theme().primary,
+                bright_label,
+                self.slider_drag.clone(),
+                {
+                    let store = self.store.clone();
+                    Rc::new(move |v, _, cx| {
+                        store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_filter.brightness = v.clamp(-75, 100) as i8));
+                    })
+                },
+                None,
+            ));
+        let filter_enable_row = bool_filter_row(
+            "filter-enable",
             "Color filter",
-            "Overlay dimming or a color tint across pages while reading.",
-            div().flex_none().flex().gap(u(6.)).children([(false, "Off"), (true, "On")].into_iter().enumerate().map(|(i, (on, label))| {
-                let store = self.store.clone();
-                small_button(("filter-enable", i), label, filter.enabled == on).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_filter.enabled = on)))
-            })),
+            "Apply a custom RGBA overlay or blend mode across pages while reading.",
+            filter.enabled,
+            |p, on| {
+                p.reader_filter.enabled = on;
+                if on && (p.reader_filter.r, p.reader_filter.g, p.reader_filter.b, p.reader_filter.a) == (0, 0, 0, 0) {
+                    (p.reader_filter.r, p.reader_filter.g, p.reader_filter.b, p.reader_filter.a) = (255, 170, 68, 36);
+                }
+            },
         );
-        let filter_dim_row = setting_row(
-            "Filter dimming",
-            "Darken bright pages when the color filter is active.",
-            div().flex_none().flex().gap(u(6.)).children([(0u8, "0%"), (15, "15%"), (30, "30%"), (45, "45%"), (60, "60%")].into_iter().map(|(pct, label)| {
+        let filter_presets_row = setting_row(
+            "Filter presets",
+            "Quick RGBA tint presets, or tune individual channels below.",
+            div().flex_none().flex().items_center().flex_wrap().gap(u(6.)).children([
+                ("Warm", (255u8, 170u8, 68u8, 36u8)),
+                ("Sepia", (200, 150, 80, 48)),
+                ("Cool", (85, 136, 255, 30)),
+                ("Clear", (0, 0, 0, 0)),
+            ].into_iter().enumerate().map(|(i, (label, rgba))| {
                 let store = self.store.clone();
-                small_button(("filter-dim", pct as usize), label, filter.dim == pct).on_click(move |_, _, cx| {
+                let cur = (filter.r, filter.g, filter.b, filter.a);
+                small_button(("filter-preset", i), label, cur == rgba && rgba != (0, 0, 0, 0)).on_click(move |_, _, cx| {
                     store.update(cx, |s, cx| {
                         s.edit_prefs(cx, |p| {
-                            p.reader_filter.dim = pct;
-                            if pct > 0 {
-                                p.reader_filter.enabled = true;
-                            }
+                            (p.reader_filter.r, p.reader_filter.g, p.reader_filter.b, p.reader_filter.a) = rgba;
                         })
                     })
                 })
-            })),
+            })).child(
+                div()
+                    .w(u(28.))
+                    .h(u(24.))
+                    .rounded(u(6.))
+                    .border_1()
+                    .border_color(rgb(crate::theme().outline))
+                    .bg(gpui::rgba(((filter.r as u32) << 24) | ((filter.g as u32) << 16) | ((filter.b as u32) << 8) | (filter.a as u32))),
+            ),
         );
-        let filter_tint_row = setting_row(
-            "Color tint",
-            "Apply a warm, sepia, or cool overlay over reader pages.",
-            div().flex_none().flex().gap(u(6.)).children([
-                (crate::store::ReaderTint::None, "None"),
-                (crate::store::ReaderTint::Warm, "Warm"),
-                (crate::store::ReaderTint::Sepia, "Sepia"),
-                (crate::store::ReaderTint::Cool, "Cool"),
-            ].into_iter().enumerate().map(|(i, (tint, label))| {
-                let store = self.store.clone();
-                small_button(("filter-tint", i), label, filter.tint == tint).on_click(move |_, _, cx| {
+        let make_channel = |id: &'static str, label: &'static str, val: u8, accent: u32, idx: usize| {
+            let store = self.store.clone();
+            crate::slider::slider(
+                id,
+                label,
+                val as i32,
+                0,
+                255,
+                false,
+                accent,
+                val.to_string(),
+                self.slider_drag.clone(),
+                Rc::new(move |v, _, cx| {
+                    let byte = v.clamp(0, 255) as u8;
                     store.update(cx, |s, cx| {
-                        s.edit_prefs(cx, |p| {
-                            p.reader_filter.tint = tint;
-                            if tint != crate::store::ReaderTint::None {
-                                p.reader_filter.enabled = true;
-                            }
+                        s.edit_prefs(cx, |p| match idx {
+                            0 => p.reader_filter.r = byte,
+                            1 => p.reader_filter.g = byte,
+                            2 => p.reader_filter.b = byte,
+                            _ => p.reader_filter.a = byte,
                         })
-                    })
+                    });
+                }),
+                None,
+            )
+        };
+        let filter_rgba_row = div()
+            .w_full()
+            .py(u(10.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .flex_col()
+            .gap(u(10.))
+            .child(
+                div()
+                    .flex()
+                    .gap(u(16.))
+                    .child(div().flex_1().min_w_0().child(make_channel("set-cf-r", "Red", filter.r, 0xE05252, 0)))
+                    .child(div().flex_1().min_w_0().child(make_channel("set-cf-g", "Green", filter.g, 0x4CAF50, 1))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(u(16.))
+                    .child(div().flex_1().min_w_0().child(make_channel("set-cf-b", "Blue", filter.b, 0x4B8BF5, 2)))
+                    .child(div().flex_1().min_w_0().child(make_channel("set-cf-a", "Alpha", filter.a, crate::theme().primary, 3))),
+            );
+        let filter_blend_row = setting_row(
+            "Blend mode",
+            "How the RGBA filter mixes with page colors.",
+            div().flex_none().flex().flex_wrap().gap(u(6.)).children([
+                (crate::store::ColorBlendMode::Default, "Default"),
+                (crate::store::ColorBlendMode::Multiply, "Multiply"),
+                (crate::store::ColorBlendMode::Screen, "Screen"),
+                (crate::store::ColorBlendMode::Overlay, "Overlay"),
+                (crate::store::ColorBlendMode::Lighten, "Lighten"),
+                (crate::store::ColorBlendMode::Darken, "Darken"),
+            ].into_iter().enumerate().map(|(i, (mode, label))| {
+                let store = self.store.clone();
+                small_button(("filter-blend", i), label, filter.blend_mode == mode).on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_filter.blend_mode = mode))
                 })
             })),
+        );
+        let grayscale_row = bool_filter_row(
+            "filter-gs",
+            "Grayscale",
+            "Render reader pages in black and white.",
+            filter.grayscale,
+            |p, on| p.reader_filter.grayscale = on,
+        );
+        let invert_row = bool_filter_row(
+            "filter-inv",
+            "Invert colors",
+            "Invert decoded page colors for light-on-dark reading.",
+            filter.inverted,
+            |p, on| p.reader_filter.inverted = on,
         );
         let reader_bg = prefs.reader_background;
         let bg_row = setting_row(
@@ -2072,7 +2188,7 @@ impl Render for Settings {
         };
         let show_appearance = show(SettingsTab::Appearance, "Appearance", "theme mode light dark system pure black custom density touch classic color scheme sidebar icons kanji tabs labels");
         let show_fonts = show(SettingsTab::Appearance, "Fonts", "font family sans serif mono cjk typeface");
-        let show_reading = show(SettingsTab::Reading, "Reading", "reading mode ltr rtl vertical paged single double page layout spacing gap crop borders split wide pages order image scale fit width height original webtoon side padding scrubber position height tap zones long strip invert always show fullscreen scroll wheel turn pages bottom bar background black gray white page number keep screen on awake color filter dimming tint skip read duplicate chapters");
+        let show_reading = show(SettingsTab::Reading, "Reading", "reading mode ltr rtl vertical paged single double page layout spacing gap crop borders split wide pages order image scale fit width height original webtoon side padding scrubber position height tap zones long strip invert always show fullscreen scroll wheel turn pages bottom bar background black gray white page number keep screen on awake color filter brightness grayscale invert inverted blend multiply screen overlay lighten darken rgba dimming tint skip read duplicate chapters");
         let show_categories = show(SettingsTab::Library, "Categories", "category tabs organize library picker dial tabs shelves categorized display sort");
         let show_downloads = show(SettingsTab::Library, "Downloads", "auto download location folder cbz pages remove read bookmarked exclude categories slots speed limit ahead hash");
         let show_library_updates = show(SettingsTab::Library, "Library updates", "check new chapters interval update categories");
@@ -2186,9 +2302,12 @@ impl Render for Settings {
                     .child(wheel_turn_row)
                     .child(bar_row)
                     .child(skip_row)
+                    .child(brightness_enable_row)
+                    .when(filter.custom_brightness, |d| d.child(brightness_slider_row))
                     .child(filter_enable_row)
-                    .child(filter_dim_row)
-                    .child(filter_tint_row)
+                    .when(filter.enabled, |d| d.child(filter_presets_row).child(filter_rgba_row).child(filter_blend_row))
+                    .child(grayscale_row)
+                    .child(invert_row)
             })
             .when(show_fonts, |d| {
                 d.child(section("Fonts"))

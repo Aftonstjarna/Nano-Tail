@@ -530,23 +530,47 @@ pub struct CustomTheme {
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
-#[serde(rename_all = "lowercase")]
-pub enum ReaderTint {
+#[serde(rename_all = "snake_case")]
+pub enum ColorBlendMode {
     #[default]
-    None,
-    Warm,
-    Sepia,
-    Cool,
+    Default,
+    Multiply,
+    Screen,
+    Overlay,
+    Lighten,
+    Darken,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ReaderFilter {
     #[serde(default)]
+    pub custom_brightness: bool,
+    /// -75..=100: negative dims via black overlay, positive brightens decoded page images.
+    #[serde(default)]
+    pub brightness: i8,
+    #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
-    pub dim: u8,
+    pub r: u8,
     #[serde(default)]
-    pub tint: ReaderTint,
+    pub g: u8,
+    #[serde(default)]
+    pub b: u8,
+    #[serde(default)]
+    pub a: u8,
+    #[serde(default)]
+    pub blend_mode: ColorBlendMode,
+    #[serde(default)]
+    pub grayscale: bool,
+    #[serde(default)]
+    pub inverted: bool,
+}
+
+impl ReaderFilter {
+    /// Whether page decoding needs to alter image pixels (positive brightness, blend modes, or invert).
+    pub fn needs_pixel_pass(self) -> bool {
+        self.inverted || (self.custom_brightness && self.brightness > 0) || (self.enabled && self.a > 0 && self.blend_mode != ColorBlendMode::Default)
+    }
 }
 
 /// How the library is ordered.

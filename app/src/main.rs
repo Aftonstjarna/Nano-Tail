@@ -32,6 +32,7 @@ mod saved;
 mod segmented;
 mod settings;
 mod sidebar;
+mod slider;
 mod solver;
 mod store;
 mod sync;

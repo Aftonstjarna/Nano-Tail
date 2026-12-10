@@ -203,6 +203,43 @@ pub fn fit_width(w: u32) -> impl FnOnce(DynamicImage) -> Vec<DynamicImage> {
     }
 }
 
+/// Applies per-pixel reader color adjustments (invert, positive brightness, and non-Default RGBA blend modes).
+pub fn apply_page_filter(img: DynamicImage, f: crate::store::ReaderFilter) -> DynamicImage {
+    if !f.needs_pixel_pass() {
+        return img;
+    }
+    let mut rgba = img.into_rgba8();
+    let bright_gain = (f.custom_brightness && f.brightness > 0).then(|| 1.0 + f.brightness.clamp(0, 100) as f32 / 100.0);
+    let blend = (f.enabled && f.a > 0 && f.blend_mode != crate::store::ColorBlendMode::Default)
+        .then_some((f.blend_mode, f.r as f32 / 255., f.g as f32 / 255., f.b as f32 / 255., f.a as f32 / 255.));
+    for px in rgba.pixels_mut() {
+        for c in 0..3 {
+            let mut v = px.0[c];
+            if f.inverted {
+                v = 255 - v;
+            }
+            if let Some(gain) = bright_gain {
+                v = (v as f32 * gain).round().clamp(0., 255.) as u8;
+            }
+            if let Some((mode, sr, sg, sb, sa)) = blend {
+                let s = [sr, sg, sb][c];
+                let d = v as f32 / 255.;
+                let blended = match mode {
+                    crate::store::ColorBlendMode::Default => d,
+                    crate::store::ColorBlendMode::Multiply => d * s,
+                    crate::store::ColorBlendMode::Screen => 1. - (1. - d) * (1. - s),
+                    crate::store::ColorBlendMode::Overlay => if d < 0.5 { 2. * d * s } else { 1. - 2. * (1. - d) * (1. - s) },
+                    crate::store::ColorBlendMode::Lighten => d.max(s),
+                    crate::store::ColorBlendMode::Darken => d.min(s),
+                };
+                v = ((d * (1. - sa) + blended * sa) * 255.).round().clamp(0., 255.) as u8;
+            }
+            px.0[c] = v;
+        }
+    }
+    DynamicImage::ImageRgba8(rgba)
+}
+
 /// GPUI uploads BGRA frames as-is.
 fn to_render(img: DynamicImage) -> Arc<RenderImage> {
     let mut rgba = img.into_rgba8();
@@ -307,5 +344,36 @@ mod tests {
         assert!(tiles.iter().all(|t| t.width() == 720 && t.height() <= TILE_H));
         assert_eq!(tiles.iter().map(|t| t.height()).sum::<u32>(), 9000); // 10000 * 720/800
         assert_eq!(fit_width(720)(red(500, 700)).len(), 1);
+    }
+
+    #[test]
+    fn page_filter_applies_invert_brightness_and_blend_modes() {
+        use crate::store::{ColorBlendMode, ReaderFilter};
+
+        let sample = || DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(2, 2, image::Rgba([100, 150, 200, 255])));
+
+        // No-op when only overlay-only modes are enabled
+        let overlay_only = ReaderFilter { custom_brightness: true, brightness: -40, enabled: true, r: 255, g: 0, b: 0, a: 80, blend_mode: ColorBlendMode::Default, grayscale: false, inverted: false };
+        assert!(!overlay_only.needs_pixel_pass());
+        assert_eq!(apply_page_filter(sample(), overlay_only).to_rgba8().get_pixel(0, 0).0, [100, 150, 200, 255]);
+
+        // Invert + positive brightness
+        let inv = apply_page_filter(sample(), ReaderFilter { inverted: true, ..Default::default() }).to_rgba8();
+        assert_eq!(inv.get_pixel(0, 0).0, [155, 105, 55, 255]);
+        let bright = apply_page_filter(sample(), ReaderFilter { custom_brightness: true, brightness: 50, ..Default::default() }).to_rgba8();
+        assert_eq!(bright.get_pixel(0, 0).0, [150, 225, 255, 255]);
+
+        // All 5 non-default pixel blend modes mix by alpha
+        for mode in [
+            ColorBlendMode::Multiply,
+            ColorBlendMode::Screen,
+            ColorBlendMode::Overlay,
+            ColorBlendMode::Lighten,
+            ColorBlendMode::Darken,
+        ] {
+            let f = ReaderFilter { enabled: true, r: 255, g: 128, b: 0, a: 255, blend_mode: mode, ..Default::default() };
+            let px = apply_page_filter(sample(), f).to_rgba8().get_pixel(0, 0).0;
+            assert_ne!(px, [100, 150, 200, 255], "expected blend mode {mode:?} to modify pixels");
+        }
     }
 }
