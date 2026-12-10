@@ -5,7 +5,7 @@ use crate::browse::OpenManga;
 use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover, grid};
 use crate::images::ImageCache;
 use crate::registry::Registry;
-use crate::store::{LibraryFilters, LibrarySort, Prefs, Series, Store, TriState, ago, now_ms};
+use crate::store::{LibraryFilters, LibraryGroup, LibrarySort, Prefs, Series, Store, TriState, ago, now_ms};
 use crate::segmented::Segmented;
 use gpui::{AnimationExt, App, ClickEvent, Div, MouseButton, MouseDownEvent, Pixels, Point, Task, px};
 use crate::{Source, heading, pill};
@@ -49,6 +49,10 @@ enum Item {
     NoMatch,
     Row(usize),
     Line(usize),
+    /// A group header under a non-default grouping, as an index into `groups`.
+    Group(usize),
+    /// A row of cards within one group: `(group, row)`, the row over that group's items.
+    GroupRow(usize, usize),
     /// A day heading on the Updates page, then that day's series.
     Day(usize),
     /// A row of drops from one day, as a range into `drops`.
@@ -104,6 +108,78 @@ fn effective_sort(p: &Prefs, category: Option<i64>) -> (LibrarySort, bool) {
         }
     }
     (p.library_sort, p.library_sort_asc)
+}
+
+/// The grouping modes the library offers, in menu order.
+const GROUPS: [LibraryGroup; 6] = [
+    LibraryGroup::Default,
+    LibraryGroup::Source,
+    LibraryGroup::Tag,
+    LibraryGroup::Status,
+    LibraryGroup::TrackStatus,
+    LibraryGroup::Ungrouped,
+];
+
+fn group_label(group: LibraryGroup) -> &'static str {
+    match group {
+        LibraryGroup::Default => "Default",
+        LibraryGroup::Source => "Source",
+        LibraryGroup::Tag => "Tag",
+        LibraryGroup::Status => "Status",
+        LibraryGroup::TrackStatus => "Track status",
+        LibraryGroup::Ungrouped => "Ungrouped",
+    }
+}
+
+/// The publication status label for `manga["status"]`.
+fn status_label(status: i64) -> &'static str {
+    match status {
+        1 => "Ongoing",
+        2 => "Completed",
+        3 => "Licensed",
+        4 => "Publishing finished",
+        5 => "Cancelled",
+        6 => "On hiatus",
+        _ => "Unknown",
+    }
+}
+
+/// A tracker status label, from the track's status number. Kept simple rather than per-tracker.
+fn track_status_label(status: i64) -> &'static str {
+    match status {
+        1 => "Reading",
+        2 => "Planning",
+        3 => "Completed",
+        4 => "Dropped",
+        5 => "On hold",
+        6 => "Re-reading",
+        _ => "Unknown",
+    }
+}
+
+/// A library group under a non-default grouping: its header name and its members' positions in `shown`.
+struct Group {
+    name: String,
+    items: Vec<usize>,
+}
+
+/// Appends `index` to the group named `name`, creating it in first-appearance order.
+fn add_to_group(groups: &mut Vec<(String, Vec<usize>)>, name: String, index: usize) {
+    match groups.iter_mut().find(|(n, _)| *n == name) {
+        Some((_, items)) => items.push(index),
+        None => groups.push((name, vec![index])),
+    }
+}
+
+/// A group's header: its name in bold with the member count beside it.
+fn group_header(name: &str, count: usize) -> impl IntoElement {
+    div()
+        .flex()
+        .items_baseline()
+        .gap_2()
+        .child(div().font_weight(FontWeight::SEMIBOLD).text_size(u(17.)).child(name.to_string()))
+        .child(div().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).child(format!("· {count}")))
+
 }
 
 /// A splitmix64 step, for a deterministic Random shuffle.
@@ -197,11 +273,17 @@ pub struct Library {
     layout_switch: Segmented,
     sort_open: bool,
     sort_closed: Option<std::time::Instant>,
+    group_open: bool,
+    group_closed: Option<std::time::Instant>,
     filters_open: bool,
     filters_closed: Option<std::time::Instant>,
     kept: usize,
     /// Library indexes after the filter and sort.
     shown: Vec<usize>,
+    /// Series grouped under a non-default grouping, each group's members as positions in `shown`.
+    groups: Vec<Group>,
+    /// Whether the current view is grouped, so a header is drawn above each group.
+    grouping: bool,
     /// Indexes into `series` for Continue reading.
     shelf: Vec<usize>,
     shelf_scroll: ScrollHandle,
@@ -215,7 +297,7 @@ pub struct Library {
     /// Whether each series has any downloaded chapters, indexed like `series`.
     downloaded: Vec<bool>,
     built_data: Option<(u64, bool)>,
-    built_view: Option<(Option<i64>, LibrarySort, bool, i64, LibraryFilters)>,
+    built_view: Option<(Option<i64>, LibrarySort, bool, i64, LibraryFilters, LibraryGroup)>,
     unread_total: usize,
     fresh_total: usize,
     /// Multi-select mode over the visible library.
@@ -382,10 +464,14 @@ impl Library {
             relayout: false,
             sort_open: false,
             sort_closed: None,
+            group_open: false,
+            group_closed: None,
             filters_open: false,
             filters_closed: None,
             kept: 0,
             shown: vec![],
+            groups: vec![],
+            grouping: false,
             shelf: vec![],
             shelf_scroll: ScrollHandle::new(),
             shelf_anim: None,
@@ -529,6 +615,17 @@ impl Library {
                 let end = (start + self.cols).min(self.shown.len());
                 let cards: Vec<AnyElement> = (start..end).map(|i| self.card(self.shown[i], cx)).collect();
                 div().flex().gap(u(crate::library_gap())).px(u(crate::page_pad())).pt(u(24.)).children(cards).into_any_element()
+            }
+            Some(Item::Group(g)) => {
+                let group = &self.groups[g];
+                div().px(u(crate::page_pad())).pt(u(24.)).child(group_header(&group.name, group.items.len())).into_any_element()
+            }
+            Some(Item::GroupRow(g, row)) => {
+                let start = row * self.cols;
+                let end = (start + self.cols).min(self.groups[g].items.len());
+                let series: Vec<usize> = self.groups[g].items[start..end].iter().map(|&pos| self.shown[pos]).collect();
+                let cards: Vec<AnyElement> = series.into_iter().map(|i| self.card(i, cx)).collect();
+                div().flex().gap(u(crate::library_gap())).px(u(crate::page_pad())).pt(u(12.)).children(cards).into_any_element()
             }
             Some(Item::Day(i)) => {
                 let day = &self.drops[i].day;
@@ -1035,6 +1132,177 @@ impl Library {
             .into_any_element()
     }
 
+    fn group_menu(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let active = self.store.read(cx).prefs().library_group;
+        let open = self.group_open;
+        let button = div()
+            .id("group")
+            .h(u(40.))
+            .px(u(16.))
+            .rounded(u(20.))
+            .border_1()
+            .border_color(rgb(crate::theme().outline))
+            .flex()
+            .items_center()
+            .gap(u(8.))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(crate::theme().surface_container_high)))
+            .child(div().text_size(u(13.)).text_color(rgb(crate::theme().body)).child(format!("Group · {}", group_label(active))))
+            .child(
+                gpui::svg()
+                    .path("icons/chevron.svg")
+                    .flex_none()
+                    .size(u(14.))
+                    .text_color(rgb(crate::theme().on_surface_variant))
+                    .when(open, |d| d.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI)))),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                // The click that closes the menu also lands on the button, so don't reopen it.
+                let just_closed = this.group_closed.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(300));
+                this.group_open = !this.group_open && !just_closed;
+                cx.notify();
+            }));
+        let items = GROUPS.map(|candidate| {
+            let on = candidate == active;
+            div()
+                .id(group_label(candidate))
+                .px(u(12.))
+                .py(u(8.))
+                .rounded(u(7.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(u(10.))
+                .text_size(u(13.))
+                .cursor_pointer()
+                .text_color(rgb(if on { crate::theme().primary_text } else { crate::theme().body }))
+                .when(on, |d| d.bg(rgb(crate::theme().surface_container_highest)))
+                .hover(|d| d.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(if on { crate::theme().primary_text } else { crate::theme().on_surface })))
+                .child(group_label(candidate))
+                .when(on, |d| d.child(crate::check(14., crate::theme().primary_text)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.pick_group(candidate, cx);
+                    this.group_open = false;
+                }))
+        });
+        let panel = div()
+            .id("group-menu")
+            .mt(u(6.))
+            .w(u(200.))
+            .p(u(5.))
+            .rounded(u(10.))
+            .border_1()
+            .border_color(rgb(crate::theme().outline))
+            .bg(rgb(crate::theme().surface_container_high))
+            .shadow_lg()
+            .occlude()
+            .children(items)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.group_open = false;
+                this.group_closed = Some(std::time::Instant::now());
+                cx.notify();
+            }));
+        // Drawn after the cards so it sits on top of them.
+        div()
+            .flex_none()
+            .relative()
+            .child(button)
+            .when(open, |d| {
+                let panel = panel.absolute().left_0().with_animation("group-in", gpui::Animation::new(std::time::Duration::from_millis(140)).with_easing(gpui::ease_out_quint()), |d, t| {
+                    d.opacity(t).top(u(40. - 6. * (1. - t)))
+                });
+                d.child(gpui::deferred(panel).with_priority(1))
+            })
+            .into_any_element()
+    }
+
+    /// Groups `shown` (positions into `series`) for a non-default grouping. Each group's `items` are positions in `shown`.
+    fn group_series(&self, group: LibraryGroup) -> Vec<Group> {
+        let mut groups: Vec<Group> = vec![];
+        match group {
+            LibraryGroup::Source => {
+                let mut by_name: Vec<(String, Vec<usize>)> = vec![];
+                for (pos, &series) in self.shown.iter().enumerate() {
+                    let name = self.series[series].source_name.clone();
+                    add_to_group(&mut by_name, if name.is_empty() { "Unknown".to_string() } else { name }, pos);
+                }
+                by_name.sort_by(|a, b| a.0.cmp(&b.0));
+                groups = by_name.into_iter().map(|(name, items)| Group { name, items }).collect();
+            }
+            LibraryGroup::Tag => {
+                let mut by_name: Vec<(String, Vec<usize>)> = vec![];
+                for (pos, &series) in self.shown.iter().enumerate() {
+                    let genre = self.series[series].manga["genre"].as_str().unwrap_or_default();
+                    let mut tags: Vec<&str> = genre.split(',').map(str::trim).filter(|t| !t.is_empty()).collect();
+                    tags.dedup();
+                    if tags.is_empty() {
+                        add_to_group(&mut by_name, "Untagged".to_string(), pos);
+                    } else {
+                        for tag in tags {
+                            add_to_group(&mut by_name, tag.to_string(), pos);
+                        }
+                    }
+                }
+                by_name.sort_by(|a, b| a.0.cmp(&b.0));
+                groups = by_name.into_iter().map(|(name, items)| Group { name, items }).collect();
+            }
+            LibraryGroup::Status => {
+                let mut by_status: Vec<(i64, String, Vec<usize>)> = vec![];
+                for (pos, &series) in self.shown.iter().enumerate() {
+                    let status = self.series[series].manga["status"].as_i64().unwrap_or(0);
+                    match by_status.iter_mut().find(|(s, _, _)| *s == status) {
+                        Some((_, _, items)) => items.push(pos),
+                        None => by_status.push((status, status_label(status).to_string(), vec![pos])),
+                    }
+                }
+                by_status.sort_by_key(|(s, _, _)| *s);
+                groups = by_status.into_iter().map(|(_, name, items)| Group { name, items }).collect();
+            }
+            LibraryGroup::TrackStatus => {
+                let mut by_name: Vec<(String, Vec<usize>)> = vec![];
+                for (pos, &series) in self.shown.iter().enumerate() {
+                    let tracks = &self.series[series].tracks;
+                    if tracks.is_empty() {
+                        add_to_group(&mut by_name, "Not tracked".to_string(), pos);
+                    } else {
+                        for t in tracks {
+                            add_to_group(&mut by_name, format!("{} · {}", crate::track::name(t.tracker), track_status_label(t.status)), pos);
+                        }
+                    }
+                }
+                by_name.sort_by(|a, b| a.0.cmp(&b.0));
+                groups = by_name.into_iter().map(|(name, items)| Group { name, items }).collect();
+            }
+            LibraryGroup::Ungrouped => {
+                let mut by_cat: Vec<(String, Vec<usize>)> = vec![];
+                let mut ungrouped: Vec<usize> = vec![];
+                for (pos, &series) in self.shown.iter().enumerate() {
+                    let cats = &self.series[series].categories;
+                    if cats.is_empty() {
+                        ungrouped.push(pos);
+                    } else {
+                        for &order in cats {
+                            add_to_group(&mut by_cat, self.category_name(order), pos);
+                        }
+                    }
+                }
+                let order_key: std::collections::HashMap<String, usize> = self.shelves.iter().enumerate().map(|(i, c)| (c.name.clone(), i)).collect();
+                by_cat.sort_by_key(|(name, _)| order_key.get(name).copied().unwrap_or(usize::MAX));
+                groups = by_cat.into_iter().map(|(name, items)| Group { name, items }).collect();
+                if !ungrouped.is_empty() {
+                    groups.push(Group { name: "Ungrouped".to_string(), items: ungrouped });
+                }
+            }
+            LibraryGroup::Default => {}
+        }
+        groups
+    }
+
+    /// A category's display name, or its order number for one that isn't shown.
+    fn category_name(&self, order: i64) -> String {
+        self.shelves.iter().find(|c| c.order == order).map(|c| c.name.clone()).unwrap_or_else(|| order.to_string())
+    }
+
     fn select_check(on: bool, i: usize) -> AnyElement {
         div()
             .id(("lib-check", i))
@@ -1203,6 +1471,7 @@ impl Library {
         } else {
             controls = controls
                 .child(self.sort_menu(cx))
+                .child(self.group_menu(cx))
                 .child(self.layout_switch.render("layout", cx.listener(|this, i: &usize, _, cx| {
                     this.layout_switch.pick(*i);
                     this.as_list = *i == 1;
@@ -1248,6 +1517,14 @@ impl Library {
                     p.library_sort = sort;
                 }
             });
+        });
+        self.relayout = true;
+        cx.notify();
+    }
+
+    fn pick_group(&mut self, group: LibraryGroup, cx: &mut Context<Self>) {
+        self.store.update(cx, |store, cx| {
+            store.save_prefs(cx, |p| p.library_group = group);
         });
         self.relayout = true;
         cx.notify();
@@ -1686,12 +1963,12 @@ impl Render for Library {
             self.built_data = Some(data_key);
             self.built_view = None;
         }
-        let (sort, asc, seed, filters) = {
+        let (sort, asc, seed, filters, group) = {
             let p = self.store.read(cx).prefs();
             let (sort, asc) = effective_sort(p, self.category);
-            (sort, asc, p.library_random_seed, p.library_filters)
+            (sort, asc, p.library_random_seed, p.library_filters, p.library_group)
         };
-        let view_key = (self.category, sort, asc, seed, filters);
+        let view_key = (self.category, sort, asc, seed, filters, group);
         if self.built_view != Some(view_key) {
             // The visible list is about to change, so any selection over it no longer lines up.
             self.selected.clear();
@@ -1766,6 +2043,8 @@ impl Render for Library {
                 }
             }
             self.shown = shown;
+            self.grouping = group != LibraryGroup::Default;
+            self.groups = if self.grouping { self.group_series(group) } else { Vec::new() };
             self.built_view = Some(view_key);
         }
 
@@ -1804,6 +2083,18 @@ impl Render for Library {
                 items.push(Item::Controls);
                 if self.shown.is_empty() {
                     items.push(Item::NoMatch);
+                } else if self.grouping {
+                    for (g, group) in self.groups.iter().enumerate() {
+                        if group.items.is_empty() {
+                            continue;
+                        }
+                        items.push(Item::Group(g));
+                        if self.as_list {
+                            items.extend(group.items.iter().copied().map(Item::Line));
+                        } else {
+                            items.extend((0..group.items.len().div_ceil(self.cols)).map(|row| Item::GroupRow(g, row)));
+                        }
+                    }
                 } else if self.as_list {
                     items.extend((0..self.shown.len()).map(Item::Line));
                 } else {
@@ -1830,7 +2121,7 @@ impl Render for Library {
             // A new width reflows the rows, so go back to the row holding the same series
             if was_width != width && was_width > 0. {
                 let mut item_ix = top.item_ix;
-                if !self.updates_page && !self.as_list && item_ix > keep {
+                if !self.updates_page && !self.as_list && !self.grouping && item_ix > keep {
                     item_ix = keep + (item_ix - keep) * was_cols / self.cols;
                 }
                 self.list.scroll_to(gpui::ListOffset { item_ix, offset_in_item: top.offset_in_item });
@@ -1938,5 +2229,40 @@ mod tests {
         // A category without an entry, or no category, falls back to the global sort.
         assert_eq!(super::effective_sort(&p, Some(3)), (LibrarySort::Title, false));
         assert_eq!(super::effective_sort(&p, None), (LibrarySort::Title, false));
+    }
+
+    #[test]
+    fn status_labels_map_manga_status_numbers() {
+        assert_eq!(super::status_label(0), "Unknown");
+        assert_eq!(super::status_label(1), "Ongoing");
+        assert_eq!(super::status_label(2), "Completed");
+        assert_eq!(super::status_label(3), "Licensed");
+        assert_eq!(super::status_label(4), "Publishing finished");
+        assert_eq!(super::status_label(5), "Cancelled");
+        assert_eq!(super::status_label(6), "On hiatus");
+        assert_eq!(super::status_label(99), "Unknown");
+    }
+
+    #[test]
+    fn track_status_labels_map_status_numbers() {
+        assert_eq!(super::track_status_label(1), "Reading");
+        assert_eq!(super::track_status_label(2), "Planning");
+        assert_eq!(super::track_status_label(3), "Completed");
+        assert_eq!(super::track_status_label(4), "Dropped");
+        assert_eq!(super::track_status_label(5), "On hold");
+        assert_eq!(super::track_status_label(6), "Re-reading");
+        assert_eq!(super::track_status_label(0), "Unknown");
+    }
+
+    #[test]
+    fn group_modes_serialize_to_snake_case() {
+        let round = |g: super::LibraryGroup| {
+            let s = serde_json::to_string(&g).unwrap();
+            serde_json::from_str::<super::LibraryGroup>(&s).unwrap()
+        };
+        assert_eq!(round(super::LibraryGroup::Default), super::LibraryGroup::Default);
+        assert_eq!(round(super::LibraryGroup::TrackStatus), super::LibraryGroup::TrackStatus);
+        assert_eq!(serde_json::to_string(&super::LibraryGroup::TrackStatus).unwrap(), r#""track_status""#);
+
     }
 }

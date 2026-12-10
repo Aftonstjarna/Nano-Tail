@@ -191,6 +191,29 @@ fn category_sort_from(s: &str) -> Option<(crate::store::LibrarySort, bool)> {
     Some((sort_from(name), asc == "true"))
 }
 
+fn group_name(g: crate::store::LibraryGroup) -> &'static str {
+    match g {
+        crate::store::LibraryGroup::Default => "default",
+        crate::store::LibraryGroup::Source => "source",
+        crate::store::LibraryGroup::Tag => "tag",
+        crate::store::LibraryGroup::Status => "status",
+        crate::store::LibraryGroup::TrackStatus => "track_status",
+        crate::store::LibraryGroup::Ungrouped => "ungrouped",
+    }
+}
+
+fn group_from(s: &str) -> crate::store::LibraryGroup {
+    match s {
+        "source" => crate::store::LibraryGroup::Source,
+        "tag" => crate::store::LibraryGroup::Tag,
+        "status" => crate::store::LibraryGroup::Status,
+        "track_status" => crate::store::LibraryGroup::TrackStatus,
+        "ungrouped" => crate::store::LibraryGroup::Ungrouped,
+        _ => crate::store::LibraryGroup::Default,
+    }
+
+}
+
 fn tri(v: crate::store::TriState) -> Sql {
     int(v as i64)
 }
@@ -312,6 +335,7 @@ fn settings(d: &Data) -> Settings {
             ("sync.cursor", int(s.cursor)),
             ("sync.v1_etag", text(&s.v1_etag)),
             ("library_sort", text(sort_name(p.library_sort))),
+            ("library_group", text(group_name(p.library_group))),
             ("library_sort_asc", flag(p.library_sort_asc)),
             ("library_random_seed", int(p.library_random_seed)),
             ("library_filters.downloaded", tri(p.library_filters.downloaded)),
@@ -500,6 +524,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     d.sync.cursor = num("sync.cursor", d.sync.cursor);
     d.sync.v1_etag = txt("sync.v1_etag", &d.sync.v1_etag);
     p.library_sort = sort_from(&txt("library_sort", "last_read"));
+    p.library_group = group_from(&txt("library_group", "default"));
     p.library_sort_asc = on("library_sort_asc", p.library_sort_asc);
     p.library_random_seed = num("library_random_seed", p.library_random_seed);
     p.library_filters.downloaded = tri_from(num("library_filters.downloaded", p.library_filters.downloaded as i64));
@@ -1110,6 +1135,7 @@ mod tests {
                 mixed_sources: vec!["7".into()],
                 nsfw_categories: vec![2, 1],
                 library_sort: crate::store::LibrarySort::DateAdded,
+                library_group: crate::store::LibraryGroup::Tag,
                 library_sort_asc: false,
                 category_sorts: [(1, (crate::store::LibrarySort::LatestChapter, true))].into(),
                 library_random_seed: 42,
@@ -1264,6 +1290,7 @@ mod tests {
         expected.prefs.reader_filter = Default::default();
         (expected.prefs.migrate_skip_chapters, expected.prefs.migrate_skip_categories, expected.prefs.migrate_delete_downloads) = (false, false, false);
         expected.prefs.library_sort = crate::store::LibrarySort::LastRead;
+        expected.prefs.library_group = crate::store::LibraryGroup::Default;
         expected.prefs.library_sort_asc = false;
         expected.prefs.library_random_seed = 0;
         expected.prefs.library_filters = Default::default();
