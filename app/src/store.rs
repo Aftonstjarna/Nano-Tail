@@ -730,6 +730,9 @@ pub struct Prefs {
     /// Number of upcoming unread chapters to queue when reading a downloaded chapter; 0 is off.
     #[serde(default)]
     pub download_ahead: u32,
+    /// Appends a short hash of the chapter URL to downloaded folder and CBZ names.
+    #[serde(default)]
+    pub download_filename_hash: bool,
     #[serde(default)]
     pub fonts: std::collections::HashMap<String, String>,
     #[serde(default)]

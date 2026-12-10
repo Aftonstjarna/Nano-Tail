@@ -349,7 +349,7 @@ impl MangaView {
     }
 
     fn is_downloaded(&self, i: usize) -> bool {
-        self.downloaded.contains(&crate::downloads::chapter_name(&self.visible[i]))
+        crate::downloads::has_chapter(&self.downloaded, &self.visible[i])
     }
 
     fn download(&mut self, rows: Vec<usize>, cx: &mut Context<Self>) {
@@ -1584,7 +1584,7 @@ impl Render for MangaView {
             self.selected.clear();
             let mut visible = visible_chapters(&self.chapters, &self.hidden);
             if self.local {
-                visible.retain(|c| self.downloaded.contains(&crate::downloads::chapter_name(c)));
+                visible.retain(|c| crate::downloads::has_chapter(&self.downloaded, c));
             }
             self.visible = Arc::new(visible);
             let saved = self.store.read(cx).get(&self.source.id, self.url());

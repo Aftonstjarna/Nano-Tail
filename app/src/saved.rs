@@ -89,10 +89,7 @@ impl Saved {
         let known = found.saved["chapters"].as_array().cloned().unwrap_or_default().into_iter().chain(from_library.map(|s| (*s.chapters).clone()).unwrap_or_default());
         let mut have = std::collections::HashSet::new();
         let mut chapters: Vec<Value> = known
-            .filter(|c| {
-                let n = crate::downloads::chapter_name(c);
-                found.names.contains(&n) && have.insert(n)
-            })
+            .filter(|c| crate::downloads::matching_name(&found.names, c).is_some_and(|n| have.insert(n)))
             .collect();
         let mut rest: Vec<&String> = found.names.iter().filter(|n| !have.contains(*n)).collect();
         rest.sort();

@@ -482,6 +482,15 @@ impl Render for Settings {
             "Pages is a folder of images, as Mihon keeps them. CBZ is one archive per chapter. Applies to new downloads, and both read the same.".into(),
             div().child(format_chip("format-pages", "Pages", crate::downloads::Format::Pages, self.store.clone())).child(format_chip("format-cbz", "CBZ", crate::downloads::Format::Cbz, self.store.clone())),
         );
+        let hash = self.store.read(cx).prefs().download_filename_hash;
+        let hash_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
+            small_button(id, label, hash == value).on_click(move |_, _, cx| set_downloads(&store, cx, |p| p.download_filename_hash = value))
+        };
+        let hash_row = row(
+            "Chapter filename hash",
+            "Appends a short hash to new chapter folders and CBZ files to avoid name collisions.".into(),
+            div().child(hash_chip("hash-off", "Off", false, self.store.clone())).child(hash_chip("hash-on", "On", true, self.store.clone())),
+        );
         let slots = self.store.read(cx).prefs().download_slots;
         let slot_chip = |id: &'static str, label: &'static str, value: u32, store: Entity<Store>| {
             small_button(id, label, slots == value).on_click(move |_, _, cx| set_downloads(&store, cx, |p| p.download_slots = value))
@@ -1768,7 +1777,7 @@ impl Render for Settings {
         let show_fonts = show(SettingsTab::Appearance, "Fonts", "font family sans serif mono cjk typeface");
         let show_reading = show(SettingsTab::Reading, "Reading", "reading mode ltr rtl vertical paged single double page layout spacing gap scrubber position height tap zones fullscreen skip read duplicate chapters");
         let show_categories = show(SettingsTab::Library, "Categories", "category tabs organize library picker dial tabs shelves categorized display sort");
-        let show_downloads = show(SettingsTab::Library, "Downloads", "auto download location folder cbz pages remove read bookmarked exclude categories slots speed limit ahead");
+        let show_downloads = show(SettingsTab::Library, "Downloads", "auto download location folder cbz pages remove read bookmarked exclude categories slots speed limit ahead hash");
         let show_library_updates = show(SettingsTab::Library, "Library updates", "check new chapters interval update categories");
         let show_nsfw = show(SettingsTab::Library, "NSFW", "nsfw adult mature hide filter");
         let show_tracking = show(SettingsTab::Services, "Tracking", "tracker anilist mal mangabaka mangaupdates shiksha login update read");
@@ -1873,7 +1882,7 @@ impl Render for Settings {
                     .child(fonts_note)
             })
             .when(show_categories, |d| d.child(section("Categories")).child(categories))
-            .when(show_downloads, |d| d.child(section("Downloads")).child(downloads).child(unread_row).child(include_cats).child(skip_cats).child(location).child(kind).child(slots_row).child(speed_row).child(ahead_row).child(remove_read_row).child(remove_bookmarked_row).child(remove_offset_row).child(exclude_cats))
+            .when(show_downloads, |d| d.child(section("Downloads")).child(downloads).child(unread_row).child(include_cats).child(skip_cats).child(location).child(kind).child(hash_row).child(slots_row).child(speed_row).child(ahead_row).child(remove_read_row).child(remove_bookmarked_row).child(remove_offset_row).child(exclude_cats))
             .when(show_library_updates, |d| d.child(section("Library updates")).child(interval_row).child(upd_include_cats).child(upd_exclude_cats))
             .when(show_nsfw, |d| d.child(section("NSFW")).child(nsfw_rows).child(nsfw_categories).child(nsfw_note))
             .when(show_tracking, |d| d.child(section("Tracking")).child(tracking))
@@ -1921,12 +1930,13 @@ fn section(title: &'static str) -> Div {
 /// Saves a download setting and applies it to the queue straight away.
 fn set_downloads(store: &Entity<Store>, cx: &mut gpui::App, f: impl FnOnce(&mut crate::store::Prefs)) {
     store.update(cx, |s, cx| s.edit_prefs(cx, f));
-    let (dir, format, speed, slots) = {
+    let (dir, format, speed, slots, hash) = {
         let p = store.read(cx).prefs();
-        (p.download_dir.clone(), p.download_format, p.download_speed_limit, p.download_slots)
+        (p.download_dir.clone(), p.download_format, p.download_speed_limit, p.download_slots, p.download_filename_hash)
     };
     crate::downloads::apply(&dir, format);
     crate::downloads::set_speed(speed);
+    crate::downloads::set_hash(hash);
     crate::downloads::get(cx).update(cx, |d, cx| d.set_slots(slots, cx));
 }
 

@@ -3216,7 +3216,7 @@ fn ahead_chapters(chapters: &[Value], current: usize, count: usize, read_flags: 
         .rev()
         .filter(|&i| !read_flags.get(i).copied().unwrap_or(false))
         .take(count)
-        .filter(|&i| !downloaded.contains(&crate::downloads::chapter_name(&chapters[i])))
+        .filter(|&i| !crate::downloads::has_chapter(downloaded, &chapters[i]))
         .map(|i| chapters[i].clone())
         .collect()
 }

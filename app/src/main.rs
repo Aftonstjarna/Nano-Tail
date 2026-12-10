@@ -732,8 +732,9 @@ impl Root {
         set_density(store.read(cx).prefs().density);
         theme::apply(&store.read(cx).prefs(), theme::system_dark(window));
         downloads::apply(&store.read(cx).prefs().download_dir, store.read(cx).prefs().download_format);
-        let (speed, slots) = { let p = store.read(cx).prefs(); (p.download_speed_limit, p.download_slots) };
+        let (speed, slots, hash) = { let p = store.read(cx).prefs(); (p.download_speed_limit, p.download_slots, p.download_filename_hash) };
         downloads::set_speed(speed);
+        downloads::set_hash(hash);
         downloads::get(cx).update(cx, |d, cx| d.set_slots(slots, cx));
         page_cache::set_cap_mb(store.read(cx).page_cache_mb());
         solver::set_url(store.read(cx).solver_url());

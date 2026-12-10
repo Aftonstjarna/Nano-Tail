@@ -14,6 +14,7 @@ use std::sync::{OnceLock, RwLock};
 static DEFAULT: OnceLock<PathBuf> = OnceLock::new();
 static DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
 static CBZ: AtomicBool = AtomicBool::new(false);
+static HASH: AtomicBool = AtomicBool::new(false);
 const TMP: &str = "_tmp";
 const SIDECAR: &str = "nano.json";
 
@@ -40,6 +41,10 @@ pub fn default_dir() -> Option<PathBuf> {
 pub fn apply(folder: &str, format: Format) {
     *DIR.write().unwrap() = if folder.is_empty() { default_dir() } else { Some(crate::portable::resolve(folder)) };
     CBZ.store(format == Format::Cbz, Ordering::Relaxed);
+}
+
+pub fn set_hash(on: bool) {
+    HASH.store(on, Ordering::Relaxed);
 }
 
 pub fn dir() -> Option<PathBuf> {
@@ -78,13 +83,62 @@ pub fn series_dir(source: &Source, title: &str) -> Option<PathBuf> {
     Some(source_dir(source)?.join(valid_name(title, 240)))
 }
 
-/// Mihon's chapter folder name: "scanlator_name", or just the name.
-pub fn chapter_name(chapter: &Value) -> String {
+/// Short hex suffix derived from the chapter URL so similarly named chapters stay distinct.
+fn chapter_hash(chapter: &Value) -> String {
+    use sha2::Digest;
+    let url = chapter["url"].as_str().unwrap_or_default();
+    if url.is_empty() {
+        return String::new();
+    }
+    let d = sha2::Sha256::digest(url.as_bytes());
+    format!("{:02x}{:02x}{:02x}", d[0], d[1], d[2])
+}
+
+/// Plain Mihon chapter folder name: "scanlator_name", or just the name.
+pub fn chapter_name_plain(chapter: &Value) -> String {
     let name = chapter["name"].as_str().filter(|n| !n.trim().is_empty()).unwrap_or("Chapter");
     match chapter["scanlator"].as_str().filter(|s| !s.trim().is_empty()) {
         Some(group) => valid_name(&format!("{group}_{name}"), MAX_NAME_BYTES),
         None => valid_name(name, MAX_NAME_BYTES),
     }
+}
+
+/// Chapter folder name with the URL hash appended when present.
+pub fn chapter_name_hashed(chapter: &Value) -> String {
+    let base = chapter_name_plain(chapter);
+    let h = chapter_hash(chapter);
+    if h.is_empty() {
+        base
+    } else {
+        format!("{base}_{h}")
+    }
+}
+
+/// Chapter folder name according to the current filename hash setting.
+pub fn chapter_name(chapter: &Value) -> String {
+    if HASH.load(Ordering::Relaxed) {
+        chapter_name_hashed(chapter)
+    } else {
+        chapter_name_plain(chapter)
+    }
+}
+
+/// Returns the saved folder or archive stem matching `chapter`, trying the active style then the alternate.
+pub fn matching_name(names: &HashSet<String>, chapter: &Value) -> Option<String> {
+    let primary = chapter_name(chapter);
+    if names.contains(&primary) {
+        return Some(primary);
+    }
+    let alt = if HASH.load(Ordering::Relaxed) {
+        chapter_name_plain(chapter)
+    } else {
+        chapter_name_hashed(chapter)
+    };
+    (alt != primary && names.contains(&alt)).then_some(alt)
+}
+
+pub fn has_chapter(names: &HashSet<String>, chapter: &Value) -> bool {
+    matching_name(names, chapter).is_some()
 }
 
 /// Finished chapters in a series folder, by name: a folder of pages or a `.cbz` archive.
@@ -115,13 +169,21 @@ pub fn downloaded(source: &Source, title: &str) -> HashSet<String> {
 /// A downloaded chapter's page files in reading order, if it's downloaded.
 pub fn local_pages(source: &Source, title: &str, chapter: &Value) -> Option<Vec<PathBuf>> {
     let series = series_dir(source, title)?;
-    let name = chapter_name(chapter);
-    let dir = series.join(&name);
-    if !dir.is_dir() {
-        let archive = ["cbz", "zip"].iter().map(|e| series.join(format!("{name}.{e}"))).find(|p| p.is_file())?;
-        return extract(&archive);
+    let primary = chapter_name(chapter);
+    let alt = if HASH.load(Ordering::Relaxed) { chapter_name_plain(chapter) } else { chapter_name_hashed(chapter) };
+    let candidates = std::iter::once(primary.clone()).chain((alt != primary).then_some(alt));
+    for name in candidates {
+        let dir = series.join(&name);
+        if dir.is_dir() {
+            if let Some(pages) = images_in(&dir) {
+                return Some(pages);
+            }
+        }
+        if let Some(archive) = ["cbz", "zip"].iter().map(|e| series.join(format!("{name}.{e}"))).find(|p| p.is_file()) {
+            return extract(&archive);
+        }
     }
-    images_in(&dir)
+    None
 }
 
 fn images_in(dir: &Path) -> Option<Vec<PathBuf>> {
@@ -183,11 +245,14 @@ fn pack(pages: &Path, archive: &Path) -> Result<(), String> {
 
 pub fn delete(source: &Source, title: &str, chapter: &Value) {
     if let Some(dir) = series_dir(source, title) {
-        let name = chapter_name(chapter);
-        let _ = std::fs::remove_dir_all(dir.join(&name));
-        let _ = std::fs::remove_dir_all(dir.join(format!("{name}{TMP}")));
-        let _ = std::fs::remove_file(dir.join(format!("{name}.cbz")));
-        let _ = std::fs::remove_file(dir.join(format!("{name}.zip")));
+        let plain = chapter_name_plain(chapter);
+        let hashed = chapter_name_hashed(chapter);
+        for name in std::iter::once(plain.clone()).chain((hashed != plain).then_some(hashed)) {
+            let _ = std::fs::remove_dir_all(dir.join(&name));
+            let _ = std::fs::remove_dir_all(dir.join(format!("{name}{TMP}")));
+            let _ = std::fs::remove_file(dir.join(format!("{name}.cbz")));
+            let _ = std::fs::remove_file(dir.join(format!("{name}.zip")));
+        }
     }
 }
 
@@ -459,7 +524,7 @@ async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncA
     let dir = series_dir(&job.source, &job.title).ok_or("No downloads folder")?;
     let name = chapter_name(&job.chapter);
     let done = dir.join(&name);
-    if done.is_dir() || chapter_names(&dir).contains(&name) {
+    if done.is_dir() || has_chapter(&chapter_names(&dir), &job.chapter) {
         return Ok(());
     }
     let tmp = dir.join(format!("{name}{TMP}"));
@@ -619,6 +684,26 @@ mod tests {
         assert_eq!(chapter_name(&json!({ "name": "Ch. 1", "scanlator": "Team" })), "Team_Ch. 1");
         assert_eq!(chapter_name(&json!({ "name": "Ch. 1", "scanlator": "" })), "Ch. 1");
         assert_eq!(chapter_name(&json!({ "name": " " })), "Chapter");
+    }
+
+    #[test]
+    fn chapter_hash_appends_suffix_and_matches_both_variants() {
+        let ch = json!({ "name": "Ch. 1", "url": "/chapter/abc" });
+        let plain = chapter_name_plain(&ch);
+        let hashed = chapter_name_hashed(&ch);
+        assert_eq!(plain, "Ch. 1");
+        assert_eq!(hashed.len(), plain.len() + 7);
+        assert!(hashed.starts_with("Ch. 1_"));
+        assert!(hashed[plain.len() + 1..].chars().all(|c| c.is_ascii_hexdigit()));
+
+        let no_url = json!({ "name": "Ch. 2" });
+        assert_eq!(chapter_name_hashed(&no_url), "Ch. 2");
+
+        let plain_set = HashSet::from([plain.clone()]);
+        let hashed_set = HashSet::from([hashed.clone()]);
+        assert!(has_chapter(&plain_set, &ch));
+        assert!(has_chapter(&hashed_set, &ch));
+        assert_eq!(matching_name(&hashed_set, &ch), Some(hashed));
     }
 
     #[test]
