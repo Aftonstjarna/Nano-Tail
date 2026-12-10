@@ -144,17 +144,32 @@ fn status_label(status: i64) -> &'static str {
     }
 }
 
-/// A tracker status label, from the track's status number. Kept simple rather than per-tracker.
-fn track_status_label(status: i64) -> &'static str {
+/// The display order Animetail uses for publication status groups.
+fn status_order(status: i64) -> i64 {
     match status {
-        1 => "Reading",
-        2 => "Planning",
-        3 => "Completed",
-        4 => "Dropped",
-        5 => "On hold",
-        6 => "Re-reading",
-        _ => "Unknown",
+        1 => 0, // Ongoing
+        3 => 1, // Licensed
+        5 => 2, // Cancelled
+        6 => 3, // On hiatus
+        4 => 4, // Publishing finished
+        2 => 5, // Completed
+        _ => 6, // Unknown
     }
+}
+
+/// A tracker's own status number mapped to a common reading-list state, with the order Animetail
+/// groups them in. The per-tracker numbers differ (MangaUpdates counts from zero, Kitsu has no
+/// repeating, and so on), so the raw number alone means the wrong thing.
+fn track_status(tracker: i64, status: i64) -> Option<(i64, &'static str)> {
+    let (order, label) = match tracker {
+        1 => match status { 1 => (0, "Reading"), 7 => (1, "Repeating"), 6 => (2, "Plan to read"), 3 => (3, "On hold"), 2 => (4, "Completed"), 4 => (5, "Dropped"), _ => return None },
+        2 => match status { 1 => (0, "Reading"), 6 => (1, "Repeating"), 5 => (2, "Plan to read"), 3 => (3, "On hold"), 2 => (4, "Completed"), 4 => (5, "Dropped"), _ => return None },
+        3 => match status { 1 => (0, "Reading"), 5 => (2, "Plan to read"), 3 => (3, "On hold"), 2 => (4, "Completed"), 4 => (5, "Dropped"), _ => return None },
+        7 => match status { 0 => (0, "Reading"), 1 => (2, "Plan to read"), 4 => (3, "On hold"), 2 => (4, "Completed"), 3 => (5, "Dropped"), _ => return None },
+        11 => match status { 1 => (0, "Reading"), 6 => (1, "Repeating"), 5 => (2, "Plan to read"), 2 => (4, "Completed"), 4 => (5, "Dropped"), _ => return None },
+        _ => return None,
+    };
+    Some((order, label))
 }
 
 /// A library group under a non-default grouping: its header name and its members' positions in `shown`.
@@ -1235,14 +1250,12 @@ impl Library {
                     let genre = self.series[series].manga["genre"].as_str().unwrap_or_default();
                     let mut tags: Vec<&str> = genre.split(',').map(str::trim).filter(|t| !t.is_empty()).collect();
                     tags.dedup();
-                    if tags.is_empty() {
-                        add_to_group(&mut by_name, "Untagged".to_string(), pos);
-                    } else {
-                        for tag in tags {
-                            add_to_group(&mut by_name, tag.to_string(), pos);
-                        }
+                    for tag in tags {
+                        add_to_group(&mut by_name, tag.to_string(), pos);
                     }
                 }
+                // Animetail drops tags with too few members and leaves untagged series out entirely.
+                by_name.retain(|(_, items)| items.len() > 3);
                 by_name.sort_by(|a, b| a.0.cmp(&b.0));
                 groups = by_name.into_iter().map(|(name, items)| Group { name, items }).collect();
             }
@@ -1250,28 +1263,26 @@ impl Library {
                 let mut by_status: Vec<(i64, String, Vec<usize>)> = vec![];
                 for (pos, &series) in self.shown.iter().enumerate() {
                     let status = self.series[series].manga["status"].as_i64().unwrap_or(0);
-                    match by_status.iter_mut().find(|(s, _, _)| *s == status) {
+                    match by_status.iter_mut().find(|(o, _, _)| *o == status_order(status)) {
                         Some((_, _, items)) => items.push(pos),
-                        None => by_status.push((status, status_label(status).to_string(), vec![pos])),
+                        None => by_status.push((status_order(status), status_label(status).to_string(), vec![pos])),
                     }
                 }
-                by_status.sort_by_key(|(s, _, _)| *s);
+                by_status.sort_by_key(|(o, _, _)| *o);
                 groups = by_status.into_iter().map(|(_, name, items)| Group { name, items }).collect();
             }
             LibraryGroup::TrackStatus => {
-                let mut by_name: Vec<(String, Vec<usize>)> = vec![];
+                let mut by_status: Vec<(i64, String, Vec<usize>)> = vec![];
                 for (pos, &series) in self.shown.iter().enumerate() {
-                    let tracks = &self.series[series].tracks;
-                    if tracks.is_empty() {
-                        add_to_group(&mut by_name, "Not tracked".to_string(), pos);
-                    } else {
-                        for t in tracks {
-                            add_to_group(&mut by_name, format!("{} · {}", crate::track::name(t.tracker), track_status_label(t.status)), pos);
-                        }
+                    let first = self.series[series].tracks.iter().find_map(|t| track_status(t.tracker, t.status));
+                    let (order, label) = first.unwrap_or((6, "Not tracked"));
+                    match by_status.iter_mut().find(|(o, _, _)| *o == order) {
+                        Some((_, _, items)) => items.push(pos),
+                        None => by_status.push((order, label.to_string(), vec![pos])),
                     }
                 }
-                by_name.sort_by(|a, b| a.0.cmp(&b.0));
-                groups = by_name.into_iter().map(|(name, items)| Group { name, items }).collect();
+                by_status.sort_by_key(|(o, _, _)| *o);
+                groups = by_status.into_iter().map(|(_, name, items)| Group { name, items }).collect();
             }
             LibraryGroup::Ungrouped => {
                 let mut by_cat: Vec<(String, Vec<usize>)> = vec![];
@@ -2244,14 +2255,31 @@ mod tests {
     }
 
     #[test]
-    fn track_status_labels_map_status_numbers() {
-        assert_eq!(super::track_status_label(1), "Reading");
-        assert_eq!(super::track_status_label(2), "Planning");
-        assert_eq!(super::track_status_label(3), "Completed");
-        assert_eq!(super::track_status_label(4), "Dropped");
-        assert_eq!(super::track_status_label(5), "On hold");
-        assert_eq!(super::track_status_label(6), "Re-reading");
-        assert_eq!(super::track_status_label(0), "Unknown");
+    fn status_groups_follow_animetail_order() {
+        let order = super::status_order;
+        assert!(order(1) < order(3)); // Ongoing before Licensed
+        assert!(order(3) < order(5)); // Licensed before Cancelled
+        assert!(order(5) < order(6)); // Cancelled before On hiatus
+        assert!(order(6) < order(4)); // On hiatus before Publishing finished
+        assert!(order(4) < order(2)); // Publishing finished before Completed
+        assert!(order(2) < order(0)); // Completed before Unknown
+    }
+
+    #[test]
+    fn tracker_statuses_are_mapped_per_service() {
+        // MyAnimeList: 1 reading, 2 completed, 4 dropped, 7 re-reading.
+        assert_eq!(super::track_status(1, 1), Some((0, "Reading")));
+        assert_eq!(super::track_status(1, 7), Some((1, "Repeating")));
+        assert_eq!(super::track_status(1, 2), Some((4, "Completed")));
+        assert_eq!(super::track_status(1, 4), Some((5, "Dropped")));
+        assert_eq!(super::track_status(1, 99), None);
+        // MangaUpdates counts from zero: 0 is Reading, 3 is Dropped.
+        assert_eq!(super::track_status(7, 0), Some((0, "Reading")));
+        assert_eq!(super::track_status(7, 3), Some((5, "Dropped")));
+        // AniList uses 5 for Plan to read, not 6.
+        assert_eq!(super::track_status(2, 5), Some((2, "Plan to read")));
+        // An unknown tracker maps to nothing.
+        assert_eq!(super::track_status(999, 1), None);
     }
 
     #[test]
