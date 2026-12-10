@@ -706,6 +706,9 @@ pub struct Prefs {
     /// Categories whose downloads are kept, even when remove_after_read is on.
     #[serde(default)]
     pub remove_exclude_categories: Vec<i64>,
+    /// How many chapters before the read one to also remove, when remove_after_read is on.
+    #[serde(default)]
+    pub remove_after_read_offset: i64,
     /// Downloads only unread chapters, when auto-download is on.
     #[serde(default)]
     pub auto_download_unread_only: bool,

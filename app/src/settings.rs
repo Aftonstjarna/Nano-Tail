@@ -518,6 +518,15 @@ impl Render for Settings {
             "When remove after read is on, bookmarked chapters stay unless this is on.".into(),
             div().child(bookmark_chip("remove-bookmarked-keep", "Keep", false, self.store.clone())).child(bookmark_chip("remove-bookmarked-remove", "Remove", true, self.store.clone())),
         );
+        let remove_offset = self.store.read(cx).prefs().remove_after_read_offset;
+        let offset_chip = |id: &'static str, label: &'static str, value: i64, store: Entity<Store>| {
+            small_button(id, label, remove_offset == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.remove_after_read_offset = value)))
+        };
+        let remove_offset_row = row(
+            "Remove N before it",
+            "When remove after read is on, also delete this many chapters before the read one.".into(),
+            div().child(offset_chip("offset-0", "0", 0, self.store.clone())).child(offset_chip("offset-1", "1", 1, self.store.clone())).child(offset_chip("offset-2", "2", 2, self.store.clone())).child(offset_chip("offset-3", "3", 3, self.store.clone())).child(offset_chip("offset-4", "4", 4, self.store.clone())),
+        );
         let excluded = self.store.read(cx).prefs().remove_exclude_categories.clone();
         let cats = self.store.read(cx).categories();
         let exclude_rows: Vec<_> = cats
@@ -1816,7 +1825,7 @@ impl Render for Settings {
                     .child(fonts_note)
             })
             .when(show_categories, |d| d.child(section("Categories")).child(categories))
-            .when(show_downloads, |d| d.child(section("Downloads")).child(downloads).child(unread_row).child(include_cats).child(skip_cats).child(location).child(kind).child(slots_row).child(speed_row).child(remove_read_row).child(remove_bookmarked_row).child(exclude_cats))
+            .when(show_downloads, |d| d.child(section("Downloads")).child(downloads).child(unread_row).child(include_cats).child(skip_cats).child(location).child(kind).child(slots_row).child(speed_row).child(remove_read_row).child(remove_bookmarked_row).child(remove_offset_row).child(exclude_cats))
             .when(show_nsfw, |d| d.child(section("NSFW")).child(nsfw_rows).child(nsfw_categories).child(nsfw_note))
             .when(show_tracking, |d| d.child(section("Tracking")).child(tracking))
             .when(show_sync, |d| d.child(section("Sync")).child(sync))

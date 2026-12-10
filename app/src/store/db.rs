@@ -315,6 +315,7 @@ fn settings(d: &Data) -> Settings {
             ("download_slots", int(p.download_slots as i64)),
             ("download_speed_limit", int(p.download_speed_limit)),
             ("remove_bookmarked", flag(p.remove_bookmarked)),
+            ("remove_after_read_offset", int(p.remove_after_read_offset)),
             ("reader_fullscreen", flag(p.reader_fullscreen)),
             ("chapters_oldest_first", flag(p.chapters_oldest_first)),
             ("updates_off", flag(p.updates_off)),
@@ -512,6 +513,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.download_slots = num("download_slots", p.download_slots as i64) as u32;
     p.download_speed_limit = num("download_speed_limit", p.download_speed_limit);
     p.remove_bookmarked = on("remove_bookmarked", p.remove_bookmarked);
+    p.remove_after_read_offset = num("remove_after_read_offset", p.remove_after_read_offset);
     p.reader_fullscreen = on("reader_fullscreen", p.reader_fullscreen);
     p.chapters_oldest_first = on("chapters_oldest_first", p.chapters_oldest_first);
     p.updates_off = on("updates_off", p.updates_off);
@@ -1161,6 +1163,7 @@ mod tests {
                 auto_download: true,
                 remove_after_read: true,
                 remove_bookmarked: true,
+                remove_after_read_offset: 2,
                 remove_exclude_categories: vec![1, 2],
                 auto_download_unread_only: true,
                 auto_update_track: true,
@@ -1314,6 +1317,7 @@ mod tests {
         expected.prefs.pinned.clear();
         expected.prefs.remove_after_read = false;
         expected.prefs.remove_bookmarked = false;
+        expected.prefs.remove_after_read_offset = 0;
         expected.prefs.remove_exclude_categories.clear();
         expected.prefs.auto_download_unread_only = false;
         expected.prefs.auto_update_track = false;

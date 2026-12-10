@@ -191,22 +191,27 @@ pub fn delete(source: &Source, title: &str, chapter: &Value) {
     }
 }
 
-/// Removes a chapter's download after it's marked read, when the settings say to and the
-/// chapter isn't kept for being bookmarked or in an excluded category.
+/// Removes a chapter's download after it's marked read, when the settings say to, plus the
+/// chosen number of chapters before it, unless they're bookmarked or in an excluded category.
 pub fn remove_after_read(source: &Source, manga: &Value, chapter: &Value, store: &crate::store::Store) {
     let prefs = store.prefs();
     if !prefs.remove_after_read {
         return;
     }
-    let url = chapter["url"].as_str().unwrap_or_default();
     let Some(series) = store.get(&source.id, manga["url"].as_str().unwrap_or_default()) else { return };
-    if !prefs.remove_bookmarked && series.bookmarks.contains(url) {
-        return;
+    let title = manga["title"].as_str().unwrap_or_default();
+    let idx = series.chapters.iter().position(|c| c["url"] == chapter["url"]).unwrap_or(usize::MAX);
+    // The just-read chapter and the ones before it in the list, newest first.
+    for c in series.chapters.iter().skip(idx).take(1 + prefs.remove_after_read_offset.max(0) as usize) {
+        let url = c["url"].as_str().unwrap_or_default();
+        if !prefs.remove_bookmarked && series.bookmarks.contains(url) {
+            continue;
+        }
+        if series.categories.iter().any(|o| prefs.remove_exclude_categories.contains(o)) {
+            continue;
+        }
+        delete(source, title, c);
     }
-    if series.categories.iter().any(|o| prefs.remove_exclude_categories.contains(o)) {
-        return;
-    }
-    delete(source, manga["title"].as_str().unwrap_or_default(), chapter);
 }
 
 /// A series with chapters on disk, as found by `scan`.
