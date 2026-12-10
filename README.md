@@ -77,7 +77,7 @@ Builds for macOS, Windows and Linux (x64 and ARM64) come from the Build workflow
 |-------|-------|
 | macOS | `.dmg` (drag Nano to Applications) |
 | Windows | `.msi` (installs for your user without admin rights, with a Start menu entry and a desktop shortcut) |
-| Linux | `.flatpak` (`flatpak install nano-tail-linux-x64.flatpak`) |
+| Linux | `.flatpak` (`flatpak install nano-linux-x64.flatpak`) |
 
 The macOS app isn't signed yet. The first time, right-click it and choose Open, or run `xattr -cr /Applications/Nano.app`.
 

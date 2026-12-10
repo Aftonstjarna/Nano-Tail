@@ -10,8 +10,8 @@ use semver::Version;
 use serde::Deserialize;
 use std::time::Duration;
 
-const LATEST: &str = "https://api.github.com/repos/SELECT-stupidity-FROM-discord/NanoYomi/releases/latest";
-const RELEASES: &str = "https://github.com/SELECT-stupidity-FROM-discord/NanoYomi/";
+const LATEST: &str = "https://api.github.com/repos/Aftonstjarna/Nano-Tail/releases/latest";
+const RELEASES: &str = "https://github.com/Aftonstjarna/Nano-Tail/";
 const EVERY_MS: i64 = 24 * 60 * 60 * 1000;
 
 #[derive(Clone)]
