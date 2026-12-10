@@ -733,7 +733,7 @@ impl MangaView {
                         this.row_menu = None;
                         this.refresh_downloaded(cx);
                     })))
-                } else if self.source.installed {
+                } else if self.source.installed && self.source.id != crate::local::ID {
                     d.child(item("download", "Download".into()).on_click(cx.listener(move |this, _, _, cx| this.download(vec![i], cx))))
                 } else {
                     d
@@ -898,7 +898,7 @@ impl MangaView {
             format!("{} of {}", self.visible.len(), self.chapters.len())
         };
         let picker = (self.groups.len() > 1).then(|| self.scanlator_menu(&self.groups.clone(), cx));
-        let download = (self.source.installed && !self.local && !self.visible.is_empty()).then(|| self.download_menu(cx));
+        let download = (self.source.installed && !self.local && self.source.id != crate::local::ID && !self.visible.is_empty()).then(|| self.download_menu(cx));
         let oldest_first = self.store.read(cx).prefs().chapters_oldest_first;
         let sort = div()
             .id("sort-chapters")

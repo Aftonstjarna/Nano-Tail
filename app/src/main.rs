@@ -18,6 +18,7 @@ mod host;
 mod images;
 mod input;
 mod library;
+mod local;
 mod manga;
 mod menu;
 mod migrate;
@@ -422,6 +423,9 @@ pub struct Source {
 
 impl Source {
     pub async fn call(&self, cx: &mut AsyncApp, op: &str, mut params: Value) -> Result<Value, String> {
+        if self.id == crate::local::ID {
+            return crate::local::handle(op, params);
+        }
         params["source"] = self.id.clone().into();
         call(&self.host, cx, op, params).await
     }
@@ -1119,6 +1123,7 @@ fn main() {
     cache_db::open(&data_dir.join("cache.db"));
     page_cache::set_dir(data_dir.join("pages"));
     downloads::set_dir(data_dir.join("downloads"));
+    local::set_dir(data_dir.join("local"));
     // Kagane serves JPEG XL, which `image` only decodes through this hook.
     jxl_oxide::integration::register_image_decoding_hook();
     fonts::set_dir(data_dir.join("fonts"));

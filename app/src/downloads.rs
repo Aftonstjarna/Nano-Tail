@@ -140,7 +140,7 @@ fn extract_root() -> PathBuf {
 }
 
 /// Unpacks an archive's pages to a scratch folder, since pages are read from files. Cleared at launch.
-fn extract(archive: &Path) -> Option<Vec<PathBuf>> {
+pub(crate) fn extract(archive: &Path) -> Option<Vec<PathBuf>> {
     use std::hash::{Hash, Hasher};
     let meta = archive.metadata().ok()?;
     let mut hash = std::hash::DefaultHasher::new();
@@ -405,10 +405,14 @@ async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncA
                 None => {
                     let path = job.source.call(cx, "download", json!({ "page": page })).await?;
                     let path = PathBuf::from(path.as_str().ok_or("no file from host")?);
+                    // Pages from the local folder are the user's files; leave them where they are.
+                    let ephemeral = job.source.id != crate::local::ID;
                     cx.background_executor()
                         .spawn(async move {
                             let bytes = std::fs::read(&path).map_err(|e| e.to_string());
-                            let _ = std::fs::remove_file(&path);
+                            if ephemeral {
+                                let _ = std::fs::remove_file(&path);
+                            }
                             bytes
                         })
                         .await?

@@ -42,7 +42,7 @@ impl Registry {
         let this = Registry {
             host,
             data_dir,
-            sources: vec![],
+            sources: vec![crate::local::info()],
             installed: HashSet::new(),
             versions: Default::default(),
             icons: Default::default(),
@@ -140,7 +140,7 @@ impl Registry {
             .cloned()
             .collect();
         let prefs = store.prefs();
-        out.sort_by_key(|s| (!prefs.pinned.contains(&s.pkg), prefs.source_order.iter().position(|id| *id == s.id).unwrap_or(usize::MAX)));
+        out.sort_by_key(|s| (s.id != crate::local::ID, !prefs.pinned.contains(&s.pkg), prefs.source_order.iter().position(|id| *id == s.id).unwrap_or(usize::MAX)));
         out
     }
 

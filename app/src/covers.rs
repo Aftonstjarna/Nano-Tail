@@ -59,6 +59,15 @@ fn fresh(path: &Path) -> bool {
 pub async fn load_cover(source: &Source, cx: &mut gpui::AsyncApp, url: &str) -> Result<Picture, String> {
     let size = || images::fill((CARD_W * 2.) as u32, (CARD_H * 2.) as u32);
     let read = move |p: PathBuf| async move { images::decode_bytes(std::fs::read(&p).map_err(|e| e.to_string())?, size()).await };
+    // A local cover is the file in the series folder. The cache below keeps the image it downloads
+    // by moving it, which would take the cover out of the library.
+    if source.id == crate::local::ID {
+        let path = PathBuf::from(url);
+        if !path.is_file() {
+            return Err("That series has no cover image".into());
+        }
+        return cx.background_executor().spawn(read(path)).await;
+    }
     let cached = cache_path(url);
     if let Some(p) = cached.clone().filter(|p| fresh(p)) {
         if let Ok(picture) = cx.background_executor().spawn(read(p)).await {
