@@ -54,6 +54,8 @@ Nano-Tail builds against [`Aftonstjarna/gpui`](https://github.com/Aftonstjarna/g
 
 ## Animetail Parity Audit
 
+`0.x` releases track progress toward Animetail desktop feature parity, and `v1.0.0` marks reaching full desktop parity with Animetail.
+
 Code-level comparison against Animetail (`04a2e84`), updated through `ui-rewrite` (`4a2feaa`):
 
 | Area | Status | What Nano-Tail has | Open gaps |
