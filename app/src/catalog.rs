@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 const CARD_MIN: f32 = 300.;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Section {
     Installed,
     Available,
@@ -414,6 +414,19 @@ impl Catalog {
         self.registry.update(cx, |r, cx| r.uninstall(&e.pkg, cx));
     }
 
+    /// Installed extensions whose repo lists a newer version.
+    fn updates(&self, cx: &Context<Self>) -> Vec<Ext> {
+        let registry = self.registry.read(cx);
+        self.installed.iter().filter(|e| !e.key.is_empty() && registry.versions.get(&e.pkg).is_some_and(|v| *v != e.version)).cloned().collect()
+    }
+
+    fn update_all(&mut self, cx: &mut Context<Self>) {
+        let updates = self.updates(cx);
+        for e in updates {
+            self.registry.update(cx, |r, cx| r.install(e, cx));
+        }
+    }
+
     fn icon(&mut self, e: &Ext, size: f32, cx: &mut Context<Self>) -> AnyElement {
         let url = Some(e.icon_url.as_str()).filter(|u| !u.is_empty());
         let image = self.icons.get(&self.cache, Some(Fetch::Icon), url, |c: &mut Catalog| &mut c.icons, cx);
@@ -580,7 +593,7 @@ impl Catalog {
                     Section::Installed => ("INSTALLED", self.installed.len(), self.installed_open),
                     Section::Available => ("AVAILABLE", self.available.len(), self.available_open),
                 };
-                div()
+                let mut header = div()
                     .id(name)
                     .px(u(crate::page_pad()))
                     .pt(u(24.))
@@ -597,7 +610,11 @@ impl Catalog {
                             .text_color(rgb(crate::theme().on_surface_faint))
                             .when(!open, |d| d.with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2)))),
                     )
-                    .child(div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(crate::theme().on_surface_faint)).child(format!("{name} · {count}")))
+                    .child(div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(crate::theme().on_surface_faint)).child(format!("{name} · {count}")));
+                if section == Section::Installed && !self.updates(cx).is_empty() {
+                    header = header.child(div().flex_1()).child(small_button("update-all", "Update all", true).on_click(cx.listener(|this, _, _, cx| this.update_all(cx))));
+                }
+                header
                     .on_click(cx.listener(move |this, _, _, cx| {
                         match section {
                             Section::Installed => this.installed_open = !this.installed_open,

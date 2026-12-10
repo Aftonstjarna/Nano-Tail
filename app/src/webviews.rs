@@ -3,7 +3,7 @@
 
 use crate::host::Host;
 use futures::StreamExt;
-use gpui::{App, AppContext, Context, IntoElement, Render, Styled, Window, div, px, size};
+use gpui::{App, AppContext, Context, Entity, IntoElement, Render, Styled, Window, div, px, size};
 #[cfg(not(target_os = "linux"))]
 use gpui::{Bounds, WindowBounds, WindowHandle, WindowOptions};
 use serde_json::{Value, json};
@@ -111,6 +111,22 @@ pub struct WebViewHost {
     presented: Option<i64>,
 }
 
+struct Shared(Entity<WebViewHost>);
+impl gpui::Global for Shared {}
+
+/// Clears cookies and other browsing data from the shared webview context. No-op when no webview
+/// has opened yet, and the persistent store is only fully cleared by a live view.
+pub fn clear_cookies(cx: &mut gpui::App) {
+    let shared = cx.try_global::<Shared>().map(|s| s.0.clone());
+    if let Some(shared) = shared {
+        shared.update(cx, |host, _| {
+            for view in host.views.values() {
+                let _ = view.clear_all_browsing_data();
+            }
+        });
+    }
+}
+
 impl Render for WebViewHost {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().size_full()
@@ -123,7 +139,11 @@ pub fn start(cx: &mut App, host: Arc<Host>) {
     native::start(cx);
     cx.spawn(async move |cx| {
         #[cfg(target_os = "linux")]
-        let linux_host = cx.update(|cx| cx.new(|_| WebViewHost { host: host.clone(), views: HashMap::new(), presented: None }));
+        let linux_host = cx.update(|cx| {
+            let web = cx.new(|_| WebViewHost { host: host.clone(), views: HashMap::new(), presented: None });
+            cx.set_global(Shared(web.clone()));
+            web
+        });
         #[cfg(not(target_os = "linux"))]
         let mut window: Option<WindowHandle<WebViewHost>> = None;
         while let Some(msg) = requests.next().await {

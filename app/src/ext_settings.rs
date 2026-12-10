@@ -233,6 +233,27 @@ impl Render for ExtSettings {
                     }
                 })))
         });
+        let bulk = (self.sources.len() > 1).then(|| {
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(u(6.))
+                .pb(u(8.))
+                .child(small_button("ext-enable-all", "Enable all", false).on_click(cx.listener(|this, _, _, cx| {
+                    let langs: Vec<String> = this.sources.iter().map(|s| s.lang.clone()).collect();
+                    this.shown = langs.clone();
+                    let pkg = this.pkg.clone();
+                    this.store.update(cx, |s, cx| s.set_languages(&pkg, langs, cx));
+                    cx.notify();
+                })))
+                .child(small_button("ext-disable-all", "Disable all", false).on_click(cx.listener(|this, _, _, cx| {
+                    this.shown.clear();
+                    let pkg = this.pkg.clone();
+                    this.store.update(cx, |s, cx| s.set_languages(&pkg, vec![], cx));
+                    cx.notify();
+                })))
+        });
+        let clear_cookies = div().pb(u(8.)).child(small_button("ext-clear-cookies", "Clear cookies", false).on_click(|_, _, cx| crate::webviews::clear_cookies(cx)));
         div()
             .id("ext-settings")
             .occlude()
@@ -265,7 +286,9 @@ impl Render for ExtSettings {
                     .px(u(24.))
                     .pb(u(24.))
                     .children(languages)
+                    .children(bulk)
                     .children(in_browse)
+                    .child(clear_cookies)
                     .when(!self.status.is_empty(), |d| d.child(div().py(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(self.status.clone())))
                     .children(rows),
             )
