@@ -458,16 +458,25 @@ impl Reader {
             cx.notify();
             return;
         }
-        if self.mode == Mode::Paged && self.zoom <= 1.01 && self.store.read(cx).prefs().wheel_turn_pages {
+        let (wheel_on, wheel_sens) = {
+            let p = self.store.read(cx).prefs();
+            (p.wheel_turn_pages, p.wheel_sensitivity())
+        };
+        if self.mode == Mode::Paged && self.zoom <= 1.01 && wheel_on {
             cx.stop_propagation();
             let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
             let forward = self.forward();
             if !ev.delta.precise() {
-                self.wheel_accum = 0.;
+                if self.wheel_at.elapsed() > Duration::from_millis(400) {
+                    self.wheel_accum = 0.;
+                }
+                self.wheel_at = Instant::now();
                 self.swipe_x = 0.;
                 self.wheel_gen += 1;
-                if let Some(dir) = wheel_discrete_dir(dx, dy, forward) {
-                    self.go_with_slide(dir, window, cx);
+                if let Some(dir) = wheel_discrete_dir(dx, dy, forward)
+                    && let Some(turn) = wheel_discrete_step(&mut self.wheel_accum, dir, wheel_sens)
+                {
+                    self.go_with_slide(turn, window, cx);
                 }
             } else {
                 if ev.touch_phase == TouchPhase::Started || self.wheel_at.elapsed() > Duration::from_millis(250) {
@@ -476,7 +485,7 @@ impl Reader {
                 self.wheel_at = Instant::now();
                 let step = if dx.abs() > dy.abs() { -dx * forward as f32 } else { -dy };
                 self.wheel_accum += step;
-                let threshold = (f32::from(self.viewport.width) * 0.12).clamp(48., 110.);
+                let threshold = wheel_turn_threshold(f32::from(self.viewport.width), wheel_sens);
                 if self.wheel_accum.abs() >= threshold {
                     let dir = if self.wheel_accum > 0. { 1 } else { -1 };
                     self.wheel_accum = 0.;
@@ -2443,6 +2452,7 @@ impl Reader {
                         })),
                     ],
                 ));
+                let wheel_sens = prefs.wheel_sensitivity();
                 div()
                     .flex()
                     .flex_col()
@@ -2450,6 +2460,28 @@ impl Reader {
                     .child(group(if paged { "Tap zones (paged)" } else { "Tap zones (long strip)" }, tap_chips))
                     .child(group("Invert tap zones", invert_chips))
                     .child(compact_grid(toggles))
+                    .when(paged && wheel_turn, |d| {
+                        let e = cx.entity().downgrade();
+                        d.child(crate::slider::slider(
+                            "dlg-wheel-sens",
+                            "Scroll wheel sensitivity",
+                            wheel_sens as i32,
+                            25,
+                            200,
+                            false,
+                            crate::theme().primary,
+                            format!("{wheel_sens}%"),
+                            self.slider_drag.clone(),
+                            Rc::new(move |v, _, cx| {
+                                let sens = v.clamp(25, 200) as u8;
+                                let _ = e.update(cx, |this, cx| {
+                                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.wheel_turn_sensitivity = sens));
+                                    cx.notify();
+                                });
+                            }),
+                            None,
+                        ))
+                    })
             }
             SettingsTab::Display => {
                 let pos_chips = [
@@ -3088,6 +3120,25 @@ fn wheel_discrete_dir(dx: f32, dy: f32, forward: isize) -> Option<isize> {
         Some(if dy < 0. { 1 } else { -1 })
     } else if dx != 0. {
         Some(if dx < 0. { forward } else { -forward })
+    } else {
+        None
+    }
+}
+
+fn wheel_turn_threshold(viewport_width: f32, sensitivity: u8) -> f32 {
+    let base = (viewport_width * 0.12).clamp(48., 110.);
+    base * (100. / sensitivity.clamp(25, 200) as f32)
+}
+
+fn wheel_discrete_step(accum: &mut f32, dir: isize, sensitivity: u8) -> Option<isize> {
+    let step = dir as f32 * (sensitivity.clamp(25, 200) as f32 / 100.);
+    if (*accum > 0. && step < 0.) || (*accum < 0. && step > 0.) {
+        *accum = 0.;
+    }
+    *accum += step;
+    if accum.abs() >= 1.0 {
+        *accum = 0.;
+        Some(dir)
     } else {
         None
     }
@@ -4354,6 +4405,30 @@ mod tests {
         assert_eq!(decoded.get_pixel(0, 1).0, [255, 0, 0, 255]);
         assert_eq!(decoded.get_pixel(2, 1).0, [0, 0, 255, 255]);
         assert_eq!(decoded.get_pixel(4, 2).0, [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn wheel_sensitivity_scales_threshold_and_discrete_notches() {
+        use super::{wheel_discrete_step, wheel_turn_threshold};
+
+        let normal = wheel_turn_threshold(800., 100);
+        let sensitive = wheel_turn_threshold(800., 200);
+        let stiff = wheel_turn_threshold(800., 50);
+        assert!((normal - 96.).abs() < 0.01);
+        assert!((sensitive - 48.).abs() < 0.01);
+        assert!((stiff - 192.).abs() < 0.01);
+
+        let mut accum = 0.;
+        assert_eq!(wheel_discrete_step(&mut accum, 1, 100), Some(1));
+        assert_eq!(accum, 0.);
+
+        assert_eq!(wheel_discrete_step(&mut accum, 1, 50), None);
+        assert_eq!(wheel_discrete_step(&mut accum, 1, 50), Some(1));
+
+        // Reversing direction clears partial notch accumulation instead of fighting it.
+        assert_eq!(wheel_discrete_step(&mut accum, 1, 50), None);
+        assert_eq!(wheel_discrete_step(&mut accum, -1, 50), None);
+        assert_eq!(wheel_discrete_step(&mut accum, -1, 50), Some(-1));
     }
 }
 

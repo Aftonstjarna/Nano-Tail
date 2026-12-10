@@ -523,6 +523,7 @@ impl Render for Settings {
             .child(div().flex_none().flex().gap(u(6.)).children(caps))
             .child(clear_pages);
         let categories = self.store.read(cx).categories();
+        let cat_len = categories.len();
         let default_category_row = div()
             .py(u(10.))
             .flex()
@@ -532,8 +533,11 @@ impl Render for Settings {
             .border_color(rgb(crate::theme().outline_variant))
             .child(div().flex_1().min_w_0().truncate().child("Default"))
             .child(div().flex_none().text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).child("Built-in"));
-        let category_rows = std::iter::once(default_category_row).chain(categories.into_iter().map(|c| {
+        let category_rows = std::iter::once(default_category_row).chain((0..cat_len).map(|i| {
+            let c = &categories[i];
             let order = c.order;
+            let prev = (i > 0).then(|| categories[i - 1].order);
+            let next = (i + 1 < cat_len).then(|| categories[i + 1].order);
             div()
                 .py(u(10.))
                 .flex()
@@ -542,11 +546,34 @@ impl Render for Settings {
                 .border_b_1()
                 .border_color(rgb(crate::theme().outline_variant))
                 .child(div().flex_1().min_w_0().truncate().child(c.name.clone()))
-                .child(small_button(("delete-category", order as usize), "Delete", false).on_click(cx.listener(move |this, _, _, cx| {
-                    this.store.update(cx, |s, cx| s.remove_category(order, cx));
-                    crate::sync::run(this.store.clone(), cx);
-                })))
-        }));
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(u(6.))
+                        .when_some(prev, |d, target| {
+                            d.child(small_button(("up-category", order as usize), "↑", false).on_click(cx.listener(move |this, _, _, cx| {
+                                this.store.update(cx, |s, cx| {
+                                    s.reorder_category(order, target, cx);
+                                });
+                                crate::sync::run(this.store.clone(), cx);
+                            })))
+                        })
+                        .when_some(next, |d, target| {
+                            d.child(small_button(("down-category", order as usize), "↓", false).on_click(cx.listener(move |this, _, _, cx| {
+                                this.store.update(cx, |s, cx| {
+                                    s.reorder_category(order, target, cx);
+                                });
+                                crate::sync::run(this.store.clone(), cx);
+                            })))
+                        })
+                        .child(small_button(("delete-category", order as usize), "Delete", false).on_click(cx.listener(move |this, _, _, cx| {
+                            this.store.update(cx, |s, cx| s.remove_category(order, cx));
+                            crate::sync::run(this.store.clone(), cx);
+                        }))),
+                )
+        }).collect::<Vec<_>>());
         let category_dial = self.store.read(cx).prefs().category_dial;
         let category_picker = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
             small_button(id, label, category_dial == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.category_dial = value)))
@@ -1808,7 +1835,10 @@ impl Render for Settings {
             })),
         );
 
-        let wheel_turn = self.store.read(cx).prefs().wheel_turn_pages;
+        let (wheel_turn, wheel_sens) = {
+            let p = self.store.read(cx).prefs();
+            (p.wheel_turn_pages, p.wheel_sensitivity())
+        };
         let wheel_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
             small_button(id, label, wheel_turn == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.wheel_turn_pages = value)))
         };
@@ -1831,6 +1861,36 @@ impl Render for Settings {
                     .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("In paged mode, scrolling turns pages smoothly when not zoomed in.")),
             )
             .child(div().flex_none().flex().gap(u(6.)).child(wheel_chip("wheel-turn-off", "Off", false, self.store.clone())).child(wheel_chip("wheel-turn-on", "On", true, self.store.clone())));
+        let wheel_sens_row = div()
+            .w_full()
+            .py(u(12.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .flex_col()
+            .gap(u(6.))
+            .child(crate::slider::slider(
+                "set-wheel-sens",
+                "Scroll wheel sensitivity",
+                wheel_sens as i32,
+                25,
+                200,
+                false,
+                crate::theme().primary,
+                format!("{wheel_sens}%"),
+                self.slider_drag.clone(),
+                {
+                    let store = self.store.clone();
+                    Rc::new(move |v, _, cx| {
+                        let sens = v.clamp(25, 200) as u8;
+                        store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.wheel_turn_sensitivity = sens));
+                    })
+                },
+                None,
+            ))
+            .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
+                "Higher turns pages with less scroll; lower requires more notches or trackpad distance.",
+            ));
 
         let bar_buttons = [
             (crate::store::ReaderBarButton::Chapters, "Chapters", prefs.reader_bar_shows(crate::store::ReaderBarButton::Chapters)),
@@ -2701,11 +2761,7 @@ impl Render for Settings {
         };
         let show_appearance = show(SettingsTab::Appearance, "Appearance", "theme mode light dark system pure black custom density touch classic color scheme sidebar icons kanji tabs labels");
         let show_fonts = show(SettingsTab::Appearance, "Fonts", "font family sans serif mono cjk typeface");
-        let show_reading = show(SettingsTab::Reading, "Reading", "reading mode ltr rtl vertical paged single double page layout spacing gap crop borders split wide pages order image scale fit width height original zoom start automatic left right center webtoon side padding scrubber position height tap zones long strip invert always show long tap menu export folder downloads save page spread fullscreen scroll wheel turn pages bottom bar background black gray white page number keep screen on awake color filter brightness grayscale invert inverted blend multiply screen overlay lighten darken rgba dimming tint skip read duplicate chapters eink e-ink flash duration interval");
         let show_categories = show(SettingsTab::Library, "Categories", "category tabs organize library picker dial tabs shelves categorized display sort");
-        let show_library_display = show(SettingsTab::Library, "Library display", "display mode grid list compact comfortable cover only badges unread downloaded local language");
-        let show_downloads = show(SettingsTab::Library, "Downloads", "auto download location folder cbz pages remove read bookmarked exclude categories slots speed limit ahead hash");
-        let show_library_updates = show(SettingsTab::Library, "Library updates", "check new chapters interval update categories smart skip unread unstarted completed badge refresh");
         let show_nsfw = show(SettingsTab::Library, "NSFW", "nsfw adult mature hide filter content warning safe mixed 18+");
         let show_tracking = show(SettingsTab::Services, "Tracking", "tracker anilist mal mangabaka mangaupdates shiksha login update read mark read ask always never smart sync refresh add");
         let show_sync = show(SettingsTab::Services, "Sync", "sync server host key device");
@@ -3210,6 +3266,133 @@ impl Render for Settings {
         let show_troubleshooting = show(SettingsTab::Advanced, "Troubleshooting", "troubleshooting logs log viewer verbose crash dump export debug");
         let show_storage = show(SettingsTab::Advanced, "Storage", "storage cache covers pages clear");
         let show_memory = show(SettingsTab::Advanced, "Memory", "memory heap ram host jvm");
+        let filter_rows = |sec: &str, rows: Vec<(&'static str, gpui::AnyElement)>| -> Vec<gpui::AnyElement> {
+            rows.into_iter()
+                .filter(|(kw, _)| !searching || row_matches(&query, sec, kw))
+                .map(|(_, el)| el)
+                .collect()
+        };
+
+        let mut reading_rows: Vec<(&'static str, gpui::AnyElement)> = vec![
+            ("reading mode ltr rtl vertical paged switcher shortcut", reading.into_any_element()),
+        ];
+        if paged_mode {
+            reading_rows.push(("page layout single double spread paged", page_layout.into_any_element()));
+        }
+        reading_rows.push(("page spacing gap margins", page_spacing.into_any_element()));
+        reading_rows.push(("image scale fit width height original screen paged", image_scale_row.into_any_element()));
+        if paged_mode {
+            reading_rows.push(("zoom start position automatic left right center", zoom_start_row.into_any_element()));
+        }
+        reading_rows.push(("webtoon side padding margin long strip", padding_row.into_any_element()));
+        reading_rows.push(("crop borders trim margins paged long strip", crop_row.into_any_element()));
+        if paged_mode {
+            reading_rows.push(("split wide pages spreads single", split_row.into_any_element()));
+            if split_wide {
+                reading_rows.push(("split order invert wide spreads", split_invert_row.into_any_element()));
+            }
+        }
+        reading_rows.push(("scrubber position bottom left right auto", scrubber_pos_row.into_any_element()));
+        if scrubber_pos != crate::store::ScrubberPosition::Bottom {
+            reading_rows.push(("scrubber height length vertical", scrubber_height_row.into_any_element()));
+        }
+        reading_rows.push(("tap zones paged preset custom", tap_zones_row.into_any_element()));
+        reading_rows.push(("invert tap zones paged horizontal vertical", tap_invert_row.into_any_element()));
+        reading_rows.push(("tap zones long strip vertical preset custom", vert_tap_zones_row.into_any_element()));
+        reading_rows.push(("invert tap zones long strip vertical", vert_tap_invert_row.into_any_element()));
+        reading_rows.push(("show tap zones always open guide", tap_show_row.into_any_element()));
+        reading_rows.push(("long tap menu page actions export save cover", long_tap_row.into_any_element()));
+        reading_rows.push(("export folder downloads save page spread directory path", export_dir_row.into_any_element()));
+        reading_rows.push(("fullscreen window", fullscreen.into_any_element()));
+        reading_rows.push(("reader background theme black gray white", bg_row.into_any_element()));
+        reading_rows.push(("show page number counter hud", page_num_row.into_any_element()));
+        reading_rows.push(("keep screen on awake dim lock sleep", awake_row.into_any_element()));
+        reading_rows.push(("scroll wheel turns pages smooth paged", wheel_turn_row.into_any_element()));
+        if wheel_turn || searching {
+            reading_rows.push(("scroll wheel sensitivity threshold notches speed turns pages", wheel_sens_row.into_any_element()));
+        }
+        reading_rows.push(("eink e-ink flash page change", flash_row.into_any_element()));
+        if flash_on {
+            reading_rows.push(("eink e-ink flash duration ms", flash_duration_row.into_any_element()));
+            reading_rows.push(("eink e-ink flash interval turns", flash_interval_row.into_any_element()));
+            reading_rows.push(("eink e-ink flash color black white", flash_color_row.into_any_element()));
+        }
+        reading_rows.push(("bottom bar controls toolbar chapters mode layout spacing zoom", bar_row.into_any_element()));
+        reading_rows.push(("skip read duplicate chapters", skip_row.into_any_element()));
+        reading_rows.push(("custom brightness dimming color filter", brightness_enable_row.into_any_element()));
+        if filter.custom_brightness {
+            reading_rows.push(("brightness slider dim dimming color filter", brightness_slider_row.into_any_element()));
+        }
+        reading_rows.push(("color filter rgba tint overlay", filter_enable_row.into_any_element()));
+        if filter.enabled {
+            reading_rows.push(("color filter presets warm sepia cool rgba", filter_presets_row.into_any_element()));
+            reading_rows.push(("color filter red green blue alpha rgba sliders", filter_rgba_row.into_any_element()));
+            reading_rows.push(("color filter blend mode multiply screen overlay lighten darken", filter_blend_row.into_any_element()));
+        }
+        reading_rows.push(("grayscale black white color filter", grayscale_row.into_any_element()));
+        reading_rows.push(("invert colors color filter negative", invert_row.into_any_element()));
+        let visible_reading = if searching || active_tab == SettingsTab::Reading {
+            filter_rows("Reading", reading_rows)
+        } else {
+            vec![]
+        };
+        let show_reading = !visible_reading.is_empty();
+
+        let visible_library_display = if searching || active_tab == SettingsTab::Library {
+            filter_rows(
+                "Library display",
+                vec![
+                    ("display mode grid list compact comfortable cover only", library_display_row.into_any_element()),
+                    ("cover badges unread downloaded local language", library_badges_row.into_any_element()),
+                ],
+            )
+        } else {
+            vec![]
+        };
+        let show_library_display = !visible_library_display.is_empty();
+
+        let visible_downloads = if searching || active_tab == SettingsTab::Library {
+            filter_rows(
+                "Downloads",
+                vec![
+                    ("download new chapters auto download", downloads.into_any_element()),
+                    ("unread only auto download", unread_row.into_any_element()),
+                    ("download in categories include auto", include_cats.into_any_element()),
+                    ("skip categories exclude auto download", skip_cats.into_any_element()),
+                    ("downloads folder location directory path", location.into_any_element()),
+                    ("download format cbz pages archive", kind.into_any_element()),
+                    ("chapter filename hash url collision", hash_row.into_any_element()),
+                    ("download slots concurrent", slots_row.into_any_element()),
+                    ("speed limit rate kib mib", speed_row.into_any_element()),
+                    ("download ahead queue reading", ahead_row.into_any_element()),
+                    ("remove after read delete", remove_read_row.into_any_element()),
+                    ("also remove bookmarked delete", remove_bookmarked_row.into_any_element()),
+                    ("remove n before offset delete", remove_offset_row.into_any_element()),
+                    ("excluded categories remove delete", exclude_cats.into_any_element()),
+                ],
+            )
+        } else {
+            vec![]
+        };
+        let show_downloads = !visible_downloads.is_empty();
+
+        let visible_library_updates = if searching || active_tab == SettingsTab::Library {
+            filter_rows(
+                "Library updates",
+                vec![
+                    ("check new chapters interval launch hours weekly", interval_row.into_any_element()),
+                    ("smart update rules skip unread unstarted completed", smart_update_row.into_any_element()),
+                    ("updates badge sidebar unread count", updates_badge_row.into_any_element()),
+                    ("refresh library now manual check", refresh_library_row.into_any_element()),
+                    ("update in categories include", upd_include_cats.into_any_element()),
+                    ("skip categories exclude update", upd_exclude_cats.into_any_element()),
+                ],
+            )
+        } else {
+            vec![]
+        };
+        let show_library_updates = !visible_library_updates.is_empty();
+
         let any_shown = show_appearance
             || show_fonts
             || show_reading
@@ -3293,51 +3476,16 @@ impl Render for Settings {
             .child(div().w_full().flex().items_center().justify_between().gap_4().child(heading("Settings", "")).child(search_bar))
             .child(tabs)
             .when(show_appearance, |d| d.child(section("Appearance")).child(appearance))
-            .when(show_reading, |d| {
-                d.child(section("Reading"))
-                    .child(reading)
-                    .when(paged_mode, |d| d.child(page_layout))
-                    .child(page_spacing)
-                    .child(image_scale_row)
-                    .when(paged_mode, |d| d.child(zoom_start_row))
-                    .child(padding_row)
-                    .child(crop_row)
-                    .when(paged_mode, |d| d.child(split_row))
-                    .when(paged_mode && split_wide, |d| d.child(split_invert_row))
-                    .child(scrubber_pos_row)
-                    .when(scrubber_pos != crate::store::ScrubberPosition::Bottom, |d| d.child(scrubber_height_row))
-                    .child(tap_zones_row)
-                    .child(tap_invert_row)
-                    .child(vert_tap_zones_row)
-                    .child(vert_tap_invert_row)
-                    .child(tap_show_row)
-                    .child(long_tap_row)
-                    .child(export_dir_row)
-                    .child(fullscreen)
-                    .child(bg_row)
-                    .child(page_num_row)
-                    .child(awake_row)
-                    .child(wheel_turn_row)
-                    .child(flash_row)
-                    .when(flash_on, |d| d.child(flash_duration_row).child(flash_interval_row).child(flash_color_row))
-                    .child(bar_row)
-                    .child(skip_row)
-                    .child(brightness_enable_row)
-                    .when(filter.custom_brightness, |d| d.child(brightness_slider_row))
-                    .child(filter_enable_row)
-                    .when(filter.enabled, |d| d.child(filter_presets_row).child(filter_rgba_row).child(filter_blend_row))
-                    .child(grayscale_row)
-                    .child(invert_row)
-            })
+            .when(show_reading, |d| d.child(section("Reading")).children(visible_reading))
             .when(show_fonts, |d| {
                 d.child(section("Fonts"))
                     .child(div().w_full().border_t_1().border_color(rgb(crate::theme().outline_variant)).children(font_rows))
                     .child(fonts_note)
             })
             .when(show_categories, |d| d.child(section("Categories")).child(categories))
-            .when(show_library_display, |d| d.child(section("Library display")).child(library_display_row).child(library_badges_row))
-            .when(show_downloads, |d| d.child(section("Downloads")).child(downloads).child(unread_row).child(include_cats).child(skip_cats).child(location).child(kind).child(hash_row).child(slots_row).child(speed_row).child(ahead_row).child(remove_read_row).child(remove_bookmarked_row).child(remove_offset_row).child(exclude_cats))
-            .when(show_library_updates, |d| d.child(section("Library updates")).child(interval_row).child(smart_update_row).child(updates_badge_row).child(refresh_library_row).child(upd_include_cats).child(upd_exclude_cats))
+            .when(show_library_display, |d| d.child(section("Library display")).children(visible_library_display))
+            .when(show_downloads, |d| d.child(section("Downloads")).children(visible_downloads))
+            .when(show_library_updates, |d| d.child(section("Library updates")).children(visible_library_updates))
             .when(show_nsfw, |d| d.child(section("NSFW")).child(nsfw_rows).child(nsfw_categories).child(nsfw_note))
             .when(show_tracking, |d| d.child(section("Tracking")).child(tracking))
             .when(show_sync, |d| d.child(section("Sync")).child(sync))
@@ -3419,6 +3567,10 @@ fn checkbox(id: impl Into<gpui::ElementId>, title: impl Into<gpui::SharedString>
         )
 }
 
+fn row_matches(query: &str, section_title: &str, row_keywords: &str) -> bool {
+    section_matches(query, section_title, row_keywords)
+}
+
 fn section_matches(query: &str, title: &str, keywords: &str) -> bool {
     let tokens: Vec<String> = query.split_whitespace().map(|t| t.to_lowercase()).collect();
     if tokens.is_empty() {
@@ -3430,7 +3582,7 @@ fn section_matches(query: &str, title: &str, keywords: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::section_matches;
+    use super::{row_matches, section_matches};
 
     #[test]
     fn settings_search_matches_tokens_case_insensitively() {
@@ -3439,5 +3591,11 @@ mod tests {
         assert!(section_matches("TAP", "Reading", "scrubber tap zones"));
         assert!(section_matches("scrubber height", "Reading", "scrubber position height"));
         assert!(!section_matches("scrubber solver", "Reading", "scrubber position height"));
+
+        // Row-level filtering surfaces only matching rows (e.g. "scroll") inside Reading.
+        assert!(row_matches("scroll", "Reading", "scroll wheel turns pages smooth paged"));
+        assert!(row_matches("scroll", "Reading", "scroll wheel sensitivity threshold notches speed turns pages"));
+        assert!(!row_matches("scroll", "Reading", "tap zones paged preset custom"));
+        assert!(!row_matches("scroll", "Reading", "color filter rgba tint overlay"));
     }
 }

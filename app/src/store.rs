@@ -820,6 +820,10 @@ fn default_flash_interval() -> u32 {
     1
 }
 
+fn default_wheel_sensitivity() -> u8 {
+    100
+}
+
 fn locale_is_japanese(locale: &str) -> bool {
     let first = locale.split(':').find(|s| !s.trim().is_empty()).unwrap_or_default().trim();
     let lang = first.split(['_', '-', '.', '@']).next().unwrap_or_default();
@@ -923,6 +927,9 @@ pub struct Prefs {
     /// In paged mode, scroll wheel turns pages smoothly when unzoomed.
     #[serde(default)]
     pub wheel_turn_pages: bool,
+    /// Scroll wheel page-turn sensitivity percentage (`25..=200`, default `100`).
+    #[serde(default = "default_wheel_sensitivity")]
+    pub wheel_turn_sensitivity: u8,
     #[serde(default)]
     pub reader_bar_hidden: Vec<ReaderBarButton>,
     #[serde(default)]
@@ -1178,6 +1185,7 @@ impl Default for Prefs {
             skip_read: Default::default(),
             skip_dupe: Default::default(),
             wheel_turn_pages: Default::default(),
+            wheel_turn_sensitivity: 100,
             reader_bar_hidden: Default::default(),
             sidebar_collapsed: Default::default(),
             sidebar_icons: default_sidebar_icons(),
@@ -1288,6 +1296,14 @@ fn resolve_export_dir_with(configured: &str, home: Option<&Path>, default: PathB
 }
 
 impl Prefs {
+    pub fn wheel_sensitivity(&self) -> u8 {
+        if self.wheel_turn_sensitivity == 0 {
+            100
+        } else {
+            self.wheel_turn_sensitivity.clamp(25, 200)
+        }
+    }
+
     pub fn toggle_pin(&mut self, pkg: &str) {
         match self.pinned.iter().position(|p| p == pkg) {
             Some(i) => _ = self.pinned.remove(i),
@@ -1972,6 +1988,70 @@ impl Store {
             }
         }
         self.data.categories_changed = true;
+    }
+
+    /// Moves the category with order `from_order` into the slot of `to_order`, keeping every
+    /// series membership and category-scoped preference aligned via the returned old->new map.
+    fn reorder_category_orders(&mut self, from_order: i64, to_order: i64) -> std::collections::HashMap<i64, i64> {
+        let mut indices: Vec<usize> = (0..self.data.categories.len()).collect();
+        indices.sort_by_key(|&i| self.data.categories[i].order);
+        let old_orders: Vec<i64> = indices.iter().map(|&i| self.data.categories[i].order).collect();
+        let Some(from_pos) = old_orders.iter().position(|&o| o == from_order) else {
+            return Default::default();
+        };
+        let Some(to_pos) = old_orders.iter().position(|&o| o == to_order) else {
+            return Default::default();
+        };
+        if from_pos == to_pos {
+            return Default::default();
+        }
+        let moved = indices.remove(from_pos);
+        indices.insert(to_pos, moved);
+        let mut remap = std::collections::HashMap::with_capacity(indices.len());
+        for (new_pos, idx) in indices.into_iter().enumerate() {
+            let old_order = self.data.categories[idx].order;
+            let new_order = old_orders[new_pos];
+            remap.insert(old_order, new_order);
+            self.data.categories[idx].order = new_order;
+        }
+        for s in &mut self.data.series {
+            for o in &mut s.categories {
+                if let Some(&next) = remap.get(o) {
+                    *o = next;
+                }
+            }
+        }
+        let p = &mut self.data.prefs;
+        for list in [
+            &mut p.nsfw_categories,
+            &mut p.remove_exclude_categories,
+            &mut p.auto_download_include,
+            &mut p.auto_download_exclude,
+            &mut p.library_update_include,
+            &mut p.library_update_exclude,
+        ] {
+            for o in list.iter_mut() {
+                if let Some(&next) = remap.get(o) {
+                    *o = next;
+                }
+            }
+        }
+        p.category_sorts = p
+            .category_sorts
+            .iter()
+            .map(|(&k, &v)| (*remap.get(&k).unwrap_or(&k), v))
+            .collect();
+        self.data.categories_changed = true;
+        remap
+    }
+
+    pub fn reorder_category(&mut self, from_order: i64, to_order: i64, cx: &mut Context<Self>) -> std::collections::HashMap<i64, i64> {
+        let remap = self.reorder_category_orders(from_order, to_order);
+        if !remap.is_empty() {
+            self.save_soon(cx);
+            cx.notify();
+        }
+        remap
     }
 
     pub(crate) fn categories_changed(&self) -> bool {
@@ -3199,4 +3279,37 @@ fn default_category_matches_empty_and_does_not_collide_with_order_zero() {
     assert!(!matches_category_scope(&[], &[DEFAULT_CATEGORY], &[DEFAULT_CATEGORY]));
     assert!(matches_category_scope(&[0], &[0], &[DEFAULT_CATEGORY]));
     assert!(!matches_category_scope(&[], &[0], &[]));
+}
+
+#[cfg(test)]
+#[test]
+fn reordering_categories_remaps_series_and_prefs() {
+    let mut store = Store::load(std::env::temp_dir().join("nano-no-such-reorder.json"));
+    store.data.categories = vec![
+        Category { name: "Alpha".into(), order: 0, flags: 0, uid: 1, version: 1 },
+        Category { name: "Beta".into(), order: 1, flags: 0, uid: 2, version: 1 },
+        Category { name: "Gamma".into(), order: 2, flags: 0, uid: 3, version: 1 },
+    ];
+    let mut s_alpha = Series::new("s".into(), "S".into(), serde_json::json!({ "url": "/a" }));
+    s_alpha.categories = vec![0];
+    let mut s_gamma = Series::new("s".into(), "S".into(), serde_json::json!({ "url": "/g" }));
+    s_gamma.categories = vec![2, 1];
+    store.data.series = vec![s_alpha, s_gamma];
+    store.data.prefs.nsfw_categories = vec![2, DEFAULT_CATEGORY];
+    store.data.prefs.category_sorts.insert(2, (LibrarySort::DateAdded, true));
+    store.data.prefs.category_sorts.insert(DEFAULT_CATEGORY, (LibrarySort::Title, false));
+
+    let remap = store.reorder_category_orders(2, 0);
+    assert_eq!(remap.get(&2), Some(&0));
+    assert_eq!(remap.get(&0), Some(&1));
+    assert_eq!(remap.get(&1), Some(&2));
+
+    let ordered: Vec<(String, i64)> = store.categories().into_iter().map(|c| (c.name, c.order)).collect();
+    assert_eq!(ordered, vec![("Gamma".into(), 0), ("Alpha".into(), 1), ("Beta".into(), 2)]);
+    assert_eq!(store.data.series[0].categories, [1]);
+    assert_eq!(store.data.series[1].categories, [0, 2]);
+    assert_eq!(store.data.prefs.nsfw_categories, [0, DEFAULT_CATEGORY]);
+    assert_eq!(store.data.prefs.category_sorts.get(&0), Some(&(LibrarySort::DateAdded, true)));
+    assert_eq!(store.data.prefs.category_sorts.get(&DEFAULT_CATEGORY), Some(&(LibrarySort::Title, false)));
+    assert!(store.categories_changed());
 }

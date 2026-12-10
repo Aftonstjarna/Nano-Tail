@@ -26,6 +26,9 @@ use std::sync::Arc;
 const UPDATES: usize = 100;
 const CONTINUE_READING_SIZE: usize = 10;
 
+#[derive(Clone)]
+struct DraggedTab(i64);
+
 pub struct Resume {
     pub source: Source,
     pub manga: Value,
@@ -1552,6 +1555,9 @@ impl Library {
                         .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(crate::theme().on_surface)))
                         .child(label)
                 };
+                let pos = self.shelves.iter().position(|c| c.order == order);
+                let prev_order = pos.filter(|&p| p > 0).map(|p| self.shelves[p - 1].order);
+                let next_order = pos.and_then(|p| self.shelves.get(p + 1)).map(|c| c.order);
                 let menu = div()
                     .id("cat-menu")
                     .occlude()
@@ -1562,6 +1568,12 @@ impl Library {
                     .border_color(rgb(crate::theme().outline))
                     .bg(rgb(crate::theme().surface_container_high))
                     .shadow_lg()
+                    .when_some(prev_order, |d, prev| {
+                        d.child(item("cat-move-left", "Move left").on_click(cx.listener(move |this, _, _, cx| this.reorder_shelf(order, prev, cx))))
+                    })
+                    .when_some(next_order, |d, next| {
+                        d.child(item("cat-move-right", "Move right").on_click(cx.listener(move |this, _, _, cx| this.reorder_shelf(order, next, cx))))
+                    })
                     .child(item("cat-rename", "Rename...").on_click(cx.listener(move |this, _, window, cx| this.open_cat_edit(Some(order), window, cx))))
                     .child(item("cat-delete", "Delete").on_click(cx.listener(move |this, _, _, cx| {
                         this.cat_menu = None;
@@ -1581,8 +1593,25 @@ impl Library {
             .into_any_element()
     }
 
+    fn reorder_shelf(&mut self, from_order: i64, to_order: i64, cx: &mut Context<Self>) {
+        let remap = self.store.update(cx, |s, cx| s.reorder_category(from_order, to_order, cx));
+        if !remap.is_empty() {
+            if let Some(cur) = self.category
+                && let Some(&next) = remap.get(&cur)
+            {
+                self.category = Some(next);
+            }
+            self.cat_menu = None;
+            self.relayout = true;
+            crate::sync::run(self.store.clone(), cx);
+            cx.notify();
+        }
+    }
+
     fn category_tab(&self, slot: usize, label: String, count: usize, order: Option<i64>, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let on = self.category == order;
+        let drag_label = label.clone();
+        let line: Vec<i64> = self.shelves.iter().map(|c| c.order).collect();
         div()
             .id(("cat-tab", slot))
             .flex_none()
@@ -1617,11 +1646,26 @@ impl Library {
                 }
             }))
             .when_some(order.filter(|&o| o != crate::store::DEFAULT_CATEGORY), |d, order| {
-                d.on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.cat_menu = Some((order, ev.position));
-                    cx.notify();
-                }))
+                let here = order;
+                d.on_drag(DraggedTab(order), move |_, _, _, cx| cx.new(|_| crate::Tip(drag_label.clone().into())))
+                    .drag_over::<DraggedTab>(move |d, from, _, _| {
+                        let at = |o: i64| line.iter().position(|&x| x == o);
+                        if from.0 == here {
+                            d
+                        } else if at(from.0) < at(here) {
+                            d.border_r_2().border_color(rgb(crate::theme().primary))
+                        } else {
+                            d.border_l_2().border_color(rgb(crate::theme().primary))
+                        }
+                    })
+                    .on_drop(cx.listener(move |this, from: &DraggedTab, _, cx| {
+                        this.reorder_shelf(from.0, order, cx);
+                    }))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.cat_menu = Some((order, ev.position));
+                        cx.notify();
+                    }))
             })
     }
 
