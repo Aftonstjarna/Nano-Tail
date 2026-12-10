@@ -14,9 +14,11 @@ use gpui::{
     uniform_list,
 };
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -116,8 +118,8 @@ pub struct Reader {
     /// Last midpoint during a two-finger pinch gesture, for simultaneous panning
     pinch_pos: Option<Point<Pixels>>,
     tap_hint: bool,
-    /// The custom tap grid being edited, while the editor is open.
-    tap_editor: Option<[TapAction; 9]>,
+    /// The custom tap zone rectangles being edited, while the editor is open.
+    tap_editor: Option<TapEditor>,
     /// Bumped to cancel a running double-tap zoom animation.
     zoom_anim: u64,
     /// Keeps the screen from dimming or locking while the reader is open.
@@ -1406,50 +1408,172 @@ impl Reader {
             .into_any_element()
     }
 
-    /// Full-page 3×3 grid for drawing custom tap zones; each tap cycles a cell.
-    fn tap_zone_editor(&self, grid: [TapAction; 9], cx: &mut Context<Self>) -> AnyElement {
-        let cell = |i: usize, action: TapAction| {
-            let (tint, label) = match action {
-                TapAction::Next => (Some(crate::theme().primary), "NEXT"),
-                TapAction::Prev => (Some(crate::theme().secondary), "PREV"),
-                TapAction::Menu => (None, "MENU"),
-            };
-            div()
-                .id(("tap-edit-cell", i))
-                .flex_1()
-                .h_full()
-                .cursor_pointer()
-                .border_1()
-                .border_color(crate::with_alpha(crate::theme().outline, 0xB0))
-                .when_some(tint, |d, t| d.bg(crate::with_alpha(t, 0x55)))
+    /// Full-page custom tap zone editor: drag empty space to draw, drag zones or edges to move/resize.
+    fn tap_zone_editor(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(ed) = self.tap_editor.as_ref() else {
+            return div().into_any_element();
+        };
+        let rtl = self.rtl && self.mode == Mode::Paged;
+        let zone_box = |id_ix: usize, r: TapRect, selected: bool| {
+            let next = is_screen_next(r.action, rtl);
+            let tint = if next { crate::theme().primary } else { crate::theme().secondary };
+            let label = if next { "NEXT" } else { "PREV" };
+            let badge = div()
+                .px(crate::u(14.))
+                .py(crate::u(6.))
+                .rounded(crate::u(10.))
+                .bg(crate::with_alpha(crate::theme().background, 0xCC))
+                .text_size(crate::u(18.))
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(rgb(crate::theme().on_surface))
+                .child(label);
+            let mut d = div()
+                .id(("tap-edit-rect", id_ix))
+                .absolute()
+                .left(relative(r.left))
+                .top(relative(r.top))
+                .w(relative(r.right - r.left))
+                .h(relative(r.bottom - r.top))
+                .bg(crate::with_alpha(tint, if selected { 0x60 } else { 0x42 }))
+                .border_color(if selected { rgb(tint) } else { crate::with_alpha(tint, 0xA0) })
+                .when(selected, |d| d.border_2())
+                .when(!selected, |d| d.border_1())
                 .flex()
                 .items_center()
                 .justify_center()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    if let Some(g) = this.tap_editor.as_mut() {
-                        g[i] = next_tap_action(g[i]);
-                    }
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .px(crate::u(14.))
-                        .py(crate::u(6.))
-                        .rounded(crate::u(10.))
-                        .bg(crate::with_alpha(crate::theme().background, 0xCC))
-                        .text_size(crate::u(20.))
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(rgb(crate::theme().on_surface))
-                        .child(label),
-                )
+                .child(badge);
+            if selected {
+                for &(hx, hy) in &[(0., 0.), (0.5, 0.), (1., 0.), (0., 0.5), (1., 0.5), (0., 1.), (0.5, 1.), (1., 1.)] {
+                    d = d.child(
+                        div()
+                            .absolute()
+                            .left(relative(hx))
+                            .top(relative(hy))
+                            .ml(crate::u(-6.))
+                            .mt(crate::u(-6.))
+                            .size(crate::u(12.))
+                            .rounded_full()
+                            .bg(rgb(tint))
+                            .border_1()
+                            .border_color(rgb(crate::theme().background)),
+                    );
+                }
+            }
+            d
         };
-        let rows = (0..3).map(|r| div().flex().w_full().h(relative(1. / 3.)).children((0..3).map(|c| cell(r * 3 + c, grid[r * 3 + c]))));
+        let preview = match ed.drag {
+            Some(TapDrag::Create { ax, ay, cx: cur_x, cy: cur_y, action }) => {
+                let (l, r) = (ax.min(cur_x), ax.max(cur_x));
+                let (t, b) = (ay.min(cur_y), ay.max(cur_y));
+                let (w, h) = (r - l, b - t);
+                (w > 0.002 && h > 0.002).then(|| {
+                    let next = is_screen_next(action, rtl);
+                    let tint = if next { crate::theme().primary } else { crate::theme().secondary };
+                    let label = if next { "NEXT" } else { "PREV" };
+                    div()
+                        .absolute()
+                        .left(relative(l))
+                        .top(relative(t))
+                        .w(relative(w))
+                        .h(relative(h))
+                        .bg(crate::with_alpha(tint, 0x48))
+                        .border_2()
+                        .border_color(rgb(tint))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(w >= 0.06 && h >= 0.05, |d| {
+                            d.child(
+                                div()
+                                    .px(crate::u(14.))
+                                    .py(crate::u(6.))
+                                    .rounded(crate::u(10.))
+                                    .bg(crate::with_alpha(crate::theme().background, 0xCC))
+                                    .text_size(crate::u(18.))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(rgb(crate::theme().on_surface))
+                                    .child(label),
+                            )
+                        })
+                })
+            }
+            _ => None,
+        };
+        let entity = cx.entity().downgrade();
+        let bar_bounds_hit = ed.bar_bounds.clone();
+        let hit = canvas(|_, _, _| (), move |bounds, _, window, _| {
+            let e = entity.clone();
+            let bb = bar_bounds_hit.clone();
+            window.on_mouse_event(move |ev: &MouseDownEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture && bounds.contains(&ev.position) {
+                    if bb.get().contains(&ev.position) {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    match ev.button {
+                        MouseButton::Left => {
+                            let _ = e.update(cx, |r, cx| r.tap_editor_down(ev.position, bounds, cx));
+                        }
+                        MouseButton::Right => {
+                            let _ = e.update(cx, |r, cx| r.tap_editor_right_click(ev.position, bounds, cx));
+                        }
+                        _ => {}
+                    }
+                }
+            });
+            let e = entity.clone();
+            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture
+                    && ev.pressed_button == Some(MouseButton::Left)
+                    && e.read_with(cx, |r, _| r.tap_editor.as_ref().is_some_and(|ed| ed.drag.is_some())).unwrap_or(false)
+                {
+                    let _ = e.update(cx, |r, cx| r.tap_editor_move(ev.position, bounds, cx));
+                }
+            });
+            let e = entity.clone();
+            window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture
+                    && ev.button == MouseButton::Left
+                    && e.read_with(cx, |r, _| r.tap_editor.as_ref().is_some_and(|ed| ed.drag.is_some())).unwrap_or(false)
+                {
+                    cx.stop_propagation();
+                    let _ = e.update(cx, |r, cx| r.tap_editor_up(cx));
+                }
+            });
+            let e = entity.clone();
+            let bb = bar_bounds_hit;
+            window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    match ev.phase {
+                        TouchPhase::Started if bounds.contains(&ev.start_position) && !bb.get().contains(&ev.start_position) => {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            let _ = e.update(cx, |r, cx| r.tap_editor_down(ev.position, bounds, cx));
+                        }
+                        TouchPhase::Moved if e.read_with(cx, |r, _| r.tap_editor.as_ref().is_some_and(|ed| ed.drag.is_some())).unwrap_or(false) => {
+                            cx.stop_propagation();
+                            let _ = e.update(cx, |r, cx| r.tap_editor_move(ev.position, bounds, cx));
+                        }
+                        TouchPhase::Ended | TouchPhase::Cancelled
+                            if e.read_with(cx, |r, _| r.tap_editor.as_ref().is_some_and(|ed| ed.drag.is_some())).unwrap_or(false) =>
+                        {
+                            cx.stop_propagation();
+                            let _ = e.update(cx, |r, cx| r.tap_editor_up(cx));
+                        }
+                        _ => {}
+                    }
+                }
+            });
+        })
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
         let button = |id: &'static str, label: &'static str, primary: bool| {
             div()
                 .id(id)
                 .h(crate::u(crate::touch_target()))
-                .px(crate::u(20.))
+                .px(crate::u(18.))
                 .rounded(crate::u(24.))
                 .flex()
                 .items_center()
@@ -1460,6 +1584,32 @@ impl Reader {
                 .when(!primary, |d| d.text_color(rgb(crate::theme().on_surface)).hover(|s| s.bg(rgb(crate::theme().surface_container_highest))))
                 .child(label)
         };
+        let next_act = screen_next_action(rtl);
+        let prev_act = screen_prev_action(rtl);
+        let active_action = ed.selected.and_then(|i| ed.rects.get(i)).map(|r| r.action).unwrap_or(ed.brush);
+        let brush_buttons = [("tap-brush-next", "Next", next_act), ("tap-brush-prev", "Prev", prev_act)].into_iter().map(|(id, label, act)| {
+            button(id, label, active_action == act).on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                if let Some(ed) = this.tap_editor.as_mut() {
+                    ed.brush = act;
+                    if let Some(sel) = ed.selected
+                        && let Some(r) = ed.rects.get_mut(sel)
+                    {
+                        r.action = act;
+                    }
+                }
+                cx.notify();
+            }))
+        });
+        let bar_bounds_track = ed.bar_bounds.clone();
+        let bar_tracker = canvas(|_, _, _| (), move |bounds, _, _, _| {
+            bar_bounds_track.set(bounds);
+        })
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        let hair_color = crate::with_alpha(crate::theme().outline, 0x35);
         div()
             .id("tap-zone-editor")
             .absolute()
@@ -1468,9 +1618,34 @@ impl Reader {
             .size_full()
             .bg(crate::with_alpha(crate::theme().background, 0x66))
             .on_click(|_, _, cx| cx.stop_propagation())
-            .flex()
-            .flex_col()
-            .children(rows)
+            .child(div().absolute().top_0().left(relative(1. / 3.)).w(px(1.)).h_full().bg(hair_color))
+            .child(div().absolute().top_0().left(relative(2. / 3.)).w(px(1.)).h_full().bg(hair_color))
+            .child(div().absolute().left_0().top(relative(1. / 3.)).h(px(1.)).w_full().bg(hair_color))
+            .child(div().absolute().left_0().top(relative(2. / 3.)).h(px(1.)).w_full().bg(hair_color))
+            .children(ed.rects.iter().enumerate().map(|(i, r)| zone_box(i, *r, ed.selected == Some(i))))
+            .when_some(preview, |d, p| d.child(p))
+            .child(
+                div()
+                    .absolute()
+                    .top(crate::u(20.))
+                    .left_0()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .px(crate::u(14.))
+                            .py(crate::u(6.))
+                            .rounded(crate::u(16.))
+                            .bg(crate::with_alpha(crate::theme().surface_container_high, 0xE6))
+                            .border_1()
+                            .border_color(rgb(crate::theme().outline))
+                            .text_size(crate::u(13.))
+                            .text_color(rgb(crate::theme().on_surface_variant))
+                            .child("Drag to draw · Drag zones or edges to move & resize · Unmarked area opens menu"),
+                    ),
+            )
+            .child(hit)
             .child(
                 div()
                     .absolute()
@@ -1482,7 +1657,9 @@ impl Reader {
                     .child(
                         div()
                             .id("tap-edit-bar")
+                            .relative()
                             .on_click(|_, _, cx| cx.stop_propagation())
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .p(crate::u(8.))
                             .rounded(crate::u(32.))
                             .bg(rgb(crate::theme().surface_container_high))
@@ -1491,10 +1668,28 @@ impl Reader {
                             .flex()
                             .items_center()
                             .gap(crate::u(8.))
-                            .child(div().px(crate::u(12.)).text_size(crate::u(14.)).text_color(rgb(crate::theme().on_surface_variant)).child("Tap a cell to change it"))
+                            .child(bar_tracker)
+                            .children(brush_buttons)
+                            .child(div().w(px(1.)).h(crate::u(24.)).bg(rgb(crate::theme().outline)))
+                            .when(ed.selected.is_some(), |d| {
+                                d.child(button("tap-edit-delete", "Delete", false).on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(ed) = this.tap_editor.as_mut()
+                                        && let Some(i) = ed.selected.take()
+                                        && i < ed.rects.len()
+                                    {
+                                        ed.rects.remove(i);
+                                    }
+                                    cx.notify();
+                                })))
+                            })
                             .child(button("tap-edit-reset", "Reset", false).on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.tap_editor = Some(DEFAULT_CUSTOM_GRID);
+                                if let Some(ed) = this.tap_editor.as_mut() {
+                                    ed.rects = default_custom_rects();
+                                    ed.selected = None;
+                                    ed.drag = None;
+                                }
                                 cx.notify();
                             })))
                             .child(button("tap-edit-cancel", "Cancel", false).on_click(cx.listener(|this, _, _, cx| {
@@ -1504,11 +1699,12 @@ impl Reader {
                             })))
                             .child(button("tap-edit-save", "Save", true).on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
-                                if let Some(grid) = this.tap_editor.take() {
+                                if let Some(ed) = this.tap_editor.take() {
+                                    let serialized = serialize_custom_tap_rects(&ed.rects);
                                     let paged = this.mode == Mode::Paged;
                                     this.store.update(cx, |s, cx| {
                                         s.edit_prefs(cx, |p| {
-                                            p.custom_tap_zones = tap_grid_string(&grid);
+                                            p.custom_tap_zones = serialized;
                                             if paged {
                                                 p.tap_zones = crate::store::TapZonePreset::Custom;
                                             } else {
@@ -1524,8 +1720,92 @@ impl Reader {
             .into_any_element()
     }
 
+    fn tap_editor_down(&mut self, pos: Point<Pixels>, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+        let Some(ed) = self.tap_editor.as_mut() else {
+            return;
+        };
+        let (nx, ny) = tap_norm(pos, bounds);
+        let tol_x = 18. / f32::from(bounds.size.width).max(1.);
+        let tol_y = 18. / f32::from(bounds.size.height).max(1.);
+        if let Some((idx, edge)) = pick_tap_rect(&ed.rects, ed.selected, nx, ny, tol_x, tol_y) {
+            let rect = ed.rects.remove(idx);
+            ed.rects.push(rect);
+            let last = ed.rects.len() - 1;
+            ed.selected = Some(last);
+            ed.drag = Some(TapDrag::Adjust { index: last, edge, ax: nx, ay: ny, orig: rect, moved: false });
+        } else {
+            ed.selected = None;
+            ed.drag = Some(TapDrag::Create { ax: nx, ay: ny, cx: nx, cy: ny, action: ed.brush });
+        }
+        cx.notify();
+    }
+
+    fn tap_editor_move(&mut self, pos: Point<Pixels>, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+        let Some(ed) = self.tap_editor.as_mut() else {
+            return;
+        };
+        let (nx, ny) = tap_norm(pos, bounds);
+        match ed.drag.as_mut() {
+            Some(TapDrag::Create { cx: cur_x, cy: cur_y, .. }) => {
+                *cur_x = nx;
+                *cur_y = ny;
+                cx.notify();
+            }
+            Some(TapDrag::Adjust { index, edge, ax, ay, orig, moved }) => {
+                let (dx, dy) = (nx - *ax, ny - *ay);
+                if !*moved && dx.abs() <= 0.004 && dy.abs() <= 0.004 {
+                    return;
+                }
+                *moved = true;
+                if let Some(slot) = ed.rects.get_mut(*index) {
+                    *slot = apply_tap_adjust(*orig, *edge, dx, dy);
+                }
+                cx.notify();
+            }
+            None => {}
+        }
+    }
+
+    fn tap_editor_up(&mut self, cx: &mut Context<Self>) {
+        let Some(ed) = self.tap_editor.as_mut() else {
+            return;
+        };
+        if let Some(TapDrag::Create { ax, ay, cx: cur_x, cy: cur_y, action }) = ed.drag.take()
+            && let Some(rect) = rect_from_drag(ax, ay, cur_x, cur_y, action)
+        {
+            ed.rects.push(rect);
+            ed.selected = Some(ed.rects.len() - 1);
+        }
+        cx.notify();
+    }
+
+    fn tap_editor_right_click(&mut self, pos: Point<Pixels>, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+        let Some(ed) = self.tap_editor.as_mut() else {
+            return;
+        };
+        let (nx, ny) = tap_norm(pos, bounds);
+        let tol_x = 18. / f32::from(bounds.size.width).max(1.);
+        let tol_y = 18. / f32::from(bounds.size.height).max(1.);
+        if let Some((idx, _)) = pick_tap_rect(&ed.rects, ed.selected, nx, ny, tol_x, tol_y) {
+            ed.rects.remove(idx);
+            ed.selected = match ed.selected {
+                Some(s) if s == idx => None,
+                Some(s) if s > idx => Some(s - 1),
+                other => other,
+            };
+            ed.drag = None;
+            cx.notify();
+        }
+    }
+
     fn open_tap_editor(&mut self, cx: &mut Context<Self>) {
-        self.tap_editor = Some(parse_tap_grid(&self.store.read(cx).prefs().custom_tap_zones));
+        self.tap_editor = Some(TapEditor {
+            rects: parse_custom_tap_rects(&self.store.read(cx).prefs().custom_tap_zones),
+            selected: None,
+            brush: screen_next_action(self.rtl && self.mode == Mode::Paged),
+            drag: None,
+            bar_bounds: Rc::new(Cell::new(Bounds::default())),
+        });
         self.settings_open = false;
         self.tap_hint = false;
         self.chrome = false;
@@ -2105,15 +2385,33 @@ impl Reader {
         if ev.keystroke.key == "escape" {
             cx.stop_propagation();
         }
+        if let Some(ed) = self.tap_editor.as_mut() {
+            match ev.keystroke.key.as_str() {
+                "escape" => {
+                    if ed.drag.is_some() {
+                        ed.drag = None;
+                    } else {
+                        self.tap_editor = None;
+                    }
+                    cx.notify();
+                }
+                "delete" | "backspace" => {
+                    if let Some(i) = ed.selected.take()
+                        && i < ed.rects.len()
+                    {
+                        ed.rects.remove(i);
+                        cx.notify();
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         let screen = f32::from(self.viewport.height) * 0.85;
         match (self.mode, ev.keystroke.key.as_str()) {
             (_, "=" | "+") => self.set_zoom(self.zoom + ZOOM_STEP, cx),
             (_, "-") => self.set_zoom(self.zoom - ZOOM_STEP, cx),
             (_, "0") => self.set_zoom(1., cx),
-            (_, "escape") if self.tap_editor.is_some() => {
-                self.tap_editor = None;
-                cx.notify();
-            }
             (_, "escape") if self.settings_open => self.toggle_settings(cx),
             (_, "escape") if self.chapter_menu => self.toggle_chapter_menu(cx),
             (_, "escape") => cx.emit(ReaderEvent::Close),
@@ -2571,7 +2869,10 @@ impl Render for Reader {
         let wheel = canvas(|_, _, _| (), move |bounds, _, window, _| {
             let e = entity.clone();
             window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
-                if phase == DispatchPhase::Capture && bounds.contains(&ev.position) && e.read_with(cx, |r, _| !r.chapter_menu && !r.settings_open).unwrap_or(false) {
+                if phase == DispatchPhase::Capture
+                    && bounds.contains(&ev.position)
+                    && e.read_with(cx, |r, _| !r.chapter_menu && !r.settings_open && r.tap_editor.is_none()).unwrap_or(false)
+                {
                     let _ = e.update(cx, |r, cx| r.on_wheel(ev, window, cx));
                 }
             });
@@ -2676,8 +2977,8 @@ impl Render for Reader {
                 .when(!on, |d| d.text_color(rgb(crate::theme().on_surface_variant)).hover(|s| s.bg(rgb(crate::theme().surface_container_highest))))
                 .child(label)
         };
-        if let Some(grid) = self.tap_editor {
-            return root.child(self.tap_zone_editor(grid, cx));
+        if self.tap_editor.is_some() {
+            return root.child(self.tap_zone_editor(cx));
         }
         if self.tap_hint {
             root = root.child(self.tap_zone_overlay(cx));
@@ -3006,24 +3307,87 @@ mod tests {
     }
 
     #[test]
-    fn custom_tap_grid_round_trips_and_maps_cells() {
-        use super::{TapAction, parse_tap_grid, tap_grid_string, tap_zone_action, next_tap_action, DEFAULT_CUSTOM_GRID};
+    fn custom_tap_zones_round_trip_and_support_legacy_grids() {
+        use super::{
+            TapAction, TapRect, default_custom_rects, parse_custom_tap_rects, serialize_custom_tap_rects, tap_zone_action,
+        };
         use crate::store::TapZonePreset::Custom;
 
-        // Bad or missing grids fall back to the default
-        assert_eq!(parse_tap_grid(""), DEFAULT_CUSTOM_GRID);
-        assert_eq!(parse_tap_grid("pn"), DEFAULT_CUSTOM_GRID);
-        let grid = parse_tap_grid("nnnmmmppp");
-        assert_eq!(tap_grid_string(&grid), "nnnmmmppp");
+        // Bad or missing configs fall back to the default side zones
+        assert_eq!(parse_custom_tap_rects(""), default_custom_rects());
+        assert_eq!(parse_custom_tap_rects("pn"), default_custom_rects());
+        assert_eq!(parse_custom_tap_rects("r:bad"), default_custom_rects());
 
-        // Top row next, middle row menu, bottom row previous
+        // Empty custom format keeps all areas as Menu
+        assert!(parse_custom_tap_rects("r:").is_empty());
+        assert_eq!(serialize_custom_tap_rects(&[]), "r:");
+        assert_eq!(tap_zone_action(Custom, "r:", 0.1, 0.5), TapAction::Menu);
+
+        // Legacy 3x3 grid: top row next, middle row menu, bottom row previous
+        let legacy = parse_custom_tap_rects("nnnmmmppp");
+        assert_eq!(legacy.len(), 2);
         assert_eq!(tap_zone_action(Custom, "nnnmmmppp", 0.5, 0.1), TapAction::Next);
         assert_eq!(tap_zone_action(Custom, "nnnmmmppp", 0.9, 0.5), TapAction::Menu);
         assert_eq!(tap_zone_action(Custom, "nnnmmmppp", 0.1, 0.9), TapAction::Prev);
 
-        assert_eq!(next_tap_action(TapAction::Prev), TapAction::Next);
-        assert_eq!(next_tap_action(TapAction::Next), TapAction::Menu);
-        assert_eq!(next_tap_action(TapAction::Menu), TapAction::Prev);
+        // Merged vertical columns in legacy grid match defaults (`p` left, `m` middle, `n` right)
+        assert_eq!(parse_custom_tap_rects("pmnpmnpmn"), default_custom_rects());
+        assert!(parse_custom_tap_rects("mmmmmmmmm").is_empty());
+
+        // Freeform round-trip and overlapping rects resolve topmost-wins (last in list)
+        let rects = vec![
+            TapRect { left: 0.0, top: 0.0, right: 0.6, bottom: 1.0, action: TapAction::Prev },
+            TapRect { left: 0.3, top: 0.2, right: 0.9, bottom: 0.8, action: TapAction::Next },
+        ];
+        let encoded = serialize_custom_tap_rects(&rects);
+        assert!(encoded.starts_with("r:"));
+        let decoded = parse_custom_tap_rects(&encoded);
+        assert_eq!(decoded, rects);
+        assert_eq!(tap_zone_action(Custom, &encoded, 0.1, 0.5), TapAction::Prev);
+        assert_eq!(tap_zone_action(Custom, &encoded, 0.45, 0.5), TapAction::Next);
+        assert_eq!(tap_zone_action(Custom, &encoded, 0.95, 0.5), TapAction::Menu);
+    }
+
+    #[test]
+    fn tap_rect_hit_testing_and_drag_editing() {
+        use super::{ResizeEdge, TapAction, TapRect, apply_tap_adjust, hit_test_tap_rect, pick_tap_rect, rect_from_drag};
+
+        let r = TapRect { left: 0.2, top: 0.2, right: 0.6, bottom: 0.6, action: TapAction::Next };
+        let tol = 0.03;
+
+        // 4 corners, 4 edges, interior, outside
+        assert_eq!(hit_test_tap_rect(r, 0.2, 0.2, tol, tol), Some(ResizeEdge::NW));
+        assert_eq!(hit_test_tap_rect(r, 0.6, 0.2, tol, tol), Some(ResizeEdge::NE));
+        assert_eq!(hit_test_tap_rect(r, 0.2, 0.6, tol, tol), Some(ResizeEdge::SW));
+        assert_eq!(hit_test_tap_rect(r, 0.6, 0.6, tol, tol), Some(ResizeEdge::SE));
+        assert_eq!(hit_test_tap_rect(r, 0.4, 0.2, tol, tol), Some(ResizeEdge::N));
+        assert_eq!(hit_test_tap_rect(r, 0.4, 0.6, tol, tol), Some(ResizeEdge::S));
+        assert_eq!(hit_test_tap_rect(r, 0.2, 0.4, tol, tol), Some(ResizeEdge::W));
+        assert_eq!(hit_test_tap_rect(r, 0.6, 0.4, tol, tol), Some(ResizeEdge::E));
+        assert_eq!(hit_test_tap_rect(r, 0.4, 0.4, tol, tol), Some(ResizeEdge::Move));
+        assert_eq!(hit_test_tap_rect(r, 0.1, 0.4, tol, tol), None);
+
+        // Selection priority & topmost z-order
+        let top = TapRect { left: 0.3, top: 0.3, right: 0.7, bottom: 0.7, action: TapAction::Prev };
+        assert_eq!(pick_tap_rect(&[r, top], None, 0.4, 0.4, tol, tol), Some((1, ResizeEdge::Move)));
+        assert_eq!(pick_tap_rect(&[r, top], Some(0), 0.4, 0.4, tol, tol), Some((0, ResizeEdge::Move)));
+
+        // Move clamps cleanly without shrinking
+        let moved = apply_tap_adjust(r, ResizeEdge::Move, 0.8, -0.5);
+        assert!((moved.left - 0.6).abs() < 1e-5 && (moved.right - 1.0).abs() < 1e-5);
+        assert!(moved.top.abs() < 1e-5 && (moved.bottom - 0.4).abs() < 1e-5);
+
+        // Resize clamps against opposite edge ± MIN_TAP_RECT and [0, 1]
+        let resized = apply_tap_adjust(r, ResizeEdge::W, 0.9, 0.0);
+        assert!((resized.right - 0.6).abs() < 1e-5 && (resized.right - resized.left - 0.04).abs() < 1e-5);
+        let se = apply_tap_adjust(r, ResizeEdge::SE, 1.0, 1.0);
+        assert_eq!(se.right, 1.0);
+        assert_eq!(se.bottom, 1.0);
+
+        // Drag creation handles reversed coordinates and rejects tiny clicks
+        assert_eq!(rect_from_drag(0.1, 0.1, 0.12, 0.12, TapAction::Prev), None);
+        let drawn = rect_from_drag(0.8, 0.7, 0.3, 0.2, TapAction::Prev).unwrap();
+        assert_eq!(drawn, TapRect { left: 0.3, top: 0.2, right: 0.8, bottom: 0.7, action: TapAction::Prev });
     }
 
     #[test]
@@ -3254,7 +3618,7 @@ enum TapAction {
     Menu,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 struct TapRect {
     left: f32,
     top: f32,
@@ -3262,6 +3626,35 @@ struct TapRect {
     bottom: f32,
     action: TapAction,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ResizeEdge {
+    Move,
+    N,
+    S,
+    W,
+    E,
+    NW,
+    NE,
+    SW,
+    SE,
+}
+
+#[derive(Clone, Copy)]
+enum TapDrag {
+    Create { ax: f32, ay: f32, cx: f32, cy: f32, action: TapAction },
+    Adjust { index: usize, edge: ResizeEdge, ax: f32, ay: f32, orig: TapRect, moved: bool },
+}
+
+struct TapEditor {
+    rects: Vec<TapRect>,
+    selected: Option<usize>,
+    brush: TapAction,
+    drag: Option<TapDrag>,
+    bar_bounds: Rc<Cell<Bounds<Pixels>>>,
+}
+
+const MIN_TAP_RECT: f32 = 0.04;
 
 const RIGHT_AND_LEFT_RECTS: &[TapRect] = &[
     TapRect { left: 0.0, top: 0.0, right: 0.25, bottom: 1.0, action: TapAction::Prev },
@@ -3286,43 +3679,211 @@ const KINDLE_RECTS: &[TapRect] = &[
     TapRect { left: 0.33, top: 0.33, right: 1.0, bottom: 1.0, action: TapAction::Next },
 ];
 
-/// The custom grid used until the user saves one: previous on the left, next on the right.
-const DEFAULT_CUSTOM_GRID: [TapAction; 9] = [
-    TapAction::Prev, TapAction::Menu, TapAction::Next,
-    TapAction::Prev, TapAction::Menu, TapAction::Next,
-    TapAction::Prev, TapAction::Menu, TapAction::Next,
-];
-
-/// Reads a saved custom grid (`p`/`n`/`m`, row by row), falling back to the default.
-fn parse_tap_grid(s: &str) -> [TapAction; 9] {
-    let cells: Vec<TapAction> = s
-        .chars()
-        .filter_map(|c| match c {
-            'p' => Some(TapAction::Prev),
-            'n' => Some(TapAction::Next),
-            'm' => Some(TapAction::Menu),
-            _ => None,
-        })
-        .collect();
-    cells.try_into().unwrap_or(DEFAULT_CUSTOM_GRID)
+fn default_custom_rects() -> Vec<TapRect> {
+    vec![
+        TapRect { left: 0.0, top: 0.0, right: 1. / 3., bottom: 1.0, action: TapAction::Prev },
+        TapRect { left: 2. / 3., top: 0.0, right: 1.0, bottom: 1.0, action: TapAction::Next },
+    ]
 }
 
-fn tap_grid_string(grid: &[TapAction; 9]) -> String {
-    grid.iter()
-        .map(|a| match a {
+fn serialize_custom_tap_rects(rects: &[TapRect]) -> String {
+    let mut out = String::from("r:");
+    for (i, r) in rects.iter().enumerate() {
+        if i > 0 {
+            out.push(';');
+        }
+        let kind = match r.action {
             TapAction::Prev => 'p',
             TapAction::Next => 'n',
             TapAction::Menu => 'm',
-        })
-        .collect()
+        };
+        let (l, r_x) = (r.left.clamp(0., 1.), r.right.clamp(0., 1.));
+        let (t, b) = (r.top.clamp(0., 1.), r.bottom.clamp(0., 1.));
+        out.push_str(&format!("{kind}:{l:.3},{t:.3},{r_x:.3},{b:.3}"));
+    }
+    out
 }
 
-/// Prev → Next → Menu → Prev, for tapping a cell in the editor.
-fn next_tap_action(a: TapAction) -> TapAction {
-    match a {
-        TapAction::Prev => TapAction::Next,
-        TapAction::Next => TapAction::Menu,
-        TapAction::Menu => TapAction::Prev,
+fn grid_to_rects(grid: &[TapAction; 9]) -> Vec<TapRect> {
+    let mut rects: Vec<TapRect> = Vec::new();
+    for row in 0..3 {
+        let mut col = 0;
+        while col < 3 {
+            let action = grid[row * 3 + col];
+            if action == TapAction::Menu {
+                col += 1;
+                continue;
+            }
+            let start = col;
+            while col + 1 < 3 && grid[row * 3 + col + 1] == action {
+                col += 1;
+            }
+            let r = TapRect {
+                left: start as f32 / 3.,
+                top: row as f32 / 3.,
+                right: (col + 1) as f32 / 3.,
+                bottom: (row + 1) as f32 / 3.,
+                action,
+            };
+            if let Some(prev) = rects.iter_mut().find(|p| {
+                p.action == r.action
+                    && (p.left - r.left).abs() < 1e-4
+                    && (p.right - r.right).abs() < 1e-4
+                    && (p.bottom - r.top).abs() < 1e-4
+            }) {
+                prev.bottom = r.bottom;
+            } else {
+                rects.push(r);
+            }
+            col += 1;
+        }
+    }
+    rects
+}
+
+fn parse_custom_tap_rects(s: &str) -> Vec<TapRect> {
+    if let Some(rest) = s.strip_prefix("r:") {
+        if rest.is_empty() {
+            return Vec::new();
+        }
+        let parsed: Vec<TapRect> = rest
+            .split(';')
+            .filter_map(|part| {
+                let (kind, coords) = part.split_once(':')?;
+                let action = match kind {
+                    "p" => TapAction::Prev,
+                    "n" => TapAction::Next,
+                    "m" => TapAction::Menu,
+                    _ => return None,
+                };
+                let mut nums = coords.split(',').filter_map(|v| v.parse::<f32>().ok().filter(|n| n.is_finite()).map(|n| n.clamp(0., 1.)));
+                let (a, b, c, d) = (nums.next()?, nums.next()?, nums.next()?, nums.next()?);
+                if nums.next().is_some() {
+                    return None;
+                }
+                let (left, right) = if a <= c { (a, c) } else { (c, a) };
+                let (top, bottom) = if b <= d { (b, d) } else { (d, b) };
+                (right - left >= 0.01 && bottom - top >= 0.01).then_some(TapRect { left, top, right, bottom, action })
+            })
+            .collect();
+        return if parsed.is_empty() { default_custom_rects() } else { parsed };
+    }
+    if s.len() == 9 {
+        let cells: Vec<TapAction> = s
+            .chars()
+            .filter_map(|c| match c {
+                'p' => Some(TapAction::Prev),
+                'n' => Some(TapAction::Next),
+                'm' => Some(TapAction::Menu),
+                _ => None,
+            })
+            .collect();
+        if let Ok(grid) = <[TapAction; 9]>::try_from(cells) {
+            return grid_to_rects(&grid);
+        }
+    }
+    default_custom_rects()
+}
+
+fn tap_norm(pos: Point<Pixels>, bounds: Bounds<Pixels>) -> (f32, f32) {
+    let w = f32::from(bounds.size.width).max(1.);
+    let h = f32::from(bounds.size.height).max(1.);
+    (
+        (f32::from(pos.x - bounds.origin.x) / w).clamp(0., 1.),
+        (f32::from(pos.y - bounds.origin.y) / h).clamp(0., 1.),
+    )
+}
+
+fn hit_test_tap_rect(r: TapRect, nx: f32, ny: f32, tol_x: f32, tol_y: f32) -> Option<ResizeEdge> {
+    let outer_x = tol_x * 0.6;
+    let outer_y = tol_y * 0.6;
+    if nx < r.left - outer_x || nx > r.right + outer_x || ny < r.top - outer_y || ny > r.bottom + outer_y {
+        return None;
+    }
+    let in_x = tol_x.min((r.right - r.left) * 0.3);
+    let in_y = tol_y.min((r.bottom - r.top) * 0.3);
+    let near_w = nx <= r.left + in_x;
+    let near_e = nx >= r.right - in_x;
+    let near_n = ny <= r.top + in_y;
+    let near_s = ny >= r.bottom - in_y;
+    Some(match (near_n, near_s, near_w, near_e) {
+        (true, false, true, false) => ResizeEdge::NW,
+        (true, false, false, true) => ResizeEdge::NE,
+        (false, true, true, false) => ResizeEdge::SW,
+        (false, true, false, true) => ResizeEdge::SE,
+        (true, false, _, _) => ResizeEdge::N,
+        (false, true, _, _) => ResizeEdge::S,
+        (_, _, true, false) => ResizeEdge::W,
+        (_, _, false, true) => ResizeEdge::E,
+        _ => ResizeEdge::Move,
+    })
+}
+
+fn pick_tap_rect(rects: &[TapRect], selected: Option<usize>, nx: f32, ny: f32, tol_x: f32, tol_y: f32) -> Option<(usize, ResizeEdge)> {
+    if let Some(sel) = selected
+        && let Some(r) = rects.get(sel)
+        && let Some(edge) = hit_test_tap_rect(*r, nx, ny, tol_x, tol_y)
+    {
+        return Some((sel, edge));
+    }
+    for i in (0..rects.len()).rev() {
+        if Some(i) == selected {
+            continue;
+        }
+        if let Some(edge) = hit_test_tap_rect(rects[i], nx, ny, tol_x, tol_y) {
+            return Some((i, edge));
+        }
+    }
+    None
+}
+
+fn apply_tap_adjust(orig: TapRect, edge: ResizeEdge, dx: f32, dy: f32) -> TapRect {
+    let mut r = orig;
+    if edge == ResizeEdge::Move {
+        let w = (orig.right - orig.left).clamp(0., 1.);
+        let h = (orig.bottom - orig.top).clamp(0., 1.);
+        r.left = (orig.left + dx).clamp(0., (1. - w).max(0.));
+        r.top = (orig.top + dy).clamp(0., (1. - h).max(0.));
+        r.right = (r.left + w).min(1.);
+        r.bottom = (r.top + h).min(1.);
+        return r;
+    }
+    if matches!(edge, ResizeEdge::W | ResizeEdge::NW | ResizeEdge::SW) {
+        r.left = (orig.left + dx).clamp(0., (orig.right - MIN_TAP_RECT).max(0.));
+    }
+    if matches!(edge, ResizeEdge::E | ResizeEdge::NE | ResizeEdge::SE) {
+        r.right = (orig.right + dx).clamp((orig.left + MIN_TAP_RECT).min(1.), 1.);
+    }
+    if matches!(edge, ResizeEdge::N | ResizeEdge::NW | ResizeEdge::NE) {
+        r.top = (orig.top + dy).clamp(0., (orig.bottom - MIN_TAP_RECT).max(0.));
+    }
+    if matches!(edge, ResizeEdge::S | ResizeEdge::SW | ResizeEdge::SE) {
+        r.bottom = (orig.bottom + dy).clamp((orig.top + MIN_TAP_RECT).min(1.), 1.);
+    }
+    r
+}
+
+fn rect_from_drag(ax: f32, ay: f32, cx: f32, cy: f32, action: TapAction) -> Option<TapRect> {
+    let (ax, cx) = (ax.clamp(0., 1.), cx.clamp(0., 1.));
+    let (ay, cy) = (ay.clamp(0., 1.), cy.clamp(0., 1.));
+    let (left, right) = if ax <= cx { (ax, cx) } else { (cx, ax) };
+    let (top, bottom) = if ay <= cy { (ay, cy) } else { (cy, ay) };
+    (right - left >= MIN_TAP_RECT && bottom - top >= MIN_TAP_RECT).then_some(TapRect { left, top, right, bottom, action })
+}
+
+fn screen_next_action(rtl: bool) -> TapAction {
+    if rtl { TapAction::Prev } else { TapAction::Next }
+}
+
+fn screen_prev_action(rtl: bool) -> TapAction {
+    if rtl { TapAction::Next } else { TapAction::Prev }
+}
+
+fn is_screen_next(action: TapAction, rtl: bool) -> bool {
+    match action {
+        TapAction::Next => !rtl,
+        TapAction::Prev => rtl,
+        TapAction::Menu => false,
     }
 }
 
@@ -3333,23 +3894,13 @@ fn tap_zone_rects(preset: crate::store::TapZonePreset, grid: &str) -> Vec<TapRec
         crate::store::TapZonePreset::LShaped => L_SHAPED_RECTS,
         crate::store::TapZonePreset::Kindle => KINDLE_RECTS,
         crate::store::TapZonePreset::Disabled => &[],
-        crate::store::TapZonePreset::Custom => {
-            return parse_tap_grid(grid)
-                .iter()
-                .enumerate()
-                .filter(|(_, a)| **a != TapAction::Menu)
-                .map(|(i, a)| {
-                    let (col, row) = ((i % 3) as f32, (i / 3) as f32);
-                    TapRect { left: col / 3., top: row / 3., right: (col + 1.) / 3., bottom: (row + 1.) / 3., action: *a }
-                })
-                .collect();
-        }
+        crate::store::TapZonePreset::Custom => return parse_custom_tap_rects(grid),
     };
     fixed.to_vec()
 }
 
 fn tap_zone_action(preset: crate::store::TapZonePreset, grid: &str, nx: f32, ny: f32) -> TapAction {
-    for r in tap_zone_rects(preset, grid) {
+    for r in tap_zone_rects(preset, grid).into_iter().rev() {
         if nx >= r.left && nx <= r.right && ny >= r.top && ny <= r.bottom {
             return r.action;
         }
