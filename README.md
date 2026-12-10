@@ -35,6 +35,36 @@ Nano-Tail is a fork of [NanoYomi](https://github.com/SELECT-stupidity-FROM-disco
 * **Theming & UI density:** 20 curated Material themes (each with light, dark, and optional pure black surfaces), a mix-and-match Custom theme builder, Touch (48px target) and Classic (compact) density modes, collapsible sidebar with kanji or icon labels, tabbed Settings with search, and custom Google Fonts selection.
 * **Downloads, backup & tracking:** Concurrent downloads (1–5 slots) with speed limiting, queue pause/resume/reordering, download ahead while reading, optional filename URL hash suffix, auto-delete after read with N-before offset and bookmarked/category exclusions, Mihon `.tachibk` backup and restore, [SyncYomi](https://github.com/syncyomi/syncyomi) sync, and MyAnimeList, AniList, Kitsu, MangaUpdates, and MangaBaka tracking with auto-update on read and track-on-add matching.
 
+## New in Nano-Tail
+
+Summary of features added in Nano-Tail beyond upstream NanoYomi. Items added recently are still labeled *(pending human testing)* until verified directly in the app.
+
+### Appearance & Touch UI
+* **Touch & Classic density modes:** Switch between a 48 px touchscreen-friendly layout for 15"+ displays and a compact desktop density.
+* **20 Material themes + Custom theme builder:** Light, dark, system, and AMOLED Pure Black modes, horizontal desktop theme previews, and a mix-and-match Custom theme picker combining base, primary, container, and badge palettes.
+* **Collapsible sidebar & tabbed Settings:** Switch sidebar labels between kanji and Animetail-style icons, browse Settings across five tabs with live search filtering, and restore window size, position, and maximized state across launches.
+
+### Reader
+* **Per-series reading mode & layout controls:** Override global reading mode (`Default`, `LTR`, `RTL`, `Vertical`) per title, pair double pages while splitting wide spreads (with invert order), crop white/black margins, pick paged image scaling (`Fit screen`, `Fit width`, `Fit height`, `Original`), adjust webtoon side padding (`0%–25%`), and switch reader background (`Theme`, `Black`, `Gray`, `White`).
+* **Custom tap zones & input:** Native Wayland touchscreen tap, long-press, swipe, two-finger pinch-to-zoom, and pan gestures, smooth scroll-wheel/trackpad page turns in paged mode, freeform click-and-drag custom tap zone editing (for both paged and vertical modes) with inversion options, keyboard shortcut (`S`) to open the landscape 2–3 column reader dialog, and configurable bottom bar buttons.
+* **Color filters & utilities:** Dimming/tint overlays, persistent page counter HUD, skip read and duplicate chapters, set page as cover or save page to disk; *(pending human testing)* custom brightness (`-75` to `+100`), RGBA tint sliders with six blend modes, grayscale, and inverted colors.
+
+### Library & Updates
+* **Tabs, sorts, filters & grouping:** Category tabs or optional dial picker, per-category sorting, five tri-state filters (`Downloaded`, `Unread`, `Started`, `Bookmarked`, `Completed`, plus `Tracked`), grouping (`Source`, `Tag`, `Status`, `Tracker`, `Ungrouped`), and multi-select batch actions across Library and chapter lists.
+* **Scheduled updates & local folder source:** Built-in local folder source (`<data>/local`) reading ComicInfo and chapter archives, interval-based and category-scoped library updates, and manual refresh from Settings.
+* **Library & Updates polish *(pending human testing)*:** Four display modes (`Comfortable`, `Compact`, `Cover only`, `List`), configurable cover/row badges (`Unread`, `Downloaded`, `Local`, `Language`), inline library search bar, `Random` series picker, `Invert` library selection, smart update skip rules (`Unread`, `Unstarted`, `Completed`), sidebar Updates badge toggle, Unread-only Updates filter, and bulk selection actions on the Updates screen.
+
+### Downloads
+* **Queue & automation controls:** Pause/resume and reorder the download queue, run 1–5 concurrent download slots with a KiB/s speed cap, download upcoming chapters ahead while reading, append optional URL hash suffixes to chapter filenames, scope auto-downloads to unread chapters and specific categories, and delete the N chapters before a newly read chapter (respecting bookmarked/category exclusions).
+
+### Sources, Privacy & Tracking
+* **Tracker & sync refinements:** Exact-title tracker linking when adding a series, SyncYomi incremental unread clearing across devices; *(pending human testing)* auto-update trackers on manual mark read (`Never`, `Ask`, `Always`), smart remote-refresh tracker merge before pushing, and a `Refresh` button inside the series Tracking drawer.
+* **Source, repo & privacy controls *(pending human testing)*:** Disable or enable individual sources, toggle extension repos on or off, enable app-wide or per-extension incognito mode (pauses reading history and progress writes), and inspect signing keys or revoke/restore trust per extension.
+
+### Advanced, Troubleshooting & Maintenance
+* **Network & Cloudflare tools *(pending human testing)*:** Override the default User-Agent string, switch DNS-over-HTTPS between presets (`Off`, `Cloudflare`, `Google`, `Quad9`, `AdGuard`) or a custom URL with bootstrap IPs, toggle FlareSolverr/Byparr on or off, pick a solver timeout (`30s–120s`), test solver reachability, and clear extension cookies alongside webview browsing data.
+* **Library maintenance & logs *(pending human testing)*:** Refresh cover URLs across library series, batch-update library titles and metadata, reset per-series reading mode overrides back to default, toggle verbose HTTP debug logging, view redacted logs inside Settings, export full log dumps, and write crash reports (`crash.log`) on unexpected failures.
+
 ## Wayland Touch Backend
 
 Nano-Tail builds against [`Aftonstjarna/gpui`](https://github.com/Aftonstjarna/gpui) (`wayland-touch` branch, rev `6fd6cb68`) instead of `Chelys-Bit-Perfect-Player/gpui` (`df270126`).
@@ -56,7 +86,7 @@ Nano-Tail builds against [`Aftonstjarna/gpui`](https://github.com/Aftonstjarna/g
 
 `0.x` releases track progress toward Animetail desktop feature parity, and `v1.0.0` marks reaching full desktop parity with Animetail. Items are only marked **Parity** (and versions bumped) after human testing confirms them.
 
-Code-level comparison against Animetail (`04a2e84`), updated through `ui-rewrite` (`84400dc`):
+Code-level comparison against Animetail (`04a2e84`), updated through `ui-rewrite` (`c6ae0bf`):
 
 | Area | Status | What Nano-Tail has | Open gaps |
 | --- | --- | --- | --- |
@@ -67,7 +97,7 @@ Code-level comparison against Animetail (`04a2e84`), updated through `ui-rewrite
 | **Sources & Extensions** | Parity core / Partial flags | Repo add/remove, signing-key checks, install/update/update-all/remove, `.jar` file install, per-extension settings & language toggles, enable/disable all, clear cookies, global search, migration, webview Cloudflare/login, local folder source; pending testing: per-source disable/enable, repo enable/disable, app-wide & per-extension incognito mode, revocable extension trust | Tri-state content warnings |
 | **Tracking** | Partial | MyAnimeList, AniList, Kitsu, MangaUpdates, MangaBaka; OAuth/browser & token login; auto-update on read; exact-title track on add; pending testing: auto-update on manual mark read (`Never`/`Ask`/`Always`), smart remote-refresh tracker sync, Tracking drawer `Refresh` button | Enhanced source-provided tracker IDs, remaining anime/niche services |
 | **Updates** | Partial | Scheduled interval (`never`, launch, `12h`/`24h`/`48h`/`72h`, weekly), category include/exclude scoping, manual Refresh library, day-grouped Updates screen; pending testing: smart update skip rules (unread/unstarted/completed), sidebar Updates unread badge toggle, Unread-only filter, Updates multi-select (`All`/`Invert`/`None`, mark read/unread, bookmark, download, delete downloads) | Group update mode, custom release-period interval skipping |
-| **Advanced** | Partial | Clear cover/page caches, custom FlareSolverr/Byparr solver URL, JVM heap limit, local/portable data storage | Log viewer, custom User-Agent override, DNS-over-HTTPS, batch title/cover library maintenance, app lock / incognito |
+| **Advanced** | Partial | Clear cover/page caches, custom FlareSolverr/Byparr solver URL, JVM heap limit, local/portable data storage; pending testing: in-app log viewer (verbose toggle, header redaction, log/crash export), custom User-Agent override, DNS-over-HTTPS (presets + custom URL/bootstrap), FlareSolverr enable/timeout/test, clear all cookies & webview data, refresh library covers, update library titles, reset viewer flags, app-wide incognito | App lock |
 
 Desktop-only skips compared to Android (no equivalent needed on Linux/macOS/Windows): Wi-Fi/charging/unmetered restrictions, Android cutout & status bar, Shizuku installer, external Android downloaders, volume key paging, battery optimization prompts.
 
