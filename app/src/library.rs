@@ -1931,6 +1931,16 @@ impl Render for Library {
         (self.cols, self.card_w) = grid(width, crate::page_pad(), crate::library_gap(), CARD_W);
         let undo_count = self.store.read(cx).history_undo().len();
         self.undo_count = undo_count;
+        let kept_selected: Option<std::collections::HashSet<(String, String)>> = if !self.selected.is_empty() {
+            Some(
+                self.selected
+                    .iter()
+                    .filter_map(|&i| self.series.get(i).map(|s| (s.source.clone(), s.url().to_string())))
+                    .collect(),
+            )
+        } else {
+            None
+        };
         let data_key = (self.data_gen, self.updates_page);
         if self.built_data != Some(data_key) {
             let store = self.store.read(cx);
@@ -2016,8 +2026,6 @@ impl Render for Library {
         };
         let view_key = (self.category, sort, asc, seed, filters, group);
         if self.built_view != Some(view_key) {
-            // The visible list is about to change, so any selection over it no longer lines up.
-            self.selected.clear();
             self.move_menu = None;
             let labels: Vec<String> = std::iter::once("All".to_string()).chain(self.shelves.iter().map(|c| c.name.clone())).collect();
             let at = self.category.and_then(|o| self.shelves.iter().position(|c| c.order == o)).map_or(0, |p| p + 1);
@@ -2089,6 +2097,10 @@ impl Render for Library {
                 }
             }
             self.shown = shown;
+            self.selected = match &kept_selected {
+                Some(kept) => remap_selected_series(&self.series, &self.shown, kept),
+                None => BTreeSet::new(),
+            };
             self.grouping = group != LibraryGroup::Default;
             self.groups = if self.grouping { self.group_series(group) } else { Vec::new() };
             self.built_view = Some(view_key);
@@ -2328,4 +2340,32 @@ mod tests {
         assert_eq!(serde_json::to_string(&super::LibraryGroup::TrackStatus).unwrap(), r#""track_status""#);
 
     }
+
+    #[test]
+    fn selection_survives_library_rebuilds_by_series_key() {
+        use std::collections::{BTreeSet, HashSet};
+
+        let s1 = crate::store::Series::new("src".into(), "Src".into(), serde_json::json!({ "url": "/a", "title": "A" }));
+        let s2 = crate::store::Series::new("src".into(), "Src".into(), serde_json::json!({ "url": "/b", "title": "B" }));
+        let s3 = crate::store::Series::new("src".into(), "Src".into(), serde_json::json!({ "url": "/c", "title": "C" }));
+        let rebuilt = vec![s3, s2, s1];
+        let kept = HashSet::from([("src".to_string(), "/a".to_string()), ("src".to_string(), "/c".to_string())]);
+
+        // Reordered rebuild preserves both if both are in shown, or drops whichever is filtered out.
+        assert_eq!(super::remap_selected_series(&rebuilt, &[0, 1, 2], &kept), BTreeSet::from([0usize, 2usize]));
+        assert_eq!(super::remap_selected_series(&rebuilt, &[1, 2], &kept), BTreeSet::from([2usize]));
+    }
+}
+
+/// Maps a series selection across a `series`/`shown` rebuild by `(source, url)`, keeping only series still in `shown`.
+fn remap_selected_series(
+    series: &[Series],
+    shown: &[usize],
+    kept: &std::collections::HashSet<(String, String)>,
+) -> BTreeSet<usize> {
+    shown
+        .iter()
+        .copied()
+        .filter(|&i| series.get(i).is_some_and(|s| kept.contains(&(s.source.clone(), s.url().to_string()))))
+        .collect()
 }

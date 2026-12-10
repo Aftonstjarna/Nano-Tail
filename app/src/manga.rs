@@ -1582,8 +1582,7 @@ impl Render for MangaView {
             self.list.remeasure();
         }
         if self.built != Some(self.data_gen) {
-            // The chapter list changed, so a selection over it no longer lines up.
-            self.selected.clear();
+            let prev_visible = self.visible.clone();
             let mut visible = visible_chapters(&self.chapters, &self.hidden);
             if self.local {
                 visible.retain(|c| crate::downloads::has_chapter(&self.downloaded, c));
@@ -1602,6 +1601,7 @@ impl Render for MangaView {
             if self.store.read(cx).prefs().chapters_oldest_first {
                 self.rows.reverse();
             }
+            self.selected = remap_selected_chapters(&prev_visible, &self.selected, &self.visible, &self.rows);
             self.built = Some(self.data_gen);
         }
         let two_pane = crate::density() == crate::store::Density::Touch;
@@ -1674,6 +1674,27 @@ impl Render for MangaView {
     }
 }
 
+/// Maps a chapter selection across a `visible`/`rows` rebuild by chapter URL, dropping only chapters no longer in `new_rows`.
+fn remap_selected_chapters(
+    old_visible: &[Value],
+    old_selected: &std::collections::BTreeSet<usize>,
+    new_visible: &[Value],
+    new_rows: &[usize],
+) -> std::collections::BTreeSet<usize> {
+    if old_selected.is_empty() {
+        return std::collections::BTreeSet::new();
+    }
+    let kept: std::collections::HashSet<&str> = old_selected
+        .iter()
+        .filter_map(|&i| old_visible.get(i).and_then(|c| c["url"].as_str()).filter(|u| !u.is_empty()))
+        .collect();
+    new_rows
+        .iter()
+        .copied()
+        .filter(|&i| new_visible.get(i).and_then(|c| c["url"].as_str()).is_some_and(|u| kept.contains(u)))
+        .collect()
+}
+
 /// Epoch milliseconds to YYYY-MM-DD (UTC) without a date library.
 pub fn ymd(ms: i64) -> String {
     // Howard Hinnant's civil_from_days.
@@ -1696,5 +1717,39 @@ mod tests {
         assert_eq!(super::ymd(0), "1970-01-01");
         assert_eq!(super::ymd(951_782_400_000), "2000-02-29");
         assert_eq!(super::ymd(1_763_337_600_000), "2025-11-17");
+    }
+
+    #[test]
+    fn selection_survives_chapter_list_rebuilds_by_url() {
+        use serde_json::json;
+        use std::collections::BTreeSet;
+
+        let old_vis = vec![
+            json!({"url": "/c3", "name": "Ch. 3"}),
+            json!({"url": "/c2", "name": "Ch. 2"}),
+            json!({"url": "/c1", "name": "Ch. 1"}),
+        ];
+        let old_sel = BTreeSet::from([0usize, 2usize]); // /c3 and /c1
+
+        // Identical rebuild preserves selection indices.
+        assert_eq!(super::remap_selected_chapters(&old_vis, &old_sel, &old_vis, &[0, 1, 2]), old_sel);
+
+        // Prepending a new chapter shifts indices to follow the same URLs.
+        let prepended = vec![
+            json!({"url": "/c4", "name": "Ch. 4"}),
+            json!({"url": "/c3", "name": "Ch. 3"}),
+            json!({"url": "/c2", "name": "Ch. 2"}),
+            json!({"url": "/c1", "name": "Ch. 1"}),
+        ];
+        assert_eq!(
+            super::remap_selected_chapters(&old_vis, &old_sel, &prepended, &[0, 1, 2, 3]),
+            BTreeSet::from([1usize, 3usize])
+        );
+
+        // Filtering out /c3 via rows drops only /c3 while keeping /c1.
+        assert_eq!(
+            super::remap_selected_chapters(&old_vis, &old_sel, &prepended, &[0, 2, 3]),
+            BTreeSet::from([3usize])
+        );
     }
 }
