@@ -743,6 +743,16 @@ impl Root {
         let global = cx.new(|cx| global::GlobalSearch::new(registry.clone(), store.clone(), cache.clone(), cx));
         let menu = menu::init(store.clone(), cx);
         let subs = vec![
+            cx.observe_window_bounds(window, |this, window, cx| {
+                // While fullscreen the window isn't maximized, so leave the saved state alone.
+                if window.is_fullscreen() {
+                    return;
+                }
+                let maximized = window.is_maximized();
+                if this.store.read(cx).prefs().window_maximized != maximized {
+                    this.store.update(cx, |store, cx| store.edit_prefs(cx, |p| p.window_maximized = maximized));
+                }
+            }),
             cx.subscribe_in(&menu, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
             cx.subscribe_in(&menu, window, |this, _, ev: &saved::OpenSaved, window, cx| this.open_saved(ev, window, cx)),
             cx.subscribe_in(&menu, window, |this, _, ev: &Resume, window, cx| this.resume(ev, window, cx)),
@@ -1176,10 +1186,12 @@ fn main() {
         }
 
         let bounds = Bounds::centered(None, size(px(1280.), px(860.)), cx);
+        let maximized = first.prefs().window_maximized;
+        let window_bounds = if maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) };
         let (titlebar, decorations) = titlebar::options();
         cx.open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(window_bounds),
                 titlebar: Some(titlebar),
                 window_decorations: decorations,
                 app_id: Some(APP_ID.into()),

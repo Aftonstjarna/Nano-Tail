@@ -227,6 +227,7 @@ fn settings(d: &Data) -> Settings {
             }).collect::<Vec<_>>().join(","))),
             ("sidebar_collapsed", flag(p.sidebar_collapsed)),
             ("sidebar_icons", flag(p.sidebar_icons)),
+            ("window_maximized", flag(p.window_maximized)),
             ("category_dial", flag(p.category_dial)),
             ("auto_download", flag(p.auto_download)),
             ("reader_fullscreen", flag(p.reader_fullscreen)),
@@ -387,6 +388,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     }
     p.sidebar_collapsed = on("sidebar_collapsed", p.sidebar_collapsed);
     p.sidebar_icons = on("sidebar_icons", p.sidebar_icons);
+    p.window_maximized = on("window_maximized", p.window_maximized);
     p.category_dial = on("category_dial", p.category_dial);
     p.auto_download = on("auto_download", p.auto_download);
     p.reader_fullscreen = on("reader_fullscreen", p.reader_fullscreen);
@@ -997,6 +999,7 @@ mod tests {
                 reader_bar_hidden: vec![crate::store::ReaderBarButton::PageGap, crate::store::ReaderBarButton::Zoom],
                 sidebar_collapsed: true,
                 sidebar_icons: true,
+                window_maximized: true,
                 category_dial: true,
                 auto_download: true,
                 fonts: [("ui".to_string(), "Inter".to_string())].into(),
@@ -1146,6 +1149,7 @@ mod tests {
         expected.prefs.allow_screen_sleep = false;
         expected.prefs.reader_bar_hidden.clear();
         expected.prefs.sidebar_icons = false;
+        expected.prefs.window_maximized = false;
         expected.prefs.category_dial = false;
         expected.prefs.density = crate::store::Density::Touch;
         expected.prefs.theme_mode = crate::store::ThemeMode::System;

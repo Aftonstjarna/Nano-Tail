@@ -580,6 +580,9 @@ pub struct Prefs {
     /// Sidebar nav rows show icons in place of the kanji labels.
     #[serde(default)]
     pub sidebar_icons: bool,
+    /// Reopens the window maximized if it was closed that way.
+    #[serde(default)]
+    pub window_maximized: bool,
     /// Pick the library category from the dial instead of the tab strip.
     #[serde(default)]
     pub category_dial: bool,
