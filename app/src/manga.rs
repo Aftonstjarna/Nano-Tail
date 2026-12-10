@@ -382,8 +382,21 @@ impl MangaView {
 
     fn mark_selected(&mut self, read: bool, cx: &mut Context<Self>) {
         let urls: Vec<String> = self.selected.iter().map(|&i| self.url_of(i)).collect();
-        self.edit(cx, |s| s.mark(&urls, read));
+        self.mark_chapters(urls, read, cx);
         self.end_selection(cx);
+    }
+
+    /// Marks chapters read or unread, removing their downloads when the read-on-remove setting applies.
+    fn mark_chapters(&mut self, urls: Vec<String>, read: bool, cx: &mut Context<Self>) {
+        self.edit(cx, |s| s.mark(&urls, read));
+        if read {
+            let store = self.store.read(cx);
+            for chapter in self.visible.iter() {
+                if urls.contains(&chapter["url"].as_str().unwrap_or_default().to_string()) {
+                    crate::downloads::remove_after_read(&self.source, &self.manga, chapter, &store);
+                }
+            }
+        }
     }
 
     fn bookmark_selected(&mut self, bookmark: bool, cx: &mut Context<Self>) {
@@ -769,12 +782,12 @@ impl MangaView {
             .shadow_lg()
             .child(item("mark", if read { "Mark as unread".into() } else { "Mark as read".into() }).on_click(cx.listener(move |this, _, _, cx| {
                 let url = this.url_of(i);
-                this.edit(cx, |s| s.mark(&[url], !read));
+                this.mark_chapters(vec![url], !read, cx);
             })))
             .when(older > 0, |d| {
                 d.child(item("mark-older", format!("Mark the {older} before it as read")).on_click(cx.listener(move |this, _, _, cx| {
                     let urls: Vec<String> = (i + 1..this.visible.len()).map(|j| this.url_of(j)).collect();
-                    this.edit(cx, |s| s.mark(&urls, true));
+                    this.mark_chapters(urls, true, cx);
                 })))
             })
             .child(item("bookmark", if bookmarked { "Remove bookmark".into() } else { "Bookmark".into() }).on_click(cx.listener(move |this, _, _, cx| {
@@ -1029,7 +1042,7 @@ impl MangaView {
                         small("sel-prev", "Mark previous as read", false)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let urls: Vec<String> = (i + 1..this.visible.len()).map(|j| this.url_of(j)).collect();
-                                this.edit(cx, |s| s.mark(&urls, true));
+                                this.mark_chapters(urls, true, cx);
                                 this.end_selection(cx);
                             }))
                             .into_any_element(),

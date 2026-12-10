@@ -307,6 +307,8 @@ fn settings(d: &Data) -> Settings {
             ("category_dial", flag(p.category_dial)),
             ("categorized_display", flag(p.categorized_display)),
             ("auto_download", flag(p.auto_download)),
+            ("remove_after_read", flag(p.remove_after_read)),
+            ("remove_bookmarked", flag(p.remove_bookmarked)),
             ("reader_fullscreen", flag(p.reader_fullscreen)),
             ("chapters_oldest_first", flag(p.chapters_oldest_first)),
             ("updates_off", flag(p.updates_off)),
@@ -362,6 +364,9 @@ fn settings(d: &Data) -> Settings {
     }
     if !p.nsfw_categories.is_empty() {
         list("nsfw_categories", "", p.nsfw_categories.iter().map(|c| int(*c)).collect());
+    }
+    if !p.remove_exclude_categories.is_empty() {
+        list("remove_exclude_categories", "", p.remove_exclude_categories.iter().map(|c| int(*c)).collect());
     }
     for (key, map) in [("languages", &d.languages), ("sites", &d.sites)] {
         for (name, values) in map {
@@ -487,6 +492,8 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.category_dial = on("category_dial", p.category_dial);
     p.categorized_display = on("categorized_display", p.categorized_display);
     p.auto_download = on("auto_download", p.auto_download);
+    p.remove_after_read = on("remove_after_read", p.remove_after_read);
+    p.remove_bookmarked = on("remove_bookmarked", p.remove_bookmarked);
     p.reader_fullscreen = on("reader_fullscreen", p.reader_fullscreen);
     p.chapters_oldest_first = on("chapters_oldest_first", p.chapters_oldest_first);
     p.updates_off = on("updates_off", p.updates_off);
@@ -545,6 +552,11 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
             "nsfw_categories" => {
                 if let Sql::Integer(c) = value {
                     d.prefs.nsfw_categories.push(c);
+                }
+            }
+            "remove_exclude_categories" => {
+                if let Sql::Integer(c) = value {
+                    d.prefs.remove_exclude_categories.push(c);
                 }
             }
             "languages" | "sites" => {
@@ -1117,6 +1129,9 @@ mod tests {
                 category_dial: true,
                 categorized_display: true,
                 auto_download: true,
+                remove_after_read: true,
+                remove_bookmarked: true,
+                remove_exclude_categories: vec![1, 2],
                 fonts: [("ui".to_string(), "Inter".to_string())].into(),
                 reader_fullscreen: true,
                 chapters_oldest_first: true,
@@ -1261,6 +1276,9 @@ mod tests {
         let mut expected = full();
         // Settings added since the file was written
         expected.prefs.pinned.clear();
+        expected.prefs.remove_after_read = false;
+        expected.prefs.remove_bookmarked = false;
+        expected.prefs.remove_exclude_categories.clear();
         expected.prefs.double_page = false;
         expected.prefs.page_gap = 0;
         expected.prefs.scrubber_position = crate::store::ScrubberPosition::Auto;

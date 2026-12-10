@@ -691,6 +691,15 @@ pub struct Prefs {
     pub categorized_display: bool,
     #[serde(default)]
     pub auto_download: bool,
+    /// Deletes a chapter's download when it's marked read.
+    #[serde(default)]
+    pub remove_after_read: bool,
+    /// Deletes bookmarked chapters too, when remove_after_read is on.
+    #[serde(default)]
+    pub remove_bookmarked: bool,
+    /// Categories whose downloads are kept, even when remove_after_read is on.
+    #[serde(default)]
+    pub remove_exclude_categories: Vec<i64>,
     #[serde(default)]
     pub fonts: std::collections::HashMap<String, String>,
     #[serde(default)]

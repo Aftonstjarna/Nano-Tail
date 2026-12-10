@@ -783,6 +783,10 @@ impl Reader {
                 s.progress = Some(progress);
             })
         });
+        if finished && !ch["url"].as_str().unwrap_or_default().is_empty() {
+            let store = self.store.read(cx);
+            crate::downloads::remove_after_read(&self.source, &self.manga, ch, &store);
+        }
     }
 
     fn fetch_page(&mut self, i: usize, cx: &mut Context<Self>) {

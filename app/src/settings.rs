@@ -482,6 +482,51 @@ impl Render for Settings {
             "Pages is a folder of images, as Mihon keeps them. CBZ is one archive per chapter. Applies to new downloads, and both read the same.".into(),
             div().child(format_chip("format-pages", "Pages", crate::downloads::Format::Pages, self.store.clone())).child(format_chip("format-cbz", "CBZ", crate::downloads::Format::Cbz, self.store.clone())),
         );
+        let remove_after = self.store.read(cx).prefs().remove_after_read;
+        let remove_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
+            small_button(id, label, remove_after == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.remove_after_read = value)))
+        };
+        let remove_read_row = row(
+            "Remove after read",
+            "Deletes a chapter's download when it's marked read, unless it's bookmarked or in an excluded category.".into(),
+            div().child(remove_chip("remove-off", "Off", false, self.store.clone())).child(remove_chip("remove-on", "On", true, self.store.clone())),
+        );
+        let remove_bookmarked = self.store.read(cx).prefs().remove_bookmarked;
+        let bookmark_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
+            small_button(id, label, remove_bookmarked == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.remove_bookmarked = value)))
+        };
+        let remove_bookmarked_row = row(
+            "Also remove bookmarked",
+            "When remove after read is on, bookmarked chapters stay unless this is on.".into(),
+            div().child(bookmark_chip("remove-bookmarked-keep", "Keep", false, self.store.clone())).child(bookmark_chip("remove-bookmarked-remove", "Remove", true, self.store.clone())),
+        );
+        let excluded = self.store.read(cx).prefs().remove_exclude_categories.clone();
+        let cats = self.store.read(cx).categories();
+        let exclude_rows: Vec<_> = cats
+            .iter()
+            .map(|c| {
+                let (order, on, store) = (c.order, excluded.contains(&c.order), self.store.clone());
+                small_button(("remove-exclude", order as usize), c.name.clone(), on).on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| {
+                        s.edit_prefs(cx, |p| match p.remove_exclude_categories.iter().position(|o| *o == order) {
+                            Some(i) => _ = p.remove_exclude_categories.remove(i),
+                            None => p.remove_exclude_categories.push(order),
+                        })
+                    })
+                })
+            })
+            .collect();
+        let exclude_cats = div()
+            .w_full()
+            .py(u(14.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .flex_col()
+            .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Excluded categories"))
+            .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Downloads in a chosen category are kept even when remove after read is on."))
+            .child(div().flex().flex_wrap().gap(u(8.)).children(exclude_rows))
+            .children(cats.is_empty().then(|| div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_faint)).child("No categories yet.")));
         let nsfw = self.store.read(cx).prefs().nsfw;
         let toggle = |id: &'static str, title: &'static str, note: &'static str, on: bool, locked: bool, nested: bool, flip: fn(&mut crate::store::Nsfw), store: Entity<Store>| {
             let row = checkbox(id, title, note, on, locked, nested);
@@ -1538,7 +1583,7 @@ impl Render for Settings {
         let show_fonts = show(SettingsTab::Appearance, "Fonts", "font family sans serif mono cjk typeface");
         let show_reading = show(SettingsTab::Reading, "Reading", "reading mode ltr rtl vertical paged single double page layout spacing gap scrubber position height tap zones fullscreen");
         let show_categories = show(SettingsTab::Library, "Categories", "category tabs organize library picker dial tabs shelves categorized display sort");
-        let show_downloads = show(SettingsTab::Library, "Downloads", "auto download location folder cbz pages");
+        let show_downloads = show(SettingsTab::Library, "Downloads", "auto download location folder cbz pages remove read bookmarked exclude categories");
         let show_nsfw = show(SettingsTab::Library, "NSFW", "nsfw adult mature hide filter");
         let show_tracking = show(SettingsTab::Services, "Tracking", "tracker anilist mal mangabaka mangaupdates shiksha login");
         let show_sync = show(SettingsTab::Services, "Sync", "sync server host key device");
@@ -1640,7 +1685,7 @@ impl Render for Settings {
                     .child(fonts_note)
             })
             .when(show_categories, |d| d.child(section("Categories")).child(categories))
-            .when(show_downloads, |d| d.child(section("Downloads")).child(downloads).child(location).child(kind))
+            .when(show_downloads, |d| d.child(section("Downloads")).child(downloads).child(location).child(kind).child(remove_read_row).child(remove_bookmarked_row).child(exclude_cats))
             .when(show_nsfw, |d| d.child(section("NSFW")).child(nsfw_rows).child(nsfw_categories).child(nsfw_note))
             .when(show_tracking, |d| d.child(section("Tracking")).child(tracking))
             .when(show_sync, |d| d.child(section("Sync")).child(sync))
