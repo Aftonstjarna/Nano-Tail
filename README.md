@@ -1,6 +1,6 @@
-<p align="center"><img src="./.github/readme-images/logo.png" alt="Nano" width="128"></p>
+<p align="center"><img src="./.github/readme-images/logo.png" alt="Nano-Tail" width="128"></p>
 
-<h1 align="center">Nano</h1>
+<h1 align="center">Nano-Tail</h1>
 
 <p align="center">
   <img src="https://img.shields.io/badge/macOS%20·%20Windows%20·%20Linux-desktop-e85a3c" alt="macOS · Windows · Linux">
@@ -12,7 +12,9 @@
   <a href="https://discord.gg/BhgUAXHKzr"><img src="https://img.shields.io/badge/Discord-join%20the%20server-e85a3c?logo=discord&logoColor=white" alt="Discord"></a>
 </p>
 
-Nano is a free and open source manga reader for the desktop. It runs the same extensions as [Mihon](https://github.com/mihonapp/mihon) and Tachiyomi, so the sources you use on your phone work on your computer too. The app is native (Rust and [GPUI](https://www.gpui.rs), the UI framework behind Zed), and extensions run in a small JVM host beside it.
+Nano-Tail is a fork of [NanoYomi](https://github.com/SELECT-stupidity-FROM-discord/NanoYomi) adapted for desktop and large (15"+) touchscreen devices, inspired by [Animetail](https://github.com/Animetailapp/Animetail). It runs the same extensions as [Mihon](https://github.com/mihonapp/mihon) and Tachiyomi in a native Rust + [GPUI](https://www.gpui.rs) UI backed by a small JVM extension host.
+
+> **Branch layout:** `main` stays synced cleanly with upstream (`SELECT-stupidity-FROM-discord/NanoYomi`). Active Nano-Tail development is on the `ui-rewrite` branch.
 
 ![Library](./.github/readme-images/library.jpg)
 
@@ -26,29 +28,57 @@ Nano is a free and open source manga reader for the desktop. It runs the same ex
 
 ## Features
 
-* Runs Mihon and Tachiyomi extensions from any repo you add. Nano ships no repo, and only runs extensions signed with the key it saved when you added the repo.
-* A library with unread counts, the latest chapters and your history.
-* Left to right, right to left and vertical reading, with a page scrubber and chapter list.
-* Per-series scanlator filters and migration to another source.
-* Cloudflare checks passed in a built-in web engine.
-* Mihon `.tachibk` backup and restore, [SyncYomi](https://github.com/syncyomi/syncyomi) sync, and MyAnimeList, AniList, Kitsu and MangaUpdates tracking.
-* Bounded memory use, and a bundled Java runtime so there is nothing else to install.
+* **Extensions & local reading:** Runs Mihon and Tachiyomi extensions from any repo you add (with signing-key verification and extension update-all / cookie clearing), plus a built-in local folder source (`<data>/local`) supporting ComicInfo and chapter archives.
+* **Library & updates:** Category tabs or optional dial, per-category sort options, tri-state filters (downloaded, unread, started, bookmarked, completed), grouping (source, tag, status, tracker), multi-select batch actions in both Library and chapter lists, and scheduled category-scoped library updates with manual refresh.
+* **Reader:** Left-to-right, right-to-left, and vertical long-strip modes with per-series mode overrides (`Default`, `LTR`, `RTL`, `Vertical`), single/double page pairing, split wide spreads with invert order, border cropping, paged image scale modes (`Fit screen`, `Fit width`, `Fit height`, `Original`), webtoon side padding (`0%–25%`), reader background themes (`Theme`, `Black`, `Gray`, `White`), dimming and tint overlays, persistent page counter HUD, skip read/duplicate chapters, set-as-cover and save-page actions, configurable bottom bar, and a 2–3 column landscape settings dialog synced with global Settings.
+* **Touch & desktop input:** Native Wayland touchscreen tap, long-press, swipe-to-turn, pinch-to-zoom, and two-finger pan gestures, smooth scroll-wheel/trackpad page turning, presets plus a freeform click-and-drag custom tap zone editor, and per-mode tap zone inversion.
+* **Theming & UI density:** 20 curated Material themes (each with light, dark, and optional pure black surfaces), a mix-and-match Custom theme builder, Touch (48px target) and Classic (compact) density modes, collapsible sidebar with kanji or icon labels, tabbed Settings with search, and custom Google Fonts selection.
+* **Downloads, backup & tracking:** Concurrent downloads (1–5 slots) with speed limiting, queue pause/resume/reordering, download ahead while reading, optional filename URL hash suffix, auto-delete after read with N-before offset and bookmarked/category exclusions, Mihon `.tachibk` backup and restore, [SyncYomi](https://github.com/syncyomi/syncyomi) sync, and MyAnimeList, AniList, Kitsu, MangaUpdates, and MangaBaka tracking with auto-update on read and track-on-add matching.
+
+## Wayland Touch Backend
+
+Nano-Tail builds against [`Aftonstjarna/gpui`](https://github.com/Aftonstjarna/gpui) (`wayland-touch` branch, rev `6fd6cb68`) instead of `Chelys-Bit-Perfect-Player/gpui` (`df270126`).
+
+**What changed in the backend:**
+- GPUI core (`crates/gpui/src/window.rs` and `crates/gpui/src/gestures.rs`) already had a touch gesture recognizer (`Window::dispatch_touch_event`) that turns raw touch points into taps, long presses, drags, scrolls, momentum, and pinch events.
+- However, `gpui_linux`'s Wayland client (`crates/gpui_linux/src/linux/wayland/client.rs`) only bound `wl_pointer` and `wl_keyboard`. Because it never bound `wl_touch`, `PlatformInput::Touch` was never emitted on Wayland sessions and touchscreen input never reached app gesture handlers.
+- Two GPUI commits on `Aftonstjarna/gpui` wire up the Wayland backend and multi-touch gestures:
+  1. **`1dc9ce4b` (`gpui_linux: Wire Wayland wl_touch input into PlatformInput::Touch`):** Binds `seat.get_touch` when `wl_seat::Capability::Touch` is advertised (and releases it when lost), implements `Dispatch<wl_touch::WlTouch>` tracking each touch ID's surface and position, translates `Down`/`Motion`/`Up`/`Cancel` into `PlatformInput::Touch` (`TouchPhase::Started`/`Moved`/`Ended`/`Cancelled`), and cancels every active touch cleanly when `wl_touch::Event::Cancel` arrives (adapted from `zed-industries/zed#64079` with cancel delivery added).
+  2. **`6fd6cb68` (`gpui: Recognize two-finger touchscreen pinch gestures`):** Adds a `Pinching` state to GPUI's gesture recognizer emitting `PinchEvent` with midpoint and multiplicative scale delta, ends an active single-finger pan when a second finger lands, and ignores a third finger.
+- Systems without touchscreen capabilities on their Wayland seat remain unaffected, since `wl_touch` is bound only when `Capability::Touch` is advertised.
+
+## Animetail Parity Audit
+
+Code-level comparison against Animetail (`04a2e84`), updated through `ui-rewrite` (`a44c6b6`):
+
+| Area | Status | What Nano-Tail has | Open gaps |
+| --- | --- | --- | --- |
+| **Library** | Parity core / Partial polish | Category tabs (+ optional dial), per-category sort, 5 tri-state filters, grouping (source, tag, status, tracker), multi-select batch actions, Continue Reading shelf, `⌘K` search palette | Configurable card badges, fixed/orientation grid column counts, per-tracker filter chips, secret categories |
+| **Reader** | Parity core / Partial extras | Per-series reading mode override (`Default`/`LTR`/`RTL`/`Vertical`), single/double + split wide spreads, paged image scale types (`Fit screen`/`Fit width`/`Fit height`/`Original`), webtoon side padding (`0%–25%`), border cropping, background themes (`Theme`/`Black`/`Gray`/`White`), persistent page counter HUD, skip read & duplicate chapters, dimming/tint filter, freeform click-and-drag custom tap zones + inversion, smooth scroll-wheel/touch page turns, set-as-cover & save page | E-ink flash, custom brightness (`-75..100`) & RGBA blend modes, image zoom start position, long-tap toggle, copy/share image page (blocked on `gpui_linux` text-only clipboard) |
+| **Appearance** | Partial | Light/Dark/System + AMOLED Pure black, 20 Material themes + mix-and-match Custom theme, Touch/Classic density, collapsible sidebar (kanji or icons), 3 Google Font slots | Cover-based palette generation, app translation/language picker, date/time format options, start screen choice, images in descriptions |
+| **Downloads** | Parity | Folder or `.cbz` Mihon layout, queue pause/resume/reorder, 1–5 concurrent slots, KiB/s speed limit, download ahead while reading, optional URL hash suffix, auto-download (unread-only + category include/exclude), auto-delete after read (N-before offset + bookmarked/category exclusions) | Per-cache storage usage breakdown |
+| **Sources & Extensions** | Parity core / Partial flags | Repo add/remove, signing-key checks, install/update/update-all/remove, `.jar` file install, per-extension settings & language toggles, enable/disable all, clear cookies, global search, migration, webview Cloudflare/login, local folder source | Per-source disable toggle, repo enable/disable switch, incognito mode, tri-state content warnings, revocable per-extension trust |
+| **Tracking** | Partial | MyAnimeList, AniList, Kitsu, MangaUpdates, MangaBaka; OAuth/browser & token login; auto-update on read; exact-title track on add | Auto-update on mark read, smart tracker sync, remaining anime/niche services |
+| **Updates** | Partial | Scheduled interval (`never`, launch, `12h`/`24h`/`48h`/`72h`, weekly), category include/exclude scoping, manual Refresh library from Settings, day-grouped Updates screen | Smart update skip rules (unstarted/completed/interval), updates tab badge, bulk selection on Updates screen |
+| **Advanced** | Partial | Clear cover/page caches, custom FlareSolverr/Byparr solver URL, JVM heap limit, local/portable data storage | Log viewer, custom User-Agent override, DNS-over-HTTPS, batch title/cover library maintenance, app lock / incognito |
+
+Desktop-only skips compared to Android (no equivalent needed on Linux/macOS/Windows): Wi-Fi/charging/unmetered restrictions, Android cutout & status bar, Shizuku installer, external Android downloaders, volume key paging, battery optimization prompts.
 
 ## Download
 
-Builds for macOS, Windows and Linux (x64 and ARM64) come from the Build workflow under the Actions tab. Each one includes the extension host and a small Java runtime, so you don't need to install Java.
+Builds for macOS, Windows and Linux (x64 and ARM64) come from the Build workflow under the Actions tab (or local Flatpak builds). Each package bundles the extension host and a trimmed Java runtime, so you don't need to install Java separately.
 
 | Platform | File |
 |-------|-------|
 | macOS | `.dmg` (drag Nano to Applications) |
 | Windows | `.msi` (installs for your user without admin rights, with a Start menu entry and a desktop shortcut) |
-| Linux | `.flatpak` (`flatpak install nano-linux-x64.flatpak`) |
+| Linux | `.flatpak` (`flatpak install nano-tail-linux-x64.flatpak`) |
 
 The macOS app isn't signed yet. The first time, right-click it and choose Open, or run `xattr -cr /Applications/Nano.app`.
 
 ### Portable
 
-Each platform also has a portable download (`nano-<platform>-portable.zip`, or `.tar.gz` on Linux). Unpack it anywhere, such as a USB drive. Your library, settings, extensions and downloads stay in a `data` folder inside it, so the whole folder can be moved. To update, move your `data` folder into the new copy.
+Each platform also has a portable download (`nano-<platform>-portable.zip`, or `.tar.gz` on Linux). Unpack it anywhere, such as a USB drive. Your library, settings, extensions and downloads are kept in a `data` folder inside it, so the whole folder can be moved. To update, move your `data` folder into the new copy.
 
 * The `data` folder holds your sync key and tracker sign-ins, so look after the drive.
 * A download only runs on the platform it was built for. The `data` folder can be moved between them.
@@ -58,7 +88,7 @@ Each platform also has a portable download (`nano-<platform>-portable.zip`, or `
 
 ## Building
 
-Nano needs Rust (2024 edition) and JDK 17 or newer.
+Nano-Tail needs Rust (2024 edition) and JDK 17 or newer.
 
 ```sh
 # The extension host
@@ -70,42 +100,24 @@ cd ../app && cargo run --release
 
 Environment variables:
 * `NANO_HOST`: path to the extension host launcher, if it isn't the dev build in `host/`.
-* `NANO_DATA`: where Nano keeps its library, extensions and caches.
+* `NANO_DATA`: directory where Nano-Tail stores its library, extensions, and caches.
 
-A build with a `portable.txt` file beside the binary (in `Contents/Resources` for a macOS app) keeps them in a `data` folder instead.
-
-macOS is the most complete platform. On Windows the built-in web engine (WebView2) handles Cloudflare checks and extensions that drive a hidden WebView. On Linux the app builds and plain extensions work, but the hidden-WebView calls are not wired up yet.
+A build with a `portable.txt` file beside the binary (in `Contents/Resources` for a macOS app) stores them in a `data` folder instead.
 
 ## Issues, Feature Requests and Contributing
 
-Questions and quick bug reports are welcome on [Discord](https://discord.gg/BhgUAXHKzr). Anything that needs tracking belongs in a GitHub issue.
-
-<details><summary>Issues</summary>
-
-Check the open issues before filing a new one. One issue per problem, please.
-
-</details>
-
-<details><summary>Bugs</summary>
-
-Include your OS, the extension and series involved, and the steps that reproduce it. Logs from a terminal run (`cargo run`) help a lot.
-
-</details>
-
-<details><summary>Feature Requests</summary>
-
-Describe what you want to do and why. Source requests belong in the extension repo that hosts the source, not here.
-
-</details>
+Bugs and feature requests specific to this fork can go in GitHub Issues here. General upstream questions are welcome on the [Nano Discord](https://discord.gg/BhgUAXHKzr).
 
 ## Disclaimer
 
-Nano isn't affiliated with Mihon, Tachiyomi or any extension repo. It doesn't host any content; extensions fetch it from third-party sites.
+Nano-Tail isn't affiliated with Mihon, Tachiyomi, Animetail, or any extension repo. It doesn't host any content; extensions fetch it from third-party sites.
 
 ## Credits
 
-* The **Tidal Wave** and **Default** color schemes are ported from [Animetail](https://github.com/Animetailapp/Animetail) and [Mihon](https://github.com/mihonapp/mihon) (Apache-2.0).
+* Forked from [NanoYomi](https://github.com/SELECT-stupidity-FROM-discord/NanoYomi) by `SELECT-stupidity-FROM-discord`.
+* UI direction, **Tidal Wave** / **Default** palettes, and feature inspiration from [Animetail](https://github.com/Animetailapp/Animetail) and [Mihon](https://github.com/mihonapp/mihon) (Apache-2.0).
+* Wayland `wl_touch` GPUI wiring adapted from `zed-industries/zed#64079` on top of [Chelys GPUI](https://github.com/Chelys-Bit-Perfect-Player/gpui).
 
 ## License
 
-NanoYomi is licensed under the [Mozilla Public License 2.0](./LICENSE).
+Nano-Tail (NanoYomi) is licensed under the [Mozilla Public License 2.0](./LICENSE).
