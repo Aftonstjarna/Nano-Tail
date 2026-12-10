@@ -1665,10 +1665,34 @@ impl Render for Settings {
                 )
                 .children(form)
         });
+        let auto_track = self.store.read(cx).prefs().auto_update_track;
+        let auto_track_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
+            small_button(id, label, auto_track == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_update_track = value)))
+        };
+        let auto_track_row = div()
+            .w_full()
+            .py(u(14.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Update on read"))
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Push each linked tracker's progress when you finish a chapter.")),
+            )
+            .child(div().flex_none().flex().gap(u(6.)).child(auto_track_chip("track-auto-off", "Off", false, self.store.clone())).child(auto_track_chip("track-auto-on", "On", true, self.store.clone())));
         let tracking = div()
             .w_full()
             .border_t_1()
             .border_color(rgb(crate::theme().outline_variant))
+            .child(auto_track_row)
             .children(trackers)
             .when(!self.track_note.is_empty(), |d| d.child(div().pt(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(self.track_note.clone())))
             .child(div().pt(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
@@ -1691,7 +1715,7 @@ impl Render for Settings {
         let show_categories = show(SettingsTab::Library, "Categories", "category tabs organize library picker dial tabs shelves categorized display sort");
         let show_downloads = show(SettingsTab::Library, "Downloads", "auto download location folder cbz pages remove read bookmarked exclude categories slots speed limit");
         let show_nsfw = show(SettingsTab::Library, "NSFW", "nsfw adult mature hide filter");
-        let show_tracking = show(SettingsTab::Services, "Tracking", "tracker anilist mal mangabaka mangaupdates shiksha login");
+        let show_tracking = show(SettingsTab::Services, "Tracking", "tracker anilist mal mangabaka mangaupdates shiksha login update read");
         let show_sync = show(SettingsTab::Services, "Sync", "sync server host key device");
         let show_backup = show(SettingsTab::Services, "Backup", "backup restore export import mihon tachiyomi");
         let show_updates = crate::update::current().is_some() && show(SettingsTab::Advanced, "Updates", "update version release check");

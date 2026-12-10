@@ -709,6 +709,9 @@ pub struct Prefs {
     /// Downloads only unread chapters, when auto-download is on.
     #[serde(default)]
     pub auto_download_unread_only: bool,
+    /// Pushes each linked tracker's progress after reading.
+    #[serde(default)]
+    pub auto_update_track: bool,
     /// Categories auto-download is limited to; empty means every category.
     #[serde(default)]
     pub auto_download_include: Vec<i64>,
@@ -1462,6 +1465,22 @@ impl Store {
         };
         self.save_soon(cx);
         cx.notify();
+    }
+
+    /// Pushes each linked tracker's progress after reading, when auto-update is on.
+    pub fn sync_tracks(&mut self, source: &str, url: &str, cx: &mut Context<Self>) {
+        if !self.prefs().auto_update_track {
+            return;
+        }
+        let Some(series) = self.get(source, url) else { return };
+        let read = series.read_number();
+        let key = (source.to_string(), url.to_string());
+        for mut t in series.tracks.clone() {
+            if t.last_read < read {
+                t.last_read = read;
+                self.push_track(key.clone(), t, cx);
+            }
+        }
     }
 
     /// Saves a track and sends it, refreshing the sign-in first if needed.

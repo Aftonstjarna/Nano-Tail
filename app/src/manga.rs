@@ -396,6 +396,9 @@ impl MangaView {
                     crate::downloads::remove_after_read(&self.source, &self.manga, chapter, &store);
                 }
             }
+            drop(store);
+            let (source_id, url) = (self.source.id.clone(), self.url().to_string());
+            self.store.update(cx, move |s, cx| s.sync_tracks(&source_id, &url, cx));
         }
     }
 

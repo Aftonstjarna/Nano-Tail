@@ -901,6 +901,9 @@ impl Reader {
         if finished && !ch["url"].as_str().unwrap_or_default().is_empty() {
             let store = self.store.read(cx);
             crate::downloads::remove_after_read(&self.source, &self.manga, ch, &store);
+            drop(store);
+            let (source_id, url) = (self.source.id.clone(), self.manga["url"].as_str().unwrap_or_default().to_string());
+            self.store.update(cx, move |s, cx| s.sync_tracks(&source_id, &url, cx));
         }
     }
 

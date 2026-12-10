@@ -311,6 +311,7 @@ fn settings(d: &Data) -> Settings {
             ("auto_download", flag(p.auto_download)),
             ("remove_after_read", flag(p.remove_after_read)),
             ("auto_download_unread_only", flag(p.auto_download_unread_only)),
+            ("auto_update_track", flag(p.auto_update_track)),
             ("download_slots", int(p.download_slots as i64)),
             ("download_speed_limit", int(p.download_speed_limit)),
             ("remove_bookmarked", flag(p.remove_bookmarked)),
@@ -507,6 +508,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.auto_download = on("auto_download", p.auto_download);
     p.remove_after_read = on("remove_after_read", p.remove_after_read);
     p.auto_download_unread_only = on("auto_download_unread_only", p.auto_download_unread_only);
+    p.auto_update_track = on("auto_update_track", p.auto_update_track);
     p.download_slots = num("download_slots", p.download_slots as i64) as u32;
     p.download_speed_limit = num("download_speed_limit", p.download_speed_limit);
     p.remove_bookmarked = on("remove_bookmarked", p.remove_bookmarked);
@@ -1161,6 +1163,7 @@ mod tests {
                 remove_bookmarked: true,
                 remove_exclude_categories: vec![1, 2],
                 auto_download_unread_only: true,
+                auto_update_track: true,
                 auto_download_include: vec![1],
                 auto_download_exclude: vec![2],
                 download_slots: 3,
@@ -1313,6 +1316,7 @@ mod tests {
         expected.prefs.remove_bookmarked = false;
         expected.prefs.remove_exclude_categories.clear();
         expected.prefs.auto_download_unread_only = false;
+        expected.prefs.auto_update_track = false;
         expected.prefs.auto_download_include.clear();
         expected.prefs.auto_download_exclude.clear();
         expected.prefs.download_slots = 0;
