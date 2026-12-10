@@ -1453,7 +1453,7 @@ mod tests {
                 wheel_turn_pages: true,
                 reader_bar_hidden: vec![crate::store::ReaderBarButton::PageGap, crate::store::ReaderBarButton::Zoom],
                 sidebar_collapsed: true,
-                sidebar_icons: true,
+                sidebar_icons: !crate::store::default_sidebar_icons(),
                 window_maximized: true,
                 window_rect: Some([12.0, 34.0, 1280.0, 860.0]),
                 category_dial: true,
@@ -1695,7 +1695,7 @@ mod tests {
         expected.prefs.skip_dupe = false;
         expected.prefs.wheel_turn_pages = false;
         expected.prefs.reader_bar_hidden.clear();
-        expected.prefs.sidebar_icons = false;
+        expected.prefs.sidebar_icons = crate::store::default_sidebar_icons();
         expected.prefs.window_maximized = false;
         expected.prefs.window_rect = None;
         expected.prefs.category_dial = false;

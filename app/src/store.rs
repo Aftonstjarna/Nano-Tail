@@ -800,6 +800,28 @@ fn default_flash_interval() -> u32 {
     1
 }
 
+fn locale_is_japanese(locale: &str) -> bool {
+    let first = locale.split(':').find(|s| !s.trim().is_empty()).unwrap_or_default().trim();
+    let lang = first.split(['_', '-', '.', '@']).next().unwrap_or_default();
+    lang.eq_ignore_ascii_case("ja") || lang.eq_ignore_ascii_case("jpn")
+}
+
+/// True when the system locale is Japanese (`ja*`).
+pub fn system_is_japanese() -> bool {
+    for key in ["LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"] {
+        if let Ok(val) = std::env::var(key)
+            && !val.trim().is_empty()
+        {
+            return locale_is_japanese(&val);
+        }
+    }
+    false
+}
+
+pub fn default_sidebar_icons() -> bool {
+    !system_is_japanese()
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Prefs {
     /// Unset means sized for this machine.
@@ -886,7 +908,7 @@ pub struct Prefs {
     #[serde(default)]
     pub sidebar_collapsed: bool,
     /// Sidebar nav rows show icons in place of the kanji labels.
-    #[serde(default)]
+    #[serde(default = "default_sidebar_icons")]
     pub sidebar_icons: bool,
     /// Reopens the window maximized if it was closed that way.
     #[serde(default)]
@@ -1138,7 +1160,7 @@ impl Default for Prefs {
             wheel_turn_pages: Default::default(),
             reader_bar_hidden: Default::default(),
             sidebar_collapsed: Default::default(),
-            sidebar_icons: Default::default(),
+            sidebar_icons: default_sidebar_icons(),
             window_maximized: Default::default(),
             window_rect: Default::default(),
             category_dial: Default::default(),
@@ -3124,4 +3146,15 @@ fn export_dir_resolves_default_tilde_and_custom() {
         resolve_export_dir_with(" /tmp/custom-exports ", Some(&home), default),
         PathBuf::from("/tmp/custom-exports")
     );
+}
+
+#[cfg(test)]
+#[test]
+fn locale_is_japanese_detects_ja_locales() {
+    for ja in ["ja_JP.UTF-8", "ja-JP", "ja", "JA_JP", "jpn_JP.UTF-8", "ja:en_US"] {
+        assert!(locale_is_japanese(ja), "{ja} should match Japanese");
+    }
+    for non_ja in ["en_US.UTF-8", "en_US:ja", "C", "", "fr_FR.UTF-8"] {
+        assert!(!locale_is_japanese(non_ja), "{non_ja} should not match Japanese");
+    }
 }

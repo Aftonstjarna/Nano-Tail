@@ -1453,8 +1453,8 @@ impl Render for Settings {
                     .flex_none()
                     .flex()
                     .gap(u(6.))
-                    .child(sidebar_icon_btn("nav-kanji", "Kanji", false, self.store.clone()))
-                    .child(sidebar_icon_btn("nav-icons", "Icons", true, self.store.clone())),
+                    .child(sidebar_icon_btn("nav-icons", "Icons", true, self.store.clone()))
+                    .child(sidebar_icon_btn("nav-kanji", "Kanji", false, self.store.clone())),
             );
         let appearance = div()
             .flex()
