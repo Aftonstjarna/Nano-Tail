@@ -340,6 +340,33 @@ impl Downloads {
         }
     }
 
+    /// Puts a queued chapter next in line, after the one already downloading.
+    pub fn move_to_top(&mut self, url: &str, cx: &mut Context<Self>) {
+        if let Some(i) = self.queue.iter().position(|j| j.url() == url) {
+            if i <= 1 && self.running {
+                return;
+            }
+            if i == 0 && !self.running {
+                return;
+            }
+            let job = self.queue.remove(i).unwrap();
+            self.queue.insert(if self.running { 1 } else { 0 }, job);
+            cx.notify();
+        }
+    }
+
+    /// Puts a queued chapter at the back of the queue. The running one can't move.
+    pub fn move_to_bottom(&mut self, url: &str, cx: &mut Context<Self>) {
+        if let Some(i) = self.queue.iter().position(|j| j.url() == url) {
+            if self.running && i == 0 {
+                return;
+            }
+            let job = self.queue.remove(i).unwrap();
+            self.queue.push_back(job);
+            cx.notify();
+        }
+    }
+
     /// Stops the queue from starting new chapters; the one already downloading finishes.
     pub fn pause(&mut self, cx: &mut Context<Self>) {
         self.paused = true;
@@ -518,6 +545,8 @@ impl gpui::Render for Downloads {
                         .child(div().h(u(3.)).rounded(u(2.)).bg(rgb(crate::theme().outline)).child(div().h_full().rounded(u(2.)).w(relative(fraction)).bg(rgb(crate::theme().primary))))
                         .child(div().truncate().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(color)).child(text)),
                 )
+                .child({ let u = url.clone(); button("top", "↑").id(("top", i)).on_click(cx.listener(move |this, _, _, cx| this.move_to_top(&u, cx))) })
+                .child({ let u = url.clone(); button("bottom", "↓").id(("bottom", i)).on_click(cx.listener(move |this, _, _, cx| this.move_to_bottom(&u, cx))) })
                 .child(button("cancel", "Cancel").id(("cancel", i)).on_click(cx.listener(move |this, _, _, cx| this.cancel(&url, cx))))
         });
         let empty = self.queue.is_empty();
