@@ -1752,11 +1752,35 @@ impl Render for Settings {
                     .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Push each linked tracker's progress when you finish a chapter.")),
             )
             .child(div().flex_none().flex().gap(u(6.)).child(auto_track_chip("track-auto-off", "Off", false, self.store.clone())).child(auto_track_chip("track-auto-on", "On", true, self.store.clone())));
+        let track_add = self.store.read(cx).prefs().track_on_add;
+        let track_add_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
+            small_button(id, label, track_add == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.track_on_add = value)))
+        };
+        let track_add_row = div()
+            .w_full()
+            .py(u(14.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Track on add"))
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("When adding a series to your library, link signed-in trackers that match its title.")),
+            )
+            .child(div().flex_none().flex().gap(u(6.)).child(track_add_chip("track-add-off", "Off", false, self.store.clone())).child(track_add_chip("track-add-on", "On", true, self.store.clone())));
         let tracking = div()
             .w_full()
             .border_t_1()
             .border_color(rgb(crate::theme().outline_variant))
             .child(auto_track_row)
+            .child(track_add_row)
             .children(trackers)
             .when(!self.track_note.is_empty(), |d| d.child(div().pt(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(self.track_note.clone())))
             .child(div().pt(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
@@ -1780,7 +1804,7 @@ impl Render for Settings {
         let show_downloads = show(SettingsTab::Library, "Downloads", "auto download location folder cbz pages remove read bookmarked exclude categories slots speed limit ahead hash");
         let show_library_updates = show(SettingsTab::Library, "Library updates", "check new chapters interval update categories");
         let show_nsfw = show(SettingsTab::Library, "NSFW", "nsfw adult mature hide filter");
-        let show_tracking = show(SettingsTab::Services, "Tracking", "tracker anilist mal mangabaka mangaupdates shiksha login update read");
+        let show_tracking = show(SettingsTab::Services, "Tracking", "tracker anilist mal mangabaka mangaupdates shiksha login update read add");
         let show_sync = show(SettingsTab::Services, "Sync", "sync server host key device");
         let show_backup = show(SettingsTab::Services, "Backup", "backup restore export import mihon tachiyomi");
         let show_updates = crate::update::current().is_some() && show(SettingsTab::Advanced, "Updates", "update version release check");

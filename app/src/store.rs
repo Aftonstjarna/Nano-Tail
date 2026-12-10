@@ -715,6 +715,9 @@ pub struct Prefs {
     /// Pushes each linked tracker's progress after reading.
     #[serde(default)]
     pub auto_update_track: bool,
+    /// Automatically links signed-in trackers on exact title match when adding a series.
+    #[serde(default)]
+    pub track_on_add: bool,
     /// Categories auto-download is limited to; empty means every category.
     #[serde(default)]
     pub auto_download_include: Vec<i64>,
@@ -1501,6 +1504,54 @@ impl Store {
                 t.last_read = read;
                 self.push_track(key.clone(), t, cx);
             }
+        }
+    }
+
+    /// Searches each unlinked, signed-in tracker for an exact title match and links it.
+    pub fn auto_track(&mut self, source: &str, url: &str, cx: &mut Context<Self>) {
+        if !self.prefs().track_on_add {
+            return;
+        }
+        let Some(series) = self.get(source, url) else { return };
+        let title = series.title().to_string();
+        if title.trim().is_empty() {
+            return;
+        }
+        let read = series.read_number();
+        let linked: Vec<i64> = series.tracks.iter().map(|t| t.tracker).collect();
+        let todo: Vec<(i64, crate::track::Login)> = self
+            .data
+            .trackers
+            .iter()
+            .filter(|(id, _)| !linked.contains(id))
+            .map(|(id, l)| (*id, l.clone()))
+            .collect();
+        let key = (source.to_string(), url.to_string());
+        for (tracker, login) in todo {
+            let (key, title) = (key.clone(), title.clone());
+            cx.spawn(async move |this, cx| {
+                let (fresh, result) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        crate::track::signed_in(tracker, login, move |l| {
+                            let found = crate::track::search(tracker, l, &title)?;
+                            match crate::track::best_exact_match(&found, &title) {
+                                Some(m) => crate::track::bind(tracker, l, m, read).map(Some),
+                                None => Ok(None),
+                            }
+                        })
+                    })
+                    .await;
+                let _ = this.update(cx, |store, cx| {
+                    if let Some(l) = fresh {
+                        store.set_login(tracker, Some(l), cx);
+                    }
+                    if let Ok(Some(t)) = result {
+                        store.put_track(&key, t, cx);
+                    }
+                });
+            })
+            .detach();
         }
     }
 

@@ -99,6 +99,8 @@ impl SeriesMenu {
             s.in_library = true;
             s.added_at = now_ms();
         });
+        let url = t.url().to_string();
+        self.store.update(cx, |s, cx| s.auto_track(&t.source.id, &url, cx));
         self.close(cx);
         let known = self.store.read(cx).get(&t.source.id, t.url()).is_some_and(|s| !s.chapters.is_empty());
         if known || !t.source.installed {

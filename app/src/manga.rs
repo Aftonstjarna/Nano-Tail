@@ -283,6 +283,8 @@ impl MangaView {
             s.in_library = true;
             s.added_at = now_ms();
         });
+        let url = self.url().to_string();
+        self.store.update(cx, |s, cx| s.auto_track(&source.id, &url, cx));
     }
 
     /// `None` toggles all of them: shows every one, or hides them all if they're already shown.

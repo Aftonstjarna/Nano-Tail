@@ -719,6 +719,18 @@ pub fn search(tracker: i64, login: &Login, query: &str) -> Result<Vec<Found>, St
     }
 }
 
+/// Picks the first search hit whose title matches `title` once case and spacing are normalized.
+pub fn best_exact_match<'a>(results: &'a [Found], title: &str) -> Option<&'a Found> {
+    fn norm(s: &str) -> String {
+        s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    }
+    let want = norm(title);
+    if want.is_empty() {
+        return None;
+    }
+    results.iter().find(|f| norm(&f.title) == want)
+}
+
 /// Links a series to `found`, keeping your entry there or adding one, and catches it up to `read`.
 pub fn bind(tracker: i64, login: &Login, found: &Found, read: f32) -> Result<Track, String> {
     let mut t = Track { tracker, media_id: found.id, url: found.url.clone(), title: found.title.clone(), total: found.chapters, ..Track::default() };
@@ -1357,5 +1369,22 @@ mod tests {
         let mb25 = score_scale(MANGABAKA, "25");
         assert!(matches!(&mb25, ScoreScale::Chips(o) if o.len() == 5));
         assert_eq!(mb25.selected_chip(MANGABAKA, 75.), 3);
+    }
+
+    #[test]
+    fn best_exact_match_ignores_case_and_whitespace_and_rejects_partial() {
+        let hit = |id: i64, title: &str| Found {
+            id,
+            title: title.to_string(),
+            kind: String::new(),
+            year: String::new(),
+            chapters: 0,
+            url: String::new(),
+            cover: String::new(),
+        };
+        let list = [hit(1, "Dara-san of  Reiwa"), hit(2, "dara-san   of\treiwa "), hit(3, "Dara-san")];
+        assert_eq!(best_exact_match(&list, "Dara-san of Reiwa").map(|f| f.id), Some(1));
+        assert_eq!(best_exact_match(&[hit(4, "Dara-san of Reiwa: Extra")], "Dara-san of Reiwa").map(|f| f.id), None);
+        assert_eq!(best_exact_match(&list, "   ").map(|f| f.id), None);
     }
 }

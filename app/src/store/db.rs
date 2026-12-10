@@ -312,6 +312,7 @@ fn settings(d: &Data) -> Settings {
             ("remove_after_read", flag(p.remove_after_read)),
             ("auto_download_unread_only", flag(p.auto_download_unread_only)),
             ("auto_update_track", flag(p.auto_update_track)),
+            ("track_on_add", flag(p.track_on_add)),
             ("download_slots", int(p.download_slots as i64)),
             ("download_speed_limit", int(p.download_speed_limit)),
             ("download_ahead", int(p.download_ahead as i64)),
@@ -520,6 +521,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.remove_after_read = on("remove_after_read", p.remove_after_read);
     p.auto_download_unread_only = on("auto_download_unread_only", p.auto_download_unread_only);
     p.auto_update_track = on("auto_update_track", p.auto_update_track);
+    p.track_on_add = on("track_on_add", p.track_on_add);
     p.download_slots = num("download_slots", p.download_slots as i64) as u32;
     p.download_speed_limit = num("download_speed_limit", p.download_speed_limit);
     p.download_ahead = num("download_ahead", p.download_ahead as i64).max(0) as u32;
@@ -1191,6 +1193,7 @@ mod tests {
                 remove_exclude_categories: vec![1, 2],
                 auto_download_unread_only: true,
                 auto_update_track: true,
+                track_on_add: true,
                 auto_download_include: vec![1],
                 auto_download_exclude: vec![2],
                 library_update_interval_hours: 24,
@@ -1351,6 +1354,7 @@ mod tests {
         expected.prefs.remove_exclude_categories.clear();
         expected.prefs.auto_download_unread_only = false;
         expected.prefs.auto_update_track = false;
+        expected.prefs.track_on_add = false;
         expected.prefs.auto_download_include.clear();
         expected.prefs.auto_download_exclude.clear();
         expected.prefs.library_update_interval_hours = 0;
