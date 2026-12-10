@@ -1904,6 +1904,44 @@ impl Reader {
                 .child(div().text_size(crate::u(14.)).font_weight(gpui::FontWeight::MEDIUM).text_color(rgb(crate::theme().on_surface_variant)).child(title))
                 .child(div().flex().flex_wrap().gap(crate::u(8.)).children(chips))
         };
+        let (compact_cols, card_w) = settings_dialog_layout(
+            f32::from(self.viewport.width),
+            f32::from(self.viewport.height),
+            f32::from(crate::u(1.)),
+        );
+        let compact_grid = |items: Vec<gpui::Div>| -> gpui::Div {
+            if compact_cols <= 1 || items.len() <= 1 {
+                return div().w_full().flex().flex_col().gap(crate::u(16.)).children(items);
+            }
+            let cols = compact_cols.min(items.len());
+            let mut rows: Vec<gpui::Div> = Vec::new();
+            let mut iter = items.into_iter();
+            loop {
+                let mut row_items: Vec<gpui::Div> = Vec::with_capacity(cols);
+                for _ in 0..cols {
+                    if let Some(item) = iter.next() {
+                        row_items.push(item);
+                    } else {
+                        break;
+                    }
+                }
+                if row_items.is_empty() {
+                    break;
+                }
+                let missing = cols - row_items.len();
+                let mut row = div()
+                    .w_full()
+                    .flex()
+                    .items_start()
+                    .gap(crate::u(16.))
+                    .children(row_items.into_iter().map(|item| div().flex_1().min_w_0().child(item)));
+                for _ in 0..missing {
+                    row = row.child(div().flex_1().min_w_0());
+                }
+                rows.push(row);
+            }
+            div().w_full().flex().flex_col().gap(crate::u(16.)).children(rows)
+        };
         let body = match self.settings_tab {
             SettingsTab::ReadingMode => {
                 let mut col = div().flex().flex_col().gap(crate::u(16.)).child(group(
@@ -1925,8 +1963,9 @@ impl Reader {
                         })),
                     ],
                 ));
+                let mut toggles: Vec<gpui::Div> = Vec::new();
                 if paged {
-                    col = col.child(group(
+                    toggles.push(group(
                         "Page layout",
                         vec![
                             chip("dlg-single".into(), "Single", !self.double_page).on_click(cx.listener(|this, _, window, cx| {
@@ -1940,7 +1979,7 @@ impl Reader {
                         ],
                     ));
                     if self.double_page {
-                        col = col.child(group(
+                        toggles.push(group(
                             "Spread alignment",
                             vec![
                                 chip("dlg-shift-prev".into(), "Shift −1", false).on_click(cx.listener(|this, _, window, cx| {
@@ -1954,18 +1993,6 @@ impl Reader {
                             ],
                         ));
                     }
-                }
-                if show_gap {
-                    let gap_chips = PAGE_GAPS
-                        .into_iter()
-                        .map(|(value, label)| {
-                            chip(("dlg-gap", value as usize).into(), label, self.page_gap == value).on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.set_page_gap(value, cx);
-                            }))
-                        })
-                        .collect();
-                    col = col.child(group("Page spacing", gap_chips));
                 }
                 let crop_chips = [(false, "Off"), (true, "On")]
                     .into_iter()
@@ -1988,7 +2015,7 @@ impl Reader {
                         }))
                     })
                     .collect();
-                col = col.child(group("Crop borders", crop_chips));
+                toggles.push(group("Crop borders", crop_chips));
                 if paged {
                     let split_chips = [(false, "Off"), (true, "On")]
                         .into_iter()
@@ -2002,7 +2029,7 @@ impl Reader {
                             }))
                         })
                         .collect();
-                    col = col.child(group("Split wide pages", split_chips));
+                    toggles.push(group("Split wide pages", split_chips));
                     if split_wide {
                         let order_chips = [(false, "Normal"), (true, "Inverted")]
                             .into_iter()
@@ -2015,8 +2042,21 @@ impl Reader {
                                 }))
                             })
                             .collect();
-                        col = col.child(group("Split order", order_chips));
+                        toggles.push(group("Split order", order_chips));
                     }
+                }
+                col = col.child(compact_grid(toggles));
+                if show_gap {
+                    let gap_chips = PAGE_GAPS
+                        .into_iter()
+                        .map(|(value, label)| {
+                            chip(("dlg-gap", value as usize).into(), label, self.page_gap == value).on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.set_page_gap(value, cx);
+                            }))
+                        })
+                        .collect();
+                    col = col.child(group("Page spacing", gap_chips));
                 }
                 col
             }
@@ -2087,34 +2127,37 @@ impl Reader {
                         }))
                     })
                     .collect();
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(crate::u(16.))
-                    .child(group(if paged { "Tap zones (paged)" } else { "Tap zones (long strip)" }, tap_chips))
-                    .child(group(
+                let mut toggles = vec![
+                    group(
                         "Custom tap zones",
                         vec![chip("dlg-tap-edit".into(), "Edit zones on the page", false).on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             this.open_tap_editor(cx);
                         }))],
-                    ))
+                    ),
+                    group("Show tap zones on open", show_chips),
+                ];
+                if paged {
+                    let wheel_chips = [(false, "Off"), (true, "On")]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (on, label))| {
+                            chip(("dlg-wheel-turn", i).into(), label, wheel_turn == on).on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.wheel_turn_pages = on));
+                                cx.notify();
+                            }))
+                        })
+                        .collect();
+                    toggles.push(group("Scroll wheel turns pages", wheel_chips));
+                }
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(crate::u(16.))
+                    .child(group(if paged { "Tap zones (paged)" } else { "Tap zones (long strip)" }, tap_chips))
                     .child(group("Invert tap zones", invert_chips))
-                    .child(group("Show tap zones on open", show_chips))
-                    .when(paged, |d| {
-                        let wheel_chips = [(false, "Off"), (true, "On")]
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, (on, label))| {
-                                chip(("dlg-wheel-turn", i).into(), label, wheel_turn == on).on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.wheel_turn_pages = on));
-                                    cx.notify();
-                                }))
-                            })
-                            .collect();
-                        d.child(group("Scroll wheel turns pages", wheel_chips))
-                    })
+                    .child(compact_grid(toggles))
             }
             SettingsTab::Display => {
                 let pos_chips = [
@@ -2265,7 +2308,7 @@ impl Reader {
                 div()
                     .id("reader-settings-card")
                     .on_click(|_, _, cx| cx.stop_propagation())
-                    .w(crate::u(460.))
+                    .w(crate::u(card_w))
                     .max_w(relative(0.92))
                     .rounded(crate::u(24.))
                     .bg(rgb(crate::theme().surface_container_high))
@@ -3596,6 +3639,31 @@ mod tests {
         assert_eq!(format_page_position(22, 22, 23), "p.23 / 23");
         assert_eq!(format_page_position(0, 0, 23).len(), format_page_position(22, 22, 23).len());
         assert_eq!(format_page_position(1, 2, 120), "p.  2–  3 / 120");
+    }
+
+    #[test]
+    fn settings_dialog_layout_uses_columns_in_landscape() {
+        use super::settings_dialog_layout;
+
+        assert_eq!(settings_dialog_layout(800., 1280., 1.0), (1, 460.));
+        assert_eq!(settings_dialog_layout(900., 900., 1.0), (1, 460.));
+        assert_eq!(settings_dialog_layout(520., 400., 1.0), (1, 460.));
+        assert_eq!(settings_dialog_layout(680., 500., 1.0), (2, 520.));
+        assert_eq!(settings_dialog_layout(1280., 720., 1.0), (3, 680.));
+        assert_eq!(settings_dialog_layout(1000., 700., 1.5), (2, 520.));
+    }
+}
+
+/// Returns `(compact_columns, card_width_units)` for the reader settings dialog.
+fn settings_dialog_layout(vw: f32, vh: f32, unit: f32) -> (usize, f32) {
+    let avail_u = vw / unit.max(0.1);
+    let landscape = vw > vh;
+    if !landscape || avail_u < 560. {
+        (1, 460.)
+    } else if avail_u >= 740. {
+        (3, 680.)
+    } else {
+        (2, 520.)
     }
 }
 
