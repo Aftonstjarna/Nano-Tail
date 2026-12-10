@@ -59,6 +59,7 @@ pub struct Reader {
     chapter: usize,
     pages: Vec<Value>,
     page: usize,
+    series_mode: crate::store::SeriesReadingMode,
     mode: Mode,
     /// Paged mode turns right to left: the left arrow and left side go forward.
     rtl: bool,
@@ -145,9 +146,12 @@ impl Reader {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let prefs = store.read(cx).prefs();
-        let vertical = crate::demo_mode() == "vertical" || prefs.vertical_reader;
-        let mode = if vertical { Mode::Vertical } else { Mode::Paged };
-        let rtl = prefs.right_to_left;
+        let series_mode = store
+            .read(cx)
+            .get(&source.id, manga["url"].as_str().unwrap_or_default())
+            .map_or(crate::store::SeriesReadingMode::Default, |s| s.reading_mode);
+        let (resolved_mode, rtl) = resolve_reading_mode(series_mode, prefs);
+        let mode = if crate::demo_mode() == "vertical" { Mode::Vertical } else { resolved_mode };
         let double_page = prefs.double_page;
         let page_gap = prefs.page_gap;
         let hint_preset = match mode {
@@ -164,6 +168,7 @@ impl Reader {
             chapter: index,
             pages: vec![],
             page: 0,
+            series_mode,
             mode,
             rtl,
             double_page,
@@ -943,21 +948,26 @@ impl Reader {
         if self.rtl { -1 } else { 1 }
     }
 
-    /// Paged, left to right or right to left.
+    /// Paged, left to right or right to left for this series.
     fn set_direction(&mut self, rtl: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.mode == Mode::Vertical {
-            self.toggle_mode(window, cx);
-        }
-        self.rtl = rtl;
-        self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.right_to_left = rtl));
-        cx.notify();
+        let mode = if rtl { crate::store::SeriesReadingMode::Rtl } else { crate::store::SeriesReadingMode::Ltr };
+        self.set_series_reading_mode(mode, window, cx);
     }
 
     fn toggle_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = if self.mode == Mode::Paged {
+            crate::store::SeriesReadingMode::Vertical
+        } else if self.rtl {
+            crate::store::SeriesReadingMode::Rtl
+        } else {
+            crate::store::SeriesReadingMode::Ltr
+        };
+        self.set_series_reading_mode(next, window, cx);
+    }
+
+    fn apply_mode_switch(&mut self, new_mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         self.release_all(Some(window), cx);
-        self.mode = if self.mode == Mode::Paged { Mode::Vertical } else { Mode::Paged };
-        let vertical = self.mode == Mode::Vertical;
-        self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.vertical_reader = vertical));
+        self.mode = new_mode;
         self.stale.clear();
         self.inflight.clear();
         self.generation += 1;
@@ -973,6 +983,23 @@ impl Reader {
         }
         self.sync(Some(window), cx);
         cx.notify();
+    }
+
+    fn set_series_reading_mode(&mut self, override_mode: crate::store::SeriesReadingMode, window: &mut Window, cx: &mut Context<Self>) {
+        self.series_mode = override_mode;
+        let (source, manga) = (self.source.clone(), self.manga.clone());
+        self.store.update(cx, |store, cx| {
+            store.update(&source.id, &source.name, &manga, cx, |s| {
+                s.reading_mode = override_mode;
+            })
+        });
+        let (new_mode, new_rtl) = resolve_reading_mode(override_mode, self.store.read(cx).prefs());
+        self.rtl = new_rtl;
+        if self.mode != new_mode {
+            self.apply_mode_switch(new_mode, window, cx);
+        } else {
+            cx.notify();
+        }
     }
 
     fn sync(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
@@ -1956,22 +1983,21 @@ impl Reader {
             SettingsTab::ReadingMode => {
                 let mut col = div().flex().flex_col().gap(crate::u(16.)).child(group(
                     "Reading mode",
-                    vec![
-                        chip("dlg-ltr".into(), "Left to right", paged && !self.rtl).on_click(cx.listener(|this, _, window, cx| {
+                    [
+                        (crate::store::SeriesReadingMode::Default, "Default"),
+                        (crate::store::SeriesReadingMode::Ltr, "Left to right"),
+                        (crate::store::SeriesReadingMode::Rtl, "Right to left"),
+                        (crate::store::SeriesReadingMode::Vertical, "Vertical"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (mode, label))| {
+                        chip(("dlg-mode", i).into(), label, self.series_mode == mode).on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
-                            this.set_direction(false, window, cx);
-                        })),
-                        chip("dlg-rtl".into(), "Right to left", paged && self.rtl).on_click(cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.set_direction(true, window, cx);
-                        })),
-                        chip("dlg-vertical".into(), "Vertical", !paged).on_click(cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            if this.mode != Mode::Vertical {
-                                this.toggle_mode(window, cx);
-                            }
-                        })),
-                    ],
+                            this.set_series_reading_mode(mode, window, cx);
+                        }))
+                    })
+                    .collect(),
                 ));
                 let mut toggles: Vec<gpui::Div> = Vec::new();
                 if paged {
@@ -3822,6 +3848,32 @@ mod tests {
         assert_eq!(vertical_column_width(1280., 10), 720.);
         assert_eq!(vertical_column_width(1280., 25), 450.);
         assert_eq!(vertical_column_width(1280., 40), 450.);
+    }
+
+    #[test]
+    fn series_reading_mode_resolves_default_and_overrides() {
+        use super::{Mode, resolve_reading_mode};
+        use crate::store::{Prefs, SeriesReadingMode};
+
+        let mut prefs = Prefs::default();
+        assert_eq!(resolve_reading_mode(SeriesReadingMode::Default, &prefs), (Mode::Paged, false));
+        assert_eq!(resolve_reading_mode(SeriesReadingMode::Rtl, &prefs), (Mode::Paged, true));
+        assert_eq!(resolve_reading_mode(SeriesReadingMode::Vertical, &prefs), (Mode::Vertical, false));
+
+        prefs.right_to_left = true;
+        prefs.vertical_reader = true;
+        assert_eq!(resolve_reading_mode(SeriesReadingMode::Default, &prefs), (Mode::Vertical, true));
+        assert_eq!(resolve_reading_mode(SeriesReadingMode::Ltr, &prefs), (Mode::Paged, false));
+        assert_eq!(resolve_reading_mode(SeriesReadingMode::Rtl, &prefs), (Mode::Paged, true));
+    }
+}
+
+fn resolve_reading_mode(series_mode: crate::store::SeriesReadingMode, prefs: &crate::store::Prefs) -> (Mode, bool) {
+    match series_mode {
+        crate::store::SeriesReadingMode::Default => (if prefs.vertical_reader { Mode::Vertical } else { Mode::Paged }, prefs.right_to_left),
+        crate::store::SeriesReadingMode::Ltr => (Mode::Paged, false),
+        crate::store::SeriesReadingMode::Rtl => (Mode::Paged, true),
+        crate::store::SeriesReadingMode::Vertical => (Mode::Vertical, prefs.right_to_left),
     }
 }
 

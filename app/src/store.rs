@@ -70,6 +70,18 @@ pub struct Series {
     pub history_cleared_at: i64,
     #[serde(default)]
     pub chapter_progress: std::collections::BTreeMap<String, ChapterProgress>,
+    #[serde(default)]
+    pub reading_mode: SeriesReadingMode,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum SeriesReadingMode {
+    #[default]
+    Default,
+    Ltr,
+    Rtl,
+    Vertical,
 }
 
 /// A series on a tracker. Mihon's BackupTracking fields, so sync carries them unchanged.
@@ -152,6 +164,7 @@ impl Series {
             independent_chapters: true,
             history_cleared_at: 0,
             chapter_progress: Default::default(),
+            reading_mode: SeriesReadingMode::Default,
         }
     }
 
@@ -161,6 +174,7 @@ impl Series {
             || self.progress.is_some()
             || !self.marks.is_empty()
             || !self.bookmarks.is_empty()
+            || self.reading_mode != SeriesReadingMode::Default
             || crate::sync::unsent(self)
             || crate::sync::unsent_v1(self)
     }
