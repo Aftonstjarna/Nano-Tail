@@ -131,6 +131,11 @@ pub struct Reader {
     applied_filter: crate::store::ReaderFilter,
     /// Active slider id while dragging in reader settings.
     slider_drag: Rc<Cell<Option<&'static str>>>,
+    /// Avoids flashing on the very first page shown when opening the reader.
+    flash_armed: bool,
+    flash_turns: u32,
+    flash_overlay: Option<u32>,
+    flash_gen: u64,
 }
 
 impl EventEmitter<ReaderEvent> for Reader {}
@@ -223,6 +228,10 @@ impl Reader {
             split_second: false,
             applied_filter: prefs.reader_filter,
             slider_drag: Rc::new(Cell::new(None)),
+            flash_armed: false,
+            flash_turns: 0,
+            flash_overlay: None,
+            flash_gen: 0,
         };
         if this.store.read(cx).prefs().reader_fullscreen && !window.is_fullscreen() {
             window.toggle_fullscreen();
@@ -789,6 +798,55 @@ impl Reader {
                 cx.notify();
             }));
         gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(crate::u(8.)).child(menu)).with_priority(2).into_any_element()
+    }
+
+    fn long_press_layer(&self, cx: &mut Context<Self>) -> AnyElement {
+        crate::long_press_target(cx.listener(|this, ev: &gpui::LongPressEvent, _, cx| {
+            if !this.settings_open && !this.chapter_menu && this.tap_editor.is_none() && this.store.read(cx).prefs().long_tap_menu {
+                this.page_menu = Some(ev.start_position);
+                cx.notify();
+            }
+        }))
+        .into_any_element()
+    }
+
+    fn maybe_trigger_flash(&mut self, cx: &mut Context<Self>) {
+        let (enabled, duration_ms, interval, color) = {
+            let p = self.store.read(cx).prefs();
+            (p.flash_on_page_change, p.flash_duration_ms, p.flash_interval, p.flash_color)
+        };
+        if !enabled {
+            return;
+        }
+        self.flash_turns = self.flash_turns.wrapping_add(1);
+        if !should_flash(self.flash_turns, interval) {
+            return;
+        }
+        let steps = flash_steps(color, duration_ms);
+        let Some(&(first_color, _)) = steps.first() else { return };
+        self.flash_gen = self.flash_gen.wrapping_add(1);
+        let stamp = self.flash_gen;
+        self.flash_overlay = Some(first_color);
+        cx.spawn(async move |this, cx| {
+            for (idx, &(_, ms)) in steps.iter().enumerate() {
+                cx.background_executor().timer(Duration::from_millis(ms)).await;
+                let next_color = steps.get(idx + 1).map(|s| s.0);
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        if this.flash_gen != stamp {
+                            return false;
+                        }
+                        this.flash_overlay = next_color;
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     fn window(&self) -> (usize, usize) {
@@ -1901,7 +1959,14 @@ impl Reader {
         let (skip_read, skip_dupe) = (prefs.skip_read, prefs.skip_dupe);
         let reader_fullscreen = prefs.reader_fullscreen;
         let (reader_background, show_page_number) = (prefs.reader_background, prefs.show_page_number);
-        let (image_scale, side_padding) = (prefs.image_scale, prefs.webtoon_side_padding);
+        let (image_scale, zoom_start, side_padding) = (prefs.image_scale, prefs.zoom_start, prefs.webtoon_side_padding);
+        let long_tap_menu = prefs.long_tap_menu;
+        let (flash_on, flash_duration, flash_interval, flash_color) = (
+            prefs.flash_on_page_change,
+            prefs.flash_duration_ms,
+            prefs.flash_interval,
+            prefs.flash_color,
+        );
         let (split_wide, split_invert) = (prefs.split_wide_pages, prefs.split_wide_invert);
         let crop_on = if paged { prefs.crop_borders_paged } else { prefs.crop_borders_vertical };
         let keep_on = !prefs.allow_screen_sleep;
@@ -2131,13 +2196,31 @@ impl Reader {
                         chip(("dlg-scale", i).into(), label, image_scale == scale).on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.image_scale = scale));
-                            this.pan = point(0., 1e9);
+                            this.pan = initial_pan(zoom_start, this.rtl);
                             this.reload_pages(window, cx);
                             cx.notify();
                         }))
                     })
                     .collect();
                     col = col.child(group("Image scale", scale_chips));
+                    let zoom_chips = [
+                        (crate::store::ZoomStartPosition::Automatic, "Automatic"),
+                        (crate::store::ZoomStartPosition::Left, "Left"),
+                        (crate::store::ZoomStartPosition::Right, "Right"),
+                        (crate::store::ZoomStartPosition::Center, "Center"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (pos, label))| {
+                        chip(("dlg-zoom-start", i).into(), label, zoom_start == pos).on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.zoom_start = pos));
+                            this.pan = initial_pan(pos, this.rtl);
+                            cx.notify();
+                        }))
+                    })
+                    .collect();
+                    col = col.child(group("Zoom start", zoom_chips));
                 } else {
                     let padding_chips = [(0u8, "0%"), (5, "5%"), (10, "10%"), (15, "15%"), (20, "20%"), (25, "25%")]
                         .into_iter()
@@ -2231,6 +2314,20 @@ impl Reader {
                         }))],
                     ),
                     group("Show tap zones on open", show_chips),
+                    group(
+                        "Long tap menu",
+                        [(false, "Off"), (true, "On")]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, (on, label))| {
+                                chip(("dlg-long-tap", i).into(), label, long_tap_menu == on).on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.long_tap_menu = on));
+                                    cx.notify();
+                                }))
+                            })
+                            .collect(),
+                    ),
                 ];
                 if paged {
                     let wheel_chips = [(false, "Off"), (true, "On")]
@@ -2378,11 +2475,64 @@ impl Reader {
                         }))
                     })
                     .collect();
+                let flash_chips = [(false, "Off"), (true, "On")]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (on, label))| {
+                        chip(("dlg-flash", i).into(), label, flash_on == on).on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.flash_on_page_change = on));
+                            cx.notify();
+                        }))
+                    })
+                    .collect();
                 col = col.child(compact_grid(vec![
                     group("Keep screen on", awake_chips),
                     group("Fullscreen on open", fullscreen_chips),
                     group("Show page number", page_num_chips),
+                    group("E-ink flash", flash_chips),
                 ]));
+                if flash_on {
+                    let dur_chips = [(100u32, "100ms"), (250, "250ms"), (500, "500ms"), (750, "750ms"), (1000, "1000ms")]
+                        .into_iter()
+                        .map(|(ms, label)| {
+                            chip(("dlg-flash-dur", ms as usize).into(), label, flash_duration == ms).on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.flash_duration_ms = ms));
+                                cx.notify();
+                            }))
+                        })
+                        .collect();
+                    let int_chips = [(1u32, "Every 1"), (2, "Every 2"), (3, "Every 3"), (5, "Every 5"), (10, "Every 10")]
+                        .into_iter()
+                        .map(|(n, label)| {
+                            chip(("dlg-flash-int", n as usize).into(), label, flash_interval == n).on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.flash_interval = n));
+                                cx.notify();
+                            }))
+                        })
+                        .collect();
+                    let col_chips = [
+                        (crate::store::FlashColor::Black, "Black"),
+                        (crate::store::FlashColor::White, "White"),
+                        (crate::store::FlashColor::WhiteAndBlack, "White & Black"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (c, label))| {
+                        chip(("dlg-flash-col", i).into(), label, flash_color == c).on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.flash_color = c));
+                            cx.notify();
+                        }))
+                    })
+                    .collect();
+                    col = col
+                        .child(group("Flash duration", dur_chips))
+                        .child(group("Flash interval", int_chips))
+                        .child(group("Flash color", col_chips));
+                }
                 col
             }
             SettingsTab::ColorFilter => {
@@ -3010,12 +3160,21 @@ impl Render for Reader {
             }
         }
 
-        // A newly turned page starts at its top
+        // A newly turned page starts at its configured zoom corner/edge.
+        let (zoom_start, long_tap_menu) = {
+            let p = self.store.read(cx).prefs();
+            (p.zoom_start, p.long_tap_menu)
+        };
         if self.shown != (self.chapter, self.page) {
             self.shown = (self.chapter, self.page);
-            self.pan.y = 1e9;
+            self.pan = initial_pan(zoom_start, self.rtl);
             self.swipe_x = 0.;
             self.swiping = false;
+            if self.flash_armed && self.mode == Mode::Paged {
+                self.maybe_trigger_flash(cx);
+            } else {
+                self.flash_armed = true;
+            }
         }
         if self.mode == Mode::Vertical {
             self.pan.x = clamp_pan(self.pan.x, self.column_width(cx) * self.zoom, f32::from(self.viewport.width));
@@ -3163,6 +3322,7 @@ impl Render for Reader {
                         }
                     }))
                     .child(list(self.strip.clone(), move |ix, _window, cx| this.update(cx, |this, cx| this.strip_item(ix, cx))).size_full())
+                    .when(long_tap_menu && !self.settings_open && !self.chapter_menu && self.tap_editor.is_none(), |d| d.child(self.long_press_layer(cx)))
                     .into_any_element()
             }
         };
@@ -3234,6 +3394,7 @@ impl Render for Reader {
             .child(body)
             .when_some(dim_rgba, |d, c| d.child(div().absolute().top_0().left_0().size_full().bg(gpui::rgba(c))))
             .when_some(tint_rgba, |d, c| d.child(div().absolute().top_0().left_0().size_full().bg(gpui::rgba(c))))
+            .when_some(self.flash_overlay, |d, color| d.child(div().absolute().top_0().left_0().size_full().bg(rgb(color))))
             .child(wheel);
         if self.mode == Mode::Paged {
             root = root.child(
@@ -3243,6 +3404,7 @@ impl Render for Reader {
                     .top_0()
                     .left_0()
                     .size_full()
+                    .when(long_tap_menu && !self.settings_open && !self.chapter_menu && self.tap_editor.is_none(), |d| d.child(self.long_press_layer(cx)))
                     .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
                         let origin = crate::titlebar::origin(window);
                         let nx = ((f32::from(ev.position().x) - origin.0) / f32::from(this.viewport.width).max(1.)).clamp(0., 1.);
@@ -4001,6 +4163,67 @@ mod tests {
         assert_eq!(resolve_reading_mode(SeriesReadingMode::Default, &prefs), (Mode::Vertical, true));
         assert_eq!(resolve_reading_mode(SeriesReadingMode::Ltr, &prefs), (Mode::Paged, false));
         assert_eq!(resolve_reading_mode(SeriesReadingMode::Rtl, &prefs), (Mode::Paged, true));
+    }
+
+    #[test]
+    fn zoom_start_initial_pan_handles_ltr_and_rtl() {
+        use super::{clamp_pan, initial_pan};
+        use crate::store::ZoomStartPosition;
+
+        let auto_ltr = initial_pan(ZoomStartPosition::Automatic, false);
+        assert!(auto_ltr.x > 0. && auto_ltr.y > 0.);
+        assert_eq!(clamp_pan(auto_ltr.x, 2000., 1000.), 500.);
+        assert_eq!(clamp_pan(auto_ltr.y, 2000., 1000.), 500.);
+
+        let auto_rtl = initial_pan(ZoomStartPosition::Automatic, true);
+        assert!(auto_rtl.x < 0. && auto_rtl.y > 0.);
+        assert_eq!(clamp_pan(auto_rtl.x, 2000., 1000.), -500.);
+
+        assert!(initial_pan(ZoomStartPosition::Left, true).x > 0.);
+        assert!(initial_pan(ZoomStartPosition::Right, false).x < 0.);
+        let center = initial_pan(ZoomStartPosition::Center, false);
+        assert_eq!((center.x, center.y), (0., 0.));
+    }
+
+    #[test]
+    fn eink_flash_interval_and_steps() {
+        use super::{flash_steps, should_flash};
+        use crate::store::FlashColor;
+
+        assert!(should_flash(1, 1) && should_flash(2, 1));
+        assert!(!should_flash(1, 3) && !should_flash(2, 3) && should_flash(3, 3) && should_flash(6, 3));
+
+        assert_eq!(flash_steps(FlashColor::Black, 250), vec![(0x000000, 250)]);
+        assert_eq!(flash_steps(FlashColor::White, 50), vec![(0xFFFFFF, 100)]);
+        assert_eq!(flash_steps(FlashColor::WhiteAndBlack, 251), vec![(0xFFFFFF, 125), (0x000000, 126)]);
+    }
+}
+
+fn initial_pan(pos: crate::store::ZoomStartPosition, rtl: bool) -> Point<f32> {
+    match pos {
+        crate::store::ZoomStartPosition::Automatic => {
+            if rtl {
+                point(-1e9, 1e9)
+            } else {
+                point(1e9, 1e9)
+            }
+        }
+        crate::store::ZoomStartPosition::Left => point(1e9, 1e9),
+        crate::store::ZoomStartPosition::Right => point(-1e9, 1e9),
+        crate::store::ZoomStartPosition::Center => point(0., 0.),
+    }
+}
+
+fn should_flash(turn: u32, interval: u32) -> bool {
+    interval <= 1 || turn.is_multiple_of(interval)
+}
+
+fn flash_steps(color: crate::store::FlashColor, duration_ms: u32) -> Vec<(u32, u64)> {
+    let d = duration_ms.clamp(100, 1000) as u64;
+    match color {
+        crate::store::FlashColor::Black => vec![(0x000000, d)],
+        crate::store::FlashColor::White => vec![(0xFFFFFF, d)],
+        crate::store::FlashColor::WhiteAndBlack => vec![(0xFFFFFF, d / 2), (0x000000, d - d / 2)],
     }
 }
 

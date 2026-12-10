@@ -2022,6 +2022,84 @@ impl Render for Settings {
                 })
             })),
         );
+        let zoom_start = prefs.zoom_start;
+        let zoom_start_row = setting_row(
+            "Zoom start position",
+            "Which corner or edge to focus when turning pages while zoomed in.",
+            div().flex_none().flex().flex_wrap().gap(u(6.)).children([
+                (crate::store::ZoomStartPosition::Automatic, "Automatic"),
+                (crate::store::ZoomStartPosition::Left, "Left"),
+                (crate::store::ZoomStartPosition::Right, "Right"),
+                (crate::store::ZoomStartPosition::Center, "Center"),
+            ].into_iter().enumerate().map(|(i, (pos, label))| {
+                let store = self.store.clone();
+                small_button(("zoom-start", i), label, zoom_start == pos).on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.zoom_start = pos))
+                })
+            })),
+        );
+        let long_tap = prefs.long_tap_menu;
+        let long_tap_row = setting_row(
+            "Long tap menu",
+            "Long-pressing a reader page opens the Save / Set as cover menu.",
+            div().flex_none().flex().gap(u(6.)).children([(false, "Off"), (true, "On")].into_iter().enumerate().map(|(i, (on, label))| {
+                let store = self.store.clone();
+                small_button(("long-tap-menu", i), label, long_tap == on).on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.long_tap_menu = on))
+                })
+            })),
+        );
+        let (flash_on, flash_duration, flash_interval, flash_color) = (
+            prefs.flash_on_page_change,
+            prefs.flash_duration_ms,
+            prefs.flash_interval,
+            prefs.flash_color,
+        );
+        let flash_row = setting_row(
+            "E-ink flash",
+            "Briefly flash the screen on page turns to reduce ghosting on e-ink displays.",
+            div().flex_none().flex().gap(u(6.)).children([(false, "Off"), (true, "On")].into_iter().enumerate().map(|(i, (on, label))| {
+                let store = self.store.clone();
+                small_button(("flash-toggle", i), label, flash_on == on).on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.flash_on_page_change = on))
+                })
+            })),
+        );
+        let flash_duration_row = setting_row(
+            "Flash duration",
+            "How long each e-ink flash stays visible.",
+            div().flex_none().flex().flex_wrap().gap(u(6.)).children([100u32, 250, 500, 750, 1000].into_iter().map(|ms| {
+                let store = self.store.clone();
+                small_button(("flash-dur", ms as usize), format!("{ms}ms"), flash_duration == ms).on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.flash_duration_ms = ms))
+                })
+            })),
+        );
+        let flash_interval_row = setting_row(
+            "Flash interval",
+            "Flash every N page turns.",
+            div().flex_none().flex().flex_wrap().gap(u(6.)).children([1u32, 2, 3, 5, 10].into_iter().map(|n| {
+                let store = self.store.clone();
+                let label = if n == 1 { "Every 1".to_string() } else { format!("Every {n}") };
+                small_button(("flash-int", n as usize), label, flash_interval == n).on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.flash_interval = n))
+                })
+            })),
+        );
+        let flash_color_row = setting_row(
+            "Flash color",
+            "Solid flash color or alternating white then black pulse.",
+            div().flex_none().flex().flex_wrap().gap(u(6.)).children([
+                (crate::store::FlashColor::Black, "Black"),
+                (crate::store::FlashColor::White, "White"),
+                (crate::store::FlashColor::WhiteAndBlack, "White & Black"),
+            ].into_iter().enumerate().map(|(i, (c, label))| {
+                let store = self.store.clone();
+                small_button(("flash-col", i), label, flash_color == c).on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.flash_color = c))
+                })
+            })),
+        );
         let side_padding = prefs.webtoon_side_padding;
         let padding_row = setting_row(
             "Webtoon side padding",
@@ -2547,7 +2625,7 @@ impl Render for Settings {
         };
         let show_appearance = show(SettingsTab::Appearance, "Appearance", "theme mode light dark system pure black custom density touch classic color scheme sidebar icons kanji tabs labels");
         let show_fonts = show(SettingsTab::Appearance, "Fonts", "font family sans serif mono cjk typeface");
-        let show_reading = show(SettingsTab::Reading, "Reading", "reading mode ltr rtl vertical paged single double page layout spacing gap crop borders split wide pages order image scale fit width height original webtoon side padding scrubber position height tap zones long strip invert always show fullscreen scroll wheel turn pages bottom bar background black gray white page number keep screen on awake color filter brightness grayscale invert inverted blend multiply screen overlay lighten darken rgba dimming tint skip read duplicate chapters");
+        let show_reading = show(SettingsTab::Reading, "Reading", "reading mode ltr rtl vertical paged single double page layout spacing gap crop borders split wide pages order image scale fit width height original zoom start automatic left right center webtoon side padding scrubber position height tap zones long strip invert always show long tap menu fullscreen scroll wheel turn pages bottom bar background black gray white page number keep screen on awake color filter brightness grayscale invert inverted blend multiply screen overlay lighten darken rgba dimming tint skip read duplicate chapters eink e-ink flash duration interval");
         let show_categories = show(SettingsTab::Library, "Categories", "category tabs organize library picker dial tabs shelves categorized display sort");
         let show_library_display = show(SettingsTab::Library, "Library display", "display mode grid list compact comfortable cover only badges unread downloaded local language");
         let show_downloads = show(SettingsTab::Library, "Downloads", "auto download location folder cbz pages remove read bookmarked exclude categories slots speed limit ahead hash");
@@ -3145,6 +3223,7 @@ impl Render for Settings {
                     .when(paged_mode, |d| d.child(page_layout))
                     .child(page_spacing)
                     .child(image_scale_row)
+                    .when(paged_mode, |d| d.child(zoom_start_row))
                     .child(padding_row)
                     .child(crop_row)
                     .when(paged_mode, |d| d.child(split_row))
@@ -3156,11 +3235,14 @@ impl Render for Settings {
                     .child(vert_tap_zones_row)
                     .child(vert_tap_invert_row)
                     .child(tap_show_row)
+                    .child(long_tap_row)
                     .child(fullscreen)
                     .child(bg_row)
                     .child(page_num_row)
                     .child(awake_row)
                     .child(wheel_turn_row)
+                    .child(flash_row)
+                    .when(flash_on, |d| d.child(flash_duration_row).child(flash_interval_row).child(flash_color_row))
                     .child(bar_row)
                     .child(skip_row)
                     .child(brightness_enable_row)

@@ -299,6 +299,40 @@ fn content_filter_from(s: &str) -> crate::store::ContentFilter {
     }
 }
 
+fn zoom_start_name(v: crate::store::ZoomStartPosition) -> &'static str {
+    match v {
+        crate::store::ZoomStartPosition::Automatic => "automatic",
+        crate::store::ZoomStartPosition::Left => "left",
+        crate::store::ZoomStartPosition::Right => "right",
+        crate::store::ZoomStartPosition::Center => "center",
+    }
+}
+
+fn zoom_start_from(s: &str) -> crate::store::ZoomStartPosition {
+    match s {
+        "left" => crate::store::ZoomStartPosition::Left,
+        "right" => crate::store::ZoomStartPosition::Right,
+        "center" => crate::store::ZoomStartPosition::Center,
+        _ => crate::store::ZoomStartPosition::Automatic,
+    }
+}
+
+fn flash_color_name(v: crate::store::FlashColor) -> &'static str {
+    match v {
+        crate::store::FlashColor::Black => "black",
+        crate::store::FlashColor::White => "white",
+        crate::store::FlashColor::WhiteAndBlack => "white_and_black",
+    }
+}
+
+fn flash_color_from(s: &str) -> crate::store::FlashColor {
+    match s {
+        "white" => crate::store::FlashColor::White,
+        "white_and_black" => crate::store::FlashColor::WhiteAndBlack,
+        _ => crate::store::FlashColor::Black,
+    }
+}
+
 fn settings(d: &Data) -> Settings {
     let (p, n, s) = (&d.prefs, &d.prefs.nsfw, &d.sync);
     let opt = |v: Option<u32>| v.map_or(Sql::Null, |v| int(v as i64));
@@ -476,6 +510,12 @@ fn settings(d: &Data) -> Settings {
             ("solver_timeout_secs", int(p.solver_timeout_secs as i64)),
             ("content_filter", text(content_filter_name(p.content_filter))),
             ("content_filter_installed", flag(p.content_filter_installed)),
+            ("zoom_start", text(zoom_start_name(p.zoom_start))),
+            ("flash_on_page_change", flag(p.flash_on_page_change)),
+            ("flash_duration_ms", int(p.flash_duration_ms as i64)),
+            ("flash_interval", int(p.flash_interval as i64)),
+            ("flash_color", text(flash_color_name(p.flash_color))),
+            ("long_tap_menu", flag(p.long_tap_menu)),
         ],
         ..Default::default()
     };
@@ -770,6 +810,12 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.solver_timeout_secs = num("solver_timeout_secs", 60).clamp(15, 300) as u32;
     p.content_filter = content_filter_from(&txt("content_filter", "mixed"));
     p.content_filter_installed = on("content_filter_installed", p.content_filter_installed);
+    p.zoom_start = zoom_start_from(&txt("zoom_start", "automatic"));
+    p.flash_on_page_change = on("flash_on_page_change", p.flash_on_page_change);
+    p.flash_duration_ms = num("flash_duration_ms", 250).clamp(100, 1000) as u32;
+    p.flash_interval = num("flash_interval", 1).clamp(1, 10) as u32;
+    p.flash_color = flash_color_from(&txt("flash_color", "black"));
+    p.long_tap_menu = on("long_tap_menu", true);
     d.prefs.fonts = fonts.into_iter().collect();
     for (key, sub, value) in items {
         let word = || if let Sql::Text(t) = &value { Some(t.clone()) } else { None };
@@ -1459,6 +1505,12 @@ mod tests {
                 solver_timeout_secs: 90,
                 content_filter: crate::store::ContentFilter::Safe,
                 content_filter_installed: true,
+                zoom_start: crate::store::ZoomStartPosition::Center,
+                flash_on_page_change: true,
+                flash_duration_ms: 500,
+                flash_interval: 3,
+                flash_color: crate::store::FlashColor::WhiteAndBlack,
+                long_tap_menu: false,
                 download_dir: "/dl".into(),
                 download_format: Format::Cbz,
                 nsfw: Nsfw { all: true, mixed: true, library: true, updates: true, history: true, downloaded: true, sources: true, extensions: true },
@@ -1678,6 +1730,12 @@ mod tests {
         expected.prefs.solver_timeout_secs = 60;
         expected.prefs.content_filter = crate::store::ContentFilter::Mixed;
         expected.prefs.content_filter_installed = false;
+        expected.prefs.zoom_start = crate::store::ZoomStartPosition::Automatic;
+        expected.prefs.flash_on_page_change = false;
+        expected.prefs.flash_duration_ms = 250;
+        expected.prefs.flash_interval = 1;
+        expected.prefs.flash_color = crate::store::FlashColor::Black;
+        expected.prefs.long_tap_menu = true;
         for l in expected.trackers.values_mut() {
             l.score_format.clear();
         }

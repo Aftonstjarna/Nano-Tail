@@ -773,6 +773,33 @@ fn default_solver_timeout() -> u32 {
     60
 }
 
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum ZoomStartPosition {
+    #[default]
+    Automatic,
+    Left,
+    Right,
+    Center,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum FlashColor {
+    #[default]
+    Black,
+    White,
+    WhiteAndBlack,
+}
+
+fn default_flash_duration() -> u32 {
+    250
+}
+
+fn default_flash_interval() -> u32 {
+    1
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Prefs {
     /// Unset means sized for this machine.
@@ -1051,6 +1078,24 @@ pub struct Prefs {
     /// When enabled, also applies `content_filter` to already-installed sources and extensions.
     #[serde(default)]
     pub content_filter_installed: bool,
+    /// Where zoomed paged images start on each page turn.
+    #[serde(default)]
+    pub zoom_start: ZoomStartPosition,
+    /// Flash the screen briefly on page turns (for e-ink displays).
+    #[serde(default)]
+    pub flash_on_page_change: bool,
+    /// Duration of the e-ink page-turn flash in milliseconds (`100..=1000`).
+    #[serde(default = "default_flash_duration")]
+    pub flash_duration_ms: u32,
+    /// How often (every N page turns) the e-ink flash triggers (`1..=10`).
+    #[serde(default = "default_flash_interval")]
+    pub flash_interval: u32,
+    /// Color sequence used for the e-ink page-turn flash.
+    #[serde(default)]
+    pub flash_color: FlashColor,
+    /// Allow long-press / right-click on a reader page to open the page actions menu.
+    #[serde(default = "default_true")]
+    pub long_tap_menu: bool,
 }
 
 impl Default for Prefs {
@@ -1158,6 +1203,12 @@ impl Default for Prefs {
             solver_timeout_secs: 60,
             content_filter: ContentFilter::Mixed,
             content_filter_installed: false,
+            zoom_start: ZoomStartPosition::Automatic,
+            flash_on_page_change: false,
+            flash_duration_ms: 250,
+            flash_interval: 1,
+            flash_color: FlashColor::Black,
+            long_tap_menu: true,
         }
     }
 }
