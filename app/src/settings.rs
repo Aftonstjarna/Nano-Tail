@@ -2332,6 +2332,40 @@ impl Render for Settings {
         let show_tracking = show(SettingsTab::Services, "Tracking", "tracker anilist mal mangabaka mangaupdates shiksha login update read mark read ask always never smart sync refresh add");
         let show_sync = show(SettingsTab::Services, "Sync", "sync server host key device");
         let show_backup = show(SettingsTab::Services, "Backup", "backup restore export import mihon tachiyomi");
+        let incognito = self.store.read(cx).prefs().incognito;
+        let incognito_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
+            small_button(id, label, incognito == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.incognito = value)))
+        };
+        let privacy_row = div()
+            .w_full()
+            .py(u(14.))
+            .border_t_1()
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Incognito mode"))
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
+                        "Pause reading history, chapter marks, and automatic tracker updates across all sources.",
+                    )),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap(u(6.))
+                    .child(incognito_chip("incognito-off", "Off", false, self.store.clone()))
+                    .child(incognito_chip("incognito-on", "On", true, self.store.clone())),
+            );
+        let show_privacy = show(SettingsTab::Advanced, "Privacy", "privacy incognito history tracking private");
         let show_updates = crate::update::current().is_some() && show(SettingsTab::Advanced, "Updates", "update version release check");
         let show_cloudflare = show(SettingsTab::Advanced, "Cloudflare", "cloudflare solver flaresolverr byparr");
         let show_storage = show(SettingsTab::Advanced, "Storage", "storage cache covers pages clear");
@@ -2347,6 +2381,7 @@ impl Render for Settings {
             || show_tracking
             || show_sync
             || show_backup
+            || show_privacy
             || show_updates
             || show_cloudflare
             || show_storage
@@ -2459,6 +2494,7 @@ impl Render for Settings {
             .when(show_tracking, |d| d.child(section("Tracking")).child(tracking))
             .when(show_sync, |d| d.child(section("Sync")).child(sync))
             .when(show_backup, |d| d.child(section("Backup")).child(backup))
+            .when(show_privacy, |d| d.child(section("Privacy")).child(privacy_row))
             .when(show_updates, |d| d.child(section("Updates")).child(updates))
             .when(show_cloudflare, |d| {
                 d.child(section("Cloudflare")).child(

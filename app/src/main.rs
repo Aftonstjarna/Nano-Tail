@@ -418,6 +418,8 @@ pub struct Source {
     /// Empty when the extension was removed.
     pub lang: String,
     pub base_url: String,
+    /// Extension package name, empty for saved-only stand-ins.
+    pub pkg: String,
     /// False for a saved series whose extension was removed.
     pub installed: bool,
 }
@@ -715,8 +717,8 @@ struct Root {
     /// Bumped each time the panel opens or closes, or the sidebar folds, so their slides start over.
     panel_moves: usize,
     sidebar_moves: usize,
-    /// The extension whose sidebar row was right-clicked, and where
-    pin_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
+    /// The extension whose sidebar row was right-clicked, `(source_id, pkg, position)`.
+    pin_menu: Option<(String, String, gpui::Point<gpui::Pixels>)>,
     side_moves: sidebar::Reflow,
     /// Extension icons shown in the sidebar.
     icons: covers::Covers,
@@ -742,8 +744,9 @@ impl Root {
         page_cache::set_cap_mb(store.read(cx).page_cache_mb());
         solver::set_url(store.read(cx).solver_url());
         set_sidebar_width(if store.read(cx).prefs().sidebar_collapsed { sidebar_narrow() } else { sidebar_wide() });
-        let registry = cx.new(|cx| Registry::new(host, data_dir.clone(), cx));
-        let repos = store.read(cx).repos().to_vec();
+        let untrusted: std::collections::HashSet<String> = store.read(cx).prefs().untrusted_extensions.iter().cloned().collect();
+        let registry = cx.new(|cx| Registry::new(host, data_dir.clone(), untrusted, cx));
+        let repos = store.read(cx).enabled_repos();
         registry.update(cx, |r, cx| r.load_cached_index(repos, cx));
         let library = cx.new(|cx| Library::new(store.clone(), registry.clone(), cache.clone(), cx));
         cx.set_global(crate::library::Shared(library.clone()));

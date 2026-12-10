@@ -28,6 +28,10 @@ pub struct Registry {
     /// Installed version per package, for extensions no added repo lists.
     pub versions: std::collections::HashMap<String, String>,
     pub icons: std::collections::HashMap<String, String>,
+    /// Signing certificate SHA-256 per installed package.
+    pub keys: std::collections::HashMap<String, String>,
+    /// Installed packages whose trust was revoked; their jars are not loaded into the host.
+    pub untrusted: HashSet<String>,
     /// True once every installed extension has been tried.
     pub ready: bool,
     pub busy: HashSet<String>,
@@ -38,7 +42,7 @@ pub struct Registry {
 }
 
 impl Registry {
-    pub fn new(host: Arc<Host>, data_dir: PathBuf, cx: &mut Context<Self>) -> Self {
+    pub fn new(host: Arc<Host>, data_dir: PathBuf, untrusted: HashSet<String>, cx: &mut Context<Self>) -> Self {
         let this = Registry {
             host,
             data_dir,
@@ -46,6 +50,8 @@ impl Registry {
             installed: HashSet::new(),
             versions: Default::default(),
             icons: Default::default(),
+            keys: Default::default(),
+            untrusted: untrusted.clone(),
             ready: false,
             busy: HashSet::new(),
             errors: Default::default(),
@@ -69,19 +75,28 @@ impl Registry {
                         .collect()
                 })
                 .await;
-            let loaded = futures::future::join_all(prepared.into_iter().map(|(pkg, jar, key, version, icon)| {
+            let (loadable, skipped): (Vec<_>, Vec<_>) = prepared.into_iter().partition(|(pkg, ..)| !untrusted.contains(pkg));
+            let loaded = futures::future::join_all(loadable.into_iter().map(|(pkg, jar, key, version, icon)| {
                 let host = host.clone();
                 let cx = cx.clone();
                 async move {
                     let mut cx = cx;
                     let result = call(&host, &mut cx, "load", json!({ "jar": jar, "signingKey": key })).await;
-                    (pkg, version, icon, result)
+                    (pkg, version, icon, key, result)
                 }
             }))
             .await;
             this.update(cx, |r, cx| {
-                for (pkg, version, icon, result) in loaded {
-                    apply_loaded(r, pkg, version, icon, result);
+                for (pkg, _, key, version, icon) in skipped {
+                    r.installed.insert(pkg.clone());
+                    r.versions.insert(pkg.clone(), version);
+                    r.keys.insert(pkg.clone(), key);
+                    if let Some(icon) = icon {
+                        r.icons.insert(pkg, icon);
+                    }
+                }
+                for (pkg, version, icon, key, result) in loaded {
+                    apply_loaded(r, pkg, version, icon, key, result);
                 }
                 r.sources.sort_by_cached_key(|s| s.name.to_lowercase());
                 r.ready = true;
@@ -97,7 +112,7 @@ impl Registry {
     }
 
     pub fn source(&self, id: &str) -> Option<Source> {
-        self.sources.iter().find(|s| s.id == id).map(|s| Source { host: self.host.clone(), id: s.id.clone(), name: s.name.clone(), lang: s.lang.clone(), base_url: s.base_url.clone(), installed: true })
+        self.sources.iter().find(|s| s.id == id).map(|s| Source { host: self.host.clone(), id: s.id.clone(), name: s.name.clone(), lang: s.lang.clone(), base_url: s.base_url.clone(), pkg: s.pkg.clone(), installed: true })
     }
 
     /// The installed source whose downloads folder is named `dir`, like "MangaDex (EN)".
@@ -108,7 +123,7 @@ impl Registry {
 
     /// Falls back to a stand-in that opens the series from what was saved.
     pub fn source_or_saved(&self, id: &str, name: &str) -> Source {
-        self.source(id).unwrap_or_else(|| Source { host: self.host.clone(), id: id.into(), name: name.into(), lang: String::new(), base_url: String::new(), installed: false })
+        self.source(id).unwrap_or_else(|| Source { host: self.host.clone(), id: id.into(), name: name.into(), lang: String::new(), base_url: String::new(), pkg: String::new(), installed: false })
     }
 
     pub fn languages(&self, pkg: &str) -> Vec<String> {
@@ -127,13 +142,15 @@ impl Registry {
         if all.iter().any(|l| l == "en") { vec!["en".into()] } else { all }
     }
 
-    /// Each extension's sources in its enabled languages, pinned ones first, then in the order the user arranged them.
+    /// Each extension's enabled sources in its enabled languages, pinned ones first, then in the order the user arranged them.
     pub fn browsable(&self, store: &Store) -> Vec<SourceInfo> {
         let mut out: Vec<SourceInfo> = self
             .sources
             .iter()
             .filter(|s| {
-                self.enabled_languages(&s.pkg, store).contains(&s.lang)
+                !self.untrusted.contains(&s.pkg)
+                    && !store.prefs().disabled_sources.contains(&s.id)
+                    && self.enabled_languages(&s.pkg, store).contains(&s.lang)
                     && store.sites(&s.pkg).is_none_or(|on| on.contains(&extensions::site_of(&s.name)))
                     && !store.hides(crate::store::Area::Sources, &s.id)
             })
@@ -142,6 +159,32 @@ impl Registry {
         let prefs = store.prefs();
         out.sort_by_key(|s| (s.id != crate::local::ID, !prefs.pinned.contains(&s.pkg), prefs.source_order.iter().position(|id| *id == s.id).unwrap_or(usize::MAX)));
         out
+    }
+
+    /// Revokes trust for an installed extension package and unloads its sources from Browse.
+    pub fn revoke_trust(&mut self, pkg: &str, cx: &mut Context<Self>) {
+        self.untrusted.insert(pkg.to_string());
+        self.sources.retain(|s| s.pkg != pkg);
+        self.errors.remove(pkg);
+        cx.notify();
+    }
+
+    /// Restores trust for a previously untrusted extension package and loads its installed jar.
+    pub fn trust(&mut self, pkg: &str, cx: &mut Context<Self>) {
+        self.untrusted.remove(pkg);
+        let pkg = pkg.to_string();
+        let (host, dir) = (self.host.clone(), self.data_dir.clone());
+        cx.spawn(async move |this, cx| {
+            let jar = cx
+                .background_executor()
+                .spawn(async move { extensions::installed(&dir).into_iter().find(|(p, _)| *p == pkg).map(|(p, j)| (p, j)) })
+                .await;
+            if let Some((pkg, jar)) = jar {
+                load(&this, &host, cx, pkg, jar).await;
+            }
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Reads the lists saved on disk, without the network, unless a list is already loaded. Lets NSFW sources be told apart before the Extensions screen is ever opened.
@@ -224,14 +267,17 @@ impl Registry {
         self.installed.remove(pkg);
         self.versions.remove(pkg);
         self.icons.remove(pkg);
+        self.keys.remove(pkg);
+        self.untrusted.remove(pkg);
         self.sources.retain(|s| s.pkg != pkg);
         cx.notify();
     }
 }
 
-fn apply_loaded(r: &mut Registry, pkg: String, version: String, icon: Option<String>, result: Result<serde_json::Value, String>) {
+fn apply_loaded(r: &mut Registry, pkg: String, version: String, icon: Option<String>, key: String, result: Result<serde_json::Value, String>) {
     r.installed.insert(pkg.clone());
     r.versions.insert(pkg.clone(), version);
+    r.keys.insert(pkg.clone(), key);
     match icon {
         Some(icon) => r.icons.insert(pkg.clone(), icon),
         None => r.icons.remove(&pkg),
@@ -264,7 +310,7 @@ async fn load(this: &WeakEntity<Registry>, host: &Arc<Host>, cx: &mut AsyncApp, 
     let icon = extensions::icon_for(&jar);
     let result = call(host, cx, "load", json!({ "jar": jar, "signingKey": key })).await;
     let _ = this.update(cx, |r, cx| {
-        apply_loaded(r, pkg, version, icon, result);
+        apply_loaded(r, pkg, version, icon, key, result);
         r.sources.sort_by_cached_key(|s| s.name.to_lowercase());
         cx.notify();
     });

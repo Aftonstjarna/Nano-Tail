@@ -428,6 +428,7 @@ fn settings(d: &Data) -> Settings {
             ("library_filters.bookmarked", tri(p.library_filters.bookmarked)),
             ("library_filters.completed", tri(p.library_filters.completed)),
             ("library_filters.tracked", tri(p.library_filters.tracked)),
+            ("incognito", flag(p.incognito)),
         ],
         ..Default::default()
     };
@@ -439,7 +440,17 @@ fn settings(d: &Data) -> Settings {
     };
     let strings = |v: &[String]| v.iter().map(|s| text(s)).collect::<Vec<_>>();
     // A plain list that is empty needs no marker, only the entries of a map do.
-    for (key, values) in [("source_order", strings(&p.source_order)), ("pinned", strings(&p.pinned)), ("nsfw_sources", strings(&p.nsfw_sources)), ("mixed_sources", strings(&p.mixed_sources)), ("deleted_categories", strings(&d.deleted_categories))] {
+    for (key, values) in [
+        ("source_order", strings(&p.source_order)),
+        ("pinned", strings(&p.pinned)),
+        ("nsfw_sources", strings(&p.nsfw_sources)),
+        ("mixed_sources", strings(&p.mixed_sources)),
+        ("disabled_sources", strings(&p.disabled_sources)),
+        ("disabled_repos", strings(&p.disabled_repos)),
+        ("incognito_extensions", strings(&p.incognito_extensions)),
+        ("untrusted_extensions", strings(&p.untrusted_extensions)),
+        ("deleted_categories", strings(&d.deleted_categories)),
+    ] {
         if !values.is_empty() {
             list(key, "", values);
         }
@@ -702,6 +713,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.library_filters.bookmarked = tri_from(num("library_filters.bookmarked", p.library_filters.bookmarked as i64));
     p.library_filters.completed = tri_from(num("library_filters.completed", p.library_filters.completed as i64));
     p.library_filters.tracked = tri_from(num("library_filters.tracked", p.library_filters.tracked as i64));
+    p.incognito = on("incognito", p.incognito);
     d.prefs.fonts = fonts.into_iter().collect();
     for (key, sub, value) in items {
         let word = || if let Sql::Text(t) = &value { Some(t.clone()) } else { None };
@@ -710,6 +722,10 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
             "pinned" => d.prefs.pinned.extend(word()),
             "nsfw_sources" => d.prefs.nsfw_sources.extend(word()),
             "mixed_sources" => d.prefs.mixed_sources.extend(word()),
+            "disabled_sources" => d.prefs.disabled_sources.extend(word()),
+            "disabled_repos" => d.prefs.disabled_repos.extend(word()),
+            "incognito_extensions" => d.prefs.incognito_extensions.extend(word()),
+            "untrusted_extensions" => d.prefs.untrusted_extensions.extend(word()),
             "deleted_categories" => d.deleted_categories.extend(word()),
             "nsfw_categories" => {
                 if let Sql::Integer(c) = value {
@@ -1373,6 +1389,11 @@ mod tests {
                 dismissed_update: "0.9.9".into(),
                 source_order: vec!["2".into(), "1".into()],
                 pinned: vec!["p.two".into(), "p.one".into()],
+                disabled_sources: vec!["s1".into()],
+                disabled_repos: vec!["https://off.example/index.json".into()],
+                incognito_extensions: vec!["pkg.inc".into()],
+                untrusted_extensions: vec!["pkg.bad".into()],
+                incognito: true,
                 download_dir: "/dl".into(),
                 download_format: Format::Cbz,
                 nsfw: Nsfw { all: true, mixed: true, library: true, updates: true, history: true, downloaded: true, sources: true, extensions: true },
@@ -1578,6 +1599,11 @@ mod tests {
         expected.prefs.library_filters = Default::default();
         expected.prefs.library_display_mode = Default::default();
         expected.prefs.library_badges = Default::default();
+        expected.prefs.incognito = false;
+        expected.prefs.disabled_sources.clear();
+        expected.prefs.disabled_repos.clear();
+        expected.prefs.incognito_extensions.clear();
+        expected.prefs.untrusted_extensions.clear();
         for l in expected.trackers.values_mut() {
             l.score_format.clear();
         }

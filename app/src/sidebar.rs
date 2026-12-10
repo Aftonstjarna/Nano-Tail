@@ -142,24 +142,34 @@ impl Root {
         cx.notify();
     }
 
-    fn pin_menu(&self, pkg: String, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) -> AnyElement {
+    fn pin_menu(&self, source_id: String, pkg: String, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) -> AnyElement {
         let text = if self.store.read(cx).prefs().pinned.contains(&pkg) { "Unpin" } else { "Pin to top" };
-        let toggle = div().id("pin-toggle").px(u(12.)).py(u(7.)).rounded(u(6.)).text_size(u(13.)).cursor_pointer().hover(|s| s.bg(rgb(crate::theme().surface_container_highest))).child(text);
+        let row = |id: &'static str, label: &'static str| {
+            div().id(id).px(u(12.)).py(u(7.)).rounded(u(6.)).text_size(u(13.)).cursor_pointer().hover(|s| s.bg(rgb(crate::theme().surface_container_highest))).child(label)
+        };
+        let is_local = source_id == crate::local::ID;
         let menu = div()
             .id("pin-menu")
             .occlude()
-            .w(u(150.))
+            .w(u(160.))
             .p(u(5.))
             .rounded(u(10.))
             .border_1()
             .border_color(rgb(crate::theme().outline))
             .bg(rgb(crate::theme().surface_container_high))
             .shadow_lg()
-            .child(toggle.on_click(cx.listener(move |this, _, _, cx| {
+            .child(row("pin-toggle", text).on_click(cx.listener(move |this, _, _, cx| {
                 this.pin_menu = None;
                 this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.toggle_pin(&pkg)));
                 cx.notify();
             })))
+            .when(!is_local, |d| {
+                d.child(row("src-disable", "Disable source").on_click(cx.listener(move |this, _, _, cx| {
+                    this.pin_menu = None;
+                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.set_source_disabled(&source_id, true)));
+                    cx.notify();
+                })))
+            })
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.pin_menu = None;
                 cx.notify();
@@ -275,7 +285,7 @@ impl Root {
                 let (grab, target, ids) = (s.id.clone(), s.id.clone(), order.clone());
                 let (here, line) = (s.id.clone(), order.clone());
                 let (pin, pkg) = (pins.contains(&s.pkg), s.pkg.clone());
-                let lp_pkg = pkg.clone();
+                let (rc_id, lp_id, lp_pkg) = (s.id.clone(), s.id.clone(), pkg.clone());
                 item(SharedString::from(format!("side-{}", s.id)), short, name.clone(), on, narrow)
                     .relative()
                     .group("source-row")
@@ -306,11 +316,11 @@ impl Root {
                         this.browse.update(cx, |b, cx| b.select(&id, cx));
                     }))
                     .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
-                        this.pin_menu = Some((pkg.clone(), ev.position));
+                        this.pin_menu = Some((rc_id.clone(), pkg.clone(), ev.position));
                         cx.notify();
                     }))
                     .child(crate::long_press_target(cx.listener(move |this, ev: &gpui::LongPressEvent, _, cx| {
-                        this.pin_menu = Some((lp_pkg.clone(), ev.start_position));
+                        this.pin_menu = Some((lp_id.clone(), lp_pkg.clone(), ev.start_position));
                         cx.notify();
                     })))
                     .into_any_element()
@@ -327,7 +337,7 @@ impl Root {
             });
             source_rows.insert(pinned, self.side_moves.slide("", "", crate::theme().surface_container, divider.into_any_element()));
         }
-        let pin_menu = self.pin_menu.clone().map(|(pkg, at)| self.pin_menu(pkg, at, cx));
+        let pin_menu = self.pin_menu.clone().map(|(id, pkg, at)| self.pin_menu(id, pkg, at, cx));
 
         let sync = match &self.store.read(cx).sync_status {
             SyncStatus::Idle => None,
@@ -443,6 +453,60 @@ impl Root {
                     .child(nav(Tab::Extensions, "拡張", "icons/nav-extensions.svg", "Extensions", 0, cx))
                     .child(nav(Tab::Settings, "設定", "icons/nav-settings.svg", "Settings", 0, cx)),
             )
+            .child({
+                let incognito = self.store.read(cx).prefs().incognito;
+                div()
+                    .id("side-incognito")
+                    .flex_none()
+                    .h(u(if touch { 38. } else { 32. }))
+                    .px(u(10.))
+                    .when(narrow, |d| d.justify_center().px_0())
+                    .rounded(u(8.))
+                    .border_1()
+                    .border_color(rgb(if incognito { crate::theme().primary } else { crate::theme().outline_variant }))
+                    .when(incognito, |d| d.bg(rgb(crate::theme().secondary_container)))
+                    .flex()
+                    .items_center()
+                    .gap(u(8.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(u(8.))
+                            .rounded_full()
+                            .bg(rgb(if incognito { crate::theme().primary } else { crate::theme().outline })),
+                    )
+                    .when(!narrow, |d| {
+                        d.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(u(13.))
+                                .font_weight(if incognito { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                                .text_color(rgb(if incognito { crate::theme().on_secondary_container } else { crate::theme().body }))
+                                .child("Incognito"),
+                        )
+                        .when(incognito, |d| {
+                            d.child(
+                                div()
+                                    .font_family(crate::fonts::mono())
+                                    .text_size(u(10.5))
+                                    .text_color(rgb(crate::theme().primary_text))
+                                    .child("ON"),
+                            )
+                        })
+                    })
+                    .when(narrow, |d| {
+                        d.tooltip(move |_, cx| {
+                            cx.new(|_| Tip(if incognito { "Incognito: ON" } else { "Incognito: OFF" }.into())).into()
+                        })
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.incognito = !p.incognito));
+                        cx.notify();
+                    }))
+            })
             .children(sync.map(|(color, text)| {
                 div()
                     .flex()

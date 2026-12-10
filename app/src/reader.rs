@@ -1055,6 +1055,9 @@ impl Reader {
 
     /// Saving the position also puts the series in History.
     fn save_progress(&mut self, cx: &mut Context<Self>) {
+        if self.store.read(cx).prefs().is_incognito(Some(&self.source.pkg)) {
+            return;
+        }
         let ch = &self.chapters[self.chapter];
         let finished = !self.pages.is_empty() && self.last_visible(cx) + 1 >= self.pages.len();
         let progress = Progress {
@@ -1077,9 +1080,10 @@ impl Reader {
             })
         });
         if finished && !ch["url"].as_str().unwrap_or_default().is_empty() {
-            let store = self.store.read(cx);
-            crate::downloads::remove_after_read(&self.source, &self.manga, ch, &store);
-            drop(store);
+            {
+                let store = self.store.read(cx);
+                crate::downloads::remove_after_read(&self.source, &self.manga, ch, &store);
+            }
             let (source_id, url) = (self.source.id.clone(), self.manga["url"].as_str().unwrap_or_default().to_string());
             self.store.update(cx, move |s, cx| s.sync_tracks(&source_id, &url, cx));
         }

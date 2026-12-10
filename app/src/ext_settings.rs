@@ -3,6 +3,7 @@
 
 use crate::catalog::{chip, small_button};
 use crate::input::{InputEvent, TextInput};
+use crate::registry::Registry;
 use crate::store::Store;
 use crate::{Source, u};
 use gpui::{
@@ -19,6 +20,7 @@ pub struct ExtSettings {
     sources: Vec<Source>,
     picked: usize,
     store: Entity<Store>,
+    registry: Entity<Registry>,
     pkg: String,
     shown: Vec<String>,
     prefs: Vec<Value>,
@@ -30,8 +32,8 @@ pub struct ExtSettings {
 impl EventEmitter<Close> for ExtSettings {}
 
 impl ExtSettings {
-    pub fn new(sources: Vec<Source>, shown: Vec<String>, pkg: String, store: Entity<Store>, cx: &mut Context<Self>) -> Self {
-        let mut this = ExtSettings { sources, picked: 0, store, pkg, shown, prefs: vec![], status: "Loading…".into(), texts: HashMap::new(), _subs: vec![] };
+    pub fn new(sources: Vec<Source>, shown: Vec<String>, pkg: String, store: Entity<Store>, registry: Entity<Registry>, cx: &mut Context<Self>) -> Self {
+        let mut this = ExtSettings { sources, picked: 0, store, registry, pkg, shown, prefs: vec![], status: "Loading…".into(), texts: HashMap::new(), _subs: vec![] };
         this.load(cx);
         this
     }
@@ -253,7 +255,87 @@ impl Render for ExtSettings {
                     cx.notify();
                 })))
         });
-        let clear_cookies = div().pb(u(8.)).child(small_button("ext-clear-cookies", "Clear cookies", false).on_click(|_, _, cx| crate::webviews::clear_cookies(cx)));
+        let cur_id = self.source().id;
+        let (src_enabled, incognito) = {
+            let p = self.store.read(cx).prefs();
+            (!p.disabled_sources.contains(&cur_id), p.incognito_extensions.contains(&self.pkg))
+        };
+        let key_fp = self.registry.read(cx).keys.get(&self.pkg).map(|k| {
+            let start = &k[..k.len().min(8)];
+            let end = &k[k.len().saturating_sub(8)..];
+            format!("{start}…{end}")
+        });
+        let source_enabled = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .pb(u(8.))
+            .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Enabled in Browse"))
+            .child(
+                div()
+                    .flex()
+                    .gap(u(6.))
+                    .child(small_button("ext-src-on", "On", src_enabled).on_click(cx.listener({
+                        let cur_id = cur_id.clone();
+                        move |this, _, _, cx| {
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.set_source_disabled(&cur_id, false)));
+                            cx.notify();
+                        }
+                    })))
+                    .child(small_button("ext-src-off", "Off", !src_enabled).on_click(cx.listener(move |this, _, _, cx| {
+                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.set_source_disabled(&cur_id, true)));
+                        cx.notify();
+                    }))),
+            );
+        let ext_controls = div()
+            .flex()
+            .flex_col()
+            .gap(u(10.))
+            .pb(u(10.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Incognito mode"))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(u(6.))
+                            .child(small_button("ext-incog-off", "Off", !incognito).on_click(cx.listener(move |this, _, _, cx| {
+                                if incognito {
+                                    let pkg = this.pkg.clone();
+                                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.toggle_incognito_ext(&pkg)));
+                                    cx.notify();
+                                }
+                            })))
+                            .child(small_button("ext-incog-on", "On", incognito).on_click(cx.listener(move |this, _, _, cx| {
+                                if !incognito {
+                                    let pkg = this.pkg.clone();
+                                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.toggle_incognito_ext(&pkg)));
+                                    cx.notify();
+                                }
+                            }))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(u(8.))
+                    .child(small_button("ext-clear-cookies", "Clear cookies", false).on_click(|_, _, cx| crate::webviews::clear_cookies(cx)))
+                    .child(small_button("ext-revoke-trust", "Revoke trust", false).on_click(cx.listener(|this, _, _, cx| {
+                        let pkg = this.pkg.clone();
+                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.set_untrusted(&pkg, true)));
+                        this.registry.update(cx, |r, cx| r.revoke_trust(&pkg, cx));
+                        cx.emit(Close);
+                    })))
+                    .when_some(key_fp, |d, fp| {
+                        d.child(div().ml_auto().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(crate::theme().on_surface_faint)).child(fp))
+                    }),
+            );
         div()
             .id("ext-settings")
             .occlude()
@@ -288,7 +370,8 @@ impl Render for ExtSettings {
                     .children(languages)
                     .children(bulk)
                     .children(in_browse)
-                    .child(clear_cookies)
+                    .child(source_enabled)
+                    .child(ext_controls)
                     .when(!self.status.is_empty(), |d| d.child(div().py(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(self.status.clone())))
                     .children(rows),
             )

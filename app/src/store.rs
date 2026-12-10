@@ -937,6 +937,21 @@ pub struct Prefs {
     /// Which cover/row badges appear on library series.
     #[serde(default)]
     pub library_badges: LibraryBadges,
+    /// Pauses history, read marks, and tracker syncing across all sources.
+    #[serde(default)]
+    pub incognito: bool,
+    /// Source IDs hidden from Browse, sidebar, and global search.
+    #[serde(default)]
+    pub disabled_sources: Vec<String>,
+    /// Repo URLs skipped when loading or refreshing extension indexes.
+    #[serde(default)]
+    pub disabled_repos: Vec<String>,
+    /// Extension package names with per-extension incognito mode active.
+    #[serde(default)]
+    pub incognito_extensions: Vec<String>,
+    /// Extension package names whose trust was revoked.
+    #[serde(default)]
+    pub untrusted_extensions: Vec<String>,
 }
 
 impl Prefs {
@@ -944,6 +959,51 @@ impl Prefs {
         match self.pinned.iter().position(|p| p == pkg) {
             Some(i) => _ = self.pinned.remove(i),
             None => self.pinned.push(pkg.into()),
+        }
+    }
+
+    pub fn toggle_source_disabled(&mut self, id: &str) {
+        match self.disabled_sources.iter().position(|s| s == id) {
+            Some(i) => _ = self.disabled_sources.remove(i),
+            None => self.disabled_sources.push(id.into()),
+        }
+    }
+
+    pub fn set_source_disabled(&mut self, id: &str, disabled: bool) {
+        if disabled {
+            if !self.disabled_sources.iter().any(|s| s == id) {
+                self.disabled_sources.push(id.into());
+            }
+        } else {
+            self.disabled_sources.retain(|s| s != id);
+        }
+    }
+
+    pub fn toggle_repo_disabled(&mut self, url: &str) {
+        match self.disabled_repos.iter().position(|r| r == url) {
+            Some(i) => _ = self.disabled_repos.remove(i),
+            None => self.disabled_repos.push(url.into()),
+        }
+    }
+
+    pub fn toggle_incognito_ext(&mut self, pkg: &str) {
+        match self.incognito_extensions.iter().position(|p| p == pkg) {
+            Some(i) => _ = self.incognito_extensions.remove(i),
+            None => self.incognito_extensions.push(pkg.into()),
+        }
+    }
+
+    pub fn is_incognito(&self, pkg: Option<&str>) -> bool {
+        self.incognito || pkg.is_some_and(|p| !p.is_empty() && self.incognito_extensions.iter().any(|x| x == p))
+    }
+
+    pub fn set_untrusted(&mut self, pkg: &str, untrusted: bool) {
+        if untrusted {
+            if !self.untrusted_extensions.iter().any(|p| p == pkg) {
+                self.untrusted_extensions.push(pkg.into());
+            }
+        } else {
+            self.untrusted_extensions.retain(|p| p != pkg);
         }
     }
 }
@@ -1475,6 +1535,15 @@ impl Store {
         &self.data.repos
     }
 
+    pub fn enabled_repos(&self) -> Vec<crate::extensions::Repo> {
+        self.data
+            .repos
+            .iter()
+            .filter(|r| !self.data.prefs.disabled_repos.contains(&r.url))
+            .cloned()
+            .collect()
+    }
+
     pub fn add_repo(&mut self, repo: crate::extensions::Repo, cx: &mut Context<Self>) {
         self.data.repos.retain(|r| r.url != repo.url);
         self.data.repos.push(repo);
@@ -1483,6 +1552,7 @@ impl Store {
 
     pub fn remove_repo(&mut self, url: &str, cx: &mut Context<Self>) {
         self.data.repos.retain(|r| r.url != url);
+        self.data.prefs.disabled_repos.retain(|u| u != url);
         self.save_soon(cx);
     }
 
@@ -2406,6 +2476,41 @@ mod tests {
         // Once tracker catches up to chapter 2, prompt is no longer needed.
         s.tracks[0].last_read = 2.0;
         assert_eq!(Store::pending_track_chapter(&s, |id| id == 1), None);
+    }
+
+    #[test]
+    fn prefs_incognito_disabled_sources_repos_and_trust() {
+        let mut p = Prefs::default();
+        assert!(!p.is_incognito(Some("pkg.a")));
+
+        // Per-extension incognito matches only that package when app-wide is off.
+        p.toggle_incognito_ext("pkg.a");
+        assert!(p.is_incognito(Some("pkg.a")));
+        assert!(!p.is_incognito(Some("pkg.b")));
+        assert!(!p.is_incognito(None));
+
+        // App-wide incognito applies everywhere.
+        p.incognito = true;
+        assert!(p.is_incognito(Some("pkg.b")));
+        assert!(p.is_incognito(None));
+
+        // Source disable, repo disable, and revocable extension trust helpers are idempotent.
+        p.set_source_disabled("src1", true);
+        p.set_source_disabled("src1", true);
+        assert_eq!(p.disabled_sources, vec!["src1"]);
+        p.toggle_source_disabled("src1");
+        assert!(p.disabled_sources.is_empty());
+
+        p.toggle_repo_disabled("https://r.example/index.json");
+        assert_eq!(p.disabled_repos, vec!["https://r.example/index.json"]);
+        p.toggle_repo_disabled("https://r.example/index.json");
+        assert!(p.disabled_repos.is_empty());
+
+        p.set_untrusted("pkg.bad", true);
+        p.set_untrusted("pkg.bad", true);
+        assert_eq!(p.untrusted_extensions, vec!["pkg.bad"]);
+        p.set_untrusted("pkg.bad", false);
+        assert!(p.untrusted_extensions.is_empty());
     }
 
     #[test]

@@ -72,7 +72,7 @@ pub struct Catalog {
 
 impl Catalog {
     pub fn new(registry: Entity<Registry>, store: Entity<Store>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
-        let repos = store.read(cx).repos().to_vec();
+        let repos = store.read(cx).enabled_repos();
         registry.update(cx, |r, cx| r.refresh_index(repos, cx));
         let search = cx.new(|cx| TextInput::new("Search extensions…", cx));
         let repo_input = cx.new(|cx| {
@@ -307,15 +307,20 @@ impl Catalog {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let repos = self.store.read(cx).repos().to_vec();
+        let repos = self.store.read(cx).enabled_repos();
         self.registry.update(cx, |r, cx| r.refresh_index(repos, cx));
     }
 
     fn repos(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let repos = self.store.read(cx).repos().to_vec();
+        let (repos, disabled_repos) = {
+            let store = self.store.read(cx);
+            (store.repos().to_vec(), store.prefs().disabled_repos.clone())
+        };
         let errors = self.registry.read(cx).index_errors.clone();
         let rows = repos.into_iter().map(|repo| {
             let url = repo.url.clone();
+            let toggle_url = repo.url.clone();
+            let disabled = disabled_repos.contains(&url);
             let error = errors.iter().find(|e| e.starts_with(&format!("{}: ", repo.name))).cloned();
             div()
                 .py(u(10.))
@@ -324,6 +329,7 @@ impl Catalog {
                 .gap_4()
                 .border_b_1()
                 .border_color(rgb(crate::theme().outline_variant))
+                .when(disabled, |d| d.opacity(0.6))
                 .child(
                     div()
                         .flex_1()
@@ -331,12 +337,38 @@ impl Catalog {
                         .flex()
                         .flex_col()
                         .gap(u(2.))
-                        .child(div().flex().items_baseline().gap_3().child(div().font_weight(FontWeight::SEMIBOLD).child(repo.name.clone())).child(
-                            div().min_w_0().truncate().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).child(repo.url.trim_end_matches("/index.json").to_string()),
-                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .gap_3()
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(repo.name.clone()))
+                                .when(disabled, |d| {
+                                    d.child(
+                                        div()
+                                            .px(u(6.))
+                                            .py(u(1.))
+                                            .rounded(u(4.))
+                                            .border_1()
+                                            .border_color(rgb(crate::theme().outline))
+                                            .font_family(crate::fonts::mono())
+                                            .text_size(u(10.5))
+                                            .text_color(rgb(crate::theme().on_surface_variant))
+                                            .child("Disabled"),
+                                    )
+                                })
+                                .child(
+                                    div().min_w_0().truncate().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).child(repo.url.trim_end_matches("/index.json").to_string()),
+                                ),
+                        )
                         .child(div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(crate::theme().on_surface_faint)).child(format!("signed by {}…", &repo.key[..16])))
                         .children(error.map(|e| div().text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(e))),
                 )
+                .child(small_button(SharedString::from(format!("toggle-repo-{url}")), if disabled { "Enable" } else { "Disable" }, disabled).on_click(cx.listener(move |this, _, _, cx| {
+                    let url = toggle_url.clone();
+                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.toggle_repo_disabled(&url)));
+                    this.refresh(cx);
+                })))
                 .child(small_button(SharedString::from(format!("rm-repo-{url}")), "Remove", false).on_click(cx.listener(move |this, _, _, cx| {
                     let url = url.clone();
                     this.store.update(cx, |s, cx| s.remove_repo(&url, cx));
@@ -379,9 +411,9 @@ impl Catalog {
         if sources.is_empty() {
             return;
         }
-        let store = self.store.clone();
+        let (store, registry) = (self.store.clone(), self.registry.clone());
         let (pkg, shown) = (pkg.to_string(), enabled);
-        let view = cx.new(|cx| crate::ext_settings::ExtSettings::new(sources, shown, pkg, store, cx));
+        let view = cx.new(|cx| crate::ext_settings::ExtSettings::new(sources, shown, pkg, store, registry, cx));
         let sub = cx.subscribe(&view, |this, _, _: &crate::ext_settings::Close, cx| {
             this.settings = None;
             cx.notify();
@@ -411,6 +443,13 @@ impl Catalog {
                 return;
             }
         }
+        let pkg = e.pkg.clone();
+        self.store.update(cx, |s, cx| {
+            s.edit_prefs(cx, |p| {
+                p.set_untrusted(&pkg, false);
+                p.incognito_extensions.retain(|x| x != &pkg);
+            })
+        });
         self.registry.update(cx, |r, cx| r.uninstall(&e.pkg, cx));
     }
 
@@ -454,10 +493,22 @@ impl Catalog {
         let registry = self.registry.read(cx);
         let langs = registry.languages(&e.pkg);
         let multi = langs.len() > 1;
+        let untrusted = registry.untrusted.contains(&e.pkg);
+        let (incognito_ext, all_disabled, matching_ids) = {
+            let prefs = self.store.read(cx).prefs();
+            let ids: Vec<String> = registry
+                .sources
+                .iter()
+                .filter(|s| s.pkg == e.pkg && e.site.as_deref().is_none_or(|n| extensions::site_of(&s.name) == n))
+                .map(|s| s.id.clone())
+                .collect();
+            let all_off = !ids.is_empty() && ids.iter().all(|id| prefs.disabled_sources.contains(id));
+            (prefs.incognito_extensions.contains(&e.pkg), all_off, ids)
+        };
         // Drop the stack trace the host adds.
         let error = registry.errors.get(&e.pkg).map(|err| format!("Couldn't load: {}", err.lines().next().unwrap_or(err)));
         let have = registry.versions.get(&e.pkg).cloned().unwrap_or_else(|| e.version.clone());
-        let update = (!e.key.is_empty() && have != e.version).then(|| {
+        let update = (!untrusted && !e.key.is_empty() && have != e.version).then(|| {
             let id = SharedString::from(format!("up-{}", row_key(&e)));
             if registry.busy.contains(&e.pkg) {
                 small_button(id, "Updating…", false).opacity(0.6)
@@ -466,8 +517,28 @@ impl Catalog {
                 small_button(id, "Update", true).on_click(cx.listener(move |this, _, _, cx| this.registry.update(cx, |r, cx| r.install(ext.clone(), cx))))
             }
         });
+        let pkg_trust = e.pkg.clone();
+        let trust_btn = untrusted.then(|| {
+            small_button(SharedString::from(format!("trust-{}", row_key(&e))), "Trust", true).on_click(cx.listener(move |this, _, _, cx| {
+                let pkg = pkg_trust.clone();
+                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.set_untrusted(&pkg, false)));
+                this.registry.update(cx, |r, cx| r.trust(&pkg, cx));
+            }))
+        });
+        let enable_btn = (!untrusted && all_disabled).then(|| {
+            small_button(SharedString::from(format!("en-{}", row_key(&e))), "Enable", true).on_click(cx.listener(move |this, _, _, cx| {
+                let ids = matching_ids.clone();
+                this.store.update(cx, |s, cx| {
+                    s.edit_prefs(cx, |p| {
+                        for id in &ids {
+                            p.set_source_disabled(id, false);
+                        }
+                    })
+                });
+            }))
+        });
         let (pkg_settings, site_settings) = (e.pkg.clone(), e.site.clone());
-        let settings = (!registry.sources.iter().all(|s| s.pkg != e.pkg)).then(|| {
+        let settings = (!untrusted && !registry.sources.iter().all(|s| s.pkg != e.pkg)).then(|| {
             small_button(SharedString::from(format!("set-{}", row_key(&e))), "Settings", false).on_click(cx.listener(move |this, _, _, cx| this.open_settings(&pkg_settings, site_settings.as_deref(), cx)))
         });
         let pinned = self.store.read(cx).prefs().pinned.contains(&e.pkg);
@@ -487,6 +558,18 @@ impl Catalog {
             .on_click(cx.listener(move |this, _, _, cx| this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.toggle_pin(&pkg_pin)))));
         let row = e.clone();
         let remove = small_button(SharedString::from(format!("rm-{}", row_key(&e))), "Remove", false).on_click(cx.listener(move |this, _, _, cx| this.remove(&row, cx)));
+        let badge = |label: &'static str, warn: bool| {
+            div()
+                .px(u(6.))
+                .py(u(1.))
+                .rounded(u(4.))
+                .border_1()
+                .border_color(rgb(if warn { crate::theme().primary } else { crate::theme().outline }))
+                .font_family(crate::fonts::mono())
+                .text_size(u(10.5))
+                .text_color(rgb(if warn { crate::theme().primary_text } else { crate::theme().on_surface_variant }))
+                .child(label)
+        };
         let body = div()
             .w_full()
             .px(u(crate::page_pad()))
@@ -498,6 +581,7 @@ impl Catalog {
                     .gap_4()
                     .border_b_1()
                     .border_color(rgb(crate::theme().outline_variant))
+                    .when(untrusted || all_disabled, |d| d.opacity(0.65))
                     .child(icon)
                     .child(
                         div()
@@ -518,11 +602,16 @@ impl Catalog {
                                             .text_size(u(12.))
                                             .text_color(rgb(crate::theme().on_surface_faint))
                                             .child(if multi { format!("v{have}") } else { format!("{} · v{have}", e.langs.join(" ")) }),
-                                    ),
+                                    )
+                                    .when(untrusted, |d| d.child(badge("Untrusted", true)))
+                                    .when(!untrusted && all_disabled, |d| d.child(badge("Disabled", false)))
+                                    .when(incognito_ext, |d| d.child(badge("Incognito", false))),
                             )
                             .children(error.map(|err| div().text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(err))),
                     )
                     .children(update)
+                    .children(trust_btn)
+                    .children(enable_btn)
                     .child(pin)
                     .children(settings)
                     .child(remove),
