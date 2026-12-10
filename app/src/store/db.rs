@@ -261,6 +261,28 @@ fn tri_from(n: i64) -> crate::store::TriState {
     }
 }
 
+fn doh_name(v: crate::store::DohProvider) -> &'static str {
+    match v {
+        crate::store::DohProvider::Off => "off",
+        crate::store::DohProvider::Cloudflare => "cloudflare",
+        crate::store::DohProvider::Google => "google",
+        crate::store::DohProvider::Quad9 => "quad9",
+        crate::store::DohProvider::AdGuard => "adguard",
+        crate::store::DohProvider::Custom => "custom",
+    }
+}
+
+fn doh_from(s: &str) -> crate::store::DohProvider {
+    match s {
+        "cloudflare" => crate::store::DohProvider::Cloudflare,
+        "google" => crate::store::DohProvider::Google,
+        "quad9" => crate::store::DohProvider::Quad9,
+        "adguard" => crate::store::DohProvider::AdGuard,
+        "custom" => crate::store::DohProvider::Custom,
+        _ => crate::store::DohProvider::Off,
+    }
+}
+
 fn settings(d: &Data) -> Settings {
     let (p, n, s) = (&d.prefs, &d.prefs.nsfw, &d.sync);
     let opt = |v: Option<u32>| v.map_or(Sql::Null, |v| int(v as i64));
@@ -429,6 +451,13 @@ fn settings(d: &Data) -> Settings {
             ("library_filters.completed", tri(p.library_filters.completed)),
             ("library_filters.tracked", tri(p.library_filters.tracked)),
             ("incognito", flag(p.incognito)),
+            ("verbose_logging", flag(p.verbose_logging)),
+            ("custom_user_agent", text(&p.custom_user_agent)),
+            ("doh_provider", text(doh_name(p.doh_provider))),
+            ("doh_custom_url", text(&p.doh_custom_url)),
+            ("doh_bootstrap", text(&p.doh_bootstrap)),
+            ("solver_enabled", flag(p.solver_enabled)),
+            ("solver_timeout_secs", int(p.solver_timeout_secs as i64)),
         ],
         ..Default::default()
     };
@@ -714,6 +743,13 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.library_filters.completed = tri_from(num("library_filters.completed", p.library_filters.completed as i64));
     p.library_filters.tracked = tri_from(num("library_filters.tracked", p.library_filters.tracked as i64));
     p.incognito = on("incognito", p.incognito);
+    p.verbose_logging = on("verbose_logging", p.verbose_logging);
+    p.custom_user_agent = txt("custom_user_agent", &p.custom_user_agent);
+    p.doh_provider = doh_from(&txt("doh_provider", "off"));
+    p.doh_custom_url = txt("doh_custom_url", &p.doh_custom_url);
+    p.doh_bootstrap = txt("doh_bootstrap", &p.doh_bootstrap);
+    p.solver_enabled = on("solver_enabled", true);
+    p.solver_timeout_secs = num("solver_timeout_secs", 60).clamp(15, 300) as u32;
     d.prefs.fonts = fonts.into_iter().collect();
     for (key, sub, value) in items {
         let word = || if let Sql::Text(t) = &value { Some(t.clone()) } else { None };
@@ -1394,6 +1430,13 @@ mod tests {
                 incognito_extensions: vec!["pkg.inc".into()],
                 untrusted_extensions: vec!["pkg.bad".into()],
                 incognito: true,
+                verbose_logging: true,
+                custom_user_agent: "CustomAgent/1.0".into(),
+                doh_provider: crate::store::DohProvider::Custom,
+                doh_custom_url: "https://dns.example/dns-query".into(),
+                doh_bootstrap: "1.1.1.1, 8.8.8.8".into(),
+                solver_enabled: false,
+                solver_timeout_secs: 90,
                 download_dir: "/dl".into(),
                 download_format: Format::Cbz,
                 nsfw: Nsfw { all: true, mixed: true, library: true, updates: true, history: true, downloaded: true, sources: true, extensions: true },
@@ -1604,6 +1647,13 @@ mod tests {
         expected.prefs.disabled_repos.clear();
         expected.prefs.incognito_extensions.clear();
         expected.prefs.untrusted_extensions.clear();
+        expected.prefs.verbose_logging = false;
+        expected.prefs.custom_user_agent.clear();
+        expected.prefs.doh_provider = crate::store::DohProvider::Off;
+        expected.prefs.doh_custom_url.clear();
+        expected.prefs.doh_bootstrap.clear();
+        expected.prefs.solver_enabled = true;
+        expected.prefs.solver_timeout_secs = 60;
         for l in expected.trackers.values_mut() {
             l.score_format.clear();
         }

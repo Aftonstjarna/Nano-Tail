@@ -145,6 +145,12 @@ pub struct Covers {
 }
 
 impl Covers {
+    pub fn reset(&mut self) {
+        self.requested.clear();
+        self.failed.clear();
+        self.missing.clear();
+    }
+
     /// The cover if it's decoded, otherwise starts loading it and redraws when it's in.
     pub fn get<V: 'static>(
         &mut self,

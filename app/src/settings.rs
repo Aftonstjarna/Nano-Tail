@@ -1,6 +1,7 @@
 use crate::catalog::small_button;
+use crate::host::Host;
 use crate::input::{InputEvent, TextInput};
-use crate::store::{Store, SyncStatus};
+use crate::store::{DohProvider, Store, SyncStatus};
 use crate::{fonts, heading, u};
 use gpui::{
     AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
@@ -8,6 +9,7 @@ use gpui::{
 };
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -21,14 +23,25 @@ enum SettingsTab {
 
 pub struct Settings {
     store: Entity<Store>,
+    host: Arc<Host>,
     tab: SettingsTab,
     search: Entity<TextInput>,
     /// Shows "Cleared" on the button until the next visit.
     covers_cleared: bool,
     pages_cleared: bool,
+    cookies_cleared: bool,
     sync_host: Entity<TextInput>,
     sync_key: Entity<TextInput>,
     solver: Entity<TextInput>,
+    solver_status: String,
+    solver_testing: bool,
+    user_agent: Entity<TextInput>,
+    doh_url: Entity<TextInput>,
+    doh_bootstrap: Entity<TextInput>,
+    network_note: String,
+    maintenance_note: String,
+    logs_open: bool,
+    log_note: String,
     new_category: Entity<TextInput>,
     /// The tracker waiting on the browser, and what the last sign-in said.
     signing_in: Option<i64>,
@@ -49,7 +62,7 @@ pub struct Settings {
 }
 
 impl Settings {
-    pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<Store>, host: Arc<Host>, cx: &mut Context<Self>) -> Self {
         cx.observe(&store, |_, _, cx| cx.notify()).detach();
         let plain = |placeholder: &str, text: &str, cx: &mut Context<Self>| {
             let (placeholder, text) = (placeholder.to_string(), text.to_string());
@@ -76,6 +89,16 @@ impl Settings {
             this.store.update(cx, |s, cx| s.set_solver_url(&url, cx));
         })
         .detach();
+        let (ua_text, doh_url_text, doh_boot_text) = {
+            let p = store.read(cx).prefs();
+            (p.custom_user_agent.clone(), p.doh_custom_url.clone(), p.doh_bootstrap.clone())
+        };
+        let user_agent = plain("Default (Chrome desktop)", &ua_text, cx);
+        let doh_url = plain("https://dns.example/dns-query", &doh_url_text, cx);
+        let doh_bootstrap = plain("Bootstrap IPs, e.g. 1.1.1.1, 1.0.0.1", &doh_boot_text, cx);
+        for input in [&user_agent, &doh_url, &doh_bootstrap] {
+            cx.subscribe(input, |this, _, _: &InputEvent, cx| this.apply_network_config(cx)).detach();
+        }
         let new_category = plain("New category name", "", cx);
         cx.subscribe(&new_category, |this, _, _: &InputEvent, cx| this.add_category(cx)).detach();
         let login_user = plain("Username", "", cx);
@@ -88,7 +111,41 @@ impl Settings {
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         let font_search = plain("Search Google Fonts", "", cx);
         cx.observe(&font_search, |this, _, cx| this.filter_fonts(cx)).detach();
-        Settings { store, tab: SettingsTab::Appearance, search, covers_cleared: false, pages_cleared: false, sync_host, sync_key, solver, new_category, signing_in: None, track_note: String::new(), login_open: None, login_user, login_pass, backup_note: String::new(), font_open: None, font_files: vec![], font_matches: vec![], font_search, downloading: vec![], font_failed: None, slider_drag: Rc::new(Cell::new(None)) }
+        Settings {
+            store,
+            host,
+            tab: SettingsTab::Appearance,
+            search,
+            covers_cleared: false,
+            pages_cleared: false,
+            cookies_cleared: false,
+            sync_host,
+            sync_key,
+            solver,
+            solver_status: String::new(),
+            solver_testing: false,
+            user_agent,
+            doh_url,
+            doh_bootstrap,
+            network_note: String::new(),
+            maintenance_note: String::new(),
+            logs_open: false,
+            log_note: String::new(),
+            new_category,
+            signing_in: None,
+            track_note: String::new(),
+            login_open: None,
+            login_user,
+            login_pass,
+            backup_note: String::new(),
+            font_open: None,
+            font_files: vec![],
+            font_matches: vec![],
+            font_search,
+            downloading: vec![],
+            font_failed: None,
+            slider_drag: Rc::new(Cell::new(None)),
+        }
     }
 
     fn add_category(&mut self, cx: &mut Context<Self>) {
@@ -270,6 +327,106 @@ impl Settings {
         let (host, key) = (self.sync_host.read(cx).text.clone(), self.sync_key.read(cx).text.clone());
         self.store.update(cx, |s, cx| s.set_sync_account(&host, &key, cx));
         crate::sync::run(self.store.clone(), cx);
+    }
+
+    fn apply_network_config(&mut self, cx: &mut Context<Self>) {
+        let ua = self.user_agent.read(cx).text.trim().to_string();
+        let doh_url = self.doh_url.read(cx).text.trim().to_string();
+        let doh_bootstrap = self.doh_bootstrap.read(cx).text.trim().to_string();
+        self.store.update(cx, |s, cx| {
+            s.edit_prefs(cx, |p| {
+                p.custom_user_agent = ua;
+                p.doh_custom_url = doh_url;
+                p.doh_bootstrap = doh_bootstrap;
+            });
+        });
+        let prefs = self.store.read(cx).prefs().clone();
+        crate::apply_host_network_config(self.host.clone(), prefs, cx);
+        self.network_note = "Applied to extension host".into();
+        cx.notify();
+    }
+
+    fn reset_user_agent(&mut self, cx: &mut Context<Self>) {
+        self.user_agent.update(cx, |i, cx| {
+            i.text.clear();
+            cx.notify();
+        });
+        self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.custom_user_agent.clear()));
+        let prefs = self.store.read(cx).prefs().clone();
+        crate::apply_host_network_config(self.host.clone(), prefs, cx);
+        self.network_note = "Reset to default User-Agent".into();
+        cx.notify();
+    }
+
+    fn set_doh_provider(&mut self, provider: DohProvider, cx: &mut Context<Self>) {
+        let doh_url = self.doh_url.read(cx).text.trim().to_string();
+        let doh_bootstrap = self.doh_bootstrap.read(cx).text.trim().to_string();
+        self.store.update(cx, |s, cx| {
+            s.edit_prefs(cx, |p| {
+                p.doh_provider = provider;
+                p.doh_custom_url = doh_url;
+                p.doh_bootstrap = doh_bootstrap;
+            });
+        });
+        let prefs = self.store.read(cx).prefs().clone();
+        crate::apply_host_network_config(self.host.clone(), prefs, cx);
+        self.network_note = if provider == DohProvider::Off {
+            "DNS-over-HTTPS disabled".into()
+        } else {
+            "DNS-over-HTTPS updated".into()
+        };
+        cx.notify();
+    }
+
+    fn test_solver(&mut self, cx: &mut Context<Self>) {
+        if self.solver_testing {
+            return;
+        }
+        let url = self.solver.read(cx).text.trim().to_string();
+        self.solver_testing = true;
+        self.solver_status = "Testing…".into();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { crate::solver::test_connection(&url) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.solver_testing = false;
+                this.solver_status = match result {
+                    Ok(msg) | Err(msg) => msg,
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn clear_all_cookies(&mut self, cx: &mut Context<Self>) {
+        crate::webviews::clear_cookies(cx);
+        let host = self.host.clone();
+        cx.spawn(async move |_, _| {
+            let _ = host.clear_all_cookies().await;
+        })
+        .detach();
+        self.cookies_cleared = true;
+        self.network_note = "Cleared host cookies and webview data".into();
+        cx.notify();
+    }
+
+    fn export_logs(&mut self, cx: &mut Context<Self>) {
+        let dump = crate::logs::format_dump();
+        let home = std::env::home_dir().unwrap_or_default();
+        let rx = cx.prompt_for_new_path(&home, Some("nano-tail-logs.txt"));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = rx.await else { return };
+            let note = match std::fs::write(&path, dump) {
+                Ok(()) => format!("Saved log dump to {}", path.display()),
+                Err(e) => format!("Couldn't save logs: {e}"),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.log_note = note;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 
@@ -2365,9 +2522,471 @@ impl Render for Settings {
                     .child(incognito_chip("incognito-off", "Off", false, self.store.clone()))
                     .child(incognito_chip("incognito-on", "On", true, self.store.clone())),
             );
+        let (solver_enabled, solver_timeout, doh_provider, verbose_logging) = {
+            let p = self.store.read(cx).prefs();
+            (p.solver_enabled, p.solver_timeout_secs, p.doh_provider, p.verbose_logging)
+        };
+        let solver_toggle_chip = |id: &'static str, label: &'static str, value: bool| {
+            small_button(id, label, solver_enabled == value).on_click(cx.listener(move |this, _, _, cx| {
+                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.solver_enabled = value));
+                crate::solver::set_enabled(value);
+                cx.notify();
+            }))
+        };
+        let timeout_choices: [u32; 4] = [30, 60, 90, 120];
+        let solver_timeout_chips: Vec<_> = timeout_choices
+            .into_iter()
+            .map(|secs| {
+                small_button(("solver-timeout", secs as usize), format!("{secs}s"), solver_timeout == secs).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.solver_timeout_secs = secs));
+                        crate::solver::set_timeout_secs(secs);
+                        cx.notify();
+                    },
+                ))
+            })
+            .collect();
+        let cloudflare = div()
+            .w_full()
+            .border_t_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .child(
+                div()
+                    .w_full()
+                    .py(u(14.))
+                    .border_b_1()
+                    .border_color(rgb(crate::theme().outline_variant))
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(u(4.))
+                            .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Use solver"))
+                            .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
+                                "Try FlareSolverr or Byparr before falling back to the built-in challenge window.",
+                            )),
+                    )
+                    .child(div().flex_none().flex().gap(u(6.)).child(solver_toggle_chip("solver-off", "Off", false)).child(solver_toggle_chip("solver-on", "On", true))),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .py(u(14.))
+                    .border_b_1()
+                    .border_color(rgb(crate::theme().outline_variant))
+                    .flex()
+                    .flex_col()
+                    .gap(u(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_4()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(u(4.))
+                                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Solver URL"))
+                                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
+                                        "Optional FlareSolverr or Byparr address, tried first.",
+                                    )),
+                            )
+                            .child(div().flex_none().w(u(320.)).child(self.solver.clone()))
+                            .child(small_button("solver-test", if self.solver_testing { "Testing…" } else { "Test" }, false).on_click(cx.listener(|this, _, _, cx| this.test_solver(cx)))),
+                    )
+                    .when(!self.solver_status.is_empty(), |d| {
+                        d.child(div().text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(self.solver_status.clone()))
+                    }),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .py(u(14.))
+                    .border_b_1()
+                    .border_color(rgb(crate::theme().outline_variant))
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(u(4.))
+                            .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Solver timeout"))
+                            .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
+                                "How long FlareSolverr or Byparr waits for a challenge to solve.",
+                            )),
+                    )
+                    .child(div().flex_none().flex().gap(u(6.)).children(solver_timeout_chips)),
+            );
+
+        let doh_choices: [(&'static str, &'static str, DohProvider); 6] = [
+            ("doh-off", "Off", DohProvider::Off),
+            ("doh-cf", "Cloudflare", DohProvider::Cloudflare),
+            ("doh-google", "Google", DohProvider::Google),
+            ("doh-quad9", "Quad9", DohProvider::Quad9),
+            ("doh-adguard", "AdGuard", DohProvider::AdGuard),
+            ("doh-custom", "Custom", DohProvider::Custom),
+        ];
+        let doh_chips: Vec<_> = doh_choices
+            .into_iter()
+            .map(|(id, label, provider)| {
+                small_button(id, label, doh_provider == provider).on_click(cx.listener(move |this, _, _, cx| this.set_doh_provider(provider, cx)))
+            })
+            .collect();
+        let network = div()
+            .w_full()
+            .border_t_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .child(
+                div()
+                    .w_full()
+                    .py(u(14.))
+                    .border_b_1()
+                    .border_color(rgb(crate::theme().outline_variant))
+                    .flex()
+                    .flex_col()
+                    .gap(u(10.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_4()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(u(4.))
+                                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Default User-Agent"))
+                                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
+                                        "Overrides the default HTTP User-Agent string used by extensions when none is specified.",
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(u(8.))
+                            .child(div().flex_1().min_w_0().child(self.user_agent.clone()))
+                            .child(small_button("ua-apply", "Apply", true).on_click(cx.listener(|this, _, _, cx| this.apply_network_config(cx))))
+                            .child(small_button("ua-reset", "Reset", false).on_click(cx.listener(|this, _, _, cx| this.reset_user_agent(cx)))),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .py(u(14.))
+                    .border_b_1()
+                    .border_color(rgb(crate::theme().outline_variant))
+                    .flex()
+                    .flex_col()
+                    .gap(u(10.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_4()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(u(4.))
+                                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("DNS-over-HTTPS"))
+                                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
+                                        "Resolve extension traffic over HTTPS instead of the system DNS resolver.",
+                                    )),
+                            )
+                            .child(div().flex_none().flex().flex_wrap().gap(u(6.)).children(doh_chips)),
+                    )
+                    .when(doh_provider == DohProvider::Custom, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(u(8.))
+                                .child(div().flex_1().min_w_0().child(self.doh_url.clone()))
+                                .child(div().w(u(280.)).child(self.doh_bootstrap.clone()))
+                                .child(small_button("doh-apply", "Apply", true).on_click(cx.listener(|this, _, _, cx| this.apply_network_config(cx)))),
+                        )
+                    })
+                    .when(!self.network_note.is_empty(), |d| {
+                        d.child(div().text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(self.network_note.clone()))
+                    }),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .py(u(14.))
+                    .border_b_1()
+                    .border_color(rgb(crate::theme().outline_variant))
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(u(4.))
+                            .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Cookies and webview data"))
+                            .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
+                                "Remove saved extension cookies, per-site User-Agent overrides, and webview browsing data.",
+                            )),
+                    )
+                    .child(small_button("cookies-clear-all", if self.cookies_cleared { "Cleared" } else { "Clear all" }, false).on_click(cx.listener(|this, _, _, cx| this.clear_all_cookies(cx)))),
+            );
+
+        let maintenance = div()
+            .w_full()
+            .border_t_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .child(
+                div()
+                    .w_full()
+                    .py(u(14.))
+                    .border_b_1()
+                    .border_color(rgb(crate::theme().outline_variant))
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(u(4.))
+                            .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Refresh library covers"))
+                            .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
+                                "Clear the cover cache and fetch fresh cover URLs for saved library series.",
+                            )),
+                    )
+                    .child(small_button("maint-refresh-covers", "Refresh covers", false).on_click(cx.listener(|this, _, _, cx| {
+                        let count = crate::library::refresh_covers(cx);
+                        this.covers_cleared = true;
+                        this.maintenance_note = if count == 0 {
+                            "No installed library series to refresh".into()
+                        } else {
+                            format!("Refreshing covers for {count} library series…")
+                        };
+                        cx.notify();
+                    }))),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .py(u(14.))
+                    .border_b_1()
+                    .border_color(rgb(crate::theme().outline_variant))
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(u(4.))
+                            .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Update library titles"))
+                            .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
+                                "Sync titles and metadata for every library series from its installed source.",
+                            )),
+                    )
+                    .child(small_button("maint-update-titles", "Update titles", false).on_click(cx.listener(|this, _, _, cx| {
+                        let count = crate::library::update_library_titles(cx);
+                        this.maintenance_note = if count == 0 {
+                            "No installed library series to update".into()
+                        } else {
+                            format!("Updating titles for {count} library series…")
+                        };
+                        cx.notify();
+                    }))),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .py(u(14.))
+                    .border_b_1()
+                    .border_color(rgb(crate::theme().outline_variant))
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(u(4.))
+                            .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Reset viewer flags"))
+                            .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
+                                "Clear per-series reading mode overrides so all series follow the global reader setting.",
+                            )),
+                    )
+                    .child(small_button("maint-reset-viewer", "Reset flags", false).on_click(cx.listener(|this, _, _, cx| {
+                        let count = this.store.update(cx, |s, cx| s.reset_viewer_flags(cx));
+                        this.maintenance_note = if count == 0 {
+                            "All series already use the default reading mode".into()
+                        } else {
+                            format!("Reset reading mode override on {count} series")
+                        };
+                        cx.notify();
+                    }))),
+            )
+            .when(!self.maintenance_note.is_empty(), |d| {
+                d.child(div().pt(u(8.)).text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(self.maintenance_note.clone()))
+            });
+
+        let verbose_chip = |id: &'static str, label: &'static str, value: bool| {
+            small_button(id, label, verbose_logging == value).on_click(cx.listener(move |this, _, _, cx| {
+                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.verbose_logging = value));
+                crate::logs::set_verbose(value);
+                let prefs = this.store.read(cx).prefs().clone();
+                crate::apply_host_network_config(this.host.clone(), prefs, cx);
+                cx.notify();
+            }))
+        };
+        let log_entries = if self.logs_open { crate::logs::snapshot() } else { Vec::new() };
+        let log_lines: Vec<_> = log_entries
+            .into_iter()
+            .rev()
+            .map(|entry| {
+                div()
+                    .text_size(u(12.))
+                    .font_family(crate::fonts::mono())
+                    .text_color(rgb(match entry.level {
+                        crate::logs::LogLevel::Error => crate::theme().primary_text,
+                        crate::logs::LogLevel::Warn => crate::theme().on_surface,
+                        crate::logs::LogLevel::Info | crate::logs::LogLevel::Debug => crate::theme().on_surface_variant,
+                    }))
+                    .child(format!(
+                        "[{}] [{}] [{}] {}",
+                        crate::logs::format_time(entry.ts_ms),
+                        entry.level.tag(),
+                        entry.source,
+                        entry.message
+                    ))
+            })
+            .collect();
+        let troubleshooting = div()
+            .w_full()
+            .border_t_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .child(
+                div()
+                    .w_full()
+                    .py(u(14.))
+                    .border_b_1()
+                    .border_color(rgb(crate::theme().outline_variant))
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(u(4.))
+                            .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Verbose logging"))
+                            .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
+                                "Include host debug lines and HTTP request timings in the log buffer (sensitive headers are redacted).",
+                            )),
+                    )
+                    .child(div().flex_none().flex().gap(u(6.)).child(verbose_chip("logs-verbose-off", "Off", false)).child(verbose_chip("logs-verbose-on", "On", true))),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .py(u(14.))
+                    .border_b_1()
+                    .border_color(rgb(crate::theme().outline_variant))
+                    .flex()
+                    .flex_col()
+                    .gap(u(10.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_4()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(u(4.))
+                                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Log viewer"))
+                                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
+                                        "Inspect recent extension and network logs or export a redacted log file.",
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .flex()
+                                    .gap(u(6.))
+                                    .child(small_button("logs-toggle", if self.logs_open { "Hide logs" } else { "Show logs" }, self.logs_open).on_click(cx.listener(|this, _, _, cx| {
+                                        this.logs_open = !this.logs_open;
+                                        cx.notify();
+                                    })))
+                                    .child(small_button("logs-export", "Export", false).on_click(cx.listener(|this, _, _, cx| this.export_logs(cx))))
+                                    .child(small_button("logs-clear", "Clear", false).on_click(cx.listener(|this, _, _, cx| {
+                                        crate::logs::clear();
+                                        this.log_note = "Cleared buffered logs".into();
+                                        cx.notify();
+                                    }))),
+                            ),
+                    )
+                    .when(!self.log_note.is_empty(), |d| {
+                        d.child(div().text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(self.log_note.clone()))
+                    })
+                    .when(self.logs_open, |d| {
+                        d.child(
+                            div()
+                                .id("settings-log-viewer")
+                                .w_full()
+                                .h(u(260.))
+                                .p(u(10.))
+                                .rounded(u(8.))
+                                .border_1()
+                                .border_color(rgb(crate::theme().outline_variant))
+                                .bg(rgb(crate::theme().surface_container_high))
+                                .overflow_y_scroll()
+                                .flex()
+                                .flex_col()
+                                .gap(u(4.))
+                                .when(log_lines.is_empty(), |d| {
+                                    d.child(div().text_size(u(12.)).font_family(crate::fonts::mono()).text_color(rgb(crate::theme().on_surface_faint)).child("No log entries yet."))
+                                })
+                                .children(log_lines),
+                        )
+                    }),
+            );
+
         let show_privacy = show(SettingsTab::Advanced, "Privacy", "privacy incognito history tracking private");
         let show_updates = crate::update::current().is_some() && show(SettingsTab::Advanced, "Updates", "update version release check");
-        let show_cloudflare = show(SettingsTab::Advanced, "Cloudflare", "cloudflare solver flaresolverr byparr");
+        let show_cloudflare = show(SettingsTab::Advanced, "Cloudflare", "cloudflare solver flaresolverr byparr timeout test enable");
+        let show_network = show(SettingsTab::Advanced, "Network", "network user agent ua doh dns https cloudflare google quad9 adguard cookies webview");
+        let show_maintenance = show(SettingsTab::Advanced, "Maintenance", "maintenance refresh covers update titles reset viewer flags reading mode library");
+        let show_troubleshooting = show(SettingsTab::Advanced, "Troubleshooting", "troubleshooting logs log viewer verbose crash dump export debug");
         let show_storage = show(SettingsTab::Advanced, "Storage", "storage cache covers pages clear");
         let show_memory = show(SettingsTab::Advanced, "Memory", "memory heap ram host jvm");
         let any_shown = show_appearance
@@ -2384,6 +3003,9 @@ impl Render for Settings {
             || show_privacy
             || show_updates
             || show_cloudflare
+            || show_network
+            || show_maintenance
+            || show_troubleshooting
             || show_storage
             || show_memory;
 
@@ -2496,32 +3118,10 @@ impl Render for Settings {
             .when(show_backup, |d| d.child(section("Backup")).child(backup))
             .when(show_privacy, |d| d.child(section("Privacy")).child(privacy_row))
             .when(show_updates, |d| d.child(section("Updates")).child(updates))
-            .when(show_cloudflare, |d| {
-                d.child(section("Cloudflare")).child(
-                    div()
-                        .w_full()
-                        .py(u(14.))
-                        .border_t_1()
-                        .border_b_1()
-                        .border_color(rgb(crate::theme().outline_variant))
-                        .flex()
-                        .items_center()
-                        .gap_4()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(u(4.))
-                                .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Solver"))
-                                .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
-                                    "Optional FlareSolverr or Byparr address, tried first.",
-                                )),
-                        )
-                        .child(div().flex_none().w(u(340.)).child(self.solver.clone())),
-                )
-            })
+            .when(show_cloudflare, |d| d.child(section("Cloudflare")).child(cloudflare))
+            .when(show_network, |d| d.child(section("Network")).child(network))
+            .when(show_maintenance, |d| d.child(section("Maintenance")).child(maintenance))
+            .when(show_troubleshooting, |d| d.child(section("Troubleshooting")).child(troubleshooting))
             .when(show_storage, |d| d.child(section("Storage")).child(storage).child(pages))
             .when(show_memory, |d| d.child(section("Memory")).child(heap))
             .when(searching && !any_shown, |d| {

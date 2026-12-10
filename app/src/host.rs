@@ -61,7 +61,17 @@ impl Host {
             // Bytes, since Java on Windows may not write UTF-8, and stopping early would leave the host blocked on a full pipe.
             let (mut r, mut line) = (BufReader::new(stderr), Vec::new());
             while r.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
-                eprint!("{}", String::from_utf8_lossy(&line));
+                let text = String::from_utf8_lossy(&line);
+                eprint!("{text}");
+                let trimmed = text.trim_start();
+                let level = if text.contains("Exception") || text.contains("Error") || text.contains("\tat ") {
+                    crate::logs::LogLevel::Error
+                } else if trimmed.starts_with("[debug]") || trimmed.starts_with("[http]") {
+                    crate::logs::LogLevel::Debug
+                } else {
+                    crate::logs::LogLevel::Info
+                };
+                crate::logs::push(level, "host", text.as_ref());
                 line.clear();
             }
         });
@@ -85,6 +95,7 @@ impl Host {
                 }
             }
             eprintln!("Extension host stopped. Anything it printed is above.");
+            crate::logs::push(crate::logs::LogLevel::Warn, "host", "Extension host stopped.");
             // The host died, so fail whatever's still waiting.
             for (_, tx) in reader_pending.lock().unwrap().drain() {
                 let _ = tx.send(Err(HostError::Failed("extension host exited".into())));
@@ -130,6 +141,23 @@ impl Host {
 
     pub async fn set_cookies(&self, url: &str, cookies: Vec<String>) -> Reply {
         self.call("setCookies", json!({ "url": url, "cookies": cookies })).await
+    }
+
+    pub async fn set_network_config(&self, user_agent: &str, doh_url: &str, doh_bootstrap: &[String], verbose: bool) -> Reply {
+        self.call(
+            "setNetworkConfig",
+            json!({
+                "userAgent": user_agent,
+                "dohUrl": doh_url,
+                "dohBootstrap": doh_bootstrap,
+                "verbose": verbose,
+            }),
+        )
+        .await
+    }
+
+    pub async fn clear_all_cookies(&self) -> Reply {
+        self.call("clearAllCookies", json!({})).await
     }
 }
 

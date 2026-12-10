@@ -3,16 +3,38 @@
 use serde_json::{Value, json};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 static URL: Mutex<String> = Mutex::new(String::new());
+static ENABLED: AtomicBool = AtomicBool::new(true);
+static TIMEOUT_SECS: AtomicU32 = AtomicU32::new(60);
 
 pub fn set_url(url: &str) {
     *URL.lock().unwrap() = url.trim().trim_end_matches('/').to_string();
 }
 
-/// The solver's address, if one is set.
+pub fn set_enabled(on: bool) {
+    ENABLED.store(on, Ordering::Relaxed);
+}
+
+pub fn enabled() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
+
+pub fn set_timeout_secs(secs: u32) {
+    TIMEOUT_SECS.store(secs.clamp(15, 300), Ordering::Relaxed);
+}
+
+pub fn timeout_secs() -> u32 {
+    TIMEOUT_SECS.load(Ordering::Relaxed)
+}
+
+/// The solver's address, if one is set and enabled.
 pub fn url() -> Option<String> {
+    if !enabled() {
+        return None;
+    }
     Some(URL.lock().unwrap().clone()).filter(|u| !u.is_empty())
 }
 
@@ -27,16 +49,63 @@ pub fn running(base: &str) -> bool {
         .is_some_and(|addr| TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok())
 }
 
+/// Verifies connectivity to a FlareSolverr or Byparr endpoint without triggering `/health`.
+pub fn test_connection(base: &str) -> Result<String, String> {
+    let base = base.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Err("Enter a solver URL first".into());
+    }
+    if !running(base) {
+        return Err("Cannot connect to solver address".into());
+    }
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(5)))
+        .http_status_as_error(false)
+        .build();
+    let mut res = ureq::Agent::new_with_config(config)
+        .get(&format!("{base}/"))
+        .call()
+        .map_err(|e| format!("Solver check failed: {e}"))?;
+    let status = res.status().as_u16();
+    let body = res.body_mut().read_to_string().unwrap_or_default();
+    parse_status_response(status, &body)
+}
+
+fn parse_status_response(status: u16, body: &str) -> Result<String, String> {
+    if status >= 500 {
+        return Err(format!("Solver returned HTTP {status}"));
+    }
+    if let Ok(v) = serde_json::from_str::<Value>(body) {
+        let info = v["msg"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| v["version"].as_str().filter(|s| !s.is_empty()));
+        if let Some(info) = info {
+            return Ok(format!("Reachable (HTTP {status} · {info})"));
+        }
+    }
+    Ok(format!("Reachable (HTTP {status})"))
+}
+
 #[derive(Debug)]
 pub struct Solved {
     pub cookies: Vec<String>,
     pub user_agent: String,
 }
 
-/// Asks the solver to open `url` and pass the check. Blocks for up to about 70 s.
+/// Asks the solver to open `url` and pass the check. Blocks up to the configured timeout plus buffer.
 pub fn solve(base: &str, url: &str) -> Result<Solved, String> {
-    let body = json!({ "cmd": "request.get", "url": url, "maxTimeout": 60000, "returnOnlyCookies": true });
-    let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(120))).http_status_as_error(false).build();
+    let secs = timeout_secs();
+    let body = json!({
+        "cmd": "request.get",
+        "url": url,
+        "maxTimeout": secs * 1000,
+        "returnOnlyCookies": true
+    });
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(u64::from(secs) + 30)))
+        .http_status_as_error(false)
+        .build();
     let mut res = ureq::Agent::new_with_config(config).post(&format!("{base}/v1"))
         .header("Content-Type", "application/json")
         .send(body.to_string())
@@ -98,5 +167,36 @@ mod tests {
         assert_eq!(solved.cookies[1], "sid=1; Domain=example.com; Path=/");
         assert!(parse(408, &json!({ "detail": "Timed out" })).unwrap_err().contains("Timed out"));
         assert!(parse(200, &json!({ "status": "ok", "solution": { "userAgent": "x", "cookies": [] } })).is_err());
+    }
+
+    #[test]
+    fn enabled_gates_url_and_timeout_clamps() {
+        set_url("http://127.0.0.1:8191/");
+        set_enabled(true);
+        assert_eq!(url().as_deref(), Some("http://127.0.0.1:8191"));
+        set_enabled(false);
+        assert_eq!(url(), None);
+        set_enabled(true);
+
+        set_timeout_secs(5);
+        assert_eq!(timeout_secs(), 15);
+        set_timeout_secs(900);
+        assert_eq!(timeout_secs(), 300);
+        set_timeout_secs(60);
+        assert_eq!(timeout_secs(), 60);
+    }
+
+    #[test]
+    fn status_response_formats_ok_and_error() {
+        assert_eq!(
+            parse_status_response(200, r#"{"msg":"FlareSolverr is ready!","version":"3.3.21"}"#).unwrap(),
+            "Reachable (HTTP 200 · FlareSolverr is ready!)"
+        );
+        assert_eq!(
+            parse_status_response(200, r#"{"version":"2.0.0"}"#).unwrap(),
+            "Reachable (HTTP 200 · 2.0.0)"
+        );
+        assert_eq!(parse_status_response(404, "not found").unwrap(), "Reachable (HTTP 404)");
+        assert_eq!(parse_status_response(502, "bad gateway").unwrap_err(), "Solver returned HTTP 502");
     }
 }

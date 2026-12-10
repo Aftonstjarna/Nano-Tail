@@ -197,6 +197,20 @@ class Host {
             "settings" -> settingsOf(source())
             "setSetting" -> setSetting(source(), str("key"), req["value"] ?: JsonNull)
             "cookies" -> JsonArray(Injekt.get<NetworkHelper>().cookieJar.loadForRequest(str("url").toHttpUrl()).map { JsonPrimitive("${it.name}=${it.value}") })
+            "setNetworkConfig" -> {
+                val net = Injekt.get<NetworkHelper>()
+                net.setDefaultUserAgent(req.s("userAgent"))
+                val bootstrap = (req["dohBootstrap"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.content } ?: emptyList()
+                net.dns.configure(req.s("dohUrl"), bootstrap)
+                req["verbose"]?.jsonPrimitive?.booleanOrNull?.let { net.verboseLogging = it }
+                JsonPrimitive(true)
+            }
+            "clearAllCookies" -> {
+                val net = Injekt.get<NetworkHelper>()
+                net.cookieJar.clearAll()
+                net.userAgents.clearAll()
+                JsonPrimitive(true)
+            }
             else -> throw IllegalArgumentException("unknown op")
         }
     }

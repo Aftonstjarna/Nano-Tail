@@ -93,6 +93,11 @@ impl ImageCache {
         })
     }
 
+    pub fn clear(&mut self) -> Vec<Arc<RenderImage>> {
+        self.used = 0;
+        self.entries.drain().flat_map(|(_, e)| e.picture.to_vec()).collect()
+    }
+
     pub fn used_bytes(&self) -> usize {
         self.used
     }

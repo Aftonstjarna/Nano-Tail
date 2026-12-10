@@ -45,6 +45,125 @@ pub fn refresh(cx: &mut gpui::App) {
     }
 }
 
+/// Clears decoded/disk covers and refreshes cover URLs for library series from their sources.
+pub fn refresh_covers(cx: &mut gpui::App) -> usize {
+    crate::covers::clear_cache();
+    let Some(shared) = cx.try_global::<Shared>().map(|s| s.0.clone()) else {
+        return 0;
+    };
+    let (store, targets) = shared.update(cx, |library, cx| {
+        library.covers.reset();
+        let evicted = library.cache.update(cx, |c, _| c.clear());
+        crate::drop_images(cx, None, evicted);
+        cx.notify();
+        let registry = library.registry.read(cx);
+        let targets: Vec<(Source, Value)> = library
+            .store
+            .read(cx)
+            .library()
+            .iter()
+            .filter(|s| s.source != crate::local::ID)
+            .filter_map(|s| Some((registry.source(&s.source)?, s.manga.clone())))
+            .collect();
+        (library.store.clone(), targets)
+    });
+    let count = targets.len();
+    if count == 0 {
+        return 0;
+    }
+    cx.spawn(async move |cx| {
+        for (source, manga) in targets {
+            let Ok(v) = source
+                .call(cx, "update", json!({ "manga": manga, "chapters": [], "needsDetails": true, "needsChapters": false }))
+                .await
+            else {
+                continue;
+            };
+            let Some(thumb) = v["manga"]["thumbnailUrl"].as_str().filter(|t| !t.trim().is_empty()).map(str::to_string) else {
+                continue;
+            };
+            let _ = cx.update(|cx| {
+                store.update(cx, |store, cx| {
+                    let url = manga["url"].as_str().unwrap_or_default();
+                    if store.get(&source.id, url).is_none() {
+                        return;
+                    }
+                    store.update(&source.id, &source.name, &manga, cx, |s| {
+                        if let Some(obj) = s.manga.as_object_mut() {
+                            obj.insert("thumbnailUrl".into(), Value::String(thumb));
+                        }
+                    });
+                });
+                shared.update(cx, |_, cx| cx.notify());
+            });
+        }
+    })
+    .detach();
+    count
+}
+
+/// Refreshes manga titles (and details) across installed library series from their sources.
+pub fn update_library_titles(cx: &mut gpui::App) -> usize {
+    let Some(shared) = cx.try_global::<Shared>().map(|s| s.0.clone()) else {
+        return 0;
+    };
+    let (store, targets) = shared.update(cx, |library, cx| {
+        let registry = library.registry.read(cx);
+        let targets: Vec<(Source, Value)> = library
+            .store
+            .read(cx)
+            .library()
+            .iter()
+            .filter(|s| s.source != crate::local::ID)
+            .filter_map(|s| Some((registry.source(&s.source)?, s.manga.clone())))
+            .collect();
+        (library.store.clone(), targets)
+    });
+    let count = targets.len();
+    if count == 0 {
+        return 0;
+    }
+    cx.spawn(async move |cx| {
+        for (source, manga) in targets {
+            let Ok(v) = source
+                .call(cx, "update", json!({ "manga": manga, "chapters": [], "needsDetails": true, "needsChapters": false }))
+                .await
+            else {
+                continue;
+            };
+            let Some(fresh) = v["manga"].as_object().cloned() else {
+                continue;
+            };
+            let Some(title) = fresh.get("title").and_then(|t| t.as_str()).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string) else {
+                continue;
+            };
+            let _ = cx.update(|cx| {
+                store.update(cx, |store, cx| {
+                    let url = manga["url"].as_str().unwrap_or_default();
+                    if store.get(&source.id, url).is_none() {
+                        return;
+                    }
+                    store.update(&source.id, &source.name, &manga, cx, |s| {
+                        if let Some(obj) = s.manga.as_object_mut() {
+                            obj.insert("title".into(), Value::String(title));
+                            for key in ["thumbnailUrl", "artist", "author", "description", "genre", "status"] {
+                                if let Some(val) = fresh.get(key).filter(|val| !val.is_null()) {
+                                    if val.as_str().is_none_or(|s| !s.trim().is_empty()) {
+                                        obj.insert(key.into(), val.clone());
+                                    }
+                                }
+                            }
+                        }
+                    });
+                });
+                shared.update(cx, |_, cx| cx.notify());
+            });
+        }
+    })
+    .detach();
+    count
+}
+
 pub struct GoBrowse;
 
 /// The add or rename dialog for a category. `order` is None when adding.

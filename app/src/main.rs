@@ -19,6 +19,7 @@ mod images;
 mod input;
 mod library;
 mod local;
+mod logs;
 mod manga;
 mod menu;
 mod migrate;
@@ -563,11 +564,17 @@ async fn call_raw_inner(host: &Arc<Host>, cx: &mut AsyncApp, op: &str, params: V
                     let _ = host.set_cookies(&url, solved.cookies).await;
                     let _ = host.call("setUserAgent", serde_json::json!({ "url": url, "userAgent": solved.user_agent })).await;
                     match host.call(op, params.clone()).await {
-                        Err(HostError::Challenge { .. }) => eprintln!("The solver's cookies didn't pass {url}, trying the webview"),
+                        Err(HostError::Challenge { .. }) => {
+                            eprintln!("The solver's cookies didn't pass {url}, trying the webview");
+                            logs::push(logs::LogLevel::Warn, "solver", format!("Solver cookies did not pass {url}; trying webview"));
+                        }
                         other => return other.map_err(|e| e.to_string()),
                     }
                 }
-                Some(Err(e)) => eprintln!("{e}, trying the webview"),
+                Some(Err(e)) => {
+                    eprintln!("{e}, trying the webview");
+                    logs::push(logs::LogLevel::Warn, "solver", format!("{e}; trying webview"));
+                }
                 None => {}
             }
             let solved = cx.update(|cx| challenge::solve(cx, host.clone(), url.clone(), challenge::browser_user_agent(user_agent)));
@@ -676,6 +683,16 @@ pub fn drop_images(cx: &mut App, mut window: Option<&mut Window>, images: Vec<Ar
     }
 }
 
+pub(crate) fn apply_host_network_config(host: Arc<Host>, prefs: crate::store::Prefs, cx: &mut App) {
+    let ua = prefs.custom_user_agent.trim().to_string();
+    let (doh_url, doh_bootstrap) = prefs.doh_provider.preset_config(&prefs.doh_custom_url, &prefs.doh_bootstrap);
+    let verbose = prefs.verbose_logging;
+    cx.spawn(async move |_| {
+        let _ = host.set_network_config(&ua, &doh_url, &doh_bootstrap, verbose).await;
+    })
+    .detach();
+}
+
 gpui::actions!(yomi, [Quit, ShowLibrary, ShowBrowse, ShowExtensions, ShowHistory, ShowSettings, Search, ToggleSidebar, ZoomIn, ZoomOut, ZoomReset]);
 
 #[derive(Clone, Copy, PartialEq)]
@@ -694,6 +711,7 @@ enum Tab {
 struct Root {
     cache: Entity<ImageCache>,
     store: Entity<Store>,
+    host: Arc<Host>,
     registry: Entity<Registry>,
     tab: Tab,
     library: Entity<Library>,
@@ -737,14 +755,31 @@ impl Root {
         set_density(store.read(cx).prefs().density);
         theme::apply(&store.read(cx).prefs(), theme::system_dark(window));
         downloads::apply(&store.read(cx).prefs().download_dir, store.read(cx).prefs().download_format);
-        let (speed, slots, hash) = { let p = store.read(cx).prefs(); (p.download_speed_limit, p.download_slots, p.download_filename_hash) };
+        let (speed, slots, hash, solver_enabled, solver_timeout, verbose_logging, untrusted_list) = {
+            let p = store.read(cx).prefs();
+            (
+                p.download_speed_limit,
+                p.download_slots,
+                p.download_filename_hash,
+                p.solver_enabled,
+                p.solver_timeout_secs,
+                p.verbose_logging,
+                p.untrusted_extensions.clone(),
+            )
+        };
         downloads::set_speed(speed);
         downloads::set_hash(hash);
         downloads::get(cx).update(cx, |d, cx| d.set_slots(slots, cx));
         page_cache::set_cap_mb(store.read(cx).page_cache_mb());
         solver::set_url(store.read(cx).solver_url());
+        solver::set_enabled(solver_enabled);
+        solver::set_timeout_secs(solver_timeout);
+        logs::set_verbose(verbose_logging);
+        let net_prefs = store.read(cx).prefs().clone();
+        apply_host_network_config(host.clone(), net_prefs, cx);
         set_sidebar_width(if store.read(cx).prefs().sidebar_collapsed { sidebar_narrow() } else { sidebar_wide() });
-        let untrusted: std::collections::HashSet<String> = store.read(cx).prefs().untrusted_extensions.iter().cloned().collect();
+        let untrusted: std::collections::HashSet<String> = untrusted_list.into_iter().collect();
+        let host_for_root = host.clone();
         let registry = cx.new(|cx| Registry::new(host, data_dir.clone(), untrusted, cx));
         let repos = store.read(cx).enabled_repos();
         registry.update(cx, |r, cx| r.load_cached_index(repos, cx));
@@ -816,8 +851,8 @@ impl Root {
         })
         .detach();
         let settings = (tab == Tab::Settings).then(|| {
-            let store = store.clone();
-            cx.new(|cx| settings::Settings::new(store, cx))
+            let (store, host) = (store.clone(), host_for_root.clone());
+            cx.new(|cx| settings::Settings::new(store, host, cx))
         });
         let catalog = (tab == Tab::Extensions).then(|| {
             let (registry, store, cache) = (registry.clone(), store.clone(), cache.clone());
@@ -827,7 +862,7 @@ impl Root {
             let (store, registry, cache) = (store.clone(), registry.clone(), cache.clone());
             cx.new(|cx| History::new(store, registry, cache, cx))
         });
-        Root { cache, store, registry, tab, library, browse, global, catalog, history, saved: None, settings, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, pin_menu: None, side_moves: Default::default(), icons: Default::default(), updates_count, focus, _subs: subs }
+        Root { cache, store, host: host_for_root, registry, tab, library, browse, global, catalog, history, saved: None, settings, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, pin_menu: None, side_moves: Default::default(), icons: Default::default(), updates_count, focus, _subs: subs }
     }
 
     /// Remembers which sources the repos flag as 18+, or as mixing 18+ in, so they can be hidden.
@@ -899,8 +934,8 @@ impl Root {
                 }
             }
             Tab::Settings if self.settings.is_none() => {
-                let store = self.store.clone();
-                self.settings = Some(cx.new(|cx| settings::Settings::new(store, cx)));
+                let (store, host) = (self.store.clone(), self.host.clone());
+                self.settings = Some(cx.new(|cx| settings::Settings::new(store, host, cx)));
             }
             _ => {}
         }
@@ -1162,6 +1197,7 @@ fn main() {
     portable::check();
     let data_dir = data_dir();
     std::fs::create_dir_all(&data_dir).expect("create data dir");
+    logs::install_panic_hook(data_dir.clone());
     covers::set_cache_dir(data_dir.join("covers"));
     cache_db::open(&data_dir.join("cache.db"));
     page_cache::set_dir(data_dir.join("pages"));
@@ -1171,6 +1207,7 @@ fn main() {
     jxl_oxide::integration::register_image_decoding_hook();
     fonts::set_dir(data_dir.join("fonts"));
     let first = Store::load(data_dir.join("library.json"));
+    logs::set_verbose(first.prefs().verbose_logging);
     fonts::choose(&first.prefs().fonts);
     let heap_mb = first.prefs().host_heap_mb.unwrap_or_else(host::auto_heap_mb);
     let _ = host::LAUNCH_HEAP_MB.set(heap_mb);

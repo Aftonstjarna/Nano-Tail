@@ -43,15 +43,30 @@ class NetworkHelper(context: Context) {
     /** cf_clearance only works with the user agent that earned it. */
     val userAgents = UserAgentOverrides(File(context.filesDir, "useragents.txt"))
 
+    val dns = SwitchableDns()
+
+    @Volatile
+    var defaultUserAgent: String = USER_AGENT
+        private set
+
+    @Volatile
+    var verboseLogging: Boolean = false
+
+    fun setDefaultUserAgent(ua: String?) {
+        defaultUserAgent = ua?.trim().takeUnless { it.isNullOrEmpty() } ?: USER_AGENT
+    }
+
     // keiyoushi's shared code looks for these three interceptors by name and adds its own gzip and brotli handling.
     val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .callTimeout(2, TimeUnit.MINUTES)
+        .dns(dns)
         .cache(Cache(File(context.cacheDir, "network"), 5L * 1024 * 1024))
         .addInterceptor(UncaughtExceptionInterceptor())
         .addInterceptor(UserAgentInterceptor())
         .addInterceptor(CloudflareInterceptor())
+        .addInterceptor(VerboseLogInterceptor())
         .addNetworkInterceptor(userAgents) // last, so it wins over whatever the extension set
         .cookieJar(cookieJar)
         .build()
@@ -75,7 +90,27 @@ class UserAgentInterceptor : okhttp3.Interceptor {
     override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
         val req = chain.request()
         if (!req.header("User-Agent").isNullOrEmpty()) return chain.proceed(req)
-        return chain.proceed(req.newBuilder().removeHeader("User-Agent").addHeader("User-Agent", NetworkHelper.USER_AGENT).build())
+        val ua = runCatching { Injekt.get<NetworkHelper>().defaultUserAgent }.getOrDefault(NetworkHelper.USER_AGENT)
+        return chain.proceed(req.newBuilder().removeHeader("User-Agent").addHeader("User-Agent", ua).build())
+    }
+}
+
+class VerboseLogInterceptor : okhttp3.Interceptor {
+    override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
+        val req = chain.request()
+        val enabled = runCatching { Injekt.get<NetworkHelper>().verboseLogging }.getOrDefault(false)
+        if (!enabled) return chain.proceed(req)
+        val startNs = System.nanoTime()
+        return try {
+            val res = chain.proceed(req)
+            val ms = (System.nanoTime() - startNs) / 1_000_000L
+            System.err.println("[http] ${req.method} ${req.url.host}${req.url.encodedPath} -> ${res.code} (${ms}ms)")
+            res
+        } catch (t: Throwable) {
+            val ms = (System.nanoTime() - startNs) / 1_000_000L
+            System.err.println("[http] ${req.method} ${req.url.host}${req.url.encodedPath} -> ERR (${ms}ms): ${t::class.simpleName}")
+            throw t
+        }
     }
 }
 
@@ -97,6 +132,11 @@ class UserAgentOverrides(private val file: File) : okhttp3.Interceptor {
         val tmp = File(file.path + ".tmp")
         tmp.writeText(byHost.entries.joinToString("") { "${it.key}\t${it.value}\n" })
         java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+    }
+
+    fun clearAll() {
+        byHost.clear()
+        file.delete()
     }
 
     fun forHost(host: String): String? =
@@ -129,7 +169,8 @@ class CloudflareInterceptor : okhttp3.Interceptor {
             (res.header("cf-mitigated") == "challenge" || res.header("Content-Type").orEmpty().startsWith("text/html"))
         ) {
             res.close()
-            val ua = Injekt.get<NetworkHelper>().userAgents.forHost(req.url.host) ?: req.header("User-Agent") ?: NetworkHelper.USER_AGENT
+            val net = Injekt.get<NetworkHelper>()
+            val ua = net.userAgents.forHost(req.url.host) ?: req.header("User-Agent") ?: net.defaultUserAgent
             throw CloudflareChallengeException(req.url.toString(), ua)
         }
         return res
@@ -169,6 +210,12 @@ class HostCookieJar(private val file: File) : okhttp3.CookieJar {
     /** Takes Set-Cookie values from the app's webview. */
     fun add(url: HttpUrl, setCookies: List<String>) =
         saveFromResponse(url, setCookies.map { okhttp3.Cookie.parse(url, it) ?: throw IllegalArgumentException("bad cookie: $it") })
+
+    @Synchronized
+    fun clearAll() {
+        cookies.clear()
+        file.delete()
+    }
 
     private fun persist() {
         val tmp = File(file.path + ".tmp")

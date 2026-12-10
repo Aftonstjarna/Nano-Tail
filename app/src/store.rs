@@ -701,7 +701,60 @@ impl Prefs {
     }
 }
 
-#[derive(Serialize, Deserialize, Default, Clone)]
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum DohProvider {
+    #[default]
+    Off,
+    Cloudflare,
+    Google,
+    Quad9,
+    AdGuard,
+    Custom,
+}
+
+pub fn parse_bootstrap_ips(raw: &str) -> Vec<String> {
+    raw.split(|c: char| c == ',' || c.is_whitespace())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+impl DohProvider {
+    pub fn preset_config(&self, custom_url: &str, custom_bootstrap: &str) -> (String, Vec<String>) {
+        match self {
+            DohProvider::Off => (String::new(), Vec::new()),
+            DohProvider::Cloudflare => (
+                "https://cloudflare-dns.com/dns-query".into(),
+                vec!["1.1.1.1".into(), "1.0.0.1".into()],
+            ),
+            DohProvider::Google => (
+                "https://dns.google/dns-query".into(),
+                vec!["8.8.8.8".into(), "8.8.4.4".into()],
+            ),
+            DohProvider::Quad9 => (
+                "https://dns.quad9.net/dns-query".into(),
+                vec!["9.9.9.9".into(), "149.112.112.112".into()],
+            ),
+            DohProvider::AdGuard => (
+                "https://dns.adguard-dns.com/dns-query".into(),
+                vec!["94.140.14.14".into(), "94.140.15.15".into()],
+            ),
+            DohProvider::Custom => (custom_url.trim().to_string(), parse_bootstrap_ips(custom_bootstrap)),
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_solver_timeout() -> u32 {
+    60
+}
+
+#[derive(Serialize, Deserialize, Clone)]
 pub struct Prefs {
     /// Unset means sized for this machine.
     #[serde(default)]
@@ -952,6 +1005,134 @@ pub struct Prefs {
     /// Extension package names whose trust was revoked.
     #[serde(default)]
     pub untrusted_extensions: Vec<String>,
+    /// Enables verbose/HTTP debug logging inside the in-app log viewer.
+    #[serde(default)]
+    pub verbose_logging: bool,
+    /// Overrides the extension host's default HTTP User-Agent string when non-empty.
+    #[serde(default)]
+    pub custom_user_agent: String,
+    /// DNS-over-HTTPS provider preset for the extension host.
+    #[serde(default)]
+    pub doh_provider: DohProvider,
+    /// Custom RFC 8484 DNS-over-HTTPS endpoint URL used when `doh_provider == DohProvider::Custom`.
+    #[serde(default)]
+    pub doh_custom_url: String,
+    /// Comma/space-separated bootstrap IP addresses for custom DoH lookup.
+    #[serde(default)]
+    pub doh_bootstrap: String,
+    /// Enables trying FlareSolverr/Byparr before falling back to the challenge webview.
+    #[serde(default = "default_true")]
+    pub solver_enabled: bool,
+    /// Timeout in seconds sent to FlareSolverr/Byparr (`15..=300`).
+    #[serde(default = "default_solver_timeout")]
+    pub solver_timeout_secs: u32,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs {
+            host_heap_mb: Default::default(),
+            density: Default::default(),
+            theme_mode: Default::default(),
+            app_theme: Default::default(),
+            pure_black: Default::default(),
+            custom_theme: Default::default(),
+            reader_filter: Default::default(),
+            reader_background: Default::default(),
+            show_page_number: Default::default(),
+            image_scale: Default::default(),
+            webtoon_side_padding: Default::default(),
+            vertical_reader: Default::default(),
+            right_to_left: Default::default(),
+            double_page: Default::default(),
+            page_gap: Default::default(),
+            scrubber_position: Default::default(),
+            scrubber_height_pct: Default::default(),
+            tap_zones: Default::default(),
+            tap_zones_seen: Default::default(),
+            vertical_tap_zones: Default::default(),
+            tap_invert: Default::default(),
+            vertical_tap_invert: Default::default(),
+            tap_zones_always_show: Default::default(),
+            custom_tap_zones: Default::default(),
+            split_wide_pages: Default::default(),
+            split_wide_invert: Default::default(),
+            crop_borders_paged: Default::default(),
+            crop_borders_vertical: Default::default(),
+            allow_screen_sleep: Default::default(),
+            skip_read: Default::default(),
+            skip_dupe: Default::default(),
+            wheel_turn_pages: Default::default(),
+            reader_bar_hidden: Default::default(),
+            sidebar_collapsed: Default::default(),
+            sidebar_icons: Default::default(),
+            window_maximized: Default::default(),
+            window_rect: Default::default(),
+            category_dial: Default::default(),
+            categorized_display: Default::default(),
+            auto_download: Default::default(),
+            remove_after_read: Default::default(),
+            remove_bookmarked: Default::default(),
+            remove_exclude_categories: Default::default(),
+            remove_after_read_offset: Default::default(),
+            auto_download_unread_only: Default::default(),
+            auto_update_track: Default::default(),
+            auto_update_track_on_mark_read: Default::default(),
+            no_smart_track_sync: Default::default(),
+            track_on_add: Default::default(),
+            auto_download_include: Default::default(),
+            auto_download_exclude: Default::default(),
+            download_slots: Default::default(),
+            download_speed_limit: Default::default(),
+            download_ahead: Default::default(),
+            download_filename_hash: Default::default(),
+            fonts: Default::default(),
+            reader_fullscreen: Default::default(),
+            chapters_oldest_first: Default::default(),
+            updates_off: Default::default(),
+            library_update_interval_hours: Default::default(),
+            library_update_check: Default::default(),
+            library_update_include: Default::default(),
+            library_update_exclude: Default::default(),
+            update_skip_unread: Default::default(),
+            update_skip_unstarted: Default::default(),
+            update_skip_completed: Default::default(),
+            hide_updates_badge: Default::default(),
+            last_update_check: Default::default(),
+            dismissed_update: Default::default(),
+            source_order: Default::default(),
+            pinned: Default::default(),
+            migrate_skip_chapters: Default::default(),
+            migrate_skip_categories: Default::default(),
+            migrate_delete_downloads: Default::default(),
+            download_dir: Default::default(),
+            download_format: Default::default(),
+            nsfw: Default::default(),
+            nsfw_sources: Default::default(),
+            mixed_sources: Default::default(),
+            nsfw_categories: Default::default(),
+            library_sort: Default::default(),
+            library_group: Default::default(),
+            library_sort_asc: Default::default(),
+            category_sorts: Default::default(),
+            library_random_seed: Default::default(),
+            library_filters: Default::default(),
+            library_display_mode: Default::default(),
+            library_badges: Default::default(),
+            incognito: Default::default(),
+            disabled_sources: Default::default(),
+            disabled_repos: Default::default(),
+            incognito_extensions: Default::default(),
+            untrusted_extensions: Default::default(),
+            verbose_logging: Default::default(),
+            custom_user_agent: Default::default(),
+            doh_provider: Default::default(),
+            doh_custom_url: Default::default(),
+            doh_bootstrap: Default::default(),
+            solver_enabled: true,
+            solver_timeout_secs: 60,
+        }
+    }
 }
 
 impl Prefs {
@@ -1941,6 +2122,16 @@ impl Store {
         cx.notify();
     }
 
+    /// Resets every series' per-title reading mode override back to `Default`.
+    pub fn reset_viewer_flags(&mut self, cx: &mut Context<Self>) -> usize {
+        let count = reset_series_viewer_flags(&mut self.data.series);
+        if count > 0 {
+            self.save_soon(cx);
+            cx.notify();
+        }
+        count
+    }
+
     fn save_soon(&mut self, cx: &mut Context<Self>) {
         self.dirty = true;
         if self.saving {
@@ -1985,6 +2176,17 @@ impl Store {
         })
         .detach();
     }
+}
+
+fn reset_series_viewer_flags(series: &mut [Series]) -> usize {
+    let mut count = 0usize;
+    for s in series {
+        if s.reading_mode != SeriesReadingMode::Default {
+            s.reading_mode = SeriesReadingMode::Default;
+            count += 1;
+        }
+    }
+    count
 }
 
 #[derive(Clone)]
@@ -2570,6 +2772,33 @@ mod tests {
         assert_eq!(s.tracker_score(), -1.0);
         s.tracks.clear();
         assert_eq!(s.tracker_score(), -1.0);
+    }
+
+    #[test]
+    fn doh_presets_and_solver_defaults() {
+        let defaults = Prefs::default();
+        assert!(defaults.solver_enabled);
+        assert_eq!(defaults.solver_timeout_secs, 60);
+        assert_eq!(defaults.doh_provider, DohProvider::Off);
+
+        assert_eq!(DohProvider::Off.preset_config("https://x", "1.1.1.1"), (String::new(), Vec::new()));
+        assert_eq!(
+            DohProvider::Cloudflare.preset_config("", ""),
+            ("https://cloudflare-dns.com/dns-query".into(), vec!["1.1.1.1".into(), "1.0.0.1".into()])
+        );
+        assert_eq!(
+            DohProvider::Custom.preset_config(" https://dns.example/dns-query ", "1.1.1.1, 8.8.8.8 9.9.9.9"),
+            ("https://dns.example/dns-query".into(), vec!["1.1.1.1".into(), "8.8.8.8".into(), "9.9.9.9".into()])
+        );
+
+        let mut s1 = Series::new("1".into(), "S".into(), json!({ "url": "/a" }));
+        s1.reading_mode = SeriesReadingMode::Rtl;
+        let mut s2 = Series::new("2".into(), "S".into(), json!({ "url": "/b" }));
+        s2.reading_mode = SeriesReadingMode::Default;
+        let mut list = vec![s1, s2];
+        assert_eq!(reset_series_viewer_flags(&mut list), 1);
+        assert_eq!(list[0].reading_mode, SeriesReadingMode::Default);
+        assert_eq!(reset_series_viewer_flags(&mut list), 0);
     }
 }
 
