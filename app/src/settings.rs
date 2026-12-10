@@ -1342,6 +1342,30 @@ impl Render for Settings {
             )
             .child(div().flex_none().flex().gap(u(6.)).child(full_chip("full-off", "Off", false, self.store.clone())).child(full_chip("full-on", "On", true, self.store.clone())));
 
+        let wheel_turn = self.store.read(cx).prefs().wheel_turn_pages;
+        let wheel_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
+            small_button(id, label, wheel_turn == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.wheel_turn_pages = value)))
+        };
+        let wheel_turn_row = div()
+            .w_full()
+            .py(u(14.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Scroll wheel turns pages"))
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("In paged mode, scrolling turns pages smoothly when not zoomed in.")),
+            )
+            .child(div().flex_none().flex().gap(u(6.)).child(wheel_chip("wheel-turn-off", "Off", false, self.store.clone())).child(wheel_chip("wheel-turn-on", "On", true, self.store.clone())));
+
         let (skip_read, skip_dupe) = { let p = self.store.read(cx).prefs(); (p.skip_read, p.skip_dupe) };
         let skip_row = div()
             .w_full()
@@ -1799,7 +1823,7 @@ impl Render for Settings {
         };
         let show_appearance = show(SettingsTab::Appearance, "Appearance", "theme mode light dark system pure black custom density touch classic color scheme sidebar icons kanji tabs labels");
         let show_fonts = show(SettingsTab::Appearance, "Fonts", "font family sans serif mono cjk typeface");
-        let show_reading = show(SettingsTab::Reading, "Reading", "reading mode ltr rtl vertical paged single double page layout spacing gap scrubber position height tap zones fullscreen skip read duplicate chapters");
+        let show_reading = show(SettingsTab::Reading, "Reading", "reading mode ltr rtl vertical paged single double page layout spacing gap scrubber position height tap zones fullscreen scroll wheel turn pages skip read duplicate chapters");
         let show_categories = show(SettingsTab::Library, "Categories", "category tabs organize library picker dial tabs shelves categorized display sort");
         let show_downloads = show(SettingsTab::Library, "Downloads", "auto download location folder cbz pages remove read bookmarked exclude categories slots speed limit ahead hash");
         let show_library_updates = show(SettingsTab::Library, "Library updates", "check new chapters interval update categories");
@@ -1898,6 +1922,7 @@ impl Render for Settings {
                     .when(scrubber_pos != crate::store::ScrubberPosition::Bottom, |d| d.child(scrubber_height_row))
                     .child(tap_zones_row)
                     .child(fullscreen)
+                    .child(wheel_turn_row)
                     .child(skip_row)
             })
             .when(show_fonts, |d| {

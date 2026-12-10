@@ -106,6 +106,13 @@ pub struct Reader {
     /// Horizontal drag offset during a paged touch swipe
     swipe_x: f32,
     swiping: bool,
+    /// Remaining horizontal slide-in / spring-back offset after turning or cancelling a swipe.
+    turn_slide: f32,
+    turn_slide_at: Instant,
+    /// Accumulated scroll delta and generation timer for smooth wheel/trackpad page turning.
+    wheel_accum: f32,
+    wheel_at: Instant,
+    wheel_gen: u64,
     /// Last midpoint during a two-finger pinch gesture, for simultaneous panning
     pinch_pos: Option<Point<Pixels>>,
     tap_hint: bool,
@@ -192,6 +199,11 @@ impl Reader {
             zoom_gen: 0,
             swipe_x: 0.,
             swiping: false,
+            turn_slide: 0.,
+            turn_slide_at: Instant::now(),
+            wheel_accum: 0.,
+            wheel_at: Instant::now(),
+            wheel_gen: 0,
             pinch_pos: None,
             tap_hint,
             tap_editor: None,
@@ -335,6 +347,8 @@ impl Reader {
         self.pan = zoom_pan(self.pan, focal, ratio);
         self.swipe_x = 0.;
         self.swiping = false;
+        self.turn_slide = 0.;
+        self.wheel_accum = 0.;
         if self.mode == Mode::Vertical {
             self.strip.remeasure();
         }
@@ -379,6 +393,7 @@ impl Reader {
                 match ev.touch_phase {
                     TouchPhase::Started => {
                         self.swiping = true;
+                        self.turn_slide = 0.;
                         self.swipe_x = f32::from(delta.x);
                     }
                     TouchPhase::Moved if self.swiping => {
@@ -386,12 +401,23 @@ impl Reader {
                     }
                     TouchPhase::Ended if self.swiping => {
                         if let Some(dir) = swipe_delta(self.swipe_x, f32::from(self.viewport.width), self.forward()) {
-                            self.go(dir, window, cx);
+                            self.swipe_x = 0.;
+                            self.swiping = false;
+                            self.go_with_slide(dir, window, cx);
+                        } else {
+                            if self.swipe_x.abs() >= 0.5 {
+                                self.turn_slide = self.swipe_x;
+                                self.turn_slide_at = Instant::now();
+                            }
+                            self.swipe_x = 0.;
+                            self.swiping = false;
                         }
-                        self.swipe_x = 0.;
-                        self.swiping = false;
                     }
                     TouchPhase::Cancelled => {
+                        if self.swipe_x.abs() >= 0.5 {
+                            self.turn_slide = self.swipe_x;
+                            self.turn_slide_at = Instant::now();
+                        }
                         self.swipe_x = 0.;
                         self.swiping = false;
                     }
@@ -402,6 +428,64 @@ impl Reader {
                 self.swiping = false;
                 self.pan.x += f32::from(delta.x);
                 self.pan.y += f32::from(delta.y);
+            }
+            cx.notify();
+            return;
+        }
+        if self.mode == Mode::Paged && self.zoom <= 1.01 && self.store.read(cx).prefs().wheel_turn_pages {
+            cx.stop_propagation();
+            let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
+            let forward = self.forward();
+            if !ev.delta.precise() {
+                self.wheel_accum = 0.;
+                self.swipe_x = 0.;
+                self.wheel_gen += 1;
+                if let Some(dir) = wheel_discrete_dir(dx, dy, forward) {
+                    self.go_with_slide(dir, window, cx);
+                }
+            } else {
+                if ev.touch_phase == TouchPhase::Started || self.wheel_at.elapsed() > Duration::from_millis(250) {
+                    self.wheel_accum = 0.;
+                }
+                self.wheel_at = Instant::now();
+                let step = if dx.abs() > dy.abs() { -dx * forward as f32 } else { -dy };
+                self.wheel_accum += step;
+                let threshold = (f32::from(self.viewport.width) * 0.12).clamp(48., 110.);
+                if self.wheel_accum.abs() >= threshold {
+                    let dir = if self.wheel_accum > 0. { 1 } else { -1 };
+                    self.wheel_accum = 0.;
+                    self.swipe_x = 0.;
+                    self.wheel_gen += 1;
+                    self.go_with_slide(dir, window, cx);
+                } else if matches!(ev.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                    if self.swipe_x.abs() >= 0.5 {
+                        self.turn_slide = self.swipe_x;
+                        self.turn_slide_at = Instant::now();
+                    }
+                    self.swipe_x = 0.;
+                    self.wheel_accum = 0.;
+                    self.wheel_gen += 1;
+                } else {
+                    self.swipe_x = (-self.wheel_accum * forward as f32).clamp(-threshold, threshold);
+                    self.turn_slide = 0.;
+                    self.wheel_gen += 1;
+                    let generation = self.wheel_gen;
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(Duration::from_millis(180)).await;
+                        let _ = this.update(cx, |this, cx| {
+                            if this.wheel_gen == generation && !this.swiping {
+                                if this.swipe_x.abs() >= 0.5 {
+                                    this.turn_slide = this.swipe_x;
+                                    this.turn_slide_at = Instant::now();
+                                }
+                                this.swipe_x = 0.;
+                                this.wheel_accum = 0.;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
+                }
             }
             cx.notify();
             return;
@@ -481,6 +565,8 @@ impl Reader {
         self.glide = 0.;
         self.swipe_x = 0.;
         self.swiping = false;
+        self.turn_slide = 0.;
+        self.wheel_accum = 0.;
         self.pinch_pos = None;
         self.strip.reset(0);
         self.status = "Loading chapter…".into();
@@ -746,6 +832,17 @@ impl Reader {
             && !(self.double_page && i == self.page && self.showing_pair(cx))
     }
 
+    /// Turns page `delta` and slides the incoming page in horizontally when it stays in the chapter.
+    fn go_with_slide(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let before = (self.chapter, self.page, self.split_second);
+        self.go(delta, window, cx);
+        if self.chapter == before.0 && (self.page, self.split_second) != (before.1, before.2) {
+            self.turn_slide = turn_slide_offset(delta, self.forward(), f32::from(self.viewport.width));
+            self.turn_slide_at = Instant::now();
+            cx.notify();
+        }
+    }
+
     fn go(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
         if self.splits(self.page, cx) {
             if delta > 0 && !self.split_second {
@@ -865,6 +962,8 @@ impl Reader {
         self.glide = 0.;
         self.swipe_x = 0.;
         self.swiping = false;
+        self.turn_slide = 0.;
+        self.wheel_accum = 0.;
         self.pinch_pos = None;
         if !self.pages.is_empty() {
             self.strip.reset(self.pages.len() + 1);
@@ -1068,6 +1167,8 @@ impl Reader {
             Mode::Paged => {
                 self.page = i;
                 self.split_second = false;
+                self.turn_slide = 0.;
+                self.wheel_accum = 0.;
                 self.status = "Loading page…".into();
                 self.sync(Some(window), cx);
             }
@@ -1459,6 +1560,7 @@ impl Reader {
         let prefs = self.store.read(cx).prefs();
         let (cur_tap, cur_invert) = self.tap_config(prefs);
         let tap_always = prefs.tap_zones_always_show;
+        let wheel_turn = prefs.wheel_turn_pages;
         let (split_wide, split_invert) = (prefs.split_wide_pages, prefs.split_wide_invert);
         let crop_on = if paged { prefs.crop_borders_paged } else { prefs.crop_borders_vertical };
         let keep_on = !prefs.allow_screen_sleep;
@@ -1719,6 +1821,20 @@ impl Reader {
                     ))
                     .child(group("Invert tap zones", invert_chips))
                     .child(group("Show tap zones on open", show_chips))
+                    .when(paged, |d| {
+                        let wheel_chips = [(false, "Off"), (true, "On")]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, (on, label))| {
+                                chip(("dlg-wheel-turn", i).into(), label, wheel_turn == on).on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.wheel_turn_pages = on));
+                                    cx.notify();
+                                }))
+                            })
+                            .collect();
+                        d.child(group("Scroll wheel turns pages", wheel_chips))
+                    })
             }
             SettingsTab::Display => {
                 let pos_chips = [
@@ -2112,6 +2228,31 @@ fn glide_step(remaining: f32, dt: f32) -> f32 {
     remaining * (1. - (-dt.min(0.05) / 0.09).exp())
 }
 
+fn slide_step(remaining: f32, dt: f32) -> f32 {
+    remaining * (1. - (-dt.min(0.05) / 0.075).exp())
+}
+
+/// Initial horizontal slide-in offset after turning a page by `dir`.
+fn turn_slide_offset(dir: isize, forward: isize, viewport_width: f32) -> f32 {
+    if dir == 0 {
+        return 0.;
+    }
+    let dist = (viewport_width * 0.28).clamp(140., 360.);
+    let sign = (dir * forward).signum() as f32;
+    sign * dist
+}
+
+/// Converts a discrete mouse wheel delta into a page-turn direction (`1` = next, `-1` = previous).
+fn wheel_discrete_dir(dx: f32, dy: f32, forward: isize) -> Option<isize> {
+    if dy.abs() >= dx.abs() && dy != 0. {
+        Some(if dy < 0. { 1 } else { -1 })
+    } else if dx != 0. {
+        Some(if dx < 0. { forward } else { -forward })
+    } else {
+        None
+    }
+}
+
 fn scrub_index(t: f32, n: usize) -> usize {
     (t.clamp(0., 1.) * (n - 1) as f32).round() as usize
 }
@@ -2240,6 +2381,17 @@ impl Render for Reader {
                 window.request_animation_frame();
             }
         }
+        if self.turn_slide != 0. {
+            let now = Instant::now();
+            let step = slide_step(self.turn_slide, now.duration_since(self.turn_slide_at).as_secs_f32());
+            self.turn_slide_at = now;
+            self.turn_slide -= step;
+            if self.turn_slide.abs() < 0.5 {
+                self.turn_slide = 0.;
+            } else {
+                window.request_animation_frame();
+            }
+        }
 
         // Pages decode to fit the window, so redo them once fullscreen has its size
         if self.refit && window.is_fullscreen() && self.viewport != self.decoded_for {
@@ -2303,7 +2455,7 @@ impl Render for Reader {
                                     .flex()
                                     .items_center()
                                     .when(gap > 0., |d| d.gap(px(gap)))
-                                    .left(px(self.pan.x + self.swipe_x))
+                                    .left(px(self.pan.x + self.swipe_x + self.turn_slide))
                                     .top(px(self.pan.y))
                                     .child(picture_element(&left_pic, lw))
                                     .child(picture_element(&right_pic, rw)),
@@ -2332,7 +2484,7 @@ impl Render for Reader {
                                     .w(px(half_w))
                                     .h(px(height))
                                     .overflow_hidden()
-                                    .left(px(self.pan.x + self.swipe_x))
+                                    .left(px(self.pan.x + self.swipe_x + self.turn_slide))
                                     .top(px(self.pan.y))
                                     .child(div().absolute().top_0().left(px(offset)).child(picture_element(&picture, half_w * 2.))),
                             )
@@ -2349,7 +2501,7 @@ impl Render for Reader {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(div().relative().flex_none().left(px(self.pan.x + self.swipe_x)).top(px(self.pan.y)).child(picture_element(&picture, width)))
+                            .child(div().relative().flex_none().left(px(self.pan.x + self.swipe_x + self.turn_slide)).top(px(self.pan.y)).child(picture_element(&picture, width)))
                             .into_any_element()
                     }
                     _ => div()
@@ -2779,6 +2931,35 @@ mod tests {
         assert_eq!(super::scrub_index(2., 10), 9);
         assert_eq!(super::dot_step(600., 30), 1);
         assert_eq!(super::dot_step(600., 200), 5);
+    }
+
+    #[test]
+    fn wheel_turn_direction_and_slide_match_reading_order() {
+        use super::{slide_step, turn_slide_offset, wheel_discrete_dir};
+
+        // Vertical wheel: scroll down turns next, scroll up turns previous.
+        assert_eq!(wheel_discrete_dir(0., -80., 1), Some(1));
+        assert_eq!(wheel_discrete_dir(0., 80., -1), Some(-1));
+        // Horizontal wheel follows swipe direction (matches LTR / RTL).
+        assert_eq!(wheel_discrete_dir(-80., 0., 1), Some(1));
+        assert_eq!(wheel_discrete_dir(-80., 0., -1), Some(-1));
+        assert_eq!(wheel_discrete_dir(0., 0., 1), None);
+
+        // Slide direction and clamping: LTR forward comes from the right (+dist); RTL forward comes from left (-dist).
+        assert_eq!(turn_slide_offset(1, 1, 1000.), 280.);
+        assert_eq!(turn_slide_offset(-1, 1, 1000.), -280.);
+        assert_eq!(turn_slide_offset(1, -1, 1000.), -280.);
+        assert_eq!(turn_slide_offset(1, 1, 400.), 140.);
+        assert_eq!(turn_slide_offset(1, 1, 2000.), 360.);
+        assert_eq!(turn_slide_offset(0, 1, 1000.), 0.);
+
+        // Slide eases down smoothly within a second.
+        let (mut rem, mut frames) = (280.0f32, 0);
+        while rem.abs() >= 0.5 && frames < 60 {
+            rem -= slide_step(rem, 1. / 60.);
+            frames += 1;
+        }
+        assert!(rem.abs() < 0.5 && frames < 60);
     }
 
     #[test]

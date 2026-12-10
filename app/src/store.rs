@@ -676,6 +676,9 @@ pub struct Prefs {
     /// Advancing skips chapters with a repeated number.
     #[serde(default)]
     pub skip_dupe: bool,
+    /// In paged mode, scroll wheel turns pages smoothly when unzoomed.
+    #[serde(default)]
+    pub wheel_turn_pages: bool,
     #[serde(default)]
     pub reader_bar_hidden: Vec<ReaderBarButton>,
     #[serde(default)]
