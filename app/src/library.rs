@@ -217,8 +217,7 @@ fn should_update_series(
     skip_unstarted: bool,
     skip_completed: bool,
 ) -> bool {
-    let allowed = (include.is_empty() || s.categories.iter().any(|c| include.contains(c)))
-        && !s.categories.iter().any(|c| exclude.contains(c));
+    let allowed = crate::store::matches_category_scope(&s.categories, include, exclude);
     if !allowed {
         return false;
     }
@@ -503,8 +502,9 @@ pub struct Library {
     list_override: bool,
     display_mode_seen: LibraryDisplayMode,
     relayout: bool,
-    /// Categories, as tabs. `category` is the chosen one's order, or None for all.
+    /// Categories, as tabs. `category` is the chosen one's order, `Some(DEFAULT_CATEGORY)` for Default, or `None` for All.
     shelves: Vec<crate::store::Category>,
+    show_default: bool,
     category: Option<i64>,
     /// The category tab whose menu is open, and where it was clicked.
     cat_menu: Option<(i64, Point<Pixels>)>,
@@ -666,7 +666,14 @@ impl Library {
         let search = cx.new(|cx| crate::input::TextInput::new("Search library…", cx));
         let subs = vec![
             cx.subscribe(&dial, |this, _, p: &crate::dial::Picked, cx| {
-                this.category = if p.0 == 0 { None } else { this.shelves.get(p.0 - 1).map(|c| c.order) };
+                this.category = if p.0 == 0 {
+                    None
+                } else if this.show_default && p.0 == 1 {
+                    Some(crate::store::DEFAULT_CATEGORY)
+                } else {
+                    let idx = p.0 - if this.show_default { 2 } else { 1 };
+                    this.shelves.get(idx).map(|c| c.order)
+                };
                 this.relayout = true;
                 cx.notify();
             }),
@@ -691,6 +698,7 @@ impl Library {
         let display_mode_seen = if list_override { LibraryDisplayMode::List } else { store.read(cx).prefs().library_display_mode };
         Library {
             shelves: vec![],
+            show_default: true,
             category: None,
             cat_menu: None,
             cat_edit: None,
@@ -819,7 +827,7 @@ impl Library {
                             let known: std::collections::HashSet<String> = s.chapters.iter().filter_map(|c| c["url"].as_str().map(str::to_string)).collect();
                             // Only when the list was known before, or a first check would download everything.
                             let fresh = if auto && s.in_library && !known.is_empty() {
-                                let allowed = (include.is_empty() || s.categories.iter().any(|c| include.contains(c))) && !s.categories.iter().any(|c| exclude.contains(c));
+                                let allowed = crate::store::matches_category_scope(&s.categories, &include, &exclude);
                                 if !allowed {
                                     vec![]
                                 } else {
@@ -1457,7 +1465,7 @@ impl Library {
                 .flex_wrap()
                 .items_center()
                 .gap(u(10.))
-                .child(if self.shelves.is_empty() {
+                .child(if self.shelves.is_empty() && !self.show_default {
                     Self::section_title("EVERYTHING").into_any_element()
                 } else {
                     self.dial.clone().into_any_element()
@@ -1468,11 +1476,16 @@ impl Library {
                 .into_any_element();
         }
         let library = &self.series[..self.library_len.min(self.series.len())];
+        let default_count = library.iter().filter(|s| s.categories.is_empty()).count();
         let counts: Vec<usize> = self.shelves.iter().map(|c| library.iter().filter(|s| s.categories.contains(&c.order)).count()).collect();
-        let mut tabs: Vec<gpui::Stateful<Div>> = Vec::with_capacity(self.shelves.len() + 1);
+        let mut tabs: Vec<gpui::Stateful<Div>> = Vec::with_capacity(self.shelves.len() + 2);
         tabs.push(self.category_tab(0, "All".to_string(), self.library_len, None, cx));
+        if self.show_default {
+            tabs.push(self.category_tab(1, "Default".to_string(), default_count, Some(crate::store::DEFAULT_CATEGORY), cx));
+        }
+        let offset = if self.show_default { 2 } else { 1 };
         for (i, shelf) in self.shelves.iter().enumerate() {
-            tabs.push(self.category_tab(i + 1, shelf.name.to_string(), counts[i], Some(shelf.order), cx));
+            tabs.push(self.category_tab(i + offset, shelf.name.to_string(), counts[i], Some(shelf.order), cx));
         }
         let add = div()
             .id("cat-tab-add")
@@ -1603,7 +1616,7 @@ impl Library {
                     cx.notify();
                 }
             }))
-            .when_some(order, |d, order| {
+            .when_some(order.filter(|&o| o != crate::store::DEFAULT_CATEGORY), |d, order| {
                 d.on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                     this.cat_menu = Some((order, ev.position));
@@ -1881,7 +1894,7 @@ impl Library {
                 by_cat.sort_by_key(|(name, _)| order_key.get(name).copied().unwrap_or(usize::MAX));
                 groups = by_cat.into_iter().map(|(name, items)| Group { name, items }).collect();
                 if !ungrouped.is_empty() {
-                    groups.push(Group { name: "Ungrouped".to_string(), items: ungrouped });
+                    groups.push(Group { name: "Default".to_string(), items: ungrouped });
                 }
             }
             LibraryGroup::Default => {}
@@ -1967,6 +1980,20 @@ impl Library {
         self.end_selection(cx);
     }
 
+    /// Moves every selected series into the built-in Default category (clears custom categories).
+    fn set_default_category(&mut self, cx: &mut Context<Self>) {
+        let targets: Vec<(String, String, Value)> = self.selected.iter().map(|&i| {
+            let s = &self.series[i];
+            (s.source.clone(), s.source_name.clone(), s.manga.clone())
+        }).collect();
+        self.store.update(cx, |store, cx| {
+            for (source, name, manga) in &targets {
+                store.update(source, name, manga, cx, |s| s.categories.clear());
+            }
+        });
+        crate::sync::run(self.store.clone(), cx);
+    }
+
     /// Adds or removes `order` from every selected series, per its presence in each.
     fn toggle_category(&mut self, order: i64, cx: &mut Context<Self>) {
         let targets: Vec<(String, String, Value)> = self.selected.iter().map(|&i| {
@@ -1987,35 +2014,64 @@ impl Library {
     fn move_category_menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> AnyElement {
         let first = self.selected.iter().next().copied();
         let current: Vec<i64> = first.map(|i| self.series[i].categories.clone()).unwrap_or_default();
-        let categories: Vec<AnyElement> = self.store.read(cx).categories().into_iter().map(|c| {
-            let (order, on) = (c.order, current.contains(&c.order));
-            div()
-                .id(("move-category", order as usize))
-                .px(u(12.))
-                .py(u(7.))
-                .flex()
-                .items_center()
-                .gap(u(10.))
-                .rounded(u(6.))
-                .text_size(u(13.))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
-                .child(
-                    div()
-                        .flex_none()
-                        .size(u(16.))
-                        .rounded(u(4.))
-                        .border_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(on, |d| d.bg(rgb(crate::theme().primary)).border_color(rgb(crate::theme().primary)).child(crate::check(12., crate::theme().background)))
-                        .when(!on, |d| d.border_color(rgb(crate::theme().outline))),
-                )
-                .child(div().flex_1().min_w_0().truncate().child(c.name))
-                .on_click(cx.listener(move |this, _, _, cx| this.toggle_category(order, cx)))
-                .into_any_element()
-        }).collect();
+        let default_on = current.is_empty();
+        let default_row = div()
+            .id("move-category-default")
+            .px(u(12.))
+            .py(u(7.))
+            .flex()
+            .items_center()
+            .gap(u(10.))
+            .rounded(u(6.))
+            .text_size(u(13.))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
+            .child(
+                div()
+                    .flex_none()
+                    .size(u(16.))
+                    .rounded(u(4.))
+                    .border_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(default_on, |d| d.bg(rgb(crate::theme().primary)).border_color(rgb(crate::theme().primary)).child(crate::check(12., crate::theme().background)))
+                    .when(!default_on, |d| d.border_color(rgb(crate::theme().outline))),
+            )
+            .child(div().flex_1().min_w_0().truncate().child("Default"))
+            .on_click(cx.listener(|this, _, _, cx| this.set_default_category(cx)))
+            .into_any_element();
+        let categories: Vec<AnyElement> = std::iter::once(default_row)
+            .chain(self.store.read(cx).categories().into_iter().map(|c| {
+                let (order, on) = (c.order, current.contains(&c.order));
+                div()
+                    .id(("move-category", order as usize))
+                    .px(u(12.))
+                    .py(u(7.))
+                    .flex()
+                    .items_center()
+                    .gap(u(10.))
+                    .rounded(u(6.))
+                    .text_size(u(13.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(u(16.))
+                            .rounded(u(4.))
+                            .border_1()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(on, |d| d.bg(rgb(crate::theme().primary)).border_color(rgb(crate::theme().primary)).child(crate::check(12., crate::theme().background)))
+                            .when(!on, |d| d.border_color(rgb(crate::theme().outline))),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(c.name))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_category(order, cx)))
+                    .into_any_element()
+            }))
+            .collect();
         let menu = div()
             .id("move-menu")
             .occlude()
@@ -2199,7 +2255,7 @@ impl Library {
                 .child(crate::catalog::small_button("sel-read", "Mark read", false).on_click(cx.listener(|this, _, _, cx| this.mark_selected(true, cx))))
                 .child(crate::catalog::small_button("sel-unread", "Mark unread", false).on_click(cx.listener(|this, _, _, cx| this.mark_selected(false, cx))))
                 .child(crate::catalog::small_button("sel-move", "Move to category", false).on_click(cx.listener(|this, _, window, cx| {
-                    if !this.selected.is_empty() && !this.store.read(cx).categories().is_empty() {
+                    if !this.selected.is_empty() {
                         this.move_menu = Some(window.mouse_position());
                     }
                     cx.notify();
@@ -2864,8 +2920,15 @@ impl Render for Library {
                 s
             }).collect();
 
+            self.show_default = !store.hides_category(crate::store::DEFAULT_CATEGORY);
             self.shelves = store.categories().into_iter().filter(|c| !store.hides_category(c.order)).collect();
-            if self.category.is_some_and(|o| !self.shelves.iter().any(|c| c.order == o)) {
+            if self.category.is_some_and(|o| {
+                if o == crate::store::DEFAULT_CATEGORY {
+                    !self.show_default
+                } else {
+                    !self.shelves.iter().any(|c| c.order == o)
+                }
+            }) {
                 self.category = None;
             }
             if self.updates_page {
@@ -2923,11 +2986,19 @@ impl Render for Library {
         let view_key = (self.category, sort, asc, seed, filters, group, query.clone());
         if self.built_view.as_ref() != Some(&view_key) {
             self.move_menu = None;
-            let labels: Vec<String> = std::iter::once("All".to_string()).chain(self.shelves.iter().map(|c| c.name.clone())).collect();
-            let at = self.category.and_then(|o| self.shelves.iter().position(|c| c.order == o)).map_or(0, |p| p + 1);
+            let labels: Vec<String> = std::iter::once("All".to_string())
+                .chain(self.show_default.then(|| "Default".to_string()))
+                .chain(self.shelves.iter().map(|c| c.name.clone()))
+                .collect();
+            let offset = if self.show_default { 2 } else { 1 };
+            let at = match self.category {
+                None => 0,
+                Some(o) if o == crate::store::DEFAULT_CATEGORY => usize::from(self.show_default),
+                Some(o) => self.shelves.iter().position(|c| c.order == o).map_or(0, |p| p + offset),
+            };
             self.dial_labels = Some((labels, at));
             let mut shown: Vec<usize> = (0..self.library_len)
-                .filter(|&i| self.category.is_none_or(|o| self.series[i].categories.contains(&o)))
+                .filter(|&i| self.category.is_none_or(|o| crate::store::in_category(&self.series[i].categories, o)))
                 .filter(|&i| matches_library_query(&self.series[i], &query))
                 .filter(|&i| {
                     let s = &self.series[i];
@@ -3175,18 +3246,21 @@ mod tests {
 
     #[test]
     fn effective_sort_falls_back_and_uses_category_sorts() {
-        use crate::store::{LibrarySort, Prefs};
+        use crate::store::{DEFAULT_CATEGORY, LibrarySort, Prefs};
         let mut p = Prefs::default();
         p.library_sort = LibrarySort::Title;
         p.library_sort_asc = false;
         p.category_sorts.insert(2, (LibrarySort::LatestChapter, true));
+        p.category_sorts.insert(DEFAULT_CATEGORY, (LibrarySort::DateAdded, true));
 
         // Categorized display off uses the global sort even with a category chosen.
         assert_eq!(super::effective_sort(&p, Some(2)), (LibrarySort::Title, false));
+        assert_eq!(super::effective_sort(&p, Some(DEFAULT_CATEGORY)), (LibrarySort::Title, false));
 
-        // On, a category with its own sort wins.
+        // On, a category (including Default) with its own sort wins over All (`None`).
         p.categorized_display = true;
         assert_eq!(super::effective_sort(&p, Some(2)), (LibrarySort::LatestChapter, true));
+        assert_eq!(super::effective_sort(&p, Some(DEFAULT_CATEGORY)), (LibrarySort::DateAdded, true));
 
         // A category without an entry, or no category, falls back to the global sort.
         assert_eq!(super::effective_sort(&p, Some(3)), (LibrarySort::Title, false));
@@ -3270,10 +3344,15 @@ mod tests {
             serde_json::json!({ "url": "/c1", "name": "Ch 1" }),
         ]);
 
-        // Category include/exclude checks.
+        // Category include/exclude checks (including Default for uncategorized series).
         assert!(!super::should_update_series(&s, &[1], &[], false, false, false));
         assert!(!super::should_update_series(&s, &[], &[2], false, false, false));
         assert!(super::should_update_series(&s, &[2], &[1], false, false, false));
+        let mut uncat = crate::store::Series::new("src".into(), "Src".into(), serde_json::json!({ "url": "/u", "title": "U", "status": 1 }));
+        uncat.categories = vec![];
+        assert!(super::should_update_series(&uncat, &[crate::store::DEFAULT_CATEGORY], &[], false, false, false));
+        assert!(!super::should_update_series(&uncat, &[], &[crate::store::DEFAULT_CATEGORY], false, false, false));
+        assert!(!super::should_update_series(&uncat, &[0], &[], false, false, false));
 
         // Unstarted series (no progress and no read chapters): skipped when skip_unstarted or skip_unread is set.
         assert!(!super::should_update_series(&s, &[], &[], false, true, false));

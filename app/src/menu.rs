@@ -280,13 +280,35 @@ impl SeriesMenu {
             div().id(id).px(u(12.)).py(u(7.)).rounded(u(6.)).text_size(u(13.)).cursor_pointer().hover(|s| s.bg(rgb(crate::theme().surface_container_highest))).child(label)
         };
         let rule = || div().my(u(4.)).h(px(1.)).bg(rgb(crate::theme().outline));
-        let categories: Vec<AnyElement> = self
-            .store
-            .read(cx)
-            .categories()
-            .into_iter()
-            .filter(|_| in_library)
-            .map(|c| {
+        let categories: Vec<AnyElement> = if in_library {
+            let default_on = mine.is_empty();
+            let default_row = div()
+                .id("menu-category-default")
+                .px(u(12.))
+                .py(u(7.))
+                .flex()
+                .items_center()
+                .gap(u(10.))
+                .rounded(u(6.))
+                .text_size(u(13.))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(u(16.))
+                        .rounded(u(4.))
+                        .border_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(default_on, |d| d.bg(rgb(crate::theme().primary)).border_color(rgb(crate::theme().primary)).child(crate::check(12., crate::theme().background)))
+                        .when(!default_on, |d| d.border_color(rgb(crate::theme().outline))),
+                )
+                .child(div().flex_1().min_w_0().truncate().child("Default"))
+                .on_click(cx.listener(|this, _, _, cx| this.edit(cx, |s| s.categories.clear())))
+                .into_any_element();
+            let custom = self.store.read(cx).categories().into_iter().map(|c| {
                 let (order, on) = (c.order, mine.contains(&c.order));
                 div()
                     .id(("menu-category", order as usize))
@@ -319,8 +341,11 @@ impl SeriesMenu {
                         })
                     }))
                     .into_any_element()
-            })
-            .collect();
+            });
+            std::iter::once(default_row).chain(custom).collect()
+        } else {
+            vec![]
+        };
         let panel = || div().occlude().p(u(5.)).rounded(u(10.)).border_1().border_color(rgb(crate::theme().outline)).bg(rgb(crate::theme().surface_container_high)).shadow_lg();
         let any_categories = !categories.is_empty();
         let categories_row = item("menu-categories", "Categories")

@@ -272,7 +272,7 @@ pub fn remove_after_read(source: &Source, manga: &Value, chapter: &Value, store:
         if !prefs.remove_bookmarked && series.bookmarks.contains(url) {
             continue;
         }
-        if series.categories.iter().any(|o| prefs.remove_exclude_categories.contains(o)) {
+        if prefs.remove_exclude_categories.iter().any(|&c| crate::store::in_category(&series.categories, c)) {
             continue;
         }
         delete(source, title, c);

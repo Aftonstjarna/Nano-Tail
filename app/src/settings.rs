@@ -523,7 +523,16 @@ impl Render for Settings {
             .child(div().flex_none().flex().gap(u(6.)).children(caps))
             .child(clear_pages);
         let categories = self.store.read(cx).categories();
-        let category_rows = categories.into_iter().map(|c| {
+        let default_category_row = div()
+            .py(u(10.))
+            .flex()
+            .items_center()
+            .gap_4()
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .child(div().flex_1().min_w_0().truncate().child("Default"))
+            .child(div().flex_none().text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).child("Built-in"));
+        let category_rows = std::iter::once(default_category_row).chain(categories.into_iter().map(|c| {
             let order = c.order;
             div()
                 .py(u(10.))
@@ -537,7 +546,7 @@ impl Render for Settings {
                     this.store.update(cx, |s, cx| s.remove_category(order, cx));
                     crate::sync::run(this.store.clone(), cx);
                 })))
-        });
+        }));
         let category_dial = self.store.read(cx).prefs().category_dial;
         let category_picker = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
             small_button(id, label, category_dial == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.category_dial = value)))
@@ -735,11 +744,17 @@ impl Render for Settings {
         );
         let excluded = self.store.read(cx).prefs().remove_exclude_categories.clone();
         let cats = self.store.read(cx).categories();
-        let exclude_rows: Vec<_> = cats
+        let all_cats: Vec<(i64, String)> = std::iter::once((crate::store::DEFAULT_CATEGORY, "Default".to_string()))
+            .chain(cats.iter().map(|c| (c.order, c.name.clone())))
+            .collect();
+        let cat_id = |prefix: &'static str, order: i64| {
+            (prefix, if order == crate::store::DEFAULT_CATEGORY { usize::MAX } else { order as usize })
+        };
+        let exclude_rows: Vec<_> = all_cats
             .iter()
-            .map(|c| {
-                let (order, on, store) = (c.order, excluded.contains(&c.order), self.store.clone());
-                small_button(("remove-exclude", order as usize), c.name.clone(), on).on_click(move |_, _, cx| {
+            .map(|(order, name)| {
+                let (order, on, store) = (*order, excluded.contains(order), self.store.clone());
+                small_button(cat_id("remove-exclude", order), name.clone(), on).on_click(move |_, _, cx| {
                     store.update(cx, |s, cx| {
                         s.edit_prefs(cx, |p| match p.remove_exclude_categories.iter().position(|o| *o == order) {
                             Some(i) => _ = p.remove_exclude_categories.remove(i),
@@ -758,8 +773,7 @@ impl Render for Settings {
             .flex_col()
             .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Excluded categories"))
             .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Downloads in a chosen category are kept even when remove after read is on."))
-            .child(div().flex().flex_wrap().gap(u(8.)).children(exclude_rows))
-            .children(cats.is_empty().then(|| div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_faint)).child("No categories yet.")));
+            .child(div().flex().flex_wrap().gap(u(8.)).children(exclude_rows));
         let unread_only = self.store.read(cx).prefs().auto_download_unread_only;
         let unread_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
             small_button(id, label, unread_only == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_download_unread_only = value)))
@@ -770,11 +784,11 @@ impl Render for Settings {
             div().child(unread_chip("unread-off", "Off", false, self.store.clone())).child(unread_chip("unread-on", "On", true, self.store.clone())),
         );
         let included = self.store.read(cx).prefs().auto_download_include.clone();
-        let include_rows: Vec<_> = cats
+        let include_rows: Vec<_> = all_cats
             .iter()
-            .map(|c| {
-                let (order, on, store) = (c.order, included.contains(&c.order), self.store.clone());
-                small_button(("auto-include", order as usize), c.name.clone(), on).on_click(move |_, _, cx| {
+            .map(|(order, name)| {
+                let (order, on, store) = (*order, included.contains(order), self.store.clone());
+                small_button(cat_id("auto-include", order), name.clone(), on).on_click(move |_, _, cx| {
                     store.update(cx, |s, cx| {
                         s.edit_prefs(cx, |p| match p.auto_download_include.iter().position(|o| *o == order) {
                             Some(i) => _ = p.auto_download_include.remove(i),
@@ -795,11 +809,11 @@ impl Render for Settings {
             .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Leave empty to download new chapters in every category."))
             .child(div().flex().flex_wrap().gap(u(8.)).children(include_rows));
         let skipped = self.store.read(cx).prefs().auto_download_exclude.clone();
-        let exclude_rows: Vec<_> = cats
+        let exclude_rows: Vec<_> = all_cats
             .iter()
-            .map(|c| {
-                let (order, on, store) = (c.order, skipped.contains(&c.order), self.store.clone());
-                small_button(("auto-exclude", order as usize), c.name.clone(), on).on_click(move |_, _, cx| {
+            .map(|(order, name)| {
+                let (order, on, store) = (*order, skipped.contains(order), self.store.clone());
+                small_button(cat_id("auto-exclude", order), name.clone(), on).on_click(move |_, _, cx| {
                     store.update(cx, |s, cx| {
                         s.edit_prefs(cx, |p| match p.auto_download_exclude.iter().position(|o| *o == order) {
                             Some(i) => _ = p.auto_download_exclude.remove(i),
@@ -908,9 +922,9 @@ impl Render for Settings {
             div().child(small_button("upd-refresh-now", "Refresh now", false).on_click(|_, _, cx| crate::library::refresh(cx))),
         );
         let upd_include = self.store.read(cx).prefs().library_update_include.clone();
-        let upd_include_rows: Vec<_> = cats.iter().map(|c| {
-            let (order, on, store) = (c.order, upd_include.contains(&c.order), self.store.clone());
-            small_button(("upd-include", order as usize), c.name.clone(), on).on_click(move |_, _, cx| {
+        let upd_include_rows: Vec<_> = all_cats.iter().map(|(order, name)| {
+            let (order, on, store) = (*order, upd_include.contains(order), self.store.clone());
+            small_button(cat_id("upd-include", order), name.clone(), on).on_click(move |_, _, cx| {
                 store.update(cx, |s, cx| s.edit_prefs(cx, |p| match p.library_update_include.iter().position(|o| *o == order) {
                     Some(i) => _ = p.library_update_include.remove(i),
                     None => p.library_update_include.push(order),
@@ -922,9 +936,9 @@ impl Render for Settings {
             .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Leave empty to check every category."))
             .child(div().flex().flex_wrap().gap(u(8.)).children(upd_include_rows));
         let upd_exclude = self.store.read(cx).prefs().library_update_exclude.clone();
-        let upd_exclude_rows: Vec<_> = cats.iter().map(|c| {
-            let (order, on, store) = (c.order, upd_exclude.contains(&c.order), self.store.clone());
-            small_button(("upd-exclude", order as usize), c.name.clone(), on).on_click(move |_, _, cx| {
+        let upd_exclude_rows: Vec<_> = all_cats.iter().map(|(order, name)| {
+            let (order, on, store) = (*order, upd_exclude.contains(order), self.store.clone());
+            small_button(cat_id("upd-exclude", order), name.clone(), on).on_click(move |_, _, cx| {
                 store.update(cx, |s, cx| s.edit_prefs(cx, |p| match p.library_update_exclude.iter().position(|o| *o == order) {
                     Some(i) => _ = p.library_update_exclude.remove(i),
                     None => p.library_update_exclude.push(order),
@@ -1048,12 +1062,11 @@ impl Render for Settings {
                 )),
             );
         let marked = self.store.read(cx).prefs().nsfw_categories.clone();
-        let cat_list = self.store.read(cx).categories();
-        let category_rows: Vec<_> = cat_list
+        let category_rows: Vec<_> = all_cats
             .iter()
-            .map(|c| {
-                let (order, on, store) = (c.order, marked.contains(&c.order), self.store.clone());
-                small_button(("nsfw-category", order as usize), c.name.clone(), on).when(on, |d| d.border_color(rgb(crate::theme().primary))).on_click(move |_, _, cx| {
+            .map(|(order, name)| {
+                let (order, on, store) = (*order, marked.contains(order), self.store.clone());
+                small_button(cat_id("nsfw-category", order), name.clone(), on).when(on, |d| d.border_color(rgb(crate::theme().primary))).on_click(move |_, _, cx| {
                     store.update(cx, |s, cx| {
                         s.edit_prefs(cx, |p| match p.nsfw_categories.iter().position(|o| *o == order) {
                             Some(i) => _ = p.nsfw_categories.remove(i),
@@ -1072,8 +1085,7 @@ impl Render for Settings {
             .flex_col()
             .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("NSFW categories"))
             .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Series in a highlighted category are hidden wherever the options above hide NSFW, and the category's tab leaves the Library."))
-            .child(div().flex().flex_wrap().gap(u(8.)).children(category_rows))
-            .children(cat_list.is_empty().then(|| div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_faint)).child("No categories yet.")));
+            .child(div().flex().flex_wrap().gap(u(8.)).children(category_rows));
         let nsfw_note = div().pt(u(8.)).text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Based on the content warning each extension repo gives its extensions. A source the repo doesn't flag isn't hidden.");
         let prefs = self.store.read(cx).prefs();
         let current = (prefs.vertical_reader, prefs.right_to_left && !prefs.vertical_reader);

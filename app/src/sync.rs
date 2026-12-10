@@ -1727,4 +1727,28 @@ mod tests {
         let sent = out.all(M_CHAPTERS).filter_map(Msg::parse).find(|c| c.str(C_URL) == "/c1");
         assert_eq!(sent.and_then(|c| c.bool(C_READ)), Some(false));
     }
+
+    #[test]
+    fn default_category_syncs_as_empty_and_distinguishes_order_zero() {
+        let m_default = new_manga(&series());
+        let mut list = vec![];
+        incoming(&mut list, &m_default, None, &HashMap::new(), false).unwrap();
+        assert!(list[0].categories.is_empty());
+        assert!(crate::store::in_category(&list[0].categories, crate::store::DEFAULT_CATEGORY));
+        assert!(!crate::store::in_category(&list[0].categories, 0));
+
+        let mut m_order_zero = new_manga(&series());
+        m_order_zero.0.push((M_CATEGORIES, Val::Varint(0)));
+        let mut list_zero = vec![];
+        let (_, raw_zero) = incoming(&mut list_zero, &m_order_zero, None, &HashMap::new(), false).unwrap();
+        assert_eq!(list_zero[0].categories, [0]);
+        assert!(!crate::store::in_category(&list_zero[0].categories, crate::store::DEFAULT_CATEGORY));
+        assert!(crate::store::in_category(&list_zero[0].categories, 0));
+
+        assert!(!dirty(&list_zero[0]));
+        list_zero[0].categories.clear();
+        assert!(dirty(&list_zero[0]));
+        let (out, _) = outgoing(&list_zero[0], Some(raw_zero), 1000);
+        assert!(out.ints(M_CATEGORIES).is_empty());
+    }
 }

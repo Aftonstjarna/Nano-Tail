@@ -118,6 +118,26 @@ pub struct Category {
     pub version: i64,
 }
 
+/// Sentinel key for the built-in Default (uncategorized) category in local preferences
+/// (per-category sorts, update/download include/exclude, NSFW). Custom category orders are >= 0.
+pub const DEFAULT_CATEGORY: i64 = -1;
+
+/// Whether a series' category list belongs to `category` (`DEFAULT_CATEGORY` matches uncategorized series).
+pub fn in_category(series_categories: &[i64], category: i64) -> bool {
+    if category == DEFAULT_CATEGORY {
+        series_categories.is_empty()
+    } else {
+        series_categories.contains(&category)
+    }
+}
+
+/// Whether a series passes category include/exclude filters (supporting `DEFAULT_CATEGORY`).
+pub fn matches_category_scope(series_categories: &[i64], include: &[i64], exclude: &[i64]) -> bool {
+    let included = include.is_empty() || include.iter().any(|&c| in_category(series_categories, c));
+    let excluded = exclude.iter().any(|&c| in_category(series_categories, c));
+    included && !excluded
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct Progress {
     pub chapter_url: String,
@@ -1593,7 +1613,7 @@ impl Store {
     pub fn hides_series(&self, area: Area, s: &Series) -> bool {
         let p = &self.data.prefs;
         self.hides(area, &s.source)
-            || (p.nsfw.get(area) && s.categories.iter().any(|c| p.nsfw_categories.contains(c)))
+            || (p.nsfw.get(area) && p.nsfw_categories.iter().any(|&c| in_category(&s.categories, c)))
     }
 
     /// Whether the category's tab is left off the Library page.
@@ -1882,7 +1902,10 @@ impl Store {
 
     pub fn add_category(&mut self, name: &str, cx: &mut Context<Self>) {
         let name = name.trim();
-        if name.is_empty() || self.data.categories.iter().any(|c| c.name.eq_ignore_ascii_case(name)) {
+        if name.is_empty()
+            || name.eq_ignore_ascii_case("default")
+            || self.data.categories.iter().any(|c| c.name.eq_ignore_ascii_case(name))
+        {
             return;
         }
         let order = self.data.categories.iter().map(|c| c.order).max().map_or(1, |o| o + 1);
@@ -1910,7 +1933,10 @@ impl Store {
 
     fn set_category_name(&mut self, order: i64, name: &str) -> bool {
         let name = name.trim();
-        if name.is_empty() || self.data.categories.iter().any(|c| c.order != order && c.name.eq_ignore_ascii_case(name)) {
+        if name.is_empty()
+            || name.eq_ignore_ascii_case("default")
+            || self.data.categories.iter().any(|c| c.order != order && c.name.eq_ignore_ascii_case(name))
+        {
             return false;
         }
         let Some(category) = self.data.categories.iter_mut().find(|c| c.order == order) else {
@@ -3157,4 +3183,20 @@ fn locale_is_japanese_detects_ja_locales() {
     for non_ja in ["en_US.UTF-8", "en_US:ja", "C", "", "fr_FR.UTF-8"] {
         assert!(!locale_is_japanese(non_ja), "{non_ja} should not match Japanese");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn default_category_matches_empty_and_does_not_collide_with_order_zero() {
+    assert!(in_category(&[], DEFAULT_CATEGORY));
+    assert!(!in_category(&[0], DEFAULT_CATEGORY));
+    assert!(!in_category(&[], 0));
+    assert!(in_category(&[0], 0));
+
+    assert!(matches_category_scope(&[], &[], &[]));
+    assert!(matches_category_scope(&[], &[DEFAULT_CATEGORY], &[]));
+    assert!(!matches_category_scope(&[0], &[DEFAULT_CATEGORY], &[]));
+    assert!(!matches_category_scope(&[], &[DEFAULT_CATEGORY], &[DEFAULT_CATEGORY]));
+    assert!(matches_category_scope(&[0], &[0], &[DEFAULT_CATEGORY]));
+    assert!(!matches_category_scope(&[], &[0], &[]));
 }
