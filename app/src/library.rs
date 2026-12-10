@@ -5,7 +5,7 @@ use crate::browse::OpenManga;
 use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover, grid};
 use crate::images::ImageCache;
 use crate::registry::Registry;
-use crate::store::{Series, Store, ago, now_ms};
+use crate::store::{LibraryFilters, LibrarySort, Series, Store, TriState, ago, now_ms};
 use crate::segmented::Segmented;
 use gpui::{AnimationExt, App, ClickEvent, Div, MouseButton, MouseDownEvent, Pixels, Point, Task, px};
 use crate::{Source, heading, pill};
@@ -54,33 +54,88 @@ enum Item {
     Drops(usize, usize),
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Filter {
-    All,
-    New,
-    Done,
-}
+/// The sort modes the library offers, in menu order.
+const SORTS: [LibrarySort; 9] = [
+    LibrarySort::LastRead,
+    LibrarySort::LatestChapter,
+    LibrarySort::MostNew,
+    LibrarySort::Title,
+    LibrarySort::TotalChapters,
+    LibrarySort::LastUpdate,
+    LibrarySort::DateAdded,
+    LibrarySort::TrackerScore,
+    LibrarySort::Random,
+];
 
-#[derive(Clone, Copy, PartialEq)]
-enum Sort {
-    LastRead,
-    LatestChapter,
-    MostNew,
-    Title,
-}
-
-impl Sort {
-    fn label(self) -> &'static str {
-        match self {
-            Sort::LastRead => "Last read",
-            Sort::LatestChapter => "Latest chapter",
-            Sort::MostNew => "Most new chapters",
-            Sort::Title => "Title",
-        }
+fn sort_label(sort: LibrarySort) -> &'static str {
+    match sort {
+        LibrarySort::LastRead => "Last read",
+        LibrarySort::LatestChapter => "Latest chapter",
+        LibrarySort::MostNew => "Most new",
+        LibrarySort::Title => "Title",
+        LibrarySort::TotalChapters => "Total chapters",
+        LibrarySort::LastUpdate => "Last update",
+        LibrarySort::DateAdded => "Date added",
+        LibrarySort::TrackerScore => "Tracker score",
+        LibrarySort::Random => "Random",
     }
-
-    const ALL: [Sort; 4] = [Sort::LastRead, Sort::LatestChapter, Sort::MostNew, Sort::Title];
 }
+
+/// The direction marker shown on the active sort and the button: ↻ has no direction.
+fn sort_arrow(sort: LibrarySort, desc: bool) -> &'static str {
+    if sort == LibrarySort::Random {
+        "↻"
+    } else if desc {
+        "↓"
+    } else {
+        "↑"
+    }
+}
+
+/// A splitmix64 step, for a deterministic Random shuffle.
+fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
+}
+
+/// A stable pseudo-random key for one series index under a seed, so the Random sort is repeatable.
+fn random_key(seed: i64, index: usize) -> u64 {
+    splitmix64(splitmix64(seed as u64) ^ (index as u64))
+}
+
+/// The filter rows' labels, in panel order.
+const FILTER_LABELS: [&str; 6] = ["Downloaded", "Unread", "Started", "Bookmarked", "Completed", "Tracked"];
+
+fn filter_state(filters: LibraryFilters, i: usize) -> TriState {
+    match i {
+        0 => filters.downloaded,
+        1 => filters.unread,
+        2 => filters.started,
+        3 => filters.bookmarked,
+        4 => filters.completed,
+        _ => filters.tracked,
+    }
+}
+
+fn filter_set(filters: &mut LibraryFilters, i: usize, state: TriState) {
+    match i {
+        0 => filters.downloaded = state,
+        1 => filters.unread = state,
+        2 => filters.started = state,
+        3 => filters.bookmarked = state,
+        4 => filters.completed = state,
+        _ => filters.tracked = state,
+    }
+}
+
+/// The three tri-state choices, in order: Any (Ignore), Only (Include), Not (Exclude).
+const TRI_CHOICES: [(TriState, &str); 3] = [
+    (TriState::Ignore, "Any"),
+    (TriState::Include, "Only"),
+    (TriState::Exclude, "Not"),
+];
 
 /// One series' chapters that came out on the same day.
 struct Drop {
@@ -114,11 +169,8 @@ pub struct Library {
     drop_w: f32,
     checking: Option<(usize, usize)>,
     checked: bool,
-    filter: Filter,
-    sort: Sort,
     as_list: bool,
     relayout: bool,
-    filter_switch: Segmented,
     /// Categories, as tabs. `category` is the chosen one's order, or None for all.
     shelves: Vec<crate::store::Category>,
     category: Option<i64>,
@@ -131,6 +183,8 @@ pub struct Library {
     layout_switch: Segmented,
     sort_open: bool,
     sort_closed: Option<std::time::Instant>,
+    filters_open: bool,
+    filters_closed: Option<std::time::Instant>,
     kept: usize,
     /// Library indexes after the filter and sort.
     shown: Vec<usize>,
@@ -144,8 +198,10 @@ pub struct Library {
     /// happens when this or the filter, sort, category or page changes, not on every frame.
     data_gen: u64,
     stats: Vec<crate::store::Stats>,
+    /// Whether each series has any downloaded chapters, indexed like `series`.
+    downloaded: Vec<bool>,
     built_data: Option<(u64, bool)>,
-    built_view: Option<(Option<i64>, Filter, Sort)>,
+    built_view: Option<(Option<i64>, LibrarySort, bool, i64, LibraryFilters)>,
     unread_total: usize,
     fresh_total: usize,
     _subs: Vec<Subscription>,
@@ -273,7 +329,6 @@ impl Library {
             }),
         ];
         let as_list = std::env::var("NANO_LIBRARY").as_deref() == Ok("list");
-        let filter_switch = Segmented::new(&["All", "New chapters", "Caught up"], 0);
         let layout_switch = Segmented::new(&["Grid", "List"], usize::from(as_list));
         Library {
             shelves: vec![],
@@ -282,7 +337,6 @@ impl Library {
             cat_edit: None,
             dial,
             dial_labels: None,
-            filter_switch,
             layout_switch,
             updates_page: false,
             page_seen: false,
@@ -303,13 +357,13 @@ impl Library {
             drop_w: 0.,
             checking: None,
             checked: false,
-            filter: Filter::All,
-            sort: Sort::LastRead,
             // NANO_LIBRARY=list starts in the list view (for testing).
             as_list,
             relayout: false,
             sort_open: false,
             sort_closed: None,
+            filters_open: false,
+            filters_closed: None,
             kept: 0,
             shown: vec![],
             shelf: vec![],
@@ -319,6 +373,7 @@ impl Library {
             undo_count: 0,
             data_gen: 0,
             stats: vec![],
+            downloaded: vec![],
             built_data: None,
             built_view: None,
             unread_total: 0,
@@ -694,12 +749,7 @@ impl Library {
                 } else {
                     self.dial.clone().into_any_element()
                 })
-                .child(self.filter_switch.render("filter", cx.listener(|this, i: &usize, _, cx| {
-                    this.filter_switch.pick(*i);
-                    this.filter = [Filter::All, Filter::New, Filter::Done][*i];
-                    this.relayout = true;
-                    cx.notify();
-                })))
+                .child(self.filters_menu(cx))
                 .child(
                     div().ml_auto().flex().flex_wrap().gap(u(10.)).child(self.sort_menu(cx)).child(self.layout_switch.render("layout", cx.listener(|this, i: &usize, _, cx| {
                         this.layout_switch.pick(*i);
@@ -765,12 +815,7 @@ impl Library {
                     .flex_wrap()
                     .items_center()
                     .gap(u(10.))
-                    .child(self.filter_switch.render("filter", cx.listener(|this, i: &usize, _, cx| {
-                        this.filter_switch.pick(*i);
-                        this.filter = [Filter::All, Filter::New, Filter::Done][*i];
-                        this.relayout = true;
-                        cx.notify();
-                    })))
+                    .child(self.filters_menu(cx))
                     .child(
                         div().ml_auto().flex().flex_wrap().gap(u(10.)).child(self.sort_menu(cx)).child(self.layout_switch.render("layout", cx.listener(|this, i: &usize, _, cx| {
                             this.layout_switch.pick(*i);
@@ -894,6 +939,10 @@ impl Library {
     }
 
     fn sort_menu(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let (sort, desc) = {
+            let p = self.store.read(cx).prefs();
+            (p.library_sort, p.library_sort_desc)
+        };
         let open = self.sort_open;
         let button = div()
             .id("sort")
@@ -908,7 +957,7 @@ impl Library {
             .gap(u(8.))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(crate::theme().surface_container_high)))
-            .child(div().flex_1().min_w_0().truncate().text_size(u(13.)).text_color(rgb(crate::theme().body)).child(self.sort.label()))
+            .child(div().flex_1().min_w_0().truncate().text_size(u(13.)).text_color(rgb(crate::theme().body)).child(format!("{} {}", sort_label(sort), sort_arrow(sort, desc))))
             .child(
                 gpui::svg()
                     .path("icons/chevron.svg")
@@ -923,11 +972,15 @@ impl Library {
                 this.sort_open = !this.sort_open && !just_closed;
                 cx.notify();
             }));
-        let current = self.sort;
-        let items = Sort::ALL.map(|sort| {
-            let on = sort == current;
+        let items = SORTS.map(|candidate| {
+            let on = candidate == sort;
+            let label = if on {
+                format!("{} {}", sort_label(candidate), sort_arrow(candidate, desc))
+            } else {
+                sort_label(candidate).to_string()
+            };
             div()
-                .id(sort.label())
+                .id(sort_label(candidate))
                 .px(u(12.))
                 .py(u(8.))
                 .rounded(u(7.))
@@ -936,12 +989,10 @@ impl Library {
                 .text_color(rgb(if on { crate::theme().primary_text } else { crate::theme().body }))
                 .when(on, |d| d.bg(rgb(crate::theme().surface_container_highest)))
                 .hover(|d| d.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(if on { crate::theme().primary_text } else { crate::theme().on_surface })))
-                .child(sort.label())
+                .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.sort = sort;
+                    this.pick_sort(candidate, cx);
                     this.sort_open = false;
-                    this.relayout = true;
-                    cx.notify();
                 }))
         });
         let panel = div()
@@ -968,6 +1019,125 @@ impl Library {
             .child(button)
             .when(open, |d| {
                 let panel = panel.absolute().left_0().with_animation("sort-in", gpui::Animation::new(std::time::Duration::from_millis(140)).with_easing(gpui::ease_out_quint()), |d, t| {
+                    d.opacity(t).top(u(40. - 6. * (1. - t)))
+                });
+                d.child(gpui::deferred(panel).with_priority(1))
+            })
+            .into_any_element()
+    }
+
+    /// Applies a sort picked from the menu: toggles the active one, keeps the direction for a new one, reshuffles Random.
+    fn pick_sort(&mut self, sort: LibrarySort, cx: &mut Context<Self>) {
+        let (current, desc) = {
+            let p = self.store.read(cx).prefs();
+            (p.library_sort, p.library_sort_desc)
+        };
+        self.store.update(cx, |store, cx| {
+            store.save_prefs(cx, |p| {
+                if sort == LibrarySort::Random {
+                    p.library_sort = sort;
+                    p.library_random_seed = now_ms();
+                } else if sort == current {
+                    p.library_sort_desc = !desc;
+                } else {
+                    p.library_sort = sort;
+                }
+            });
+        });
+        self.relayout = true;
+        cx.notify();
+    }
+
+    fn set_filter(&mut self, i: usize, state: TriState, cx: &mut Context<Self>) {
+        self.store.update(cx, |store, cx| {
+            store.save_prefs(cx, |p| filter_set(&mut p.library_filters, i, state));
+        });
+        self.relayout = true;
+        cx.notify();
+    }
+
+    fn filters_menu(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let filters = self.store.read(cx).prefs().library_filters;
+        let active = filters.active();
+        let open = self.filters_open;
+        let button = div()
+            .id("filters")
+            .h(u(40.))
+            .px(u(16.))
+            .rounded(u(20.))
+            .border_1()
+            .border_color(rgb(crate::theme().outline))
+            .flex()
+            .items_center()
+            .gap(u(8.))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(crate::theme().surface_container_high)))
+            .child(div().text_size(u(13.)).text_color(rgb(crate::theme().body)).child(format!("Filters · {active}")))
+            .child(
+                gpui::svg()
+                    .path("icons/chevron.svg")
+                    .flex_none()
+                    .size(u(14.))
+                    .text_color(rgb(crate::theme().on_surface_variant))
+                    .when(open, |d| d.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI)))),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                // The click that closes the menu also lands on the button, so don't reopen it.
+                let just_closed = this.filters_closed.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(300));
+                this.filters_open = !this.filters_open && !just_closed;
+                cx.notify();
+            }));
+        let rows = (0..FILTER_LABELS.len()).map(|i| {
+            let state = filter_state(filters, i);
+            let chips = TRI_CHOICES.map(|(choice, name)| {
+                let on = choice == state;
+                div()
+                    .id(format!("filter-{i}-{name}"))
+                    .px(u(10.))
+                    .py(u(4.))
+                    .rounded(u(14.))
+                    .text_size(u(12.))
+                    .cursor_pointer()
+                    .text_color(rgb(if on { crate::theme().background } else { crate::theme().body }))
+                    .when(on, |d| d.bg(rgb(crate::theme().primary)).font_weight(FontWeight::SEMIBOLD))
+                    .when(!on, |d| d.border_1().border_color(rgb(crate::theme().outline)).hover(|s| s.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(crate::theme().on_surface))))
+                    .child(name)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_filter(i, choice, cx)))
+            });
+            div()
+                .px(u(12.))
+                .py(u(6.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(u(10.))
+                .child(div().flex_1().text_size(u(13.)).text_color(rgb(crate::theme().body)).child(FILTER_LABELS[i]))
+                .child(div().flex_none().flex().gap(u(6.)).children(chips))
+        });
+        let panel = div()
+            .id("filters-menu")
+            .mt(u(6.))
+            .w(u(272.))
+            .p(u(5.))
+            .rounded(u(10.))
+            .border_1()
+            .border_color(rgb(crate::theme().outline))
+            .bg(rgb(crate::theme().surface_container_high))
+            .shadow_lg()
+            .occlude()
+            .children(rows)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.filters_open = false;
+                this.filters_closed = Some(std::time::Instant::now());
+                cx.notify();
+            }));
+        // Drawn after the cards so it sits on top of them.
+        div()
+            .flex_none()
+            .relative()
+            .child(button)
+            .when(open, |d| {
+                let panel = panel.absolute().left_0().with_animation("filters-in", gpui::Animation::new(std::time::Duration::from_millis(140)).with_easing(gpui::ease_out_quint()), |d, t| {
                     d.opacity(t).top(u(40. - 6. * (1. - t)))
                 });
                 d.child(gpui::deferred(panel).with_priority(1))
@@ -1200,6 +1370,14 @@ impl Render for Library {
             }).collect();
             self.library_len = self.series.len();
             self.stats = self.series.iter().map(|s| s.stats_of(&s.chapters)).collect();
+            self.downloaded = self
+                .series
+                .iter()
+                .map(|s| {
+                    let source = self.registry.read(cx).source_or_saved(&s.source, &s.source_name);
+                    !crate::downloads::downloaded(&source, s.title()).is_empty()
+                })
+                .collect();
             self.unread_total = self.stats.iter().map(|st| st.unread).sum();
             let reading: Vec<Series> = store.history().into_iter().filter(|s| !store.hides_series(crate::store::Area::History, s)).take(CONTINUE_READING_SIZE).cloned().map(|mut s| {
                 s.chapters = Arc::new(s.visible());
@@ -1257,25 +1435,80 @@ impl Render for Library {
             self.built_data = Some(data_key);
             self.built_view = None;
         }
-        let view_key = (self.category, self.filter, self.sort);
+        let (sort, desc, seed, filters) = {
+            let p = self.store.read(cx).prefs();
+            (p.library_sort, p.library_sort_desc, p.library_random_seed, p.library_filters)
+        };
+        let view_key = (self.category, sort, desc, seed, filters);
         if self.built_view != Some(view_key) {
             let labels: Vec<String> = std::iter::once("All".to_string()).chain(self.shelves.iter().map(|c| c.name.clone())).collect();
             let at = self.category.and_then(|o| self.shelves.iter().position(|c| c.order == o)).map_or(0, |p| p + 1);
             self.dial_labels = Some((labels, at));
             let mut shown: Vec<usize> = (0..self.library_len)
                 .filter(|&i| self.category.is_none_or(|o| self.series[i].categories.contains(&o)))
-                .filter(|&i| match self.filter {
-                    Filter::All => true,
-                    Filter::New => self.stats[i].unread > 0,
-                    Filter::Done => self.stats[i].caught_up,
+                .filter(|&i| {
+                    let s = &self.series[i];
+                    filters.downloaded.allows(self.downloaded[i])
+                        && filters.unread.allows(self.stats[i].unread > 0)
+                        && filters.started.allows(s.progress.is_some())
+                        && filters.bookmarked.allows(!s.bookmarks.is_empty())
+                        && filters.completed.allows(s.manga["status"].as_i64() == Some(2))
+                        && filters.tracked.allows(!s.tracks.is_empty())
                 })
                 .collect();
-            match self.sort {
-                Sort::LastRead => {}
-                // Series from sources that give no dates go last
-                Sort::LatestChapter => shown.sort_by_cached_key(|&i| std::cmp::Reverse(self.series[i].chapters.iter().filter_map(|c| c["dateUpload"].as_i64()).max().unwrap_or(0))),
-                Sort::MostNew => shown.sort_by_key(|&i| std::cmp::Reverse(self.stats[i].unread)),
-                Sort::Title => shown.sort_by_cached_key(|&i| self.series[i].title().to_lowercase()),
+            match sort {
+                LibrarySort::LastRead => {
+                    // The store's order is most-recent-first; ascending reverses it.
+                    if !desc {
+                        shown.reverse();
+                    }
+                }
+                LibrarySort::LatestChapter => {
+                    // Series from sources that give no dates go last.
+                    shown.sort_by_cached_key(|&i| self.series[i].chapters.iter().filter_map(|c| c["dateUpload"].as_i64()).max().unwrap_or(0));
+                    if desc {
+                        shown.reverse();
+                    }
+                }
+                LibrarySort::MostNew => {
+                    shown.sort_by_key(|&i| self.stats[i].unread);
+                    if desc {
+                        shown.reverse();
+                    }
+                }
+                LibrarySort::Title => {
+                    shown.sort_by_cached_key(|&i| self.series[i].title().to_lowercase());
+                    if desc {
+                        shown.reverse();
+                    }
+                }
+                LibrarySort::TotalChapters => {
+                    shown.sort_by_key(|&i| self.series[i].chapters.len());
+                    if desc {
+                        shown.reverse();
+                    }
+                }
+                LibrarySort::LastUpdate => {
+                    shown.sort_by_key(|&i| self.series[i].manga["lastUpdate"].as_i64().unwrap_or(0));
+                    if desc {
+                        shown.reverse();
+                    }
+                }
+                LibrarySort::DateAdded => {
+                    shown.sort_by_key(|&i| self.series[i].added_at);
+                    if desc {
+                        shown.reverse();
+                    }
+                }
+                LibrarySort::TrackerScore => {
+                    shown.sort_by(|&a, &b| self.series[a].tracker_score().total_cmp(&self.series[b].tracker_score()));
+                    if desc {
+                        shown.reverse();
+                    }
+                }
+                LibrarySort::Random => {
+                    shown.sort_by_key(|&i| random_key(seed, i));
+                }
             }
             self.shown = shown;
             self.built_view = Some(view_key);
@@ -1419,5 +1652,16 @@ mod tests {
         assert_eq!(super::day_label(0), "THU 1 JAN");
         assert_eq!(super::day_label(1_704_067_200_000), "MON 1 JAN"); // 2024-01-01
         assert_eq!(super::day_label(1_731_715_200_000), "SAT 16 NOV"); // 2024-11-16
+    }
+
+    #[test]
+    fn random_sort_is_deterministic_and_changes_with_seed() {
+        // The same seed and index always hash to the same key.
+        assert_eq!(super::random_key(7, 3), super::random_key(7, 3));
+        // A different seed reorders the indexes, while the same seed repeats.
+        let a: Vec<u64> = (0..32).map(|i| super::random_key(1, i)).collect();
+        let b: Vec<u64> = (0..32).map(|i| super::random_key(2, i)).collect();
+        assert_ne!(a, b);
+        assert_eq!((0..32).map(|i| super::random_key(1, i)).collect::<Vec<u64>>(), a);
     }
 }

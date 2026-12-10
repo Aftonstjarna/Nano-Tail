@@ -157,6 +157,46 @@ fn format_name(f: Format) -> &'static str {
     }
 }
 
+fn sort_name(s: crate::store::LibrarySort) -> &'static str {
+    match s {
+        crate::store::LibrarySort::LastRead => "last_read",
+        crate::store::LibrarySort::LatestChapter => "latest_chapter",
+        crate::store::LibrarySort::MostNew => "most_new",
+        crate::store::LibrarySort::Title => "title",
+        crate::store::LibrarySort::TotalChapters => "total_chapters",
+        crate::store::LibrarySort::LastUpdate => "last_update",
+        crate::store::LibrarySort::DateAdded => "date_added",
+        crate::store::LibrarySort::TrackerScore => "tracker_score",
+        crate::store::LibrarySort::Random => "random",
+    }
+}
+
+fn sort_from(s: &str) -> crate::store::LibrarySort {
+    match s {
+        "latest_chapter" => crate::store::LibrarySort::LatestChapter,
+        "most_new" => crate::store::LibrarySort::MostNew,
+        "title" => crate::store::LibrarySort::Title,
+        "total_chapters" => crate::store::LibrarySort::TotalChapters,
+        "last_update" => crate::store::LibrarySort::LastUpdate,
+        "date_added" => crate::store::LibrarySort::DateAdded,
+        "tracker_score" => crate::store::LibrarySort::TrackerScore,
+        "random" => crate::store::LibrarySort::Random,
+        _ => crate::store::LibrarySort::LastRead,
+    }
+}
+
+fn tri(v: crate::store::TriState) -> Sql {
+    int(v as i64)
+}
+
+fn tri_from(n: i64) -> crate::store::TriState {
+    match n {
+        1 => crate::store::TriState::Include,
+        2 => crate::store::TriState::Exclude,
+        _ => crate::store::TriState::Ignore,
+    }
+}
+
 fn settings(d: &Data) -> Settings {
     let (p, n, s) = (&d.prefs, &d.prefs.nsfw, &d.sync);
     let opt = |v: Option<u32>| v.map_or(Sql::Null, |v| int(v as i64));
@@ -264,6 +304,15 @@ fn settings(d: &Data) -> Settings {
             ("sync.device_id", text(&s.device_id)),
             ("sync.cursor", int(s.cursor)),
             ("sync.v1_etag", text(&s.v1_etag)),
+            ("library_sort", text(sort_name(p.library_sort))),
+            ("library_sort_desc", flag(p.library_sort_desc)),
+            ("library_random_seed", int(p.library_random_seed)),
+            ("library_filters.downloaded", tri(p.library_filters.downloaded)),
+            ("library_filters.unread", tri(p.library_filters.unread)),
+            ("library_filters.started", tri(p.library_filters.started)),
+            ("library_filters.bookmarked", tri(p.library_filters.bookmarked)),
+            ("library_filters.completed", tri(p.library_filters.completed)),
+            ("library_filters.tracked", tri(p.library_filters.tracked)),
         ],
         ..Default::default()
     };
@@ -438,6 +487,15 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     d.sync.device_id = txt("sync.device_id", &d.sync.device_id);
     d.sync.cursor = num("sync.cursor", d.sync.cursor);
     d.sync.v1_etag = txt("sync.v1_etag", &d.sync.v1_etag);
+    p.library_sort = sort_from(&txt("library_sort", "last_read"));
+    p.library_sort_desc = on("library_sort_desc", p.library_sort_desc);
+    p.library_random_seed = num("library_random_seed", p.library_random_seed);
+    p.library_filters.downloaded = tri_from(num("library_filters.downloaded", p.library_filters.downloaded as i64));
+    p.library_filters.unread = tri_from(num("library_filters.unread", p.library_filters.unread as i64));
+    p.library_filters.started = tri_from(num("library_filters.started", p.library_filters.started as i64));
+    p.library_filters.bookmarked = tri_from(num("library_filters.bookmarked", p.library_filters.bookmarked as i64));
+    p.library_filters.completed = tri_from(num("library_filters.completed", p.library_filters.completed as i64));
+    p.library_filters.tracked = tri_from(num("library_filters.tracked", p.library_filters.tracked as i64));
     d.prefs.fonts = fonts.into_iter().collect();
     for (key, sub, value) in items {
         let word = || if let Sql::Text(t) = &value { Some(t.clone()) } else { None };
@@ -1031,6 +1089,17 @@ mod tests {
                 nsfw_sources: vec!["5".into(), "6".into()],
                 mixed_sources: vec!["7".into()],
                 nsfw_categories: vec![2, 1],
+                library_sort: crate::store::LibrarySort::DateAdded,
+                library_sort_desc: true,
+                library_random_seed: 42,
+                library_filters: crate::store::LibraryFilters {
+                    downloaded: crate::store::TriState::Include,
+                    unread: crate::store::TriState::Exclude,
+                    started: crate::store::TriState::Include,
+                    bookmarked: crate::store::TriState::Exclude,
+                    completed: crate::store::TriState::Exclude,
+                    tracked: crate::store::TriState::Include,
+                },
             },
             sync: Config { host: "http://sync".into(), key: "k".into(), device_id: "d".into(), cursor: 15, v1_etag: "e".into() },
             repos: vec![Repo { url: "https://r.example/index.json".into(), name: "R".into(), key: "ab".repeat(32) }],
@@ -1171,6 +1240,10 @@ mod tests {
         expected.prefs.custom_theme = Default::default();
         expected.prefs.reader_filter = Default::default();
         (expected.prefs.migrate_skip_chapters, expected.prefs.migrate_skip_categories, expected.prefs.migrate_delete_downloads) = (false, false, false);
+        expected.prefs.library_sort = crate::store::LibrarySort::LastRead;
+        expected.prefs.library_sort_desc = false;
+        expected.prefs.library_random_seed = 0;
+        expected.prefs.library_filters = Default::default();
         for l in expected.trackers.values_mut() {
             l.score_format.clear();
         }
