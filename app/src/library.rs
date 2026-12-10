@@ -1110,6 +1110,7 @@ impl Library {
                     for chapter in chapters {
                         crate::downloads::remove_after_read(source, manga, chapter, store);
                     }
+                    store.sync_tracks_on_mark_read(&source.id, manga["url"].as_str().unwrap_or_default(), cx);
                 }
             }
         });
@@ -1823,6 +1824,9 @@ impl Library {
         self.store.update(cx, |store, cx| {
             for (source, name, manga, urls) in &targets {
                 store.update(source, name, manga, cx, |s| s.mark(urls, read));
+                if read {
+                    store.sync_tracks_on_mark_read(source, manga["url"].as_str().unwrap_or_default(), cx);
+                }
             }
         });
         crate::sync::run(self.store.clone(), cx);

@@ -2220,6 +2220,60 @@ impl Render for Settings {
                     .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Push each linked tracker's progress when you finish a chapter.")),
             )
             .child(div().flex_none().flex().gap(u(6.)).child(auto_track_chip("track-auto-off", "Off", false, self.store.clone())).child(auto_track_chip("track-auto-on", "On", true, self.store.clone())));
+        let mark_track = self.store.read(cx).prefs().auto_update_track_on_mark_read;
+        let mark_track_chip = |id: &'static str, label: &'static str, value: crate::store::AutoTrackOnMarkRead, store: Entity<Store>| {
+            small_button(id, label, mark_track == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_update_track_on_mark_read = value)))
+        };
+        let mark_track_row = div()
+            .w_full()
+            .py(u(14.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Update on mark read"))
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Update linked trackers when you manually mark chapters read.")),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap(u(6.))
+                    .child(mark_track_chip("track-mark-never", "Never", crate::store::AutoTrackOnMarkRead::Never, self.store.clone()))
+                    .child(mark_track_chip("track-mark-ask", "Ask", crate::store::AutoTrackOnMarkRead::Ask, self.store.clone()))
+                    .child(mark_track_chip("track-mark-always", "Always", crate::store::AutoTrackOnMarkRead::Always, self.store.clone())),
+            );
+        let smart_track = !self.store.read(cx).prefs().no_smart_track_sync;
+        let smart_track_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
+            small_button(id, label, smart_track == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.no_smart_track_sync = !value)))
+        };
+        let smart_track_row = div()
+            .w_full()
+            .py(u(14.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Smart tracker sync"))
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Fetch latest progress, status, and score from each tracker before pushing updates so newer changes from other devices aren't overwritten.")),
+            )
+            .child(div().flex_none().flex().gap(u(6.)).child(smart_track_chip("track-smart-off", "Off", false, self.store.clone())).child(smart_track_chip("track-smart-on", "On", true, self.store.clone())));
         let track_add = self.store.read(cx).prefs().track_on_add;
         let track_add_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
             small_button(id, label, track_add == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.track_on_add = value)))
@@ -2248,6 +2302,8 @@ impl Render for Settings {
             .border_t_1()
             .border_color(rgb(crate::theme().outline_variant))
             .child(auto_track_row)
+            .child(mark_track_row)
+            .child(smart_track_row)
             .child(track_add_row)
             .children(trackers)
             .when(!self.track_note.is_empty(), |d| d.child(div().pt(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(self.track_note.clone())))
@@ -2273,7 +2329,7 @@ impl Render for Settings {
         let show_downloads = show(SettingsTab::Library, "Downloads", "auto download location folder cbz pages remove read bookmarked exclude categories slots speed limit ahead hash");
         let show_library_updates = show(SettingsTab::Library, "Library updates", "check new chapters interval update categories smart skip unread unstarted completed badge refresh");
         let show_nsfw = show(SettingsTab::Library, "NSFW", "nsfw adult mature hide filter");
-        let show_tracking = show(SettingsTab::Services, "Tracking", "tracker anilist mal mangabaka mangaupdates shiksha login update read add");
+        let show_tracking = show(SettingsTab::Services, "Tracking", "tracker anilist mal mangabaka mangaupdates shiksha login update read mark read ask always never smart sync refresh add");
         let show_sync = show(SettingsTab::Services, "Sync", "sync server host key device");
         let show_backup = show(SettingsTab::Services, "Backup", "backup restore export import mihon tachiyomi");
         let show_updates = crate::update::current().is_some() && show(SettingsTab::Advanced, "Updates", "update version release check");

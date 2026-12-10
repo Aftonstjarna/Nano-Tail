@@ -517,6 +517,15 @@ pub enum ImageScale {
     Original,
 }
 
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoTrackOnMarkRead {
+    #[default]
+    Never,
+    Ask,
+    Always,
+}
+
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq, Eq, Debug)]
 pub struct CustomTheme {
     #[serde(default)]
@@ -812,6 +821,12 @@ pub struct Prefs {
     /// Pushes each linked tracker's progress after reading.
     #[serde(default)]
     pub auto_update_track: bool,
+    /// Automatically updates or prompts linked trackers when manually marking chapters read.
+    #[serde(default)]
+    pub auto_update_track_on_mark_read: AutoTrackOnMarkRead,
+    /// Disables fetching latest remote progress before pushing tracker updates.
+    #[serde(default)]
+    pub no_smart_track_sync: bool,
     /// Automatically links signed-in trackers on exact title match when adding a series.
     #[serde(default)]
     pub track_on_add: bool,
@@ -1606,19 +1621,83 @@ impl Store {
         cx.notify();
     }
 
+    fn pending_track_chapter(series: &Series, signed_in: impl Fn(i64) -> bool) -> Option<f32> {
+        let read = series.read_number();
+        if read <= 0. {
+            return None;
+        }
+        series
+            .tracks
+            .iter()
+            .any(|t| signed_in(t.tracker) && t.last_read < read)
+            .then_some(read)
+    }
+
+    /// Returns the series' highest read chapter number if any linked, signed-in tracker lags behind it.
+    pub fn needs_track_update(&self, source: &str, url: &str) -> Option<f32> {
+        let series = self.get(source, url)?;
+        Self::pending_track_chapter(series, |id| self.login(id).is_some())
+    }
+
     /// Pushes each linked tracker's progress after reading, when auto-update is on.
     pub fn sync_tracks(&mut self, source: &str, url: &str, cx: &mut Context<Self>) {
-        if !self.prefs().auto_update_track {
-            return;
+        if self.prefs().auto_update_track {
+            self.sync_tracks_now(source, url, cx);
         }
+    }
+
+    /// Syncs linked trackers after manually marking chapters read, when set to Always.
+    pub fn sync_tracks_on_mark_read(&mut self, source: &str, url: &str, cx: &mut Context<Self>) {
+        if self.prefs().auto_update_track_on_mark_read == AutoTrackOnMarkRead::Always {
+            self.sync_tracks_now(source, url, cx);
+        }
+    }
+
+    /// Advances every linked, signed-in tracker that trails `read_number()`, using smart remote sync when enabled.
+    pub fn sync_tracks_now(&mut self, source: &str, url: &str, cx: &mut Context<Self>) {
         let Some(series) = self.get(source, url) else { return };
         let read = series.read_number();
+        if read <= 0. {
+            return;
+        }
+        let smart = !self.prefs().no_smart_track_sync;
         let key = (source.to_string(), url.to_string());
-        for mut t in series.tracks.clone() {
-            if t.last_read < read {
-                t.last_read = read;
-                self.push_track(key.clone(), t, cx);
+        for t in series.tracks.clone() {
+            if t.last_read >= read {
+                continue;
             }
+            let Some(login) = self.login(t.tracker).cloned() else { continue };
+            let tracker = t.tracker;
+            let key = key.clone();
+            cx.spawn(async move |this, cx| {
+                let mut t = t;
+                let (fresh, result) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        crate::track::signed_in(tracker, login, move |l| {
+                            crate::track::sync_progress(l, &mut t, read, now_ms(), smart)?;
+                            Ok(t)
+                        })
+                    })
+                    .await;
+                let _ = this.update(cx, |store, cx| {
+                    if let Some(l) = fresh {
+                        store.set_login(tracker, Some(l), cx);
+                    }
+                    match result {
+                        Ok(t) => {
+                            store.put_track(&key, t, cx);
+                            store.track_error = None;
+                        }
+                        Err(e) => {
+                            eprintln!("{}: {e}", crate::track::name(tracker));
+                            store.track_error = Some(format!("{}: {e}", crate::track::name(tracker)));
+                            cx.notify();
+                        }
+                    }
+                });
+            })
+            .detach();
         }
     }
 
@@ -2297,6 +2376,36 @@ mod tests {
             series[1].progress.as_ref().map(|p| p.chapter_url.as_str()),
             Some("/c2")
         );
+    }
+
+    #[test]
+    fn auto_track_on_mark_read_round_trips_and_detects_lagging_trackers() {
+        for mode in [AutoTrackOnMarkRead::Never, AutoTrackOnMarkRead::Ask, AutoTrackOnMarkRead::Always] {
+            let encoded = serde_json::to_string(&mode).unwrap();
+            let back: AutoTrackOnMarkRead = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(back, mode);
+        }
+
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/a" }));
+        s.chapters = Arc::new(vec![
+            json!({ "url": "/c3", "chapterNumber": 3.0 }),
+            json!({ "url": "/c2", "chapterNumber": 2.0 }),
+            json!({ "url": "/c1", "chapterNumber": 1.0 }),
+        ]);
+        s.tracks = vec![Track { tracker: 1, last_read: 1., ..Track::default() }];
+
+        // Nothing read yet: no update needed.
+        assert_eq!(Store::pending_track_chapter(&s, |id| id == 1), None);
+
+        // Chapter 2 marked read while tracker 1 is at 1 (signed in): returns 2.0.
+        s.mark(&["/c2".into()], true);
+        assert_eq!(Store::pending_track_chapter(&s, |id| id == 1), Some(2.0));
+        // Signed-out tracker does not trigger prompt.
+        assert_eq!(Store::pending_track_chapter(&s, |_| false), None);
+
+        // Once tracker catches up to chapter 2, prompt is no longer needed.
+        s.tracks[0].last_read = 2.0;
+        assert_eq!(Store::pending_track_chapter(&s, |id| id == 1), None);
     }
 
     #[test]

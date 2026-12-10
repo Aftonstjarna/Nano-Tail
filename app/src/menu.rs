@@ -158,7 +158,13 @@ impl SeriesMenu {
     }
 
     fn mark_all(&mut self, urls: &[String], read: bool, cx: &mut Context<Self>) {
+        let key = self.open.as_ref().map(|(t, _)| (t.source.id.clone(), t.url().to_string()));
         self.edit(cx, |s| s.mark(urls, read));
+        if read
+            && let Some((source_id, url)) = key
+        {
+            self.store.update(cx, |s, cx| s.sync_tracks_on_mark_read(&source_id, &url, cx));
+        }
         self.close(cx);
     }
 }

@@ -28,6 +28,7 @@ pub struct Tracking {
     results: Vec<Found>,
     cache: Entity<ImageCache>,
     covers: Covers,
+    refresh_pending: usize,
     status: SharedString,
     _subs: Vec<Subscription>,
 }
@@ -79,7 +80,64 @@ impl Tracking {
             })
             .detach();
         }
-        Tracking { store, key, title, query, chapters: HashMap::new(), scores: HashMap::new(), searching: None, results: vec![], cache, covers: Covers::default(), status: "".into(), _subs: subs }
+        let mut view = Tracking {
+            store,
+            key,
+            title,
+            query,
+            chapters: HashMap::new(),
+            scores: HashMap::new(),
+            searching: None,
+            results: vec![],
+            cache,
+            covers: Covers::default(),
+            refresh_pending: 0,
+            status: "".into(),
+            _subs: subs,
+        };
+        view.refresh_all(cx);
+        view
+    }
+
+    fn refresh_all(&mut self, cx: &mut Context<Self>) {
+        let Some(series) = self.store.read(cx).get(&self.key.0, &self.key.1) else { return };
+        let tracks = series.tracks.clone();
+        for mut t in tracks {
+            let tracker = t.tracker;
+            let Some(login) = self.store.read(cx).login(tracker).cloned() else { continue };
+            self.refresh_pending += 1;
+            let key = self.key.clone();
+            cx.spawn(async move |this, cx| {
+                let (fresh, result) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        track::signed_in(tracker, login, |l| {
+                            let listed = track::fetch_entry(l, &mut t)?;
+                            Ok(listed.then_some(t))
+                        })
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.refresh_pending = this.refresh_pending.saturating_sub(1);
+                    if let Some(l) = fresh {
+                        this.store.update(cx, |s, cx| s.set_login(tracker, Some(l), cx));
+                    }
+                    match result {
+                        Ok(Some(updated)) => {
+                            this.store.update(cx, |s, cx| s.put_track(&key, updated, cx));
+                            this.status = "".into();
+                        }
+                        Ok(None) => {}
+                        Err(e) => this.status = e.into(),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        if self.refresh_pending > 0 {
+            cx.notify();
+        }
     }
 
     fn track(&self, tracker: i64, cx: &Context<Self>) -> Option<Track> {
@@ -461,7 +519,22 @@ impl Render for Tracking {
                     .pb(u(8.))
                     .flex()
                     .items_center()
+                    .gap(u(8.))
                     .child(div().flex_1().min_w_0().truncate().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(crate::theme().on_surface)).child("Tracking"))
+                    .when(
+                        self.store
+                            .read(cx)
+                            .get(&self.key.0, &self.key.1)
+                            .is_some_and(|s| !s.tracks.is_empty()),
+                        |d| {
+                            let busy = self.refresh_pending > 0;
+                            d.child(small_button("tracking-refresh", if busy { "Refreshing…" } else { "Refresh" }, busy).on_click(cx.listener(|this, _, _, cx| {
+                                if this.refresh_pending == 0 {
+                                    this.refresh_all(cx);
+                                }
+                            })))
+                        },
+                    )
                     .child(small_button("tracking-close", "Close", false).on_click(cx.listener(|_, _, _, cx| cx.emit(Close)))),
             )
             .child(

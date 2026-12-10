@@ -237,6 +237,22 @@ fn tri(v: crate::store::TriState) -> Sql {
     int(v as i64)
 }
 
+fn auto_track_mark_name(v: crate::store::AutoTrackOnMarkRead) -> &'static str {
+    match v {
+        crate::store::AutoTrackOnMarkRead::Never => "never",
+        crate::store::AutoTrackOnMarkRead::Ask => "ask",
+        crate::store::AutoTrackOnMarkRead::Always => "always",
+    }
+}
+
+fn auto_track_mark_from(s: &str) -> crate::store::AutoTrackOnMarkRead {
+    match s {
+        "ask" => crate::store::AutoTrackOnMarkRead::Ask,
+        "always" => crate::store::AutoTrackOnMarkRead::Always,
+        _ => crate::store::AutoTrackOnMarkRead::Never,
+    }
+}
+
 fn tri_from(n: i64) -> crate::store::TriState {
     match n {
         1 => crate::store::TriState::Include,
@@ -355,6 +371,8 @@ fn settings(d: &Data) -> Settings {
             ("remove_after_read", flag(p.remove_after_read)),
             ("auto_download_unread_only", flag(p.auto_download_unread_only)),
             ("auto_update_track", flag(p.auto_update_track)),
+            ("auto_update_track_on_mark_read", text(auto_track_mark_name(p.auto_update_track_on_mark_read))),
+            ("no_smart_track_sync", flag(p.no_smart_track_sync)),
             ("track_on_add", flag(p.track_on_add)),
             ("download_slots", int(p.download_slots as i64)),
             ("download_speed_limit", int(p.download_speed_limit)),
@@ -618,6 +636,8 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.remove_after_read = on("remove_after_read", p.remove_after_read);
     p.auto_download_unread_only = on("auto_download_unread_only", p.auto_download_unread_only);
     p.auto_update_track = on("auto_update_track", p.auto_update_track);
+    p.auto_update_track_on_mark_read = auto_track_mark_from(&txt("auto_update_track_on_mark_read", "never"));
+    p.no_smart_track_sync = on("no_smart_track_sync", p.no_smart_track_sync);
     p.track_on_add = on("track_on_add", p.track_on_add);
     p.download_slots = num("download_slots", p.download_slots as i64) as u32;
     p.download_speed_limit = num("download_speed_limit", p.download_speed_limit);
@@ -1325,6 +1345,8 @@ mod tests {
                 remove_exclude_categories: vec![1, 2],
                 auto_download_unread_only: true,
                 auto_update_track: true,
+                auto_update_track_on_mark_read: crate::store::AutoTrackOnMarkRead::Ask,
+                no_smart_track_sync: true,
                 track_on_add: true,
                 auto_download_include: vec![1],
                 auto_download_exclude: vec![2],
@@ -1497,6 +1519,8 @@ mod tests {
         expected.prefs.remove_exclude_categories.clear();
         expected.prefs.auto_download_unread_only = false;
         expected.prefs.auto_update_track = false;
+        expected.prefs.auto_update_track_on_mark_read = crate::store::AutoTrackOnMarkRead::Never;
+        expected.prefs.no_smart_track_sync = false;
         expected.prefs.track_on_add = false;
         expected.prefs.auto_download_include.clear();
         expected.prefs.auto_download_exclude.clear();

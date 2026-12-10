@@ -105,6 +105,7 @@ pub struct MangaView {
     dl_closed: Option<std::time::Instant>,
     /// How far each tracker icon's colour has filled, for the ones that have been hovered
     link_fills: std::collections::HashMap<i64, Fill>,
+    track_prompt: Option<f32>,
     two_pane_seen: bool,
     _subs: Vec<Subscription>,
 }
@@ -204,6 +205,7 @@ impl MangaView {
             dl_menu: false,
             dl_closed: None,
             link_fills: Default::default(),
+            track_prompt: None,
             updating: false,
             two_pane_seen: false,
             _subs: subs,
@@ -388,19 +390,35 @@ impl MangaView {
         self.end_selection(cx);
     }
 
-    /// Marks chapters read or unread, removing their downloads when the read-on-remove setting applies.
+    /// Marks chapters read or unread, removing their downloads and updating/prompting trackers as configured.
     fn mark_chapters(&mut self, urls: Vec<String>, read: bool, cx: &mut Context<Self>) {
         self.edit(cx, |s| s.mark(&urls, read));
-        if read {
+        if !read {
+            self.track_prompt = None;
+            return;
+        }
+        {
             let store = self.store.read(cx);
             for chapter in self.visible.iter() {
                 if urls.contains(&chapter["url"].as_str().unwrap_or_default().to_string()) {
                     crate::downloads::remove_after_read(&self.source, &self.manga, chapter, &store);
                 }
             }
-            drop(store);
-            let (source_id, url) = (self.source.id.clone(), self.url().to_string());
-            self.store.update(cx, move |s, cx| s.sync_tracks(&source_id, &url, cx));
+        }
+        let (source_id, url) = (self.source.id.clone(), self.url().to_string());
+        let mode = self.store.read(cx).prefs().auto_update_track_on_mark_read;
+        match mode {
+            crate::store::AutoTrackOnMarkRead::Always => {
+                self.track_prompt = None;
+                self.store.update(cx, move |s, cx| s.sync_tracks_now(&source_id, &url, cx));
+            }
+            crate::store::AutoTrackOnMarkRead::Ask => {
+                self.track_prompt = self.store.read(cx).needs_track_update(&source_id, &url);
+                cx.notify();
+            }
+            crate::store::AutoTrackOnMarkRead::Never => {
+                self.track_prompt = None;
+            }
         }
     }
 
@@ -1627,6 +1645,42 @@ impl Render for MangaView {
         self.items = items;
         let menu = self.row_menu(cx);
         let tracking = self.tracking.clone();
+        let track_prompt = self.track_prompt.map(|ch| {
+            let label = if (ch - ch.round()).abs() < 0.01 {
+                format!("Update trackers to ch. {}?", ch.round() as i64)
+            } else {
+                format!("Update trackers to ch. {ch}?")
+            };
+            let (source_id, url) = (self.source.id.clone(), self.url().to_string());
+            div()
+                .id("track-prompt")
+                .occlude()
+                .absolute()
+                .bottom(u(20.))
+                .right(u(24.))
+                .px(u(16.))
+                .py(u(12.))
+                .rounded(u(12.))
+                .border_1()
+                .border_color(rgb(crate::theme().outline))
+                .bg(rgb(crate::theme().surface_container_high))
+                .shadow_lg()
+                .flex()
+                .items_center()
+                .gap(u(12.))
+                .child(div().text_size(u(13.5)).text_color(rgb(crate::theme().on_surface)).child(label))
+                .child(pill("track-prompt-dismiss", "Dismiss", false).on_click(cx.listener(|this, _, _, cx| {
+                    this.track_prompt = None;
+                    cx.notify();
+                })))
+                .child(pill("track-prompt-update", "Update", true).on_click(cx.listener(move |this, _, _, cx| {
+                    this.track_prompt = None;
+                    let (source_id, url) = (source_id.clone(), url.clone());
+                    this.store.update(cx, move |s, cx| s.sync_tracks_now(&source_id, &url, cx));
+                    cx.notify();
+                })))
+                .into_any_element()
+        });
         if two_pane {
             let hero = self.hero(cx);
             let bar = self.bar(cx);
@@ -1661,6 +1715,7 @@ impl Render for MangaView {
                 )
                 .children(menu)
                 .children(tracking)
+                .children(track_prompt)
         } else {
             let this = cx.entity();
             div()
@@ -1670,6 +1725,7 @@ impl Render for MangaView {
                 .child(list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
                 .children(menu)
                 .children(tracking)
+                .children(track_prompt)
         }
     }
 }

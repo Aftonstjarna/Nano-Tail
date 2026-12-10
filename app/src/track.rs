@@ -731,43 +731,89 @@ pub fn best_exact_match<'a>(results: &'a [Found], title: &str) -> Option<&'a Fou
     results.iter().find(|f| norm(&f.title) == want)
 }
 
+/// Fetches the current entry from the tracker into `t`. Returns `Ok(true)` if the series is on your list.
+pub fn fetch_entry(login: &Login, t: &mut Track) -> Result<bool, String> {
+    match t.tracker {
+        KITSU => kitsu_entry(login, t).map(|o| o.is_some()),
+        MANGAUPDATES => Ok(mu_entry(login, t).is_some()),
+        MANGABAKA => mb_entry(login, t).map(|o| o.is_some()),
+        MAL => {
+            let v = mal_get(login, &format!("https://api.myanimelist.net/v2/manga/{}", t.media_id), &[("fields", "num_chapters,my_list_status{start_date,finish_date}")])?;
+            if let Some(total) = v["num_chapters"].as_i64().filter(|&n| n > 0) {
+                t.total = total;
+            }
+            let s = &v["my_list_status"];
+            Ok(s.is_object().then(|| {
+                t.status = if s["is_rereading"].as_bool() == Some(true) { 7 } else { mal_status_from(s["status"].as_str().unwrap_or("")) };
+                t.last_read = s["num_chapters_read"].as_f64().unwrap_or(0.) as f32;
+                t.score = s["score"].as_f64().unwrap_or(0.) as f32;
+                t.started = s["start_date"].as_str().map_or(0, ms_of);
+                t.finished = s["finish_date"].as_str().map_or(0, ms_of);
+            }).is_some())
+        }
+        _ => {
+            let v = graphql(
+                ANILIST_GRAPHQL,
+                login,
+                "query ($u: Int, $m: Int) { Page { mediaList(userId: $u, type: MANGA, mediaId: $m) { id status scoreRaw: score(format: POINT_100) progress private startedAt { year month day } completedAt { year month day } } } }",
+                json!({ "u": login.user_id, "m": t.media_id }),
+            )?;
+            Ok(v["Page"]["mediaList"].as_array().and_then(|a| a.first()).map(|e| {
+                t.library_id = e["id"].as_i64().unwrap_or(0);
+                t.status = anilist_status_from(e["status"].as_str().unwrap_or(""));
+                t.last_read = e["progress"].as_f64().unwrap_or(0.) as f32;
+                t.score = e["scoreRaw"].as_f64().unwrap_or(0.) as f32;
+                t.private = e["private"].as_bool().unwrap_or(false);
+                t.started = fuzzy_ms(&e["startedAt"]);
+                t.finished = fuzzy_ms(&e["completedAt"]);
+            }).is_some())
+        }
+    }
+}
+
+/// Merges newer remote state (if listed) with local metadata and advances up to `read`.
+/// Returns `(merged, should_push)` — `should_push` is false when remote is already at or ahead of `read`.
+pub fn merge_remote_and_advance(local: &Track, remote: Option<&Track>, read: f32, now: i64) -> (Track, bool) {
+    let mut merged = remote.cloned().unwrap_or_else(|| local.clone());
+    if merged.url.is_empty() {
+        merged.url = local.url.clone();
+    }
+    if merged.title.is_empty() {
+        merged.title = local.title.clone();
+    }
+    if merged.total == 0 {
+        merged.total = local.total;
+    }
+    let should_push = advance(&mut merged, read, now);
+    (merged, should_push)
+}
+
+/// Syncs `t` up to chapter `read`, optionally fetching remote progress first so fresher remote state isn't overwritten.
+pub fn sync_progress(login: &Login, t: &mut Track, read: f32, now: i64, smart: bool) -> Result<bool, String> {
+    if smart {
+        let mut remote = t.clone();
+        let listed = fetch_entry(login, &mut remote)?;
+        let (merged, should_push) = merge_remote_and_advance(t, listed.then_some(&remote), read, now);
+        *t = merged;
+        if should_push {
+            push(login, t)?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    } else if advance(t, read, now) {
+        push(login, t)?;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
 /// Links a series to `found`, keeping your entry there or adding one, and catches it up to `read`.
 pub fn bind(tracker: i64, login: &Login, found: &Found, read: f32) -> Result<Track, String> {
     let mut t = Track { tracker, media_id: found.id, url: found.url.clone(), title: found.title.clone(), total: found.chapters, ..Track::default() };
-    let listed = if tracker == KITSU {
-        kitsu_entry(login, &mut t)?
-    } else if tracker == MANGAUPDATES {
-        mu_entry(login, &mut t)
-    } else if tracker == MANGABAKA {
-        mb_entry(login, &mut t)?
-    } else if tracker == MAL {
-        let v = mal_get(login, &format!("https://api.myanimelist.net/v2/manga/{}", found.id), &[("fields", "num_chapters,my_list_status{start_date,finish_date}")])?;
-        let s = &v["my_list_status"];
-        s.is_object().then(|| {
-            t.status = if s["is_rereading"].as_bool() == Some(true) { 7 } else { mal_status_from(s["status"].as_str().unwrap_or("")) };
-            t.last_read = s["num_chapters_read"].as_f64().unwrap_or(0.) as f32;
-            t.score = s["score"].as_f64().unwrap_or(0.) as f32;
-            t.started = s["start_date"].as_str().map_or(0, ms_of);
-            t.finished = s["finish_date"].as_str().map_or(0, ms_of);
-        })
-    } else {
-        let v = graphql(
-            ANILIST_GRAPHQL,
-            login,
-            "query ($u: Int, $m: Int) { Page { mediaList(userId: $u, type: MANGA, mediaId: $m) { id status scoreRaw: score(format: POINT_100) progress private startedAt { year month day } completedAt { year month day } } } }",
-            json!({ "u": login.user_id, "m": found.id }),
-        )?;
-        v["Page"]["mediaList"].as_array().and_then(|a| a.first()).map(|e| {
-            t.library_id = e["id"].as_i64().unwrap_or(0);
-            t.status = anilist_status_from(e["status"].as_str().unwrap_or(""));
-            t.last_read = e["progress"].as_f64().unwrap_or(0.) as f32;
-            t.score = e["scoreRaw"].as_f64().unwrap_or(0.) as f32;
-            t.private = e["private"].as_bool().unwrap_or(false);
-            t.started = fuzzy_ms(&e["startedAt"]);
-            t.finished = fuzzy_ms(&e["completedAt"]);
-        })
-    };
-    if listed.is_none() {
+    let listed = fetch_entry(login, &mut t)?;
+    if !listed {
         t.status = plan(tracker);
         if tracker == MANGAUPDATES {
             // MangaUpdates only updates series already on a list.
@@ -775,8 +821,8 @@ pub fn bind(tracker: i64, login: &Login, found: &Found, read: f32) -> Result<Tra
         }
     }
     let caught_up = advance(&mut t, read, now_ms());
-    if listed.is_none() || caught_up {
-        if tracker == MANGABAKA && listed.is_none() {
+    if !listed || caught_up {
+        if tracker == MANGABAKA && !listed {
             mb_add(login, &t)?;
         } else {
             push(login, &mut t)?;
@@ -1386,5 +1432,52 @@ mod tests {
         assert_eq!(best_exact_match(&list, "Dara-san of Reiwa").map(|f| f.id), Some(1));
         assert_eq!(best_exact_match(&[hit(4, "Dara-san of Reiwa: Extra")], "Dara-san of Reiwa").map(|f| f.id), None);
         assert_eq!(best_exact_match(&list, "   ").map(|f| f.id), None);
+    }
+
+    #[test]
+    fn smart_tracker_merge_keeps_ahead_remote_and_advances_behind_remote() {
+        let local = Track {
+            tracker: MAL,
+            media_id: 42,
+            url: "https://myanimelist.net/manga/42".into(),
+            title: "Series".into(),
+            last_read: 5.,
+            total: 12,
+            score: 0.,
+            status: READING,
+            ..Track::default()
+        };
+        let ahead_remote = Track {
+            tracker: MAL,
+            media_id: 42,
+            last_read: 9.,
+            score: 8.,
+            status: READING,
+            started: 123,
+            ..Track::default()
+        };
+        // Remote already ahead of local ch 6: keep remote score/progress and skip pushing.
+        let (merged, should_push) = merge_remote_and_advance(&local, Some(&ahead_remote), 6., 999);
+        assert!(!should_push);
+        assert_eq!((merged.last_read, merged.score, merged.total), (9., 8., 12));
+        assert_eq!(merged.url, local.url);
+
+        // Remote behind ch 12 with an existing score: preserve score, advance to Completed, and push.
+        let behind_remote = Track {
+            tracker: MAL,
+            media_id: 42,
+            last_read: 4.,
+            score: 9.,
+            status: 6, // plan to read
+            ..Track::default()
+        };
+        let (merged, should_push) = merge_remote_and_advance(&local, Some(&behind_remote), 12., 500);
+        assert!(should_push);
+        assert_eq!((merged.last_read, merged.score, merged.status, merged.finished), (12., 9., COMPLETED, 500));
+
+        // Unlisted remotely: falls back to local track and pushes.
+        let (merged, should_push) = merge_remote_and_advance(&local, None, 7., 700);
+        assert!(should_push);
+        assert_eq!(merged.last_read, 7.);
     }
 }
