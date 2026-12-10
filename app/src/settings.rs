@@ -613,6 +613,43 @@ impl Render for Settings {
             .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Skip categories"))
             .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("New chapters in a chosen category are never auto-downloaded."))
             .child(div().flex().flex_wrap().gap(u(8.)).children(exclude_rows));
+        let interval = self.store.read(cx).prefs().library_update_interval_hours;
+        let interval_chip = |id: &'static str, label: &'static str, value: i64, store: Entity<Store>| {
+            small_button(id, label, interval == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.library_update_interval_hours = value)))
+        };
+        let interval_row = row(
+            "Check for new chapters",
+            "How often the library checks sources for new chapters. Every launch is the default.".into(),
+            div().child(interval_chip("int-0", "Every launch", 0, self.store.clone())).child(interval_chip("int-12", "12 h", 12, self.store.clone())).child(interval_chip("int-24", "24 h", 24, self.store.clone())).child(interval_chip("int-48", "48 h", 48, self.store.clone())).child(interval_chip("int-72", "72 h", 72, self.store.clone())).child(interval_chip("int-168", "Weekly", 168, self.store.clone())),
+        );
+        let upd_include = self.store.read(cx).prefs().library_update_include.clone();
+        let upd_include_rows: Vec<_> = cats.iter().map(|c| {
+            let (order, on, store) = (c.order, upd_include.contains(&c.order), self.store.clone());
+            small_button(("upd-include", order as usize), c.name.clone(), on).on_click(move |_, _, cx| {
+                store.update(cx, |s, cx| s.edit_prefs(cx, |p| match p.library_update_include.iter().position(|o| *o == order) {
+                    Some(i) => _ = p.library_update_include.remove(i),
+                    None => p.library_update_include.push(order),
+                }))
+            })
+        }).collect();
+        let upd_include_cats = div().w_full().py(u(14.)).border_b_1().border_color(rgb(crate::theme().outline_variant)).flex().flex_col()
+            .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Update in categories"))
+            .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Leave empty to check every category."))
+            .child(div().flex().flex_wrap().gap(u(8.)).children(upd_include_rows));
+        let upd_exclude = self.store.read(cx).prefs().library_update_exclude.clone();
+        let upd_exclude_rows: Vec<_> = cats.iter().map(|c| {
+            let (order, on, store) = (c.order, upd_exclude.contains(&c.order), self.store.clone());
+            small_button(("upd-exclude", order as usize), c.name.clone(), on).on_click(move |_, _, cx| {
+                store.update(cx, |s, cx| s.edit_prefs(cx, |p| match p.library_update_exclude.iter().position(|o| *o == order) {
+                    Some(i) => _ = p.library_update_exclude.remove(i),
+                    None => p.library_update_exclude.push(order),
+                }))
+            })
+        }).collect();
+        let upd_exclude_cats = div().w_full().py(u(14.)).border_b_1().border_color(rgb(crate::theme().outline_variant)).flex().flex_col()
+            .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Skip categories"))
+            .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Series in a chosen category are never checked."))
+            .child(div().flex().flex_wrap().gap(u(8.)).children(upd_exclude_rows));
         let nsfw = self.store.read(cx).prefs().nsfw;
         let toggle = |id: &'static str, title: &'static str, note: &'static str, on: bool, locked: bool, nested: bool, flip: fn(&mut crate::store::Nsfw), store: Entity<Store>| {
             let row = checkbox(id, title, note, on, locked, nested);
@@ -1723,6 +1760,7 @@ impl Render for Settings {
         let show_reading = show(SettingsTab::Reading, "Reading", "reading mode ltr rtl vertical paged single double page layout spacing gap scrubber position height tap zones fullscreen skip read duplicate chapters");
         let show_categories = show(SettingsTab::Library, "Categories", "category tabs organize library picker dial tabs shelves categorized display sort");
         let show_downloads = show(SettingsTab::Library, "Downloads", "auto download location folder cbz pages remove read bookmarked exclude categories slots speed limit");
+        let show_library_updates = show(SettingsTab::Library, "Library updates", "check new chapters interval update categories");
         let show_nsfw = show(SettingsTab::Library, "NSFW", "nsfw adult mature hide filter");
         let show_tracking = show(SettingsTab::Services, "Tracking", "tracker anilist mal mangabaka mangaupdates shiksha login update read");
         let show_sync = show(SettingsTab::Services, "Sync", "sync server host key device");
@@ -1736,6 +1774,7 @@ impl Render for Settings {
             || show_reading
             || show_categories
             || show_downloads
+            || show_library_updates
             || show_nsfw
             || show_tracking
             || show_sync
@@ -1826,6 +1865,7 @@ impl Render for Settings {
             })
             .when(show_categories, |d| d.child(section("Categories")).child(categories))
             .when(show_downloads, |d| d.child(section("Downloads")).child(downloads).child(unread_row).child(include_cats).child(skip_cats).child(location).child(kind).child(slots_row).child(speed_row).child(remove_read_row).child(remove_bookmarked_row).child(remove_offset_row).child(exclude_cats))
+            .when(show_library_updates, |d| d.child(section("Library updates")).child(interval_row).child(upd_include_cats).child(upd_exclude_cats))
             .when(show_nsfw, |d| d.child(section("NSFW")).child(nsfw_rows).child(nsfw_categories).child(nsfw_note))
             .when(show_tracking, |d| d.child(section("Tracking")).child(tracking))
             .when(show_sync, |d| d.child(section("Sync")).child(sync))

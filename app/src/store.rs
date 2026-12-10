@@ -735,6 +735,18 @@ pub struct Prefs {
     pub chapters_oldest_first: bool,
     #[serde(default)]
     pub updates_off: bool,
+    /// Library update interval in hours; 0 checks every launch.
+    #[serde(default)]
+    pub library_update_interval_hours: i64,
+    /// When the library last checked for new chapters.
+    #[serde(default)]
+    pub library_update_check: i64,
+    /// Categories the library update is limited to; empty means every category.
+    #[serde(default)]
+    pub library_update_include: Vec<i64>,
+    /// Categories the library update never touches.
+    #[serde(default)]
+    pub library_update_exclude: Vec<i64>,
     #[serde(default)]
     pub last_update_check: i64,
     #[serde(default)]

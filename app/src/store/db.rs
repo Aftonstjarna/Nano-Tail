@@ -319,6 +319,8 @@ fn settings(d: &Data) -> Settings {
             ("reader_fullscreen", flag(p.reader_fullscreen)),
             ("chapters_oldest_first", flag(p.chapters_oldest_first)),
             ("updates_off", flag(p.updates_off)),
+            ("library_update_interval_hours", int(p.library_update_interval_hours)),
+            ("library_update_check", int(p.library_update_check)),
             ("migrate_skip_chapters", flag(p.migrate_skip_chapters)),
             ("migrate_skip_categories", flag(p.migrate_skip_categories)),
             ("migrate_delete_downloads", flag(p.migrate_delete_downloads)),
@@ -380,6 +382,12 @@ fn settings(d: &Data) -> Settings {
     }
     if !p.auto_download_exclude.is_empty() {
         list("auto_download_exclude", "", p.auto_download_exclude.iter().map(|c| int(*c)).collect());
+    }
+    if !p.library_update_include.is_empty() {
+        list("library_update_include", "", p.library_update_include.iter().map(|c| int(*c)).collect());
+    }
+    if !p.library_update_exclude.is_empty() {
+        list("library_update_exclude", "", p.library_update_exclude.iter().map(|c| int(*c)).collect());
     }
     for (key, map) in [("languages", &d.languages), ("sites", &d.sites)] {
         for (name, values) in map {
@@ -517,6 +525,8 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.reader_fullscreen = on("reader_fullscreen", p.reader_fullscreen);
     p.chapters_oldest_first = on("chapters_oldest_first", p.chapters_oldest_first);
     p.updates_off = on("updates_off", p.updates_off);
+    p.library_update_interval_hours = num("library_update_interval_hours", p.library_update_interval_hours);
+    p.library_update_check = num("library_update_check", p.library_update_check);
     p.migrate_skip_chapters = on("migrate_skip_chapters", p.migrate_skip_chapters);
     p.migrate_skip_categories = on("migrate_skip_categories", p.migrate_skip_categories);
     p.migrate_delete_downloads = on("migrate_delete_downloads", p.migrate_delete_downloads);
@@ -587,6 +597,16 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
             "auto_download_exclude" => {
                 if let Sql::Integer(c) = value {
                     d.prefs.auto_download_exclude.push(c);
+                }
+            }
+            "library_update_include" => {
+                if let Sql::Integer(c) = value {
+                    d.prefs.library_update_include.push(c);
+                }
+            }
+            "library_update_exclude" => {
+                if let Sql::Integer(c) = value {
+                    d.prefs.library_update_exclude.push(c);
                 }
             }
             "languages" | "sites" => {
@@ -1169,6 +1189,10 @@ mod tests {
                 auto_update_track: true,
                 auto_download_include: vec![1],
                 auto_download_exclude: vec![2],
+                library_update_interval_hours: 24,
+                library_update_check: 5,
+                library_update_include: vec![1],
+                library_update_exclude: vec![2],
                 download_slots: 3,
                 download_speed_limit: 512,
                 fonts: [("ui".to_string(), "Inter".to_string())].into(),
@@ -1323,6 +1347,10 @@ mod tests {
         expected.prefs.auto_update_track = false;
         expected.prefs.auto_download_include.clear();
         expected.prefs.auto_download_exclude.clear();
+        expected.prefs.library_update_interval_hours = 0;
+        expected.prefs.library_update_check = 0;
+        expected.prefs.library_update_include.clear();
+        expected.prefs.library_update_exclude.clear();
         expected.prefs.download_slots = 0;
         expected.prefs.download_speed_limit = 0;
         expected.prefs.double_page = false;

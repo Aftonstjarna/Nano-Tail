@@ -39,7 +39,7 @@ impl gpui::Global for Shared {}
 pub fn refresh(cx: &mut gpui::App) {
     if let Some(shared) = cx.try_global::<Shared>() {
         let library = shared.0.clone();
-        library.update(cx, |library, cx| library.check_for_updates(cx));
+        library.update(cx, |library, cx| library.check_for_updates(true, cx));
     }
 }
 
@@ -451,7 +451,7 @@ impl Library {
             cx.observe(&registry, |this, registry, cx| {
                 if registry.read(cx).ready && !this.checked {
                     this.checked = true;
-                    this.check_for_updates(cx);
+                    this.check_for_updates(false, cx);
                 }
                 cx.notify();
             }),
@@ -517,11 +517,20 @@ impl Library {
         }
     }
 
-    // Checks once per launch. Might need a timer if Nano stays open for days.
-    fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+    /// Checks for new chapters, respecting the interval unless forced.
+    fn check_for_updates(&mut self, force: bool, cx: &mut Context<Self>) {
+        let (hours, checked, include, exclude) = {
+            let p = self.store.read(cx).prefs();
+            (p.library_update_interval_hours, p.library_update_check, p.library_update_include.clone(), p.library_update_exclude.clone())
+        };
+        let now = now_ms();
+        if !force && hours > 0 && now - checked < hours * 3_600_000 {
+            return;
+        }
+        self.store.update(cx, |s, cx| s.save_prefs(cx, |p| p.library_update_check = now));
         let targets: Vec<(Source, Value, Arc<Vec<Value>>)> = {
             let registry = self.registry.read(cx);
-            self.store.read(cx).library().iter().filter_map(|s| Some((registry.source(&s.source)?, s.manga.clone(), s.chapters.clone()))).collect()
+            self.store.read(cx).library().iter().filter(|s| (include.is_empty() || s.categories.iter().any(|c| include.contains(c))) && !s.categories.iter().any(|c| exclude.contains(c))).filter_map(|s| Some((registry.source(&s.source)?, s.manga.clone(), s.chapters.clone()))).collect()
         };
         if targets.is_empty() {
             return;
