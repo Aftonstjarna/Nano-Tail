@@ -127,7 +127,7 @@ pub async fn decode_bytes(
 }
 
 /// The image crate has no AVIF decoder, so those go through rav1d.
-fn open(bytes: &[u8]) -> Result<DynamicImage, String> {
+pub fn open(bytes: &[u8]) -> Result<DynamicImage, String> {
     if image::guess_format(bytes).is_ok_and(|f| f == image::ImageFormat::Avif) {
         return avif(bytes);
     }

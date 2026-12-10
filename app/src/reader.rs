@@ -136,6 +136,8 @@ pub struct Reader {
     flash_turns: u32,
     flash_overlay: Option<u32>,
     flash_gen: u64,
+    toast: Option<SharedString>,
+    toast_gen: u64,
 }
 
 impl EventEmitter<ReaderEvent> for Reader {}
@@ -232,6 +234,8 @@ impl Reader {
             flash_turns: 0,
             flash_overlay: None,
             flash_gen: 0,
+            toast: None,
+            toast_gen: 0,
         };
         if this.store.read(cx).prefs().reader_fullscreen && !window.is_fullscreen() {
             window.toggle_fullscreen();
@@ -728,47 +732,130 @@ impl Reader {
         }
     }
 
-    /// The current page's image bytes, from a local file or the page cache.
-    fn page_bytes(&self) -> Result<Vec<u8>, String> {
-        let page = &self.pages[self.page];
+    /// Shows a brief floating toast banner in the reader, automatically hiding after 3 seconds.
+    fn show_toast(&mut self, msg: impl Into<gpui::SharedString>, cx: &mut Context<Self>) {
+        self.toast = Some(msg.into());
+        self.toast_gen = self.toast_gen.wrapping_add(1);
+        let stamp = self.toast_gen;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.toast_gen == stamp {
+                    this.toast = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Reads the image bytes at page `index`, from a local file or the page cache.
+    fn page_bytes_at(&self, index: usize) -> Result<Vec<u8>, String> {
+        let Some(page) = self.pages.get(index) else {
+            return Err("No page loaded".into());
+        };
         if let Some(path) = page["local"].as_str() {
             return std::fs::read(path).map_err(|e| e.to_string());
         }
         crate::page_cache::get(&page.to_string()).ok_or_else(|| "The page isn't loaded yet".to_string())
     }
 
+    /// The current page's image bytes, from a local file or the page cache.
+    fn page_bytes(&self) -> Result<Vec<u8>, String> {
+        self.page_bytes_at(self.page)
+    }
+
     fn set_cover(&mut self, cx: &mut Context<Self>) {
         let url = self.manga["thumbnailUrl"].as_str().unwrap_or_default().to_string();
-        self.status = match self.page_bytes().and_then(|bytes| crate::covers::set_cover(&url, &bytes)) {
-            Ok(()) => "Cover set".into(),
-            Err(e) => e.into(),
+        let msg = match self.page_bytes().and_then(|bytes| crate::covers::set_cover(&url, &bytes)) {
+            Ok(()) => "Cover set".to_string(),
+            Err(e) => e,
         };
         self.page_menu = None;
-        cx.notify();
+        self.show_toast(msg, cx);
     }
 
     fn save_page(&mut self, cx: &mut Context<Self>) {
         let dir = crate::data_dir().join("saved");
-        self.status = match self.page_bytes().and_then(|bytes| {
+        let msg = match self.page_bytes().and_then(|bytes| {
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            let ext = match &bytes[..] {
-                b if b.starts_with(&[0x89, b'P', b'N', b'G']) => "png",
-                b if b.starts_with(b"RIFF") && b.len() > 8 && &b[8..12] == b"WEBP" => "webp",
-                b if b.starts_with(b"GIF8") => "gif",
-                _ => "jpg",
-            };
+            let ext = image_ext(&bytes);
             let path = dir.join(format!("{}.{}", crate::store::now_ms(), ext));
             std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
             Ok(path.display().to_string())
         }) {
-            Ok(path) => format!("Saved {path}").into(),
-            Err(e) => e.into(),
+            Ok(path) => format!("Saved {path}"),
+            Err(e) => e,
         };
         self.page_menu = None;
+        self.show_toast(msg, cx);
+    }
+
+    fn export_page(&mut self, spread: bool, cx: &mut Context<Self>) {
+        self.page_menu = None;
+        let is_spread = spread && self.showing_pair(cx);
+        let series_title = self.manga["title"].as_str().unwrap_or("Series").to_string();
+        let chapter_name = self.chapters.get(self.chapter).and_then(|c| c["name"].as_str()).unwrap_or("Chapter").to_string();
+        let page_num = self.page + 1;
+        let rtl = self.rtl;
+        let payload = if is_spread {
+            match (self.page_bytes_at(self.page), self.page_bytes_at(self.page + 1)) {
+                (Ok(first), Ok(second)) => {
+                    let (left, right) = if rtl { (second, first) } else { (first, second) };
+                    Ok((left, Some(right)))
+                }
+                (Err(e), _) | (_, Err(e)) => Err(e),
+            }
+        } else {
+            self.page_bytes().map(|bytes| (bytes, None))
+        };
+        let (left_bytes, right_bytes) = match payload {
+            Ok(pair) => pair,
+            Err(e) => {
+                self.show_toast(e, cx);
+                return;
+            }
+        };
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Export".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let Some(dir) = paths.into_iter().next() else { return };
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let (bytes, second_page, ext) = match right_bytes {
+                        Some(right) => (combine_spread_bytes(&left_bytes, &right)?, Some(page_num + 1), "png"),
+                        None => {
+                            let ext = image_ext(&left_bytes);
+                            (left_bytes, None, ext)
+                        }
+                    };
+                    let filename = export_filename(&series_title, &chapter_name, page_num, second_page, ext);
+                    let path = unique_export_path(&dir, &filename);
+                    std::fs::write(&path, &bytes).map_err(|e| format!("Export failed: {e}"))?;
+                    Ok::<String, String>(path.file_name().map_or(filename, |n| n.to_string_lossy().into_owned()))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let msg = match result {
+                    Ok(name) => format!("Exported {name}"),
+                    Err(e) => e,
+                };
+                this.show_toast(msg, cx);
+            });
+        })
+        .detach();
         cx.notify();
     }
 
     fn page_actions_menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> AnyElement {
+        let has_spread = self.showing_pair(cx);
         let item = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
@@ -784,7 +871,7 @@ impl Reader {
         let menu = div()
             .id("page-actions-menu")
             .occlude()
-            .w(crate::u(170.))
+            .w(crate::u(185.))
             .p(crate::u(5.))
             .rounded(crate::u(10.))
             .border_1()
@@ -793,6 +880,10 @@ impl Reader {
             .shadow_lg()
             .child(item("set-cover", "Set as cover").on_click(cx.listener(|this, _, _, cx| this.set_cover(cx))))
             .child(item("save-page", "Save page").on_click(cx.listener(|this, _, _, cx| this.save_page(cx))))
+            .child(item("export-page", "Export page…").on_click(cx.listener(|this, _, _, cx| this.export_page(false, cx))))
+            .when(has_spread, |d| {
+                d.child(item("export-spread", "Export spread…").on_click(cx.listener(|this, _, _, cx| this.export_page(true, cx))))
+            })
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.page_menu = None;
                 cx.notify();
@@ -3459,6 +3550,30 @@ impl Render for Reader {
         if self.tap_hint {
             root = root.child(self.tap_zone_overlay(cx));
         }
+        if let Some(msg) = self.toast.clone() {
+            root = root.child(
+                div()
+                    .absolute()
+                    .top(crate::u(24.))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .px(crate::u(14.))
+                            .py(crate::u(7.))
+                            .rounded(crate::u(18.))
+                            .bg(rgb(crate::theme().surface_container_high))
+                            .border_1()
+                            .border_color(rgb(crate::theme().outline))
+                            .shadow_md()
+                            .text_size(crate::u(13.))
+                            .text_color(rgb(crate::theme().on_surface))
+                            .child(msg),
+                    ),
+            );
+        }
         if !self.chrome && !self.scrubbing && !self.chapter_menu && !self.settings_open && self.page_menu.is_none() {
             if show_page_number && len > 0 {
                 root = root.child(
@@ -4197,6 +4312,119 @@ mod tests {
         assert_eq!(flash_steps(FlashColor::White, 50), vec![(0xFFFFFF, 100)]);
         assert_eq!(flash_steps(FlashColor::WhiteAndBlack, 251), vec![(0xFFFFFF, 125), (0x000000, 126)]);
     }
+
+    #[test]
+    fn export_helpers_format_dedup_and_stitch_spreads() {
+        use super::{combine_spread_bytes, export_filename, image_ext, unique_export_path};
+
+        assert_eq!(image_ext(&[0x89, b'P', b'N', b'G', 0, 0]), "png");
+        assert_eq!(image_ext(b"RIFF\x00\x00\x00\x00WEBPVP8 "), "webp");
+        assert_eq!(image_ext(b"GIF89a"), "gif");
+        assert_eq!(image_ext(&[0xFF, 0x0A, 0x00]), "jxl");
+        assert_eq!(image_ext(&[0x00, 0x00, 0x00, 0x0C, b'J', b'X', b'L', b' ']), "jxl");
+        assert_eq!(image_ext(&[0xFF, 0xD8, 0xFF]), "jpg");
+
+        assert_eq!(
+            export_filename("Witch Hat: Atelier?", "Ch. 12 / Vol. 3", 7, None, "png"),
+            "Witch Hat_ Atelier_ - Ch. 12 _ Vol. 3 - p007.png"
+        );
+        assert_eq!(
+            export_filename("...", "", 12, Some(13), "png"),
+            "page - page - p012-013.png"
+        );
+
+        let dir = std::env::temp_dir().join(format!("nano-export-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p0 = unique_export_path(&dir, "shot.png");
+        assert_eq!(p0, dir.join("shot.png"));
+        std::fs::write(&p0, b"1").unwrap();
+        let p1 = unique_export_path(&dir, "shot.png");
+        assert_eq!(p1, dir.join("shot (1).png"));
+        std::fs::write(&p1, b"2").unwrap();
+        assert_eq!(unique_export_path(&dir, "shot.png"), dir.join("shot (2).png"));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut left_buf = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(2, 4, image::Rgba([255, 0, 0, 255])))
+            .write_to(&mut left_buf, image::ImageFormat::Png)
+            .unwrap();
+        let mut right_buf = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(3, 2, image::Rgba([0, 0, 255, 255])))
+            .write_to(&mut right_buf, image::ImageFormat::Png)
+            .unwrap();
+
+        let combined = combine_spread_bytes(left_buf.get_ref(), right_buf.get_ref()).unwrap();
+        let decoded = image::load_from_memory(&combined).unwrap().into_rgba8();
+        assert_eq!(decoded.dimensions(), (5, 4));
+        assert_eq!(decoded.get_pixel(0, 1).0, [255, 0, 0, 255]);
+        assert_eq!(decoded.get_pixel(2, 1).0, [0, 0, 255, 255]);
+        assert_eq!(decoded.get_pixel(4, 2).0, [0, 0, 255, 255]);
+    }
+}
+
+fn image_ext(bytes: &[u8]) -> &'static str {
+    match bytes {
+        b if b.starts_with(&[0x89, b'P', b'N', b'G']) => "png",
+        b if b.starts_with(b"RIFF") && b.len() >= 12 && &b[8..12] == b"WEBP" => "webp",
+        b if b.starts_with(b"GIF8") => "gif",
+        b if b.starts_with(&[0xFF, 0x0A]) || b.starts_with(&[0x00, 0x00, 0x00, 0x0C, b'J', b'X', b'L', b' ']) => "jxl",
+        _ => "jpg",
+    }
+}
+
+fn sanitize_filename_part(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
+        .collect();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = collapsed.trim_matches(|c: char| c == ' ' || c == '.');
+    let truncated: String = trimmed.chars().take(60).collect();
+    let final_part = truncated.trim_matches(|c: char| c == ' ' || c == '.');
+    if final_part.is_empty() { "page".into() } else { final_part.to_string() }
+}
+
+fn export_filename(series: &str, chapter: &str, first_page: usize, second_page: Option<usize>, ext: &str) -> String {
+    let series = sanitize_filename_part(series);
+    let chapter = sanitize_filename_part(chapter);
+    match second_page {
+        Some(second) => format!("{series} - {chapter} - p{first_page:03}-{second:03}.{ext}"),
+        None => format!("{series} - {chapter} - p{first_page:03}.{ext}"),
+    }
+}
+
+fn unique_export_path(dir: &std::path::Path, filename: &str) -> std::path::PathBuf {
+    let candidate = dir.join(filename);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let path = std::path::Path::new(filename);
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("page");
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+    for i in 1usize.. {
+        let next = if ext.is_empty() { format!("{stem} ({i})") } else { format!("{stem} ({i}).{ext}") };
+        let trial = dir.join(next);
+        if !trial.exists() {
+            return trial;
+        }
+    }
+    candidate
+}
+
+fn combine_spread_bytes(left_bytes: &[u8], right_bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let left = crate::images::open(left_bytes)?.into_rgba8();
+    let right = crate::images::open(right_bytes)?.into_rgba8();
+    let width = left.width() + right.width();
+    let height = left.height().max(right.height());
+    let mut canvas = image::RgbaImage::from_pixel(width, height, image::Rgba([0, 0, 0, 255]));
+    image::imageops::overlay(&mut canvas, &left, 0, i64::from((height - left.height()) / 2));
+    image::imageops::overlay(&mut canvas, &right, i64::from(left.width()), i64::from((height - right.height()) / 2));
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(canvas)
+        .write_to(&mut out, image::ImageFormat::Png)
+        .map_err(|e| format!("Encode failed: {e}"))?;
+    Ok(out.into_inner())
 }
 
 fn initial_pan(pos: crate::store::ZoomStartPosition, rtl: bool) -> Point<f32> {
