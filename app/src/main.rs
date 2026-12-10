@@ -49,8 +49,8 @@ use registry::Registry;
 use store::Store;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, AsyncApp, Bounds, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder, px, rgb, size,
+    ParentElement, Pixels, Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Window, WindowBounds, WindowOptions, div, point, prelude::FluentBuilder, px, rgb, size,
 };
 use host::{Host, HostError};
 use images::ImageCache;
@@ -749,9 +749,13 @@ impl Root {
                     return;
                 }
                 let maximized = window.is_maximized();
-                if this.store.read(cx).prefs().window_maximized != maximized {
-                    this.store.update(cx, |store, cx| store.edit_prefs(cx, |p| p.window_maximized = maximized));
-                }
+                // A tiled window is still windowed here, so its half-screen geometry is what
+                // gets saved; the compositor places it again where it likes on the next launch.
+                let rect = (!maximized).then(|| {
+                    let bounds = window.bounds();
+                    [f32::from(bounds.origin.x), f32::from(bounds.origin.y), f32::from(bounds.size.width), f32::from(bounds.size.height)]
+                });
+                this.store.update(cx, |store, cx| store.set_window_state(maximized, rect, cx));
             }),
             cx.subscribe_in(&menu, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
             cx.subscribe_in(&menu, window, |this, _, ev: &saved::OpenSaved, window, cx| this.open_saved(ev, window, cx)),
@@ -1093,6 +1097,20 @@ impl Root {
     }
 }
 
+/// The saved window position and size, if it still starts on a connected display.
+fn saved_bounds(rect: Option<[f32; 4]>, cx: &App) -> Option<Bounds<Pixels>> {
+    let [x, y, width, height] = rect?;
+    if ![x, y, width, height].iter().all(|v| v.is_finite()) || width < 320. || height < 240. {
+        return None;
+    }
+    let on_a_display = cx.displays().iter().any(|display| {
+        let bounds = display.bounds();
+        let (left, top) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+        x >= left && x < left + f32::from(bounds.size.width) && y >= top && y < top + f32::from(bounds.size.height)
+    });
+    on_a_display.then(|| Bounds { origin: point(px(x), px(y)), size: size(px(width), px(height)) })
+}
+
 fn data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("NANO_DATA") {
         return dir.into();
@@ -1185,7 +1203,8 @@ fn main() {
             .detach();
         }
 
-        let bounds = Bounds::centered(None, size(px(1280.), px(860.)), cx);
+        let centered = Bounds::centered(None, size(px(1280.), px(860.)), cx);
+        let bounds = saved_bounds(first.prefs().window_rect, cx).unwrap_or(centered);
         let maximized = first.prefs().window_maximized;
         let window_bounds = if maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) };
         let (titlebar, decorations) = titlebar::options();

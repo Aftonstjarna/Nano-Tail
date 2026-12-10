@@ -118,6 +118,12 @@ fn text(v: &str) -> Sql {
     Sql::Text(v.into())
 }
 
+fn parse_rect(v: &str) -> Option<[f32; 4]> {
+    let mut parts = v.split(',').map(|p| p.trim().parse::<f32>().ok());
+    let rect = [parts.next()??, parts.next()??, parts.next()??, parts.next()??];
+    (rect[2] > 0. && rect[3] > 0.).then_some(rect)
+}
+
 /// What `Data` keeps outside the series, as rows. The lists and maps are rows of `setting_items`, a map's empty entries marked by position -1.
 #[derive(Debug, Default)]
 struct Settings {
@@ -228,6 +234,7 @@ fn settings(d: &Data) -> Settings {
             ("sidebar_collapsed", flag(p.sidebar_collapsed)),
             ("sidebar_icons", flag(p.sidebar_icons)),
             ("window_maximized", flag(p.window_maximized)),
+            ("window_rect", text(&p.window_rect.map(|r| format!("{}, {}, {}, {}", r[0], r[1], r[2], r[3])).unwrap_or_default())),
             ("category_dial", flag(p.category_dial)),
             ("auto_download", flag(p.auto_download)),
             ("reader_fullscreen", flag(p.reader_fullscreen)),
@@ -389,6 +396,10 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.sidebar_collapsed = on("sidebar_collapsed", p.sidebar_collapsed);
     p.sidebar_icons = on("sidebar_icons", p.sidebar_icons);
     p.window_maximized = on("window_maximized", p.window_maximized);
+    p.window_rect = match scalars.get("window_rect") {
+        Some(Sql::Text(v)) => parse_rect(v),
+        _ => p.window_rect,
+    };
     p.category_dial = on("category_dial", p.category_dial);
     p.auto_download = on("auto_download", p.auto_download);
     p.reader_fullscreen = on("reader_fullscreen", p.reader_fullscreen);
@@ -1000,6 +1011,7 @@ mod tests {
                 sidebar_collapsed: true,
                 sidebar_icons: true,
                 window_maximized: true,
+                window_rect: Some([12.0, 34.0, 1280.0, 860.0]),
                 category_dial: true,
                 auto_download: true,
                 fonts: [("ui".to_string(), "Inter".to_string())].into(),
@@ -1150,6 +1162,7 @@ mod tests {
         expected.prefs.reader_bar_hidden.clear();
         expected.prefs.sidebar_icons = false;
         expected.prefs.window_maximized = false;
+        expected.prefs.window_rect = None;
         expected.prefs.category_dial = false;
         expected.prefs.density = crate::store::Density::Touch;
         expected.prefs.theme_mode = crate::store::ThemeMode::System;

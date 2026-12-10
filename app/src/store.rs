@@ -583,6 +583,9 @@ pub struct Prefs {
     /// Reopens the window maximized if it was closed that way.
     #[serde(default)]
     pub window_maximized: bool,
+    /// Position and size of the windowed window, as x, y, width, height.
+    #[serde(default)]
+    pub window_rect: Option<[f32; 4]>,
     /// Pick the library category from the dial instead of the tab strip.
     #[serde(default)]
     pub category_dial: bool,
@@ -1371,6 +1374,19 @@ impl Store {
         f(&mut self.data.prefs);
         self.save_soon(cx);
         cx.notify();
+    }
+
+    /// Saves window geometry without notifying, so dragging or resizing the window doesn't
+    /// rebuild the screens behind it.
+    pub fn set_window_state(&mut self, maximized: bool, rect: Option<[f32; 4]>, cx: &mut Context<Self>) {
+        if self.data.prefs.window_maximized == maximized && (rect.is_none() || self.data.prefs.window_rect == rect) {
+            return;
+        }
+        self.data.prefs.window_maximized = maximized;
+        if let Some(rect) = rect {
+            self.data.prefs.window_rect = Some(rect);
+        }
+        self.save_soon(cx);
     }
 
     pub fn solver_url(&self) -> &str {
