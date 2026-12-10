@@ -527,17 +527,57 @@ impl Reader {
     }
 
     fn prev_chapter(&mut self, cx: &mut Context<Self>) {
-        if self.chapter + 1 < self.chapters.len() {
-            self.open_chapter(self.chapter + 1, 0, cx);
+        if let Some(next) = self.next_skippable(self.chapter, 1, cx) {
+            self.open_chapter(next, 0, cx);
         }
     }
 
     fn next_chapter(&mut self, cx: &mut Context<Self>) {
-        if self.chapter > 0 {
-            self.open_chapter(self.chapter - 1, 0, cx);
+        if let Some(next) = self.next_skippable(self.chapter, -1, cx) {
+            self.open_chapter(next, 0, cx);
         } else {
             self.status = "You're on the latest chapter".into();
             cx.notify();
+        }
+    }
+
+    /// The chapter number used for duplicate detection, or -1 when unknown.
+    fn chapter_number(&self, i: usize) -> f64 {
+        self.chapters[i]["chapterNumber"].as_f64().unwrap_or(-1.0)
+    }
+
+    /// Whether advancing should step over chapter `i`, per the skip settings.
+    fn skip_this(&self, i: usize, cx: &Context<Self>) -> bool {
+        let prefs = self.store.read(cx).prefs();
+        if !prefs.skip_read && !prefs.skip_dupe {
+            return false;
+        }
+        if prefs.skip_read {
+            let read = self.store.read(cx).get(&self.source.id, self.manga["url"].as_str().unwrap_or_default()).map_or(false, |s| s.read_flags(&self.chapters).get(i).copied().unwrap_or(false));
+            if read {
+                return true;
+            }
+        }
+        if prefs.skip_dupe {
+            let n = self.chapter_number(i);
+            if n >= 0.0 && i + 1 < self.chapters.len() && self.chapter_number(i + 1) == n {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The chapter to open stepping `dir` (+1 older, -1 newer), past chapters the skip settings hide.
+    fn next_skippable(&self, mut i: usize, dir: isize, cx: &Context<Self>) -> Option<usize> {
+        loop {
+            let n = i.checked_add_signed(dir)?;
+            if n >= self.chapters.len() {
+                return None;
+            }
+            i = n;
+            if !self.skip_this(i, cx) {
+                return Some(i);
+            }
         }
     }
 
@@ -574,8 +614,8 @@ impl Reader {
         }
         let next = self.page as isize + delta;
         if next < 0 {
-            if self.chapter + 1 < self.chapters.len() {
-                self.open_chapter(self.chapter + 1, usize::MAX, cx);
+            if let Some(n) = self.next_skippable(self.chapter, 1, cx) {
+                self.open_chapter(n, usize::MAX, cx);
             }
         } else if next as usize >= self.pages.len() {
             self.next_chapter(cx);
@@ -634,8 +674,8 @@ impl Reader {
             }
         } else if delta < 0 {
             if self.page == 0 {
-                if self.chapter + 1 < self.chapters.len() {
-                    self.open_chapter(self.chapter + 1, usize::MAX, cx);
+                if let Some(n) = self.next_skippable(self.chapter, 1, cx) {
+                    self.open_chapter(n, usize::MAX, cx);
                 }
             } else {
                 let prev = self.page_size(self.page - 1, cx);
@@ -1871,8 +1911,9 @@ impl Reader {
     fn strip_item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let col = self.column_width() * self.zoom;
         if ix >= self.pages.len() {
-            let label = if self.chapter > 0 { "Next chapter →" } else { "You're on the latest chapter" };
-            let has_prev = self.chapter + 1 < self.chapters.len();
+            let has_next = self.next_skippable(self.chapter, -1, cx).is_some();
+            let label = if has_next { "Next chapter →" } else { "You're on the latest chapter" };
+            let has_prev = self.next_skippable(self.chapter, 1, cx).is_some();
             return div()
                 .w_full()
                 .pt_12()
@@ -1887,7 +1928,7 @@ impl Reader {
                     })))
                 })
                 .child(
-                    pill("next-chapter", label, self.chapter > 0)
+                    pill("next-chapter", label, has_next)
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation(); // a control, not a tap on the page
                             this.next_chapter(cx)
@@ -2385,7 +2426,7 @@ impl Render for Reader {
         } else {
             root.when(len > 1, |r| r.child(self.scrubber(cx)))
         };
-        let (has_prev, has_next) = (self.chapter + 1 < self.chapters.len(), self.chapter > 0);
+        let (has_prev, has_next) = (self.next_skippable(self.chapter, 1, cx).is_some(), self.next_skippable(self.chapter, -1, cx).is_some());
         let paged = self.mode == Mode::Paged;
         let show_gap = !paged || self.double_page;
         let gap_label = if self.page_gap == 0 { "Gap".to_string() } else { format!("Gap {}", self.page_gap) };

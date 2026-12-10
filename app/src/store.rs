@@ -670,6 +670,12 @@ pub struct Prefs {
     /// Lets the screen dim and lock while the reader is open (it's kept on by default).
     #[serde(default)]
     pub allow_screen_sleep: bool,
+    /// Advancing skips chapters already marked read.
+    #[serde(default)]
+    pub skip_read: bool,
+    /// Advancing skips chapters with a repeated number.
+    #[serde(default)]
+    pub skip_dupe: bool,
     #[serde(default)]
     pub reader_bar_hidden: Vec<ReaderBarButton>,
     #[serde(default)]

@@ -1278,6 +1278,34 @@ impl Render for Settings {
             )
             .child(div().flex_none().flex().gap(u(6.)).child(full_chip("full-off", "Off", false, self.store.clone())).child(full_chip("full-on", "On", true, self.store.clone())));
 
+        let (skip_read, skip_dupe) = { let p = self.store.read(cx).prefs(); (p.skip_read, p.skip_dupe) };
+        let skip_row = div()
+            .w_full()
+            .py(u(14.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Skip chapters"))
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Turning between chapters steps past the chosen ones. Chapters hidden by the scanlator filter are already skipped.")),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap(u(6.))
+                    .child(small_button("skip-read", "Read", skip_read).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.skip_read = !p.skip_read)) }))
+                    .child(small_button("skip-dupe", "Duplicates", skip_dupe).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.skip_dupe = !p.skip_dupe)) })),
+            );
+
         let updates = {
             let s = self.store.read(cx);
             let off = s.prefs().updates_off;
@@ -1658,7 +1686,7 @@ impl Render for Settings {
         };
         let show_appearance = show(SettingsTab::Appearance, "Appearance", "theme mode light dark system pure black custom density touch classic color scheme sidebar icons kanji tabs labels");
         let show_fonts = show(SettingsTab::Appearance, "Fonts", "font family sans serif mono cjk typeface");
-        let show_reading = show(SettingsTab::Reading, "Reading", "reading mode ltr rtl vertical paged single double page layout spacing gap scrubber position height tap zones fullscreen");
+        let show_reading = show(SettingsTab::Reading, "Reading", "reading mode ltr rtl vertical paged single double page layout spacing gap scrubber position height tap zones fullscreen skip read duplicate chapters");
         let show_categories = show(SettingsTab::Library, "Categories", "category tabs organize library picker dial tabs shelves categorized display sort");
         let show_downloads = show(SettingsTab::Library, "Downloads", "auto download location folder cbz pages remove read bookmarked exclude categories slots speed limit");
         let show_nsfw = show(SettingsTab::Library, "NSFW", "nsfw adult mature hide filter");
@@ -1755,6 +1783,7 @@ impl Render for Settings {
                     .when(scrubber_pos != crate::store::ScrubberPosition::Bottom, |d| d.child(scrubber_height_row))
                     .child(tap_zones_row)
                     .child(fullscreen)
+                    .child(skip_row)
             })
             .when(show_fonts, |d| {
                 d.child(section("Fonts"))
