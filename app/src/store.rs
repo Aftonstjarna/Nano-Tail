@@ -531,6 +531,19 @@ pub enum LibrarySort {
     Random,
 }
 
+/// How the library groups its series. `Default` keeps the flat, category-tab layout.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryGroup {
+    #[default]
+    Default,
+    Source,
+    Tag,
+    Status,
+    TrackStatus,
+    Ungrouped,
+}
+
 /// A three-way library filter: leave it alone, keep only matches, or drop matches.
 #[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
@@ -719,6 +732,9 @@ pub struct Prefs {
     /// The library sort mode.
     #[serde(default)]
     pub library_sort: LibrarySort,
+    /// How the library groups its series.
+    #[serde(default)]
+    pub library_group: LibraryGroup,
     /// Sorts ascending; false keeps the newest first.
     #[serde(default)]
     pub library_sort_asc: bool,
