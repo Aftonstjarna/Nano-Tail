@@ -500,6 +500,15 @@ impl Render for Settings {
             "Paces page downloads; Off is unlimited.".into(),
             div().child(speed_chip("speed-0", "Off", 0, self.store.clone())).child(speed_chip("speed-256", "256 KiB/s", 256, self.store.clone())).child(speed_chip("speed-512", "512 KiB/s", 512, self.store.clone())).child(speed_chip("speed-1024", "1 MiB/s", 1024, self.store.clone())).child(speed_chip("speed-2048", "2 MiB/s", 2048, self.store.clone())),
         );
+        let ahead = self.store.read(cx).prefs().download_ahead;
+        let ahead_chip = |id: &'static str, label: &'static str, value: u32, store: Entity<Store>| {
+            small_button(id, label, ahead == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.download_ahead = value)))
+        };
+        let ahead_row = row(
+            "Download ahead",
+            "While reading a downloaded chapter, queue this many upcoming unread chapters.".into(),
+            div().child(ahead_chip("ahead-0", "Off", 0, self.store.clone())).child(ahead_chip("ahead-1", "1", 1, self.store.clone())).child(ahead_chip("ahead-2", "2", 2, self.store.clone())).child(ahead_chip("ahead-3", "3", 3, self.store.clone())).child(ahead_chip("ahead-5", "5", 5, self.store.clone())).child(ahead_chip("ahead-10", "10", 10, self.store.clone())),
+        );
         let remove_after = self.store.read(cx).prefs().remove_after_read;
         let remove_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
             small_button(id, label, remove_after == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.remove_after_read = value)))
@@ -1759,7 +1768,7 @@ impl Render for Settings {
         let show_fonts = show(SettingsTab::Appearance, "Fonts", "font family sans serif mono cjk typeface");
         let show_reading = show(SettingsTab::Reading, "Reading", "reading mode ltr rtl vertical paged single double page layout spacing gap scrubber position height tap zones fullscreen skip read duplicate chapters");
         let show_categories = show(SettingsTab::Library, "Categories", "category tabs organize library picker dial tabs shelves categorized display sort");
-        let show_downloads = show(SettingsTab::Library, "Downloads", "auto download location folder cbz pages remove read bookmarked exclude categories slots speed limit");
+        let show_downloads = show(SettingsTab::Library, "Downloads", "auto download location folder cbz pages remove read bookmarked exclude categories slots speed limit ahead");
         let show_library_updates = show(SettingsTab::Library, "Library updates", "check new chapters interval update categories");
         let show_nsfw = show(SettingsTab::Library, "NSFW", "nsfw adult mature hide filter");
         let show_tracking = show(SettingsTab::Services, "Tracking", "tracker anilist mal mangabaka mangaupdates shiksha login update read");
@@ -1864,7 +1873,7 @@ impl Render for Settings {
                     .child(fonts_note)
             })
             .when(show_categories, |d| d.child(section("Categories")).child(categories))
-            .when(show_downloads, |d| d.child(section("Downloads")).child(downloads).child(unread_row).child(include_cats).child(skip_cats).child(location).child(kind).child(slots_row).child(speed_row).child(remove_read_row).child(remove_bookmarked_row).child(remove_offset_row).child(exclude_cats))
+            .when(show_downloads, |d| d.child(section("Downloads")).child(downloads).child(unread_row).child(include_cats).child(skip_cats).child(location).child(kind).child(slots_row).child(speed_row).child(ahead_row).child(remove_read_row).child(remove_bookmarked_row).child(remove_offset_row).child(exclude_cats))
             .when(show_library_updates, |d| d.child(section("Library updates")).child(interval_row).child(upd_include_cats).child(upd_exclude_cats))
             .when(show_nsfw, |d| d.child(section("NSFW")).child(nsfw_rows).child(nsfw_categories).child(nsfw_note))
             .when(show_tracking, |d| d.child(section("Tracking")).child(tracking))

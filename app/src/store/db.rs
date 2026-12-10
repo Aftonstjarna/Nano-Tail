@@ -314,6 +314,7 @@ fn settings(d: &Data) -> Settings {
             ("auto_update_track", flag(p.auto_update_track)),
             ("download_slots", int(p.download_slots as i64)),
             ("download_speed_limit", int(p.download_speed_limit)),
+            ("download_ahead", int(p.download_ahead as i64)),
             ("remove_bookmarked", flag(p.remove_bookmarked)),
             ("remove_after_read_offset", int(p.remove_after_read_offset)),
             ("reader_fullscreen", flag(p.reader_fullscreen)),
@@ -520,6 +521,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.auto_update_track = on("auto_update_track", p.auto_update_track);
     p.download_slots = num("download_slots", p.download_slots as i64) as u32;
     p.download_speed_limit = num("download_speed_limit", p.download_speed_limit);
+    p.download_ahead = num("download_ahead", p.download_ahead as i64).max(0) as u32;
     p.remove_bookmarked = on("remove_bookmarked", p.remove_bookmarked);
     p.remove_after_read_offset = num("remove_after_read_offset", p.remove_after_read_offset);
     p.reader_fullscreen = on("reader_fullscreen", p.reader_fullscreen);
@@ -1195,6 +1197,7 @@ mod tests {
                 library_update_exclude: vec![2],
                 download_slots: 3,
                 download_speed_limit: 512,
+                download_ahead: 2,
                 fonts: [("ui".to_string(), "Inter".to_string())].into(),
                 reader_fullscreen: true,
                 chapters_oldest_first: true,
@@ -1353,6 +1356,7 @@ mod tests {
         expected.prefs.library_update_exclude.clear();
         expected.prefs.download_slots = 0;
         expected.prefs.download_speed_limit = 0;
+        expected.prefs.download_ahead = 0;
         expected.prefs.double_page = false;
         expected.prefs.page_gap = 0;
         expected.prefs.scrubber_position = crate::store::ScrubberPosition::Auto;

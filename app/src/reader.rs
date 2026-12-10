@@ -498,6 +498,7 @@ impl Reader {
         cx.spawn(async move |this, cx| {
             // A downloaded chapter reads from disk, with no network at all.
             let local = { let (source, chapter) = (source.clone(), chapter.clone()); cx.background_executor().spawn(async move { crate::downloads::local_pages(&source, &title, &chapter) }).await };
+            let was_local = local.is_some();
             let result = match local {
                 Some(files) => Ok(Value::Array(files.into_iter().map(|f| json!({ "local": f })).collect())),
                 None => source.call(cx, "pages", json!({ "chapter": chapter })).await,
@@ -519,12 +520,47 @@ impl Reader {
                             }
                             this.status = "Loading page…".into();
                             this.sync(None, cx);
+                            if was_local && this.source.id != crate::local::ID && this.source.installed {
+                                let ahead = this.store.read(cx).prefs().download_ahead as usize;
+                                if ahead > 0 {
+                                    this.queue_ahead(ahead, cx);
+                                }
+                            }
                         }
                     }
                     Err(e) => this.status = e.into(),
                 }
                 cx.notify();
             });
+        })
+        .detach();
+    }
+
+    /// Queues up to `ahead` upcoming unread chapters that aren't already on disk.
+    fn queue_ahead(&self, ahead: usize, cx: &mut Context<Self>) {
+        let read_flags = self
+            .store
+            .read(cx)
+            .get(&self.source.id, self.manga["url"].as_str().unwrap_or_default())
+            .map(|s| s.read_flags(&self.chapters))
+            .unwrap_or_default();
+        let (source, manga, chapters, current) = (self.source.clone(), self.manga.clone(), self.chapters.clone(), self.chapter);
+        let title = manga["title"].as_str().unwrap_or_default().to_string();
+        cx.spawn(async move |_, cx| {
+            let (s, t) = (source.clone(), title.clone());
+            let have = cx.background_executor().spawn(async move { crate::downloads::downloaded(&s, &t) }).await;
+            let jobs: Vec<crate::downloads::Job> = ahead_chapters(&chapters, current, ahead, &read_flags, &have)
+                .into_iter()
+                .map(|chapter| crate::downloads::Job {
+                    source: source.clone(),
+                    title: title.clone(),
+                    manga: manga.clone(),
+                    chapter,
+                })
+                .collect();
+            if !jobs.is_empty() {
+                cx.update(|cx| crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(jobs, cx)));
+            }
         })
         .detach();
     }
@@ -2746,6 +2782,28 @@ mod tests {
     }
 
     #[test]
+    fn ahead_chapters_queues_missing_upcoming_unread_only() {
+        use serde_json::json;
+        use std::collections::HashSet;
+
+        // Newest-first: Ch.5 (0), Ch.4 (1), Ch.3 (2), Ch.2 (3), Ch.1 (4)
+        let chapters = vec![
+            json!({ "name": "Ch. 5", "url": "/5" }),
+            json!({ "name": "Ch. 4", "url": "/4" }),
+            json!({ "name": "Ch. 3", "url": "/3" }),
+            json!({ "name": "Ch. 2", "url": "/2" }),
+            json!({ "name": "Ch. 1", "url": "/1" }),
+        ];
+        // Reading Ch. 1 (index 4); Ch. 3 is already read, Ch. 2 is already downloaded.
+        let read = vec![false, false, true, false, false];
+        let have = HashSet::from(["Ch. 2".to_string()]);
+        let picked = super::ahead_chapters(&chapters, 4, 2, &read, &have);
+        let names: Vec<&str> = picked.iter().map(|c| c["name"].as_str().unwrap()).collect();
+        // Window of 2 unread upcoming chapters covers Ch. 2 (already downloaded) and Ch. 4.
+        assert_eq!(names, vec!["Ch. 4"]);
+    }
+
+    #[test]
     fn zoom_animation_eases_out_and_clamps() {
         use super::ease_out_cubic as e;
         assert_eq!(e(-1.), 0.);
@@ -3149,4 +3207,16 @@ fn filter_overlay_rgba(f: crate::store::ReaderFilter) -> (Option<u32>, Option<u3
         crate::store::ReaderTint::Cool => Some(0x5588FF1E),
     };
     (dim, tint)
+}
+
+/// Upcoming unread chapters (chapters are newest-first, so indices `< current` going down)
+/// within the next `count` unread entries that aren't already on disk.
+fn ahead_chapters(chapters: &[Value], current: usize, count: usize, read_flags: &[bool], downloaded: &HashSet<String>) -> Vec<Value> {
+    (0..current)
+        .rev()
+        .filter(|&i| !read_flags.get(i).copied().unwrap_or(false))
+        .take(count)
+        .filter(|&i| !downloaded.contains(&crate::downloads::chapter_name(&chapters[i])))
+        .map(|i| chapters[i].clone())
+        .collect()
 }

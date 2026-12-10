@@ -727,6 +727,9 @@ pub struct Prefs {
     /// Download cap in KiB/s, 0 for none.
     #[serde(default)]
     pub download_speed_limit: i64,
+    /// Number of upcoming unread chapters to queue when reading a downloaded chapter; 0 is off.
+    #[serde(default)]
+    pub download_ahead: u32,
     #[serde(default)]
     pub fonts: std::collections::HashMap<String, String>,
     #[serde(default)]
