@@ -700,6 +700,15 @@ pub struct Prefs {
     /// Categories whose downloads are kept, even when remove_after_read is on.
     #[serde(default)]
     pub remove_exclude_categories: Vec<i64>,
+    /// Downloads only unread chapters, when auto-download is on.
+    #[serde(default)]
+    pub auto_download_unread_only: bool,
+    /// Categories auto-download is limited to; empty means every category.
+    #[serde(default)]
+    pub auto_download_include: Vec<i64>,
+    /// Categories auto-download never touches.
+    #[serde(default)]
+    pub auto_download_exclude: Vec<i64>,
     #[serde(default)]
     pub fonts: std::collections::HashMap<String, String>,
     #[serde(default)]

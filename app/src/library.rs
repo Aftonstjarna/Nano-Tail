@@ -531,10 +531,25 @@ impl Library {
                             return vec![];
                         }
                         let auto = store.prefs().auto_download;
+                        let unread_only = store.prefs().auto_download_unread_only;
+                        let include = store.prefs().auto_download_include.clone();
+                        let exclude = store.prefs().auto_download_exclude.clone();
                         store.update(&source.id, &source.name, &manga, cx, |s| {
                             let known: std::collections::HashSet<String> = s.chapters.iter().filter_map(|c| c["url"].as_str().map(str::to_string)).collect();
                             // Only when the list was known before, or a first check would download everything.
-                            let fresh = if auto && s.in_library && !known.is_empty() { chapters.iter().filter(|c| c["url"].as_str().is_some_and(|u| !known.contains(u))).cloned().collect() } else { vec![] };
+                            let fresh = if auto && s.in_library && !known.is_empty() {
+                                let allowed = (include.is_empty() || s.categories.iter().any(|c| include.contains(c))) && !s.categories.iter().any(|c| exclude.contains(c));
+                                if !allowed {
+                                    vec![]
+                                } else {
+                                    chapters.iter().filter(|c| {
+                                        let url = c["url"].as_str().unwrap_or_default();
+                                        !known.contains(url) && (!unread_only || !s.marks.get(url).copied().unwrap_or(false))
+                                    }).cloned().collect()
+                                }
+                            } else {
+                                vec![]
+                            };
                             s.chapters = Arc::new(chapters);
                             // Within the scanlator filter, oldest first.
                             let visible = s.visible();

@@ -308,6 +308,7 @@ fn settings(d: &Data) -> Settings {
             ("categorized_display", flag(p.categorized_display)),
             ("auto_download", flag(p.auto_download)),
             ("remove_after_read", flag(p.remove_after_read)),
+            ("auto_download_unread_only", flag(p.auto_download_unread_only)),
             ("remove_bookmarked", flag(p.remove_bookmarked)),
             ("reader_fullscreen", flag(p.reader_fullscreen)),
             ("chapters_oldest_first", flag(p.chapters_oldest_first)),
@@ -367,6 +368,12 @@ fn settings(d: &Data) -> Settings {
     }
     if !p.remove_exclude_categories.is_empty() {
         list("remove_exclude_categories", "", p.remove_exclude_categories.iter().map(|c| int(*c)).collect());
+    }
+    if !p.auto_download_include.is_empty() {
+        list("auto_download_include", "", p.auto_download_include.iter().map(|c| int(*c)).collect());
+    }
+    if !p.auto_download_exclude.is_empty() {
+        list("auto_download_exclude", "", p.auto_download_exclude.iter().map(|c| int(*c)).collect());
     }
     for (key, map) in [("languages", &d.languages), ("sites", &d.sites)] {
         for (name, values) in map {
@@ -493,6 +500,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.categorized_display = on("categorized_display", p.categorized_display);
     p.auto_download = on("auto_download", p.auto_download);
     p.remove_after_read = on("remove_after_read", p.remove_after_read);
+    p.auto_download_unread_only = on("auto_download_unread_only", p.auto_download_unread_only);
     p.remove_bookmarked = on("remove_bookmarked", p.remove_bookmarked);
     p.reader_fullscreen = on("reader_fullscreen", p.reader_fullscreen);
     p.chapters_oldest_first = on("chapters_oldest_first", p.chapters_oldest_first);
@@ -557,6 +565,16 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
             "remove_exclude_categories" => {
                 if let Sql::Integer(c) = value {
                     d.prefs.remove_exclude_categories.push(c);
+                }
+            }
+            "auto_download_include" => {
+                if let Sql::Integer(c) = value {
+                    d.prefs.auto_download_include.push(c);
+                }
+            }
+            "auto_download_exclude" => {
+                if let Sql::Integer(c) = value {
+                    d.prefs.auto_download_exclude.push(c);
                 }
             }
             "languages" | "sites" => {
@@ -1132,6 +1150,9 @@ mod tests {
                 remove_after_read: true,
                 remove_bookmarked: true,
                 remove_exclude_categories: vec![1, 2],
+                auto_download_unread_only: true,
+                auto_download_include: vec![1],
+                auto_download_exclude: vec![2],
                 fonts: [("ui".to_string(), "Inter".to_string())].into(),
                 reader_fullscreen: true,
                 chapters_oldest_first: true,
@@ -1279,6 +1300,9 @@ mod tests {
         expected.prefs.remove_after_read = false;
         expected.prefs.remove_bookmarked = false;
         expected.prefs.remove_exclude_categories.clear();
+        expected.prefs.auto_download_unread_only = false;
+        expected.prefs.auto_download_include.clear();
+        expected.prefs.auto_download_exclude.clear();
         expected.prefs.double_page = false;
         expected.prefs.page_gap = 0;
         expected.prefs.scrubber_position = crate::store::ScrubberPosition::Auto;

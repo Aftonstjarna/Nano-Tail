@@ -527,6 +527,65 @@ impl Render for Settings {
             .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Downloads in a chosen category are kept even when remove after read is on."))
             .child(div().flex().flex_wrap().gap(u(8.)).children(exclude_rows))
             .children(cats.is_empty().then(|| div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_faint)).child("No categories yet.")));
+        let unread_only = self.store.read(cx).prefs().auto_download_unread_only;
+        let unread_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
+            small_button(id, label, unread_only == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_download_unread_only = value)))
+        };
+        let unread_row = row(
+            "Unread only",
+            "When download new chapters is on, skip chapters already marked read.".into(),
+            div().child(unread_chip("unread-off", "Off", false, self.store.clone())).child(unread_chip("unread-on", "On", true, self.store.clone())),
+        );
+        let included = self.store.read(cx).prefs().auto_download_include.clone();
+        let include_rows: Vec<_> = cats
+            .iter()
+            .map(|c| {
+                let (order, on, store) = (c.order, included.contains(&c.order), self.store.clone());
+                small_button(("auto-include", order as usize), c.name.clone(), on).on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| {
+                        s.edit_prefs(cx, |p| match p.auto_download_include.iter().position(|o| *o == order) {
+                            Some(i) => _ = p.auto_download_include.remove(i),
+                            None => p.auto_download_include.push(order),
+                        })
+                    })
+                })
+            })
+            .collect();
+        let include_cats = div()
+            .w_full()
+            .py(u(14.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .flex_col()
+            .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Download in categories"))
+            .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Leave empty to download new chapters in every category."))
+            .child(div().flex().flex_wrap().gap(u(8.)).children(include_rows));
+        let skipped = self.store.read(cx).prefs().auto_download_exclude.clone();
+        let exclude_rows: Vec<_> = cats
+            .iter()
+            .map(|c| {
+                let (order, on, store) = (c.order, skipped.contains(&c.order), self.store.clone());
+                small_button(("auto-exclude", order as usize), c.name.clone(), on).on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| {
+                        s.edit_prefs(cx, |p| match p.auto_download_exclude.iter().position(|o| *o == order) {
+                            Some(i) => _ = p.auto_download_exclude.remove(i),
+                            None => p.auto_download_exclude.push(order),
+                        })
+                    })
+                })
+            })
+            .collect();
+        let skip_cats = div()
+            .w_full()
+            .py(u(14.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .flex_col()
+            .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Skip categories"))
+            .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("New chapters in a chosen category are never auto-downloaded."))
+            .child(div().flex().flex_wrap().gap(u(8.)).children(exclude_rows));
         let nsfw = self.store.read(cx).prefs().nsfw;
         let toggle = |id: &'static str, title: &'static str, note: &'static str, on: bool, locked: bool, nested: bool, flip: fn(&mut crate::store::Nsfw), store: Entity<Store>| {
             let row = checkbox(id, title, note, on, locked, nested);
@@ -1685,7 +1744,7 @@ impl Render for Settings {
                     .child(fonts_note)
             })
             .when(show_categories, |d| d.child(section("Categories")).child(categories))
-            .when(show_downloads, |d| d.child(section("Downloads")).child(downloads).child(location).child(kind).child(remove_read_row).child(remove_bookmarked_row).child(exclude_cats))
+            .when(show_downloads, |d| d.child(section("Downloads")).child(downloads).child(unread_row).child(include_cats).child(skip_cats).child(location).child(kind).child(remove_read_row).child(remove_bookmarked_row).child(exclude_cats))
             .when(show_nsfw, |d| d.child(section("NSFW")).child(nsfw_rows).child(nsfw_categories).child(nsfw_note))
             .when(show_tracking, |d| d.child(section("Tracking")).child(tracking))
             .when(show_sync, |d| d.child(section("Sync")).child(sync))
