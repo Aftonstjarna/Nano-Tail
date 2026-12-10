@@ -767,7 +767,7 @@ impl Reader {
     }
 
     fn set_cover(&mut self, cx: &mut Context<Self>) {
-        let url = self.manga["thumbnailUrl"].as_str().unwrap_or_default().to_string();
+        let url = crate::covers::cover_url_for(&self.source.id, &self.manga).unwrap_or_default();
         let msg = match self.page_bytes().and_then(|bytes| crate::covers::set_cover(&url, &bytes)) {
             Ok(()) => "Cover set".to_string(),
             Err(e) => e,

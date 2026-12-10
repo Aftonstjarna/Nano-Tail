@@ -1232,7 +1232,7 @@ impl MangaView {
     }
 
     fn hero(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let url = self.manga["thumbnailUrl"].as_str().map(str::to_string);
+        let url = crate::covers::cover_url_for(&self.source.id, &self.manga);
         let fetch = self.source.installed.then(|| Fetch::Cover(self.source.clone()));
         let cover = self.covers.get(&self.cache, fetch, url.as_deref(), |m: &mut MangaView| &mut m.covers, cx);
         let (has_saved, in_library, tracked, resume) = {

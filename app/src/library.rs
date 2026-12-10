@@ -882,7 +882,7 @@ impl Library {
     fn cover_of(&mut self, ix: usize, cx: &mut Context<Self>) -> Option<Arc<gpui::RenderImage>> {
         let s = &self.series[ix];
         let source = self.registry.read(cx).source(&s.source);
-        let url = s.manga["thumbnailUrl"].as_str().map(str::to_string);
+        let url = crate::covers::cover_url_for(&s.source, &s.manga);
         self.covers.get(&self.cache, source.map(Fetch::Cover), url.as_deref(), |l: &mut Library| &mut l.covers, cx)
     }
 

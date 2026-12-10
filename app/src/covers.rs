@@ -60,24 +60,92 @@ pub fn set_cover(url: &str, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(&path, bytes).map_err(|e| e.to_string())
 }
 
+/// Returns the cache key / URL for a series cover. Local series always resolve to a stable
+/// `local-cover://<folder>` key so existing saved entries with empty or ephemeral paths still load.
+pub fn cover_url_for(source: &str, manga: &serde_json::Value) -> Option<String> {
+    if source == crate::local::ID {
+        let name = manga["url"].as_str().filter(|s| !s.is_empty())?;
+        return Some(crate::local::cover_url(name));
+    }
+    manga["thumbnailUrl"].as_str().filter(|s| !s.is_empty()).map(str::to_string)
+}
+
 fn fresh(path: &Path) -> bool {
     std::fs::metadata(path).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age < CACHE_TTL))
+}
+
+fn read_local_source_bytes(url: &str) -> Result<Vec<u8>, String> {
+    let bytes = if let Some(name) = url.strip_prefix(crate::local::COVER_PREFIX) {
+        crate::local::cover_bytes(name)
+    } else {
+        let path = Path::new(url);
+        path.is_file().then(|| std::fs::read(path).ok()).flatten()
+    };
+    bytes.filter(|b| !b.is_empty()).ok_or_else(|| "That series has no cover image".to_string())
+}
+
+fn write_cover_file(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = target.with_extension(format!("tmp-{}", std::process::id()));
+    if std::fs::write(&tmp, bytes).is_ok() {
+        if std::fs::rename(&tmp, target).is_ok() {
+            return Ok(());
+        }
+        let _ = std::fs::remove_file(&tmp);
+    }
+    std::fs::write(target, bytes)
+}
+
+/// Reads a local cover from cache when present, otherwise reads the local source and copies it to cache.
+fn load_local_cover_bytes(url: &str, cached: Option<&Path>) -> Result<(Vec<u8>, bool), String> {
+    if let Some(p) = cached.filter(|p| p.is_file())
+        && let Ok(bytes) = std::fs::read(p)
+        && !bytes.is_empty()
+    {
+        return Ok((bytes, true));
+    }
+    let bytes = read_local_source_bytes(url)?;
+    if let Some(target) = cached {
+        let _ = write_cover_file(target, &bytes);
+    }
+    Ok((bytes, false))
 }
 
 /// Uses the disk copy while it's under a week old, or any old copy if the download fails.
 pub async fn load_cover(source: &Source, cx: &mut gpui::AsyncApp, url: &str) -> Result<Picture, String> {
     let size = || images::fill((CARD_W * 2.) as u32, (CARD_H * 2.) as u32);
     let read = move |p: PathBuf| async move { images::decode_bytes(std::fs::read(&p).map_err(|e| e.to_string())?, size()).await };
-    // A local cover is the file in the series folder. The cache below keeps the image it downloads
-    // by moving it, which would take the cover out of the library.
-    if source.id == crate::local::ID {
-        let path = PathBuf::from(url);
-        if !path.is_file() {
-            return Err("That series has no cover image".into());
-        }
-        return cx.background_executor().spawn(read(path)).await;
-    }
     let cached = cache_path(url);
+    // Copy local covers into the disk cache without moving or deleting the library's own file.
+    if source.id == crate::local::ID {
+        let url = url.to_string();
+        return cx
+            .background_executor()
+            .spawn(async move {
+                let (bytes, from_cache) = load_local_cover_bytes(&url, cached.as_deref())?;
+                match images::decode_bytes(bytes, size()).await {
+                    Ok(picture) => Ok(picture),
+                    Err(e) => {
+                        if let Some(ref p) = cached {
+                            let _ = std::fs::remove_file(p);
+                        }
+                        if from_cache {
+                            let bytes = read_local_source_bytes(&url)?;
+                            let picture = images::decode_bytes(bytes.clone(), size()).await?;
+                            if let Some(ref p) = cached {
+                                let _ = write_cover_file(p, &bytes);
+                            }
+                            Ok(picture)
+                        } else {
+                            Err(e)
+                        }
+                    }
+                }
+            })
+            .await;
+    }
     if let Some(p) = cached.clone().filter(|p| fresh(p)) {
         if let Ok(picture) = cx.background_executor().spawn(read(p)).await {
             return Ok(picture);
@@ -246,4 +314,45 @@ pub fn cover(image: Option<Arc<RenderImage>>, title: &str, w: f32, h: f32, badge
             )
         })
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cover_url_for_normalizes_local_series() {
+        let local = json!({ "url": "My Manga", "thumbnailUrl": "" });
+        assert_eq!(cover_url_for(crate::local::ID, &local).as_deref(), Some("local-cover://My Manga"));
+
+        let legacy = json!({ "url": "My Manga", "thumbnailUrl": "/tmp/nano-cbz/abc/00000.jpg" });
+        assert_eq!(cover_url_for(crate::local::ID, &legacy).as_deref(), Some("local-cover://My Manga"));
+
+        let remote = json!({ "url": "/m/1", "thumbnailUrl": "https://example.com/c.jpg" });
+        assert_eq!(cover_url_for("ext.1", &remote).as_deref(), Some("https://example.com/c.jpg"));
+    }
+
+    #[test]
+    fn local_cover_copies_to_cache_and_survives_source_removal() {
+        let root = std::env::temp_dir().join(format!("nano-covers-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let src = root.join("cover.png");
+        let cached = root.join("cache").join("cover_hash");
+        let payload = b"fake-png-cover-bytes";
+        std::fs::write(&src, payload).unwrap();
+
+        let (bytes, from_cache) = load_local_cover_bytes(&src.to_string_lossy(), Some(&cached)).unwrap();
+        assert!(!from_cache);
+        assert_eq!(bytes, payload);
+        assert!(src.is_file(), "original local cover file must stay in place");
+        assert_eq!(std::fs::read(&cached).unwrap(), payload);
+
+        std::fs::remove_file(&src).unwrap();
+        let (cached_bytes, hit) = load_local_cover_bytes(&src.to_string_lossy(), Some(&cached)).unwrap();
+        assert!(hit);
+        assert_eq!(cached_bytes, payload);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

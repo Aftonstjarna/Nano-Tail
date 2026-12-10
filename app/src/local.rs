@@ -8,7 +8,12 @@ use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
 pub const ID: &str = "local";
+pub const COVER_PREFIX: &str = "local-cover://";
 static DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
+
+pub fn cover_url(series_name: &str) -> String {
+    format!("{COVER_PREFIX}{series_name}")
+}
 
 pub fn set_dir(dir: PathBuf) {
     let _ = std::fs::create_dir_all(&dir);
@@ -82,16 +87,16 @@ fn update(params: &Value) -> Result<Value, String> {
     let dir = series_dir(&name).ok_or_else(|| "That folder is no longer in the local library".to_string())?;
     let meta = metadata(&dir);
     manga["title"] = json!(meta.title.as_deref().filter(|t| !t.trim().is_empty()).unwrap_or(&name));
-    manga["thumbnailUrl"] = json!(cover(&dir).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default());
+    manga["thumbnailUrl"] = json!(cover_url(&name));
     apply_meta(&mut manga, meta);
     Ok(json!({ "manga": manga, "chapters": chapters(&name, &dir) }))
 }
 
-fn manga_json(name: &str, dir: &Path) -> Value {
+fn manga_json(name: &str, _dir: &Path) -> Value {
     json!({
         "url": name,
         "title": name,
-        "thumbnailUrl": cover_file(dir).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+        "thumbnailUrl": cover_url(name),
         "author": "",
         "artist": "",
         "description": "",
@@ -200,24 +205,55 @@ fn cover_file(dir: &Path) -> Option<PathBuf> {
         .find(|p| p.is_file() && p.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("cover")) && is_image(p))
 }
 
-/// The cover file, else the first page of the first chapter, unpacking an archive if needed.
-fn cover(dir: &Path) -> Option<PathBuf> {
-    if let Some(cover) = cover_file(dir) {
-        return Some(cover);
+/// Reads the cover image bytes for a local series directly from `cover.*`,
+/// the first page of the first chapter folder, or the first page of the first archive.
+pub fn cover_bytes(series_name: &str) -> Option<Vec<u8>> {
+    cover_bytes_in(&series_dir(series_name)?)
+}
+
+fn cover_bytes_in(dir: &Path) -> Option<Vec<u8>> {
+    if let Some(cover) = cover_file(dir)
+        && let Ok(bytes) = std::fs::read(&cover)
+    {
+        return Some(bytes);
     }
     let mut chapters: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir() && !hidden(&file_name(p))).collect();
     chapters.sort_by(|a, b| natural_cmp(&file_name(a), &file_name(b)));
     for chapter in chapters {
-        if let Some(files) = images_in(&chapter) {
-            return files.into_iter().next();
+        if let Some(files) = images_in(&chapter)
+            && let Some(first) = files.into_iter().next()
+            && let Ok(bytes) = std::fs::read(&first)
+        {
+            return Some(bytes);
         }
     }
-    if let Some(files) = images_in(dir) {
-        return files.into_iter().next();
+    if let Some(files) = images_in(dir)
+        && let Some(first) = files.into_iter().next()
+        && let Ok(bytes) = std::fs::read(&first)
+    {
+        return Some(bytes);
     }
     let mut archives: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| is_archive(p)).collect();
     archives.sort_by(|a, b| natural_cmp(&file_name(a), &file_name(b)));
-    archives.into_iter().find_map(|archive| crate::downloads::extract(&archive).and_then(|pages| pages.into_iter().next()))
+    archives.into_iter().find_map(|archive| first_image_in_archive(&archive))
+}
+
+fn first_image_in_archive(archive: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let file = std::fs::File::open(archive).ok()?;
+    let mut zip = zip::ZipArchive::new(file).ok()?;
+    let mut entries: Vec<(String, usize)> = (0..zip.len())
+        .filter_map(|i| {
+            let entry = zip.by_index(i).ok()?;
+            (!entry.is_dir() && is_image(Path::new(entry.name()))).then(|| (entry.name().to_string(), i))
+        })
+        .collect();
+    entries.sort_by(|a, b| natural_cmp(&a.0, &b.0).then_with(|| a.0.cmp(&b.0)));
+    let (_, idx) = entries.into_iter().next()?;
+    let mut entry = zip.by_index(idx).ok()?;
+    let mut bytes = Vec::new();
+    entry.read_to_end(&mut bytes).ok()?;
+    (!bytes.is_empty()).then_some(bytes)
 }
 
 /// Series metadata from the folder, the same files Animetail reads.
@@ -773,6 +809,35 @@ mod tests {
         zip.finish().unwrap();
         let meta = metadata(&dir.join("Series"));
         assert_eq!(meta.title.as_deref(), Some("From The Archive"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn local_cover_bytes_reads_cover_file_folder_and_cbz() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("nano-local-cover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let cbz_series = dir.join("Archive Series");
+        std::fs::create_dir_all(&cbz_series).unwrap();
+        assert_eq!(manga_json("Archive Series", &cbz_series)["thumbnailUrl"], "local-cover://Archive Series");
+
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(cbz_series.join("Chapter 1.cbz")).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("002.png", options).unwrap();
+        zip.write_all(b"second-page").unwrap();
+        zip.start_file("001.png", options).unwrap();
+        zip.write_all(b"first-cbz-page").unwrap();
+        zip.finish().unwrap();
+        assert_eq!(cover_bytes_in(&cbz_series).as_deref(), Some(b"first-cbz-page".as_slice()));
+
+        std::fs::create_dir_all(cbz_series.join("Chapter 2")).unwrap();
+        std::fs::write(cbz_series.join("Chapter 2/001.jpg"), b"folder-page").unwrap();
+        assert_eq!(cover_bytes_in(&cbz_series).as_deref(), Some(b"folder-page".as_slice()));
+
+        std::fs::write(cbz_series.join("cover.webp"), b"explicit-cover").unwrap();
+        assert_eq!(cover_bytes_in(&cbz_series).as_deref(), Some(b"explicit-cover".as_slice()));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

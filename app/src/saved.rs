@@ -100,7 +100,7 @@ impl Saved {
     fn card(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let row = &self.rows[i];
         let how = row.source.installed.then(|| Fetch::Cover(row.source.clone()));
-        let url = row.manga["thumbnailUrl"].as_str().map(str::to_string);
+        let url = crate::covers::cover_url_for(&row.source.id, &row.manga);
         let title = row.manga["title"].as_str().unwrap_or_default().to_string();
         let count = row.chapters.len();
         let image = self.covers.get(&self.cache, how, url.as_deref(), |s: &mut Saved| &mut s.covers, cx);
