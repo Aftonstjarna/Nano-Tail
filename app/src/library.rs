@@ -10,7 +10,7 @@ use crate::segmented::Segmented;
 use gpui::{AnimationExt, App, ClickEvent, Div, MouseButton, MouseDownEvent, Pixels, Point, Task, px};
 use crate::{Source, heading, pill};
 use gpui::{
-    AnyElement, Context, Entity, EventEmitter, SharedString, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState,
+    AnyElement, AppContext, Context, Entity, EventEmitter, SharedString, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState,
     ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div, list,
     prelude::FluentBuilder, relative, rgb,
     ScrollHandle, point
@@ -32,6 +32,12 @@ pub struct Resume {
 }
 
 pub struct GoBrowse;
+
+/// The add or rename dialog for a category. `order` is None when adding.
+struct CatEdit {
+    order: Option<i64>,
+    input: Entity<crate::input::TextInput>,
+}
 
 #[derive(Clone, Copy)]
 enum Item {
@@ -116,6 +122,9 @@ pub struct Library {
     /// Categories, as tabs. `category` is the chosen one's order, or None for all.
     shelves: Vec<crate::store::Category>,
     category: Option<i64>,
+    /// The category tab whose menu is open, and where it was clicked.
+    cat_menu: Option<(i64, Point<Pixels>)>,
+    cat_edit: Option<CatEdit>,
     dial: Entity<crate::dial::Dial>,
     /// Options for the dial, handed over when the controls are drawn.
     dial_labels: Option<(Vec<String>, usize)>,
@@ -269,6 +278,8 @@ impl Library {
         Library {
             shelves: vec![],
             category: None,
+            cat_menu: None,
+            cat_edit: None,
             dial,
             dial_labels: None,
             filter_switch,
@@ -666,37 +677,220 @@ impl Library {
     }
 
     fn controls(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.store.read(cx).prefs().category_dial {
+            if let Some((labels, at)) = self.dial_labels.take() {
+                self.dial.update(cx, |d, _| d.set(labels, at));
+            }
+            return div()
+                .w_full()
+                .px(u(crate::page_pad()))
+                .pt(u(36.))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(u(10.))
+                .child(if self.shelves.is_empty() {
+                    Self::section_title("EVERYTHING").into_any_element()
+                } else {
+                    self.dial.clone().into_any_element()
+                })
+                .child(self.filter_switch.render("filter", cx.listener(|this, i: &usize, _, cx| {
+                    this.filter_switch.pick(*i);
+                    this.filter = [Filter::All, Filter::New, Filter::Done][*i];
+                    this.relayout = true;
+                    cx.notify();
+                })))
+                .child(
+                    div().ml_auto().flex().flex_wrap().gap(u(10.)).child(self.sort_menu(cx)).child(self.layout_switch.render("layout", cx.listener(|this, i: &usize, _, cx| {
+                        this.layout_switch.pick(*i);
+                        this.as_list = *i == 1;
+                        this.relayout = true;
+                        cx.notify();
+                    }))),
+                )
+                .into_any_element();
+        }
+        let library = &self.series[..self.library_len.min(self.series.len())];
+        let counts: Vec<usize> = self.shelves.iter().map(|c| library.iter().filter(|s| s.categories.contains(&c.order)).count()).collect();
+        let mut tabs: Vec<gpui::Stateful<Div>> = Vec::with_capacity(self.shelves.len() + 1);
+        tabs.push(self.category_tab(0, "All".to_string(), self.library_len, None, cx));
+        for (i, shelf) in self.shelves.iter().enumerate() {
+            tabs.push(self.category_tab(i + 1, shelf.name.to_string(), counts[i], Some(shelf.order), cx));
+        }
+        let add = div()
+            .id("cat-tab-add")
+            .flex_none()
+            .h(u(44.))
+            .px(u(14.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .text_size(u(18.))
+            .text_color(rgb(crate::theme().on_surface_variant))
+            .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(crate::theme().on_surface)))
+            .on_click(cx.listener(|this, _, window, cx| this.open_cat_edit(None, window, cx)))
+            .child("+");
         div()
             .w_full()
             .px(u(crate::page_pad()))
             .pt(u(36.))
             .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(u(10.))
-            .child(if self.shelves.is_empty() {
-                Self::section_title("EVERYTHING").into_any_element()
-            } else {
-                if let Some((labels, at)) = self.dial_labels.take() {
-                    self.dial.update(cx, |d, _| d.set(labels, at));
-                }
-                self.dial.clone().into_any_element()
-            })
-            .child(self.filter_switch.render("filter", cx.listener(|this, i: &usize, _, cx| {
-                this.filter_switch.pick(*i);
-                this.filter = [Filter::All, Filter::New, Filter::Done][*i];
-                this.relayout = true;
-                cx.notify();
-            })))
+            .flex_col()
+            .gap(u(12.))
             .child(
-                div().ml_auto().flex().flex_wrap().gap(u(10.)).child(self.sort_menu(cx)).child(self.layout_switch.render("layout", cx.listener(|this, i: &usize, _, cx| {
-                    this.layout_switch.pick(*i);
-                    this.as_list = *i == 1;
+                div()
+                    .w_full()
+                    .flex()
+                    .items_end()
+                    .gap(u(4.))
+                    .border_b_1()
+                    .border_color(rgb(crate::theme().outline_variant))
+                    .child(
+                        div()
+                            .id("cat-tabs")
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .overflow_x_scroll()
+                            .restrict_scroll_to_axis()
+                            .children(tabs),
+                    )
+                    .child(add),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(u(10.))
+                    .child(self.filter_switch.render("filter", cx.listener(|this, i: &usize, _, cx| {
+                        this.filter_switch.pick(*i);
+                        this.filter = [Filter::All, Filter::New, Filter::Done][*i];
+                        this.relayout = true;
+                        cx.notify();
+                    })))
+                    .child(
+                        div().ml_auto().flex().flex_wrap().gap(u(10.)).child(self.sort_menu(cx)).child(self.layout_switch.render("layout", cx.listener(|this, i: &usize, _, cx| {
+                            this.layout_switch.pick(*i);
+                            this.as_list = *i == 1;
+                            this.relayout = true;
+                            cx.notify();
+                        }))),
+                    ),
+            )
+            .when_some(self.cat_menu, |d, (order, at)| {
+                let item = |id: &'static str, label: &'static str| {
+                    div()
+                        .id(id)
+                        .px(u(12.))
+                        .py(u(8.))
+                        .rounded(u(7.))
+                        .text_size(u(13.))
+                        .cursor_pointer()
+                        .text_color(rgb(crate::theme().body))
+                        .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(crate::theme().on_surface)))
+                        .child(label)
+                };
+                let menu = div()
+                    .id("cat-menu")
+                    .occlude()
+                    .w(u(170.))
+                    .p(u(5.))
+                    .rounded(u(10.))
+                    .border_1()
+                    .border_color(rgb(crate::theme().outline))
+                    .bg(rgb(crate::theme().surface_container_high))
+                    .shadow_lg()
+                    .child(item("cat-rename", "Rename...").on_click(cx.listener(move |this, _, window, cx| this.open_cat_edit(Some(order), window, cx))))
+                    .child(item("cat-delete", "Delete").on_click(cx.listener(move |this, _, _, cx| {
+                        this.cat_menu = None;
+                        if this.category == Some(order) {
+                            this.category = None;
+                        }
+                        this.store.update(cx, |s, cx| s.remove_category(order, cx));
+                        this.relayout = true;
+                        cx.notify();
+                    })))
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        this.cat_menu = None;
+                        cx.notify();
+                    }));
+                d.child(gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(u(8.)).child(menu)).with_priority(2))
+            })
+            .into_any_element()
+    }
+
+    fn category_tab(&self, slot: usize, label: String, count: usize, order: Option<i64>, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let on = self.category == order;
+        div()
+            .id(("cat-tab", slot))
+            .flex_none()
+            .h(u(44.))
+            .px(u(16.))
+            .flex()
+            .items_center()
+            .gap(u(8.))
+            .cursor_pointer()
+            .text_size(u(14.))
+            .font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+            .text_color(rgb(if on { crate::theme().primary } else { crate::theme().on_surface_variant }))
+            .border_b_2()
+            .border_color(if on { rgb(crate::theme().primary) } else { crate::with_alpha(crate::theme().primary, 0x00) })
+            .hover(|s| s.text_color(rgb(crate::theme().on_surface)))
+            .child(label)
+            .child(
+                div()
+                    .px(u(6.))
+                    .py(u(1.))
+                    .rounded_full()
+                    .bg(rgb(if on { crate::theme().secondary_container } else { crate::theme().surface_container_highest }))
+                    .text_size(u(10.))
+                    .text_color(rgb(if on { crate::theme().on_secondary_container } else { crate::theme().on_surface_faint }))
+                    .child(count.to_string()),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.category != order {
+                    this.category = order;
                     this.relayout = true;
                     cx.notify();
-                }))),
-            )
-            .into_any_element()
+                }
+            }))
+            .when_some(order, |d, order| {
+                d.on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.cat_menu = Some((order, ev.position));
+                    cx.notify();
+                }))
+            })
+    }
+
+    fn open_cat_edit(&mut self, order: Option<i64>, window: &mut Window, cx: &mut Context<Self>) {
+        let name = match order {
+            Some(o) => self.store.read(cx).categories().into_iter().find(|c| c.order == o).map(|c| c.name.to_string()).unwrap_or_default(),
+            None => String::new(),
+        };
+        let input = cx.new(|cx| crate::input::TextInput::new("Category name", cx));
+        input.update(cx, |i, _| i.text = name);
+        cx.subscribe(&input, |this, _, _: &crate::input::InputEvent, cx| this.save_cat_edit(cx)).detach();
+        input.update(cx, |i, cx| i.focus(window, cx));
+        self.cat_menu = None;
+        self.cat_edit = Some(CatEdit { order, input });
+        cx.notify();
+    }
+
+    fn save_cat_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = self.cat_edit.take() else { return };
+        let name = edit.input.read(cx).text.trim().to_string();
+        if !name.is_empty() {
+            match edit.order {
+                Some(order) => self.store.update(cx, |s, cx| s.rename_category(order, &name, cx)),
+                None => self.store.update(cx, |s, cx| s.add_category(&name, cx)),
+            }
+            self.relayout = true;
+        }
+        cx.notify();
     }
 
     fn sort_menu(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -1156,10 +1350,65 @@ impl Render for Library {
         }
         self.items = items;
 
+        let dialog = self.cat_edit.as_ref().map(|edit| {
+            let adding = edit.order.is_none();
+            div()
+                .id("cat-edit-scrim")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .bg(crate::with_alpha(crate::theme().background, 0x88))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.cat_edit = None;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .id("cat-edit-card")
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .w(u(340.))
+                        .max_w(relative(0.9))
+                        .rounded(u(16.))
+                        .bg(rgb(crate::theme().surface_container_high))
+                        .border_1()
+                        .border_color(rgb(crate::theme().outline))
+                        .p(u(18.))
+                        .flex()
+                        .flex_col()
+                        .gap(u(14.))
+                        .child(
+                            div()
+                                .text_size(u(16.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(crate::theme().on_surface))
+                                .child(if adding { "New category" } else { "Rename category" }),
+                        )
+                        .child(edit.input.clone())
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap(u(8.))
+                                .child(pill("cat-cancel", "Cancel", false).on_click(cx.listener(|this, _, _, cx| {
+                                    this.cat_edit = None;
+                                    cx.notify();
+                                })))
+                                .child(pill("cat-save", "Save", true).on_click(cx.listener(|this, _, _, cx| this.save_cat_edit(cx)))),
+                        ),
+                )
+                .into_any_element()
+        });
         let this = cx.entity();
-        div().size_full().pb(u(24.)).child(
-            list(self.list.clone(), move |ix, _window, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full(),
-        )
+        div()
+            .size_full()
+            .relative()
+            .pb(u(24.))
+            .child(list(self.list.clone(), move |ix, _window, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
+            .children(dialog)
     }
 }
 

@@ -580,6 +580,9 @@ pub struct Prefs {
     /// Sidebar nav rows show icons in place of the kanji labels.
     #[serde(default)]
     pub sidebar_icons: bool,
+    /// Pick the library category from the dial instead of the tab strip.
+    #[serde(default)]
+    pub category_dial: bool,
     #[serde(default)]
     pub auto_download: bool,
     #[serde(default)]
@@ -1199,6 +1202,30 @@ impl Store {
         cx.notify();
     }
 
+    pub fn rename_category(&mut self, order: i64, name: &str, cx: &mut Context<Self>) {
+        if !self.set_category_name(order, name) {
+            return;
+        }
+        self.save_soon(cx);
+        cx.notify();
+    }
+
+    fn set_category_name(&mut self, order: i64, name: &str) -> bool {
+        let name = name.trim();
+        if name.is_empty() || self.data.categories.iter().any(|c| c.order != order && c.name.eq_ignore_ascii_case(name)) {
+            return false;
+        }
+        let Some(category) = self.data.categories.iter_mut().find(|c| c.order == order) else {
+            return false;
+        };
+        if category.name == name {
+            return false;
+        }
+        category.name = name.into();
+        self.data.categories_changed = true;
+        true
+    }
+
     fn drop_category(&mut self, order: i64) {
         if let Some(c) = self.data.categories.iter().find(|c| c.order == order) {
             self.data.deleted_categories.push(c.name.to_lowercase());
@@ -1669,6 +1696,25 @@ mod tests {
             .max()
             .map_or(1, |o| o + 1);
         assert!(!store.data.prefs.nsfw_categories.contains(&order));
+    }
+
+    #[test]
+    fn renaming_a_category_keeps_names_unique() {
+        let mut store = Store::load(std::env::temp_dir().join("nano-no-such-library.json"));
+        let cat = |name: &str, order: i64| Category {
+            name: name.into(),
+            order,
+            flags: 0,
+            uid: order,
+            version: 1,
+        };
+        store.data.categories = vec![cat("Reading", 1), cat("Plan", 2)];
+        assert!(store.set_category_name(1, "Later"));
+        assert_eq!(store.data.categories[0].name, "Later");
+        assert!(!store.set_category_name(1, "plan"), "another category already has it");
+        assert!(!store.set_category_name(1, "   "), "an empty name is refused");
+        assert!(!store.set_category_name(9, "Ghost"), "an unknown order changes nothing");
+        assert_eq!(store.data.categories[0].name, "Later");
     }
 
     #[test]

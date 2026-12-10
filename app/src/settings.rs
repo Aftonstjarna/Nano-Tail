@@ -350,11 +350,41 @@ impl Render for Settings {
                     crate::sync::run(this.store.clone(), cx);
                 })))
         });
+        let category_dial = self.store.read(cx).prefs().category_dial;
+        let category_picker = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
+            small_button(id, label, category_dial == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.category_dial = value)))
+        };
+        let picker_row = div()
+            .py(u(14.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Category picker"))
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("A tab strip across the library, or the dial beside the filters.")),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap(u(6.))
+                    .child(category_picker("category-tabs", "Tabs", false, self.store.clone()))
+                    .child(category_picker("category-dial", "Dial", true, self.store.clone())),
+            );
         let categories = div()
             .w_full()
             .border_t_1()
             .border_color(rgb(crate::theme().outline_variant))
             .children(category_rows)
+            .child(picker_row)
             .child(
                 div()
                     .py(u(12.))
@@ -365,7 +395,7 @@ impl Render for Settings {
                     .child(small_button("add-category", "Add", true).on_click(cx.listener(|this, _, _, cx| this.add_category(cx)))),
             )
             .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
-                "Shelves for your library, shown as tabs above it. Put a series in one from its page. They sync with your phone through SyncYomi.",
+                "Shelves for your library, shown above it. Put a series in one from its page. They sync with your phone through SyncYomi.",
             ));
         let auto = self.store.read(cx).prefs().auto_download;
         let auto_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
@@ -1477,7 +1507,7 @@ impl Render for Settings {
         let show_appearance = show(SettingsTab::Appearance, "Appearance", "theme mode light dark system pure black custom density touch classic color scheme sidebar icons kanji tabs labels");
         let show_fonts = show(SettingsTab::Appearance, "Fonts", "font family sans serif mono cjk typeface");
         let show_reading = show(SettingsTab::Reading, "Reading", "reading mode ltr rtl vertical paged single double page layout spacing gap scrubber position height tap zones fullscreen");
-        let show_categories = show(SettingsTab::Library, "Categories", "category tabs organize library");
+        let show_categories = show(SettingsTab::Library, "Categories", "category tabs organize library picker dial tabs shelves");
         let show_downloads = show(SettingsTab::Library, "Downloads", "auto download location folder cbz pages");
         let show_nsfw = show(SettingsTab::Library, "NSFW", "nsfw adult mature hide filter");
         let show_tracking = show(SettingsTab::Services, "Tracking", "tracker anilist mal mangabaka mangaupdates shiksha login");
