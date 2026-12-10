@@ -84,6 +84,8 @@ pub struct Reader {
     scrubbing: bool,
     scrub_tick: u64,
     chapter_menu: bool,
+    /// The page actions menu's anchor, while open.
+    page_menu: Option<Point<Pixels>>,
     chapter_scroll: UniformListScrollHandle,
     settings_open: bool,
     settings_tab: SettingsTab,
@@ -173,6 +175,7 @@ impl Reader {
             scrubbing: false,
             scrub_tick: 0,
             chapter_menu: false,
+            page_menu: None,
             chapter_scroll: UniformListScrollHandle::new(),
             settings_open: false,
             settings_tab: SettingsTab::ReadingMode,
@@ -579,6 +582,78 @@ impl Reader {
                 return Some(i);
             }
         }
+    }
+
+    /// The current page's image bytes, from a local file or the page cache.
+    fn page_bytes(&self) -> Result<Vec<u8>, String> {
+        let page = &self.pages[self.page];
+        if let Some(path) = page["local"].as_str() {
+            return std::fs::read(path).map_err(|e| e.to_string());
+        }
+        crate::page_cache::get(&page.to_string()).ok_or_else(|| "The page isn't loaded yet".to_string())
+    }
+
+    fn set_cover(&mut self, cx: &mut Context<Self>) {
+        let url = self.manga["thumbnailUrl"].as_str().unwrap_or_default().to_string();
+        self.status = match self.page_bytes().and_then(|bytes| crate::covers::set_cover(&url, &bytes)) {
+            Ok(()) => "Cover set".into(),
+            Err(e) => e.into(),
+        };
+        self.page_menu = None;
+        cx.notify();
+    }
+
+    fn save_page(&mut self, cx: &mut Context<Self>) {
+        let dir = crate::data_dir().join("saved");
+        self.status = match self.page_bytes().and_then(|bytes| {
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let ext = match &bytes[..] {
+                b if b.starts_with(&[0x89, b'P', b'N', b'G']) => "png",
+                b if b.starts_with(b"RIFF") && b.len() > 8 && &b[8..12] == b"WEBP" => "webp",
+                b if b.starts_with(b"GIF8") => "gif",
+                _ => "jpg",
+            };
+            let path = dir.join(format!("{}.{}", crate::store::now_ms(), ext));
+            std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+            Ok(path.display().to_string())
+        }) {
+            Ok(path) => format!("Saved {path}").into(),
+            Err(e) => e.into(),
+        };
+        self.page_menu = None;
+        cx.notify();
+    }
+
+    fn page_actions_menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> AnyElement {
+        let item = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .px(crate::u(12.))
+                .py(crate::u(8.))
+                .rounded(crate::u(7.))
+                .text_size(crate::u(13.))
+                .cursor_pointer()
+                .text_color(rgb(crate::theme().body))
+                .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(crate::theme().on_surface)))
+                .child(label)
+        };
+        let menu = div()
+            .id("page-actions-menu")
+            .occlude()
+            .w(crate::u(170.))
+            .p(crate::u(5.))
+            .rounded(crate::u(10.))
+            .border_1()
+            .border_color(rgb(crate::theme().outline))
+            .bg(rgb(crate::theme().surface_container_high))
+            .shadow_lg()
+            .child(item("set-cover", "Set as cover").on_click(cx.listener(|this, _, _, cx| this.set_cover(cx))))
+            .child(item("save-page", "Save page").on_click(cx.listener(|this, _, _, cx| this.save_page(cx))))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.page_menu = None;
+                cx.notify();
+            }));
+        gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(crate::u(8.)).child(menu)).with_priority(2).into_any_element()
     }
 
     fn window(&self) -> (usize, usize) {
@@ -2416,7 +2491,7 @@ impl Render for Reader {
         if self.tap_hint {
             root = root.child(self.tap_zone_overlay(cx));
         }
-        if !self.chrome && !self.scrubbing && !self.chapter_menu && !self.settings_open {
+        if !self.chrome && !self.scrubbing && !self.chapter_menu && !self.settings_open && self.page_menu.is_none() {
             return root;
         }
         let root = if self.settings_open {
@@ -2425,6 +2500,11 @@ impl Render for Reader {
             root.child(self.chapter_list(cx))
         } else {
             root.when(len > 1, |r| r.child(self.scrubber(cx)))
+        };
+        let root = if let Some(at) = self.page_menu {
+            root.child(self.page_actions_menu(at, cx))
+        } else {
+            root
         };
         let (has_prev, has_next) = (self.next_skippable(self.chapter, 1, cx).is_some(), self.next_skippable(self.chapter, -1, cx).is_some());
         let paged = self.mode == Mode::Paged;
@@ -2558,6 +2638,25 @@ impl Render for Reader {
             bar = bar.child(sep());
         }
         bar = bar
+            .child(
+                div()
+                    .id("page-actions")
+                    .h(crate::u(36.))
+                    .px(crate::u(14.))
+                    .rounded(crate::u(18.))
+                    .flex()
+                    .items_center()
+                    .text_size(crate::u(13.))
+                    .cursor_pointer()
+                    .text_color(rgb(crate::theme().on_surface_variant))
+                    .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
+                    .child("⋮")
+                    .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.page_menu = Some(ev.position());
+                        cx.notify();
+                    })),
+            )
             .child(mode_button("settings", "Settings", self.settings_open).on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
                 this.toggle_settings(cx)

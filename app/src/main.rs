@@ -1114,7 +1114,7 @@ fn saved_bounds(rect: Option<[f32; 4]>, cx: &App) -> Option<Bounds<Pixels>> {
     on_a_display.then(|| Bounds { origin: point(px(x), px(y)), size: size(px(width), px(height)) })
 }
 
-fn data_dir() -> PathBuf {
+pub(crate) fn data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("NANO_DATA") {
         return dir.into();
     }

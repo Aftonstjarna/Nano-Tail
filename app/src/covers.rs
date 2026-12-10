@@ -51,6 +51,15 @@ fn cache_path(url: &str) -> Option<PathBuf> {
     CACHE_DIR.get().map(|d| d.join(format!("{:016x}", crate::fnv(url))))
 }
 
+/// Replaces a series' cover with the given image bytes, so it shows after the next cover load.
+pub fn set_cover(url: &str, bytes: &[u8]) -> Result<(), String> {
+    let Some(path) = cache_path(url) else { return Err("no cover cache".into()) };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())
+}
+
 fn fresh(path: &Path) -> bool {
     std::fs::metadata(path).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age < CACHE_TTL))
 }
