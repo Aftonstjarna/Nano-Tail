@@ -4,6 +4,7 @@ use gpui::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -613,6 +614,7 @@ impl Store {
                 .map_err(|e| eprintln!("{}: {e}", src.display()))
                 .ok()
         })?;
+        Self::migrate_legacy_category_ids(&mut data);
         for s in &mut data.series {
             s.migrate_read_marks();
             s.seed_chapter_progress();
@@ -640,6 +642,51 @@ impl Store {
             }
             _ => Some(data),
         }
+    }
+
+    fn migrate_legacy_category_ids(data: &mut Data) {
+        if data.categories.is_empty()
+            || !data.categories.iter().all(|category| category.id == 0)
+        {
+            return;
+        }
+
+        let mut category_ids = HashMap::new();
+
+        for category in &mut data.categories {
+            category.id = category.order + 1;
+            category_ids.insert(category.order, category.id);
+        }
+
+        // Convert the series' category references from orders to IDs.
+        for series in &mut data.series {
+            series.categories = series
+                .categories
+                .iter()
+                .filter_map(|order| category_ids.get(order).copied())
+                .collect();
+
+            // Convert category references in the previous sync snapshots too.
+            if let Some(meta) = &mut series.sync {
+                for category in &mut meta.sent.categories {
+                    *category += 1;
+                }
+            }
+
+            if let Some(meta) = &mut series.sync1 {
+                for category in &mut meta.sent.categories {
+                    *category += 1;
+                }
+            }
+        }
+
+        // Convert NSFW category preferences.
+        data.prefs.nsfw_categories = data
+            .prefs
+            .nsfw_categories
+            .iter()
+            .filter_map(|order| category_ids.get(order).copied())
+            .collect();
     }
 
     /// Puts the last good database back, copying it over the missing one.
@@ -1990,4 +2037,87 @@ fn undoing_a_removal_brings_the_series_back_and_resends_it() {
     let mut dropped = vec![];
     restore_removed(&mut dropped, vec![old]);
     assert!(dropped[0].in_library && crate::sync::unsent(&dropped[0]));
+}
+
+#[cfg(test)]
+#[test]
+fn old_json_category_orders_are_migrated_to_ids() {
+    use crate::sync::{Meta, Snapshot};
+
+    let mut series = Series::new(
+        "1".into(),
+        "S".into(),
+        serde_json::json!({ "url": "/m" }),
+    );
+
+    series.categories = vec![0, 2, 99];
+
+    series.sync = Some(Meta {
+        sent: Snapshot {
+            categories: vec![0, 2],
+            ..Default::default()
+        },
+    });
+
+    series.sync1 = Some(Meta {
+        sent: Snapshot {
+            categories: vec![0, 2],
+            ..Default::default()
+        },
+    });
+
+    let data = Data {
+        series: vec![series],
+        categories: vec![
+            Category {
+                id: 0,
+                name: "Reading".into(),
+                order: 0,
+                flags: 0,
+                uid: 0,
+                version: 1,
+            },
+            Category {
+                id: 0,
+                name: "Plan to Read".into(),
+                order: 2,
+                flags: 0,
+                uid: 2,
+                version: 1,
+            },
+        ],
+        prefs: Prefs {
+            nsfw_categories: vec![2, 99],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let mut json = serde_json::to_value(&data).unwrap();
+
+    // Simulate an older library.json where Category.id did not exist.
+    for category in json["categories"].as_array_mut().unwrap() {
+        category.as_object_mut().unwrap().remove("id");
+    }
+
+    let mut migrated: Data = serde_json::from_value(json).unwrap();
+
+    Store::migrate_legacy_category_ids(&mut migrated);
+
+    assert_eq!(migrated.categories[0].id, 1);
+    assert_eq!(migrated.categories[1].id, 3);
+
+    assert_eq!(migrated.series[0].categories, vec![1, 3]);
+
+    assert_eq!(
+        migrated.series[0].sync.as_ref().unwrap().sent.categories,
+        vec![1, 3]
+    );
+
+    assert_eq!(
+        migrated.series[0].sync1.as_ref().unwrap().sent.categories,
+        vec![1, 3]
+    );
+
+    assert_eq!(migrated.prefs.nsfw_categories, vec![3]);
 }
