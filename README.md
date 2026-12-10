@@ -41,11 +41,16 @@ Nano-Tail builds against [`Aftonstjarna/gpui`](https://github.com/Aftonstjarna/g
 
 **What changed in the backend:**
 - GPUI core (`crates/gpui/src/window.rs` and `crates/gpui/src/gestures.rs`) already had a touch gesture recognizer (`Window::dispatch_touch_event`) that turns raw touch points into taps, long presses, drags, scrolls, momentum, and pinch events.
-- However, `gpui_linux`'s Wayland client (`crates/gpui_linux/src/linux/wayland/client.rs`) only bound `wl_pointer` and `wl_keyboard`. Because it never bound `wl_touch`, `PlatformInput::Touch` was never emitted on Wayland sessions and touchscreen input never reached app gesture handlers.
+- Upstream `gpui_linux`'s Wayland client (`crates/gpui_linux/src/linux/wayland/client.rs`) only bound `wl_pointer` and `wl_keyboard`. Because it never bound `wl_touch`, `PlatformInput::Touch` was never emitted on Wayland sessions and touchscreen input never reached app gesture handlers.
 - Two GPUI commits on `Aftonstjarna/gpui` wire up the Wayland backend and multi-touch gestures:
   1. **`1dc9ce4b` (`gpui_linux: Wire Wayland wl_touch input into PlatformInput::Touch`):** Binds `seat.get_touch` when `wl_seat::Capability::Touch` is advertised (and releases it when lost), implements `Dispatch<wl_touch::WlTouch>` tracking each touch ID's surface and position, translates `Down`/`Motion`/`Up`/`Cancel` into `PlatformInput::Touch` (`TouchPhase::Started`/`Moved`/`Ended`/`Cancelled`), and cancels every active touch cleanly when `wl_touch::Event::Cancel` arrives (adapted from `zed-industries/zed#64079` with cancel delivery added).
   2. **`6fd6cb68` (`gpui: Recognize two-finger touchscreen pinch gestures`):** Adds a `Pinching` state to GPUI's gesture recognizer emitting `PinchEvent` with midpoint and multiplicative scale delta, ends an active single-finger pan when a second finger lands, and ignores a third finger.
 - Systems without touchscreen capabilities on their Wayland seat remain unaffected, since `wl_touch` is bound only when `Capability::Touch` is advertised.
+
+**Why this cannot be done in app code alone & upstream status:**
+- On Wayland, a compositor only sends touchscreen events if the client binds `wl_touch` through `wl_seat::get_touch()`. GPUI already exposes `TouchDragEvent`, `PinchEvent`, `ScrollSource::Touch`, and `window.last_input_was_touch()`, so app-level touch handlers compile against upstream `Chelys` GPUI (`df270126`), yet remain unreachable at runtime on Wayland unless `gpui_linux` produces `PlatformInput::Touch`. GPUI's `TouchGestureRecognizer` also lacked a two-finger `Pinching` state for touchscreens.
+- Following the feedback on [NanoYomi PR #50](https://github.com/SELECT-stupidity-FROM-discord/NanoYomi/pull/50), the GPUI patch was split out cleanly onto `Aftonstjarna/gpui:wayland-touch` and opened upstream at [SELECT-stupidity-FROM-discord/nano-gpui#1](https://github.com/SELECT-stupidity-FROM-discord/nano-gpui/pull/1) (dropping the earlier extra `InteractiveElement::on_long_press` GPUI API because Nano's long-press menus work through GPUI's existing `LongPressEvent` path).
+- Because `nano-gpui#1` is still open for review, `SELECT-stupidity-FROM-discord/nano-gpui` remains at `df270126`, so `app/Cargo.toml` in Nano-Tail continues to pin `Aftonstjarna/gpui` at `6fd6cb68`. Once `nano-gpui#1` merges, `app/Cargo.toml` can switch directly to `SELECT-stupidity-FROM-discord/nano-gpui` with zero app code changes.
 
 ## Animetail Parity Audit
 
