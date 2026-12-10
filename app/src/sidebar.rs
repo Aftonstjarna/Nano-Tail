@@ -184,9 +184,34 @@ impl Root {
                 self.icons.get(&self.cache, Some(crate::covers::Fetch::Icon), url.map(String::as_str), |r: &mut Root| &mut r.icons, cx)
             })
             .collect();
-        let nav = |tab: Tab, jp: &'static str, icon: &'static str, en: &'static str, cx: &mut Context<Self>| {
+        let updates_badge = if self.store.read(cx).prefs().hide_updates_badge { 0 } else { self.updates_count };
+        let nav = |tab: Tab, jp: &'static str, icon: &'static str, en: &'static str, badge: usize, cx: &mut Context<Self>| {
             let on = in_screen && self.tab == tab;
-            item(en, ja(jp, icon, on, narrow, tab_icons), en.into(), on, narrow).on_click(cx.listener(move |this, _, window, cx| this.show(tab, window, cx)))
+            let mut row = item(en, ja(jp, icon, on, narrow, tab_icons), en.into(), on, narrow);
+            if badge > 0 {
+                let text = if badge > 99 { "99+".to_string() } else { badge.to_string() };
+                let pill = div()
+                    .flex_none()
+                    .h(u(if narrow { 16. } else { 18. }))
+                    .min_w(u(if narrow { 16. } else { 18. }))
+                    .px(u(if narrow { 4. } else { 6. }))
+                    .rounded_full()
+                    .bg(rgb(crate::theme().primary))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .font_family(crate::fonts::mono())
+                    .text_size(u(if narrow { 9.5 } else { 10.5 }))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(crate::theme().background))
+                    .child(text);
+                if narrow {
+                    row = row.relative().child(div().absolute().top(u(3.)).right(u(3.)).child(pill));
+                } else {
+                    row = row.child(pill);
+                }
+            }
+            row.on_click(cx.listener(move |this, _, window, cx| this.show(tab, window, cx)))
         };
 
         let browsing = in_screen && self.tab == Tab::Browse;
@@ -392,10 +417,10 @@ impl Root {
                     .flex_col()
                     .gap(u(2.))
                     .when(!narrow, |d| d.child(label("Reading")))
-                    .child(nav(Tab::Library, "書庫", "icons/nav-library.svg", "Library", cx))
-                    .child(nav(Tab::Updates, "新着", "icons/nav-updates.svg", "Updates", cx))
-                    .child(nav(Tab::History, "履歴", "icons/nav-history.svg", "History", cx))
-                    .child(nav(Tab::Saved, "取得", "icons/nav-downloaded.svg", "Downloaded", cx)),
+                    .child(nav(Tab::Library, "書庫", "icons/nav-library.svg", "Library", 0, cx))
+                    .child(nav(Tab::Updates, "新着", "icons/nav-updates.svg", "Updates", updates_badge, cx))
+                    .child(nav(Tab::History, "履歴", "icons/nav-history.svg", "History", 0, cx))
+                    .child(nav(Tab::Saved, "取得", "icons/nav-downloaded.svg", "Downloaded", 0, cx)),
             )
             .when(source_rows.is_empty(), |d| d.child(div().flex_1()))
             .when(!source_rows.is_empty(), |d| {
@@ -414,9 +439,9 @@ impl Root {
                     .flex()
                     .flex_col()
                     .gap(u(2.))
-                    .child(nav(Tab::Downloads, "保存", "icons/nav-downloads.svg", "Downloads", cx))
-                    .child(nav(Tab::Extensions, "拡張", "icons/nav-extensions.svg", "Extensions", cx))
-                    .child(nav(Tab::Settings, "設定", "icons/nav-settings.svg", "Settings", cx)),
+                    .child(nav(Tab::Downloads, "保存", "icons/nav-downloads.svg", "Downloads", 0, cx))
+                    .child(nav(Tab::Extensions, "拡張", "icons/nav-extensions.svg", "Extensions", 0, cx))
+                    .child(nav(Tab::Settings, "設定", "icons/nav-settings.svg", "Settings", 0, cx)),
             )
             .children(sync.map(|(color, text)| {
                 div()

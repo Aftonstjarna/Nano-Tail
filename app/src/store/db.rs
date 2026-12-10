@@ -215,6 +215,24 @@ fn group_from(s: &str) -> crate::store::LibraryGroup {
 
 }
 
+fn display_mode_name(m: crate::store::LibraryDisplayMode) -> &'static str {
+    match m {
+        crate::store::LibraryDisplayMode::ComfortableGrid => "comfortable_grid",
+        crate::store::LibraryDisplayMode::CompactGrid => "compact_grid",
+        crate::store::LibraryDisplayMode::CoverOnlyGrid => "cover_only_grid",
+        crate::store::LibraryDisplayMode::List => "list",
+    }
+}
+
+fn display_mode_from(s: &str) -> crate::store::LibraryDisplayMode {
+    match s {
+        "compact_grid" => crate::store::LibraryDisplayMode::CompactGrid,
+        "cover_only_grid" => crate::store::LibraryDisplayMode::CoverOnlyGrid,
+        "list" => crate::store::LibraryDisplayMode::List,
+        _ => crate::store::LibraryDisplayMode::ComfortableGrid,
+    }
+}
+
 fn tri(v: crate::store::TriState) -> Sql {
     int(v as i64)
 }
@@ -349,6 +367,15 @@ fn settings(d: &Data) -> Settings {
             ("updates_off", flag(p.updates_off)),
             ("library_update_interval_hours", int(p.library_update_interval_hours)),
             ("library_update_check", int(p.library_update_check)),
+            ("update_skip_unread", flag(p.update_skip_unread)),
+            ("update_skip_unstarted", flag(p.update_skip_unstarted)),
+            ("update_skip_completed", flag(p.update_skip_completed)),
+            ("hide_updates_badge", flag(p.hide_updates_badge)),
+            ("library_display_mode", text(display_mode_name(p.library_display_mode))),
+            ("library_badges.unread", flag(p.library_badges.unread)),
+            ("library_badges.downloaded", flag(p.library_badges.downloaded)),
+            ("library_badges.local", flag(p.library_badges.local)),
+            ("library_badges.language", flag(p.library_badges.language)),
             ("migrate_skip_chapters", flag(p.migrate_skip_chapters)),
             ("migrate_skip_categories", flag(p.migrate_skip_categories)),
             ("migrate_delete_downloads", flag(p.migrate_delete_downloads)),
@@ -603,6 +630,15 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.updates_off = on("updates_off", p.updates_off);
     p.library_update_interval_hours = num("library_update_interval_hours", p.library_update_interval_hours);
     p.library_update_check = num("library_update_check", p.library_update_check);
+    p.update_skip_unread = on("update_skip_unread", p.update_skip_unread);
+    p.update_skip_unstarted = on("update_skip_unstarted", p.update_skip_unstarted);
+    p.update_skip_completed = on("update_skip_completed", p.update_skip_completed);
+    p.hide_updates_badge = on("hide_updates_badge", p.hide_updates_badge);
+    p.library_display_mode = display_mode_from(&txt("library_display_mode", "comfortable_grid"));
+    p.library_badges.unread = on("library_badges.unread", p.library_badges.unread);
+    p.library_badges.downloaded = on("library_badges.downloaded", p.library_badges.downloaded);
+    p.library_badges.local = on("library_badges.local", p.library_badges.local);
+    p.library_badges.language = on("library_badges.language", p.library_badges.language);
     p.migrate_skip_chapters = on("migrate_skip_chapters", p.migrate_skip_chapters);
     p.migrate_skip_categories = on("migrate_skip_categories", p.migrate_skip_categories);
     p.migrate_delete_downloads = on("migrate_delete_downloads", p.migrate_delete_downloads);
@@ -1296,6 +1332,10 @@ mod tests {
                 library_update_check: 5,
                 library_update_include: vec![1],
                 library_update_exclude: vec![2],
+                update_skip_unread: true,
+                update_skip_unstarted: true,
+                update_skip_completed: true,
+                hide_updates_badge: true,
                 download_slots: 3,
                 download_speed_limit: 512,
                 download_ahead: 2,
@@ -1329,6 +1369,13 @@ mod tests {
                     bookmarked: crate::store::TriState::Exclude,
                     completed: crate::store::TriState::Exclude,
                     tracked: crate::store::TriState::Include,
+                },
+                library_display_mode: crate::store::LibraryDisplayMode::CompactGrid,
+                library_badges: crate::store::LibraryBadges {
+                    unread: false,
+                    downloaded: true,
+                    local: false,
+                    language: true,
                 },
             },
             sync: Config { host: "http://sync".into(), key: "k".into(), device_id: "d".into(), cursor: 15, v1_etag: "e".into() },
@@ -1457,6 +1504,10 @@ mod tests {
         expected.prefs.library_update_check = 0;
         expected.prefs.library_update_include.clear();
         expected.prefs.library_update_exclude.clear();
+        expected.prefs.update_skip_unread = false;
+        expected.prefs.update_skip_unstarted = false;
+        expected.prefs.update_skip_completed = false;
+        expected.prefs.hide_updates_badge = false;
         expected.prefs.download_slots = 0;
         expected.prefs.download_speed_limit = 0;
         expected.prefs.download_ahead = 0;
@@ -1501,6 +1552,8 @@ mod tests {
         expected.prefs.library_sort_asc = false;
         expected.prefs.library_random_seed = 0;
         expected.prefs.library_filters = Default::default();
+        expected.prefs.library_display_mode = Default::default();
+        expected.prefs.library_badges = Default::default();
         for l in expected.trackers.values_mut() {
             l.score_format.clear();
         }

@@ -5,8 +5,10 @@ use crate::browse::OpenManga;
 use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover, grid};
 use crate::images::ImageCache;
 use crate::registry::Registry;
-use crate::store::{LibraryFilters, LibraryGroup, LibrarySort, Prefs, Series, Store, TriState, ago, now_ms};
-use crate::segmented::Segmented;
+use crate::store::{
+    LibraryBadges, LibraryDisplayMode, LibraryFilters, LibraryGroup, LibrarySort, Prefs, Series,
+    Store, TriState, ago, now_ms,
+};
 use gpui::{AnimationExt, App, ClickEvent, Div, MouseButton, MouseDownEvent, Pixels, Point, Task, px};
 use crate::{Source, heading, pill};
 use gpui::{
@@ -55,6 +57,7 @@ struct CatEdit {
 enum Item {
     Heading,
     Shelf,
+    UpdatesControls,
     Controls,
     Empty,
     NoMatch,
@@ -66,8 +69,100 @@ enum Item {
     GroupRow(usize, usize),
     /// A day heading on the Updates page, then that day's series.
     Day(usize),
-    /// A row of drops from one day, as a range into `drops`.
-    Drops(usize, usize),
+    /// A row of drops from one day, as an index into `drop_rows`.
+    Drops(usize),
+}
+
+const DISPLAY_MODES: [(LibraryDisplayMode, &str); 4] = [
+    (LibraryDisplayMode::ComfortableGrid, "Comfortable"),
+    (LibraryDisplayMode::CompactGrid, "Compact"),
+    (LibraryDisplayMode::CoverOnlyGrid, "Cover only"),
+    (LibraryDisplayMode::List, "List"),
+];
+
+fn display_mode_label(mode: LibraryDisplayMode) -> &'static str {
+    match mode {
+        LibraryDisplayMode::ComfortableGrid => "Comfortable",
+        LibraryDisplayMode::CompactGrid => "Compact",
+        LibraryDisplayMode::CoverOnlyGrid => "Cover only",
+        LibraryDisplayMode::List => "List",
+    }
+}
+
+/// Whether a library series should be checked during a library update under category and smart rules.
+fn should_update_series(
+    s: &Series,
+    include: &[i64],
+    exclude: &[i64],
+    skip_unread: bool,
+    skip_unstarted: bool,
+    skip_completed: bool,
+) -> bool {
+    let allowed = (include.is_empty() || s.categories.iter().any(|c| include.contains(c)))
+        && !s.categories.iter().any(|c| exclude.contains(c));
+    if !allowed {
+        return false;
+    }
+    if skip_completed && s.manga["status"].as_i64() == Some(2) {
+        return false;
+    }
+    if skip_unread || skip_unstarted {
+        let visible = s.visible();
+        if !visible.is_empty() {
+            let flags = s.read_flags(&visible);
+            if skip_unread && flags.iter().any(|&r| !r) {
+                return false;
+            }
+            if skip_unstarted && s.progress.is_none() && !flags.iter().any(|&r| r) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn unread_updates_in<'a>(series: impl Iterator<Item = &'a Series>) -> usize {
+    let mut updates: Vec<(i64, bool)> = series
+        .flat_map(|s| {
+            let visible = s.visible();
+            let flags = s.read_flags(&visible);
+            visible
+                .into_iter()
+                .zip(flags)
+                .take(UPDATES)
+                .filter_map(|(c, read)| Some((c["dateUpload"].as_i64().filter(|d| *d > 0)?, !read)))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    updates.sort_by_key(|u| -u.0);
+    updates.into_iter().take(UPDATES).filter(|(_, unread)| *unread).count()
+}
+
+/// How many recent library chapters on the Updates feed are still unread.
+pub fn unread_updates_count(store: &Store) -> usize {
+    unread_updates_in(
+        store
+            .library()
+            .into_iter()
+            .filter(|s| !store.hides_series(crate::store::Area::Updates, s)),
+    )
+}
+
+fn matches_library_query(s: &Series, query: &str) -> bool {
+    let tokens: Vec<String> = query.split_whitespace().map(|t| t.to_lowercase()).collect();
+    if tokens.is_empty() {
+        return true;
+    }
+    let haystack = format!(
+        "{} {} {} {} {}",
+        s.title(),
+        s.source_name,
+        s.manga["author"].as_str().unwrap_or_default(),
+        s.manga["artist"].as_str().unwrap_or_default(),
+        s.manga["genre"].as_str().unwrap_or_default(),
+    )
+    .to_lowercase();
+    tokens.iter().all(|t| haystack.contains(t))
 }
 
 /// The sort modes the library offers, in menu order.
@@ -282,10 +377,12 @@ pub struct Library {
     library_len: usize,
     updates: Vec<(usize, usize)>,
     drops: Vec<Drop>,
+    drop_rows: Vec<Vec<usize>>,
     drop_w: f32,
     checking: Option<(usize, usize)>,
     checked: bool,
-    as_list: bool,
+    list_override: bool,
+    display_mode_seen: LibraryDisplayMode,
     relayout: bool,
     /// Categories, as tabs. `category` is the chosen one's order, or None for all.
     shelves: Vec<crate::store::Category>,
@@ -296,7 +393,9 @@ pub struct Library {
     dial: Entity<crate::dial::Dial>,
     /// Options for the dial, handed over when the controls are drawn.
     dial_labels: Option<(Vec<String>, usize)>,
-    layout_switch: Segmented,
+    search: Entity<crate::input::TextInput>,
+    display_open: bool,
+    display_closed: Option<std::time::Instant>,
     sort_open: bool,
     sort_closed: Option<std::time::Instant>,
     group_open: bool,
@@ -320,18 +419,25 @@ pub struct Library {
     /// happens when this or the filter, sort, category or page changes, not on every frame.
     data_gen: u64,
     stats: Vec<crate::store::Stats>,
-    /// Whether each series has any downloaded chapters, indexed like `series`.
-    downloaded: Vec<bool>,
+    /// Number of downloaded chapters for each series, indexed like `series`.
+    downloaded_counts: Vec<usize>,
+    /// Uppercase source language tag for each series (`""` for local or multi/unknown), indexed like `series`.
+    source_langs: Vec<String>,
     built_data: Option<(u64, bool)>,
-    built_view: Option<(Option<i64>, LibrarySort, bool, i64, LibraryFilters, LibraryGroup)>,
+    built_view: Option<(Option<i64>, LibrarySort, bool, i64, LibraryFilters, LibraryGroup, String)>,
     unread_total: usize,
     fresh_total: usize,
+    random_picks: usize,
     /// Multi-select mode over the visible library.
     selecting: bool,
-    /// Selected series, as indexes into `shown`.
+    /// Selected series, as indexes into `series`.
     selected: BTreeSet<usize>,
     /// Where the "Move to category" menu was clicked, while selecting.
     move_menu: Option<Point<Pixels>>,
+    /// Filter and multi-select state for the Updates page.
+    updates_unread_only: bool,
+    updates_selecting: bool,
+    updates_selected: BTreeSet<(String, String, String)>,
     _subs: Vec<Subscription>,
 }
 
@@ -438,9 +544,14 @@ pub(crate) fn shelf_arrow(
 impl Library {
     pub fn new(store: Entity<Store>, registry: Entity<Registry>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
         let dial = gpui::AppContext::new(cx, crate::dial::Dial::new);
+        let search = cx.new(|cx| crate::input::TextInput::new("Search library…", cx));
         let subs = vec![
             cx.subscribe(&dial, |this, _, p: &crate::dial::Picked, cx| {
                 this.category = if p.0 == 0 { None } else { this.shelves.get(p.0 - 1).map(|c| c.order) };
+                this.relayout = true;
+                cx.notify();
+            }),
+            cx.observe(&search, |this, _, cx| {
                 this.relayout = true;
                 cx.notify();
             }),
@@ -456,8 +567,9 @@ impl Library {
                 cx.notify();
             }),
         ];
-        let as_list = std::env::var("NANO_LIBRARY").as_deref() == Ok("list");
-        let layout_switch = Segmented::new(&["Grid", "List"], usize::from(as_list));
+        // NANO_LIBRARY=list starts in the list view (for testing).
+        let list_override = std::env::var("NANO_LIBRARY").as_deref() == Ok("list");
+        let display_mode_seen = if list_override { LibraryDisplayMode::List } else { store.read(cx).prefs().library_display_mode };
         Library {
             shelves: vec![],
             category: None,
@@ -465,7 +577,9 @@ impl Library {
             cat_edit: None,
             dial,
             dial_labels: None,
-            layout_switch,
+            search,
+            display_open: false,
+            display_closed: None,
             updates_page: false,
             page_seen: false,
             store,
@@ -482,11 +596,12 @@ impl Library {
             library_len: 0,
             updates: vec![],
             drops: vec![],
+            drop_rows: vec![],
             drop_w: 0.,
             checking: None,
             checked: false,
-            // NANO_LIBRARY=list starts in the list view (for testing).
-            as_list,
+            list_override,
+            display_mode_seen,
             relayout: false,
             sort_open: false,
             sort_closed: None,
@@ -505,23 +620,44 @@ impl Library {
             undo_count: 0,
             data_gen: 0,
             stats: vec![],
-            downloaded: vec![],
+            downloaded_counts: vec![],
+            source_langs: vec![],
             built_data: None,
             built_view: None,
             unread_total: 0,
             fresh_total: 0,
+            random_picks: 0,
             selecting: false,
             selected: BTreeSet::new(),
             move_menu: None,
+            updates_unread_only: false,
+            updates_selecting: false,
+            updates_selected: BTreeSet::new(),
             _subs: subs,
         }
     }
 
-    /// Checks for new chapters, respecting the interval unless forced.
+    fn effective_display_mode(&self, cx: &Context<Self>) -> LibraryDisplayMode {
+        if self.list_override {
+            LibraryDisplayMode::List
+        } else {
+            self.store.read(cx).prefs().library_display_mode
+        }
+    }
+
+    /// Checks for new chapters, respecting the interval and update rules unless forced.
     fn check_for_updates(&mut self, force: bool, cx: &mut Context<Self>) {
-        let (hours, checked, include, exclude) = {
+        let (hours, checked, include, exclude, skip_unread, skip_unstarted, skip_completed) = {
             let p = self.store.read(cx).prefs();
-            (p.library_update_interval_hours, p.library_update_check, p.library_update_include.clone(), p.library_update_exclude.clone())
+            (
+                p.library_update_interval_hours,
+                p.library_update_check,
+                p.library_update_include.clone(),
+                p.library_update_exclude.clone(),
+                p.update_skip_unread,
+                p.update_skip_unstarted,
+                p.update_skip_completed,
+            )
         };
         let now = now_ms();
         if !force && hours > 0 && now - checked < hours * 3_600_000 {
@@ -530,7 +666,13 @@ impl Library {
         self.store.update(cx, |s, cx| s.save_prefs(cx, |p| p.library_update_check = now));
         let targets: Vec<(Source, Value, Arc<Vec<Value>>)> = {
             let registry = self.registry.read(cx);
-            self.store.read(cx).library().iter().filter(|s| (include.is_empty() || s.categories.iter().any(|c| include.contains(c))) && !s.categories.iter().any(|c| exclude.contains(c))).filter_map(|s| Some((registry.source(&s.source)?, s.manga.clone(), s.chapters.clone()))).collect()
+            self.store
+                .read(cx)
+                .library()
+                .iter()
+                .filter(|s| should_update_series(s, &include, &exclude, skip_unread, skip_unstarted, skip_completed))
+                .filter_map(|s| Some((registry.source(&s.source)?, s.manga.clone(), s.chapters.clone())))
+                .collect()
         };
         if targets.is_empty() {
             return;
@@ -644,9 +786,16 @@ impl Library {
                 div().px(u(crate::page_pad())).pt(u(32.)).child(heading("Library", note)).into_any_element()
             }
             Some(Item::Shelf) => self.shelf(cx),
+            Some(Item::UpdatesControls) => self.updates_controls(cx),
             Some(Item::Controls) => self.controls(cx),
             Some(Item::NoMatch) => {
-                let text = if self.updates_page { "No new chapters yet. Series you add to your library show up here when they update." } else { "Nothing here with this filter." };
+                let text = if self.updates_page && !self.drops.is_empty() {
+                    "No unread chapters match this filter."
+                } else if self.updates_page {
+                    "No new chapters yet. Series you add to your library show up here when they update."
+                } else {
+                    "Nothing here with this filter."
+                };
                 div().mx(u(crate::page_pad())).mt(u(24.)).p(u(40.)).rounded(u(12.)).border_1().border_color(rgb(crate::theme().outline)).flex().justify_center().text_color(rgb(crate::theme().on_surface_variant)).child(text).into_any_element()
             }
             Some(Item::Line(row)) => self.line(row, cx),
@@ -689,9 +838,10 @@ impl Library {
                 };
                 div().px(u(crate::page_pad())).pt(u(28.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(crate::theme().on_surface_faint)).child(label).into_any_element()
             }
-            Some(Item::Drops(start, end)) => {
+            Some(Item::Drops(row)) => {
                 let w = self.drop_w;
-                let cards: Vec<AnyElement> = (start..end).map(|i| div().w(u(w)).flex_none().child(self.drop_card(i, cx)).into_any_element()).collect();
+                let row = self.drop_rows.get(row).cloned().unwrap_or_default();
+                let cards: Vec<AnyElement> = row.into_iter().map(|i| div().w(u(w)).flex_none().child(self.drop_card(i, cx)).into_any_element()).collect();
                 div().w_full().px(u(crate::page_pad())).pb(u(12.)).flex().gap(u(12.)).children(cards).into_any_element()
             }
             None => div().into_any_element(),
@@ -901,6 +1051,279 @@ impl Library {
             .into_any_element()
     }
 
+    fn drop_key(&self, i: usize) -> (String, String, String) {
+        let d = &self.drops[i];
+        let s = &self.series[d.series];
+        (d.day.clone(), s.source.clone(), s.url().to_string())
+    }
+
+    fn drop_has_unread(&self, i: usize) -> bool {
+        let d = &self.drops[i];
+        let s = &self.series[d.series];
+        let flags = s.read_flags(&s.chapters);
+        d.chapters.iter().any(|&ci| !flags[ci])
+    }
+
+    fn visible_drop_indices(&self) -> Vec<usize> {
+        (0..self.drops.len())
+            .filter(|&i| !self.updates_unread_only || self.drop_has_unread(i))
+            .collect()
+    }
+
+    fn toggle_update_selected(&mut self, key: (String, String, String), cx: &mut Context<Self>) {
+        if !self.updates_selected.remove(&key) {
+            self.updates_selected.insert(key);
+        }
+        cx.notify();
+    }
+
+    fn enter_updates_selection(&mut self, key: (String, String, String), cx: &mut Context<Self>) {
+        self.updates_selecting = true;
+        self.updates_selected.insert(key);
+        self.relayout = true;
+        cx.notify();
+    }
+
+    fn end_updates_selection(&mut self, cx: &mut Context<Self>) {
+        self.updates_selecting = false;
+        self.updates_selected.clear();
+        self.relayout = true;
+        cx.notify();
+    }
+
+    fn mark_selected_updates(&mut self, read: bool, cx: &mut Context<Self>) {
+        let targets: Vec<(Source, Value, Vec<String>, Vec<Value>)> = (0..self.drops.len())
+            .filter(|&i| self.updates_selected.contains(&self.drop_key(i)))
+            .map(|i| {
+                let d = &self.drops[i];
+                let s = &self.series[d.series];
+                let source = self.registry.read(cx).source_or_saved(&s.source, &s.source_name);
+                let chapters: Vec<Value> = d.chapters.iter().map(|&ci| s.chapters[ci].clone()).collect();
+                let urls: Vec<String> = chapters.iter().filter_map(|c| c["url"].as_str().map(String::from)).collect();
+                (source, s.manga.clone(), urls, chapters)
+            })
+            .collect();
+        self.store.update(cx, |store, cx| {
+            for (source, manga, urls, chapters) in &targets {
+                store.update(&source.id, &source.name, manga, cx, |s| s.mark(urls, read));
+                if read {
+                    for chapter in chapters {
+                        crate::downloads::remove_after_read(source, manga, chapter, store);
+                    }
+                }
+            }
+        });
+        crate::sync::run(self.store.clone(), cx);
+        self.end_updates_selection(cx);
+    }
+
+    fn bookmark_selected_updates(&mut self, add: bool, cx: &mut Context<Self>) {
+        let targets: Vec<(String, String, Value, Vec<String>)> = (0..self.drops.len())
+            .filter(|&i| self.updates_selected.contains(&self.drop_key(i)))
+            .map(|i| {
+                let d = &self.drops[i];
+                let s = &self.series[d.series];
+                let urls: Vec<String> = d.chapters.iter().filter_map(|&ci| s.chapters[ci]["url"].as_str().map(String::from)).collect();
+                (s.source.clone(), s.source_name.clone(), s.manga.clone(), urls)
+            })
+            .collect();
+        self.store.update(cx, |store, cx| {
+            for (source, name, manga, urls) in &targets {
+                store.update(source, name, manga, cx, |s| {
+                    for url in urls {
+                        if add {
+                            s.bookmarks.insert(url.clone());
+                        } else {
+                            s.bookmarks.remove(url);
+                        }
+                    }
+                });
+            }
+        });
+        crate::sync::run(self.store.clone(), cx);
+        self.end_updates_selection(cx);
+    }
+
+    fn download_selected_updates(&mut self, cx: &mut Context<Self>) {
+        let mut jobs: Vec<crate::downloads::Job> = Vec::new();
+        {
+            let registry = self.registry.read(cx);
+            for i in 0..self.drops.len() {
+                if !self.updates_selected.contains(&self.drop_key(i)) {
+                    continue;
+                }
+                let d = &self.drops[i];
+                let s = &self.series[d.series];
+                let Some(source) = registry.source(&s.source) else { continue };
+                if source.id == crate::local::ID {
+                    continue;
+                }
+                let done = crate::downloads::downloaded(&source, s.title());
+                let title = s.title().to_string();
+                for &ci in d.chapters.iter().rev() {
+                    let c = &s.chapters[ci];
+                    if !crate::downloads::has_chapter(&done, c) {
+                        jobs.push(crate::downloads::Job {
+                            source: source.clone(),
+                            title: title.clone(),
+                            manga: s.manga.clone(),
+                            chapter: c.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        if !jobs.is_empty() {
+            crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(jobs, cx));
+        }
+        self.end_updates_selection(cx);
+    }
+
+    fn delete_selected_update_downloads(&mut self, cx: &mut Context<Self>) {
+        let targets: Vec<(Source, String, Vec<Value>)> = {
+            let registry = self.registry.read(cx);
+            (0..self.drops.len())
+                .filter(|&i| self.updates_selected.contains(&self.drop_key(i)))
+                .map(|i| {
+                    let d = &self.drops[i];
+                    let s = &self.series[d.series];
+                    let source = registry.source_or_saved(&s.source, &s.source_name);
+                    let chapters: Vec<Value> = d.chapters.iter().map(|&ci| s.chapters[ci].clone()).collect();
+                    (source, s.title().to_string(), chapters)
+                })
+                .collect()
+        };
+        for (source, title, chapters) in targets {
+            if source.id == crate::local::ID {
+                continue;
+            }
+            for chapter in &chapters {
+                crate::downloads::delete(&source, &title, chapter);
+            }
+        }
+        self.data_gen += 1;
+        self.end_updates_selection(cx);
+    }
+
+    fn updates_controls(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let mut bar = div().w_full().px(u(crate::page_pad())).pt(u(20.)).flex().flex_wrap().items_center().gap(u(10.));
+        if self.updates_selecting {
+            let visible = self.visible_drop_indices();
+            let n = visible.iter().filter(|&&i| self.updates_selected.contains(&self.drop_key(i))).count();
+            let (mut any_unread, mut any_read, mut any_unbookmarked, mut any_undownloaded, mut any_downloaded) = (false, false, false, false, false);
+            {
+                let registry = self.registry.read(cx);
+                for &i in &visible {
+                    if !self.updates_selected.contains(&self.drop_key(i)) {
+                        continue;
+                    }
+                    let d = &self.drops[i];
+                    let s = &self.series[d.series];
+                    let flags = s.read_flags(&s.chapters);
+                    let source = registry.source(&s.source);
+                    let dl_set = source.as_ref().filter(|src| src.id != crate::local::ID).map(|src| crate::downloads::downloaded(src, s.title()));
+                    for &ci in &d.chapters {
+                        if flags[ci] {
+                            any_read = true;
+                        } else {
+                            any_unread = true;
+                        }
+                        let url = s.chapters[ci]["url"].as_str().unwrap_or_default();
+                        if !s.bookmarks.contains(url) {
+                            any_unbookmarked = true;
+                        }
+                        if let Some(done) = &dl_set {
+                            if crate::downloads::has_chapter(done, &s.chapters[ci]) {
+                                any_downloaded = true;
+                            } else {
+                                any_undownloaded = true;
+                            }
+                        }
+                    }
+                }
+            }
+            let all_keys: Vec<(String, String, String)> = visible.iter().map(|&i| self.drop_key(i)).collect();
+            let invert_keys = all_keys.clone();
+            bar = bar
+                .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(format!("{n} selected")))
+                .child(crate::catalog::small_button("upd-sel-all", "All", false).on_click(cx.listener(move |this, _, _, cx| {
+                    for k in &all_keys {
+                        this.updates_selected.insert(k.clone());
+                    }
+                    cx.notify();
+                })))
+                .child(crate::catalog::small_button("upd-sel-invert", "Invert", false).on_click(cx.listener(move |this, _, _, cx| {
+                    for k in &invert_keys {
+                        if !this.updates_selected.remove(k) {
+                            this.updates_selected.insert(k.clone());
+                        }
+                    }
+                    cx.notify();
+                })))
+                .child(crate::catalog::small_button("upd-sel-none", "None", false).on_click(cx.listener(|this, _, _, cx| {
+                    this.updates_selected.clear();
+                    cx.notify();
+                })))
+                .child(
+                    div()
+                        .ml_auto()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(u(10.))
+                        .when(any_unread, |d| d.child(crate::catalog::small_button("upd-sel-read", "Mark read", false).on_click(cx.listener(|this, _, _, cx| this.mark_selected_updates(true, cx)))))
+                        .when(any_read, |d| d.child(crate::catalog::small_button("upd-sel-unread", "Mark unread", false).on_click(cx.listener(|this, _, _, cx| this.mark_selected_updates(false, cx)))))
+                        .when(n > 0, |d| {
+                            d.child(crate::catalog::small_button("upd-sel-bm", if any_unbookmarked { "Bookmark" } else { "Unbookmark" }, false).on_click(cx.listener(move |this, _, _, cx| this.bookmark_selected_updates(any_unbookmarked, cx))))
+                        })
+                        .when(any_undownloaded, |d| d.child(crate::catalog::small_button("upd-sel-dl", "Download", false).on_click(cx.listener(|this, _, _, cx| this.download_selected_updates(cx)))))
+                        .when(any_downloaded, |d| d.child(crate::catalog::small_button("upd-sel-del", "Delete dl", false).on_click(cx.listener(|this, _, _, cx| this.delete_selected_update_downloads(cx)))))
+                        .child(crate::catalog::small_button("upd-sel-done", "Done", true).on_click(cx.listener(|this, _, _, cx| this.end_updates_selection(cx)))),
+                );
+        } else {
+            let checking = self.checking.is_some();
+            bar = bar
+                .child(
+                    crate::catalog::small_button("upd-refresh", if checking { "Checking…" } else { "Refresh" }, checking).on_click(cx.listener(|this, _, _, cx| {
+                        if this.checking.is_none() {
+                            this.check_for_updates(true, cx);
+                        }
+                    })),
+                )
+                .child(crate::catalog::small_button("upd-unread", "Unread only", self.updates_unread_only).on_click(cx.listener(|this, _, _, cx| {
+                    this.updates_unread_only = !this.updates_unread_only;
+                    this.relayout = true;
+                    cx.notify();
+                })))
+                .when(!self.drops.is_empty(), |d| {
+                    d.child(div().ml_auto().child(crate::catalog::small_button("upd-select", "Select", false).on_click(cx.listener(|this, _, _, cx| {
+                        this.updates_selecting = true;
+                        this.relayout = true;
+                        cx.notify();
+                    }))))
+                });
+        }
+        bar.into_any_element()
+    }
+
+    fn search_box(&self, cx: &mut Context<Self>) -> AnyElement {
+        let searching = !self.search.read(cx).text.trim().is_empty();
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(u(6.))
+            .child(div().w(u(220.)).child(self.search.clone()))
+            .when(searching, |d| {
+                d.child(crate::catalog::small_button("lib-search-clear", "Clear", false).on_click(cx.listener(|this, _, _, cx| {
+                    this.search.update(cx, |i, cx| i.clear(cx));
+                    this.relayout = true;
+                    cx.notify();
+                })))
+            })
+            .into_any_element()
+    }
+
     fn controls(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.store.read(cx).prefs().category_dial {
             if let Some((labels, at)) = self.dial_labels.take() {
@@ -919,6 +1342,7 @@ impl Library {
                 } else {
                     self.dial.clone().into_any_element()
                 })
+                .child(self.search_box(cx))
                 .child(self.filters_menu(cx))
                 .child(self.right_controls(cx))
                 .into_any_element();
@@ -978,6 +1402,7 @@ impl Library {
                     .flex_wrap()
                     .items_center()
                     .gap(u(10.))
+                    .child(self.search_box(cx))
                     .child(self.filters_menu(cx))
                     .child(self.right_controls(cx)),
             )
@@ -1486,6 +1911,144 @@ impl Library {
         gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(u(8.)).child(menu)).with_priority(2).into_any_element()
     }
 
+    fn display_menu(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let mode = self.effective_display_mode(cx);
+        let badges = self.store.read(cx).prefs().library_badges;
+        let open = self.display_open;
+        let button = div()
+            .id("display")
+            .h(u(40.))
+            .px(u(16.))
+            .rounded(u(20.))
+            .border_1()
+            .border_color(rgb(crate::theme().outline))
+            .flex()
+            .items_center()
+            .gap(u(8.))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(crate::theme().surface_container_high)))
+            .child(div().text_size(u(13.)).text_color(rgb(crate::theme().body)).child(format!("Display · {}", display_mode_label(mode))))
+            .child(
+                gpui::svg()
+                    .path("icons/chevron.svg")
+                    .flex_none()
+                    .size(u(14.))
+                    .text_color(rgb(crate::theme().on_surface_variant))
+                    .when(open, |d| d.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI)))),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                let just_closed = this.display_closed.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(300));
+                this.display_open = !this.display_open && !just_closed;
+                cx.notify();
+            }));
+        let mode_items = DISPLAY_MODES.map(|(candidate, label)| {
+            let on = candidate == mode;
+            div()
+                .id(("disp-mode", candidate as usize))
+                .px(u(12.))
+                .py(u(7.))
+                .rounded(u(7.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(u(10.))
+                .text_size(u(13.))
+                .cursor_pointer()
+                .text_color(rgb(if on { crate::theme().primary_text } else { crate::theme().body }))
+                .when(on, |d| d.bg(rgb(crate::theme().surface_container_highest)))
+                .hover(|d| d.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(if on { crate::theme().primary_text } else { crate::theme().on_surface })))
+                .child(label)
+                .when(on, |d| d.child(crate::check(14., crate::theme().primary_text)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.list_override = false;
+                    this.store.update(cx, |store, cx| store.save_prefs(cx, |p| p.library_display_mode = candidate));
+                    this.display_open = false;
+                    this.relayout = true;
+                    cx.notify();
+                }))
+        });
+        let badge_defs: [(&'static str, bool, fn(&mut LibraryBadges)); 4] = [
+            ("Unread", badges.unread, |b| b.unread = !b.unread),
+            ("Downloaded", badges.downloaded, |b| b.downloaded = !b.downloaded),
+            ("Local", badges.local, |b| b.local = !b.local),
+            ("Language", badges.language, |b| b.language = !b.language),
+        ];
+        let badge_items = badge_defs.map(|(label, on, flip)| {
+            div()
+                .id(SharedString::from(format!("disp-badge-{label}")))
+                .px(u(12.))
+                .py(u(7.))
+                .rounded(u(7.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(u(10.))
+                .text_size(u(13.))
+                .cursor_pointer()
+                .text_color(rgb(if on { crate::theme().on_surface } else { crate::theme().body }))
+                .hover(|d| d.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(crate::theme().on_surface)))
+                .child(label)
+                .child(
+                    div()
+                        .flex_none()
+                        .size(u(16.))
+                        .rounded(u(4.))
+                        .border_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(on, |d| d.bg(rgb(crate::theme().primary)).border_color(rgb(crate::theme().primary)).child(crate::check(11., crate::theme().background)))
+                        .when(!on, |d| d.border_color(rgb(crate::theme().outline))),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.store.update(cx, |store, cx| store.save_prefs(cx, |p| flip(&mut p.library_badges)));
+                    cx.notify();
+                }))
+        });
+        let section_hdr = |text: &'static str| {
+            div()
+                .px(u(12.))
+                .pt(u(6.))
+                .pb(u(4.))
+                .text_size(u(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(crate::theme().on_surface_faint))
+                .child(text)
+        };
+        let panel = div()
+            .id("display-menu")
+            .mt(u(6.))
+            .w(u(220.))
+            .p(u(5.))
+            .rounded(u(10.))
+            .border_1()
+            .border_color(rgb(crate::theme().outline))
+            .bg(rgb(crate::theme().surface_container_high))
+            .shadow_lg()
+            .occlude()
+            .child(section_hdr("Display mode"))
+            .children(mode_items)
+            .child(div().my(u(4.)).h(px(1.)).bg(rgb(crate::theme().outline_variant)))
+            .child(section_hdr("Badges"))
+            .children(badge_items)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.display_open = false;
+                this.display_closed = Some(std::time::Instant::now());
+                cx.notify();
+            }));
+        div()
+            .flex_none()
+            .relative()
+            .child(button)
+            .when(open, |d| {
+                let panel = panel.absolute().right_0().with_animation("display-in", gpui::Animation::new(std::time::Duration::from_millis(140)).with_easing(gpui::ease_out_quint()), |d, t| {
+                    d.opacity(t).top(u(40. - 6. * (1. - t)))
+                });
+                d.child(gpui::deferred(panel).with_priority(1))
+            })
+            .into_any_element()
+    }
+
     /// The header's right-hand controls: sort/layout normally, batch actions while selecting.
     fn right_controls(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let mut controls = div().ml_auto().flex().flex_wrap().items_center().gap(u(10.));
@@ -1495,6 +2058,15 @@ impl Library {
                 .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(format!("{n} selected")))
                 .child(crate::catalog::small_button("sel-all", "All", false).on_click(cx.listener(|this, _, _, cx| {
                     this.selected = this.shown.iter().copied().collect();
+                    cx.notify();
+                })))
+                .child(crate::catalog::small_button("sel-invert", "Invert", false).on_click(cx.listener(|this, _, _, cx| {
+                    let shown = this.shown.clone();
+                    for i in shown {
+                        if !this.selected.remove(&i) {
+                            this.selected.insert(i);
+                        }
+                    }
                     cx.notify();
                 })))
                 .child(crate::catalog::small_button("sel-none", "None", false).on_click(cx.listener(|this, _, _, cx| {
@@ -1518,12 +2090,18 @@ impl Library {
             controls = controls
                 .child(self.sort_menu(cx))
                 .child(self.group_menu(cx))
-                .child(self.layout_switch.render("layout", cx.listener(|this, i: &usize, _, cx| {
-                    this.layout_switch.pick(*i);
-                    this.as_list = *i == 1;
-                    this.relayout = true;
-                    cx.notify();
-                })))
+                .child(self.display_menu(cx))
+                .when(!self.shown.is_empty(), |d| {
+                    d.child(crate::catalog::small_button("lib-random", "Random", false).on_click(cx.listener(|this, _, _, cx| {
+                        if this.shown.is_empty() {
+                            return;
+                        }
+                        this.random_picks = this.random_picks.wrapping_add(1);
+                        let pick = (random_key(now_ms(), this.shown.len() ^ this.random_picks) as usize) % this.shown.len();
+                        let ix = this.shown[pick];
+                        this.open(ix, cx);
+                    })))
+                })
                 .child(crate::catalog::small_button("select", "Select", false).on_click(cx.listener(|this, _, _, cx| {
                     this.selecting = true;
                     this.relayout = true;
@@ -1676,10 +2254,15 @@ impl Library {
     fn line(&mut self, row: usize, cx: &mut Context<Self>) -> AnyElement {
         let i = self.shown[row];
         let image = self.cover_of(i, cx);
+        let badges = self.store.read(cx).prefs().library_badges;
+        let dl = self.downloaded_counts[i];
+        let lang = self.source_langs[i].clone();
         let s = &self.series[i];
+        let is_local = s.source == crate::local::ID;
         let chapter = s.progress.as_ref().map_or_else(|| format!("{} chapters", s.chapters.len()), |p| p.chapter_name.clone());
         let when = s.progress.as_ref().map_or(String::new(), |p| ago(p.at, now_ms()));
         let unread = self.stats[i].unread;
+        let caught_up = self.stats[i].caught_up;
         let (selecting, selected) = (self.selecting, self.selected.contains(&i));
         let row = div()
             .id(("line", i))
@@ -1716,6 +2299,9 @@ impl Library {
                     .child(div().font_weight(FontWeight::MEDIUM).truncate().child(s.title().to_string()))
                     .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).truncate().child(chapter)),
             )
+            .when(badges.local && is_local, |d| d.child(cover_pill("LOCAL", crate::theme().surface_container_highest, crate::theme().on_surface_variant)))
+            .when(badges.language && !lang.is_empty(), |d| d.child(cover_pill(&lang, crate::theme().surface_container_highest, crate::theme().on_surface_variant)))
+            .when(badges.downloaded && dl > 0, |d| d.child(cover_pill(&format!("↓{dl}"), crate::theme().secondary_container, crate::theme().on_secondary_container)))
             .child(div().w(u(160.)).flex_none().truncate().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(s.source_name.clone()))
             .child(div().w(u(110.)).flex_none().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(when))
             .child(
@@ -1727,7 +2313,15 @@ impl Library {
                     .font_family(crate::fonts::mono())
                     .text_size(u(12.))
                     .text_color(rgb(crate::theme().primary_text))
-                    .map(|d| if unread > 0 { d.child(format!("{unread} new")) } else { d.child(crate::check(16., crate::theme().primary_text)) }),
+                    .map(|d| {
+                        if badges.unread && unread > 0 {
+                            d.child(format!("{unread} new"))
+                        } else if caught_up || (!badges.unread && unread == 0) {
+                            d.child(crate::check(16., crate::theme().primary_text))
+                        } else {
+                            d
+                        }
+                    }),
             )
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(i, ev.position, cx)))
             .child(crate::long_press_target(cx.listener(move |this, _ev: &gpui::LongPressEvent, _, cx| {
@@ -1749,7 +2343,12 @@ impl Library {
 
     fn card(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let image = self.cover_of(i, cx);
+        let mode = self.effective_display_mode(cx);
+        let badges = self.store.read(cx).prefs().library_badges;
+        let dl = self.downloaded_counts[i];
+        let lang = self.source_langs[i].clone();
         let s = &self.series[i];
+        let is_local = s.source == crate::local::ID;
         let st = self.stats[i];
         let title = s.title().to_string();
         let sub = match st.unread {
@@ -1769,11 +2368,24 @@ impl Library {
             .child(
                 div()
                     .relative()
-                    .child(card_cover(cover(image, &title, self.card_w, self.card_w * CARD_H / CARD_W, st.unread), st.read_fraction, st.caught_up))
+                    .child(card_cover(
+                        cover(image, &title, self.card_w, self.card_w * CARD_H / CARD_W, 0),
+                        &title,
+                        if badges.unread { st.unread } else { 0 },
+                        if badges.downloaded { dl } else { 0 },
+                        badges.local && is_local,
+                        if badges.language { &lang } else { "" },
+                        st.read_fraction,
+                        st.caught_up,
+                        mode == LibraryDisplayMode::CompactGrid,
+                        selecting,
+                    ))
                     .when(selecting, |d| d.child(Self::select_check(selected, i))),
             )
-            .child(div().text_size(u(13.5)).font_weight(FontWeight::MEDIUM).truncate().child(title))
-            .child(div().mt(u(-5.)).text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).truncate().child(sub))
+            .when(mode == LibraryDisplayMode::ComfortableGrid, |d| {
+                d.child(div().text_size(u(13.5)).font_weight(FontWeight::MEDIUM).truncate().child(title))
+                    .child(div().mt(u(-5.)).text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).truncate().child(sub))
+            })
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(i, ev.position, cx)))
             .child(crate::long_press_target(cx.listener(move |this, _ev: &gpui::LongPressEvent, _, cx| {
                 if this.selecting {
@@ -1793,6 +2405,9 @@ impl Library {
     }
 
     fn drop_card(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+        let key = self.drop_key(i);
+        let (lp_key, click_key) = (key.clone(), key.clone());
+        let (selecting, selected) = (self.updates_selecting, self.updates_selected.contains(&key));
         let si = self.drops[i].series;
         let chapters = self.drops[i].chapters.clone();
         let image = self.cover_of(si, cx);
@@ -1839,17 +2454,35 @@ impl Library {
             .id(("drop", i))
             .relative()
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(si, ev.position, cx)))
-            .child(crate::long_press_target(cx.listener(move |this, ev: &gpui::LongPressEvent, _, cx| this.menu(si, ev.start_position, cx))))
+            .child(crate::long_press_target(cx.listener(move |this, _ev: &gpui::LongPressEvent, _, cx| {
+                if this.updates_selecting {
+                    this.toggle_update_selected(lp_key.clone(), cx);
+                } else {
+                    this.enter_updates_selection(lp_key.clone(), cx);
+                }
+            })))
             .flex()
             .gap(u(16.))
             .p(u(12.))
             .rounded(u(12.))
             .border_1()
-            .border_color(rgb(crate::theme().outline_variant))
+            .border_color(rgb(if selected { crate::theme().primary } else { crate::theme().outline_variant }))
+            .when(selected, |d| d.bg(rgb(crate::theme().surface_container_high)))
             .cursor_pointer()
             .hover(|d| d.bg(rgb(crate::theme().surface_container_high)))
-            .when(fresh.is_empty(), |d| d.opacity(0.6))
-            .child(div().flex_none().child(cover(image, "", 52., 74., 0)))
+            .when(fresh.is_empty() && !selecting, |d| d.opacity(0.6))
+            .child(
+                div()
+                    .id(("drop-cover", i))
+                    .flex_none()
+                    .when(!selecting, |d| {
+                        d.on_click(cx.listener(move |this, _, _, cx| {
+                            this.open(si, cx);
+                            cx.stop_propagation();
+                        }))
+                    })
+                    .child(cover(image, "", 52., 74., 0)),
+            )
             .child(
                 div()
                     .flex_1()
@@ -1868,8 +2501,26 @@ impl Library {
                     .children(lines)
                     .when(more > 0, |d| d.child(div().pl(u(13.)).text_size(u(12.5)).text_color(rgb(crate::theme().on_surface_faint)).child(format!("+{more} more")))),
             )
-            .child(div().flex_none().child(badge))
-            .when_some(open, |d, ci| d.on_click(cx.listener(move |this, _, _, cx| this.resume(si, Some(ci), cx))));
+            .child(div().flex_none().flex().items_center().gap(u(8.)).child(badge).when(selecting, |d| {
+                d.child(
+                    div()
+                        .size(u(20.))
+                        .rounded(u(5.))
+                        .border_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(selected, |d| d.bg(rgb(crate::theme().primary)).border_color(rgb(crate::theme().primary)).child(crate::check(12., crate::theme().background)))
+                        .when(!selected, |d| d.border_color(rgb(crate::theme().outline))),
+                )
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.updates_selecting {
+                    this.toggle_update_selected(click_key.clone(), cx);
+                } else if let Some(ci) = open {
+                    this.resume(si, Some(ci), cx);
+                }
+            }));
         card.h_full().into_any_element()
     }
 }
@@ -1883,44 +2534,155 @@ fn day_label(ms: i64) -> String {
     format!("{} {day} {}", DAYS[ms.div_euclid(86_400_000).rem_euclid(7) as usize], MONTHS[month - 1])
 }
 
-/// A cover with a READING or CAUGHT UP label and a thin progress line along the bottom.
-fn card_cover(cover: AnyElement, read: Option<f32>, caught_up: bool) -> impl IntoElement {
-    // Marking everything read leaves no reading progress, but it's still caught up
-    div().relative().child(cover).when_some(read.or(caught_up.then_some(1.)), |d, f| {
-        let label = if caught_up { "CAUGHT UP" } else { "READING" };
-        d.when(caught_up, |d| d.child(div().absolute().inset_0().rounded(u(4.)).bg(crate::with_alpha(crate::theme().background, 0x99))))
-            .child(
+fn cover_pill(text: &str, bg: u32, fg: u32) -> Div {
+    div()
+        .flex_none()
+        .h(u(22.))
+        .min_w(u(22.))
+        .px(u(7.))
+        .rounded(u(11.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgb(bg))
+        .font_family(crate::fonts::mono())
+        .text_size(u(10.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(fg))
+        .child(text.to_string())
+}
+
+/// A cover with configurable badges, reading progress bar, and optional compact title scrim.
+#[allow(clippy::too_many_arguments)]
+fn card_cover(
+    cover: AnyElement,
+    title: &str,
+    unread: usize,
+    downloaded: usize,
+    is_local: bool,
+    lang: &str,
+    read: Option<f32>,
+    caught_up: bool,
+    compact_title: bool,
+    hide_top_right: bool,
+) -> impl IntoElement {
+    let bar = read.or(caught_up.then_some(1.));
+    let has_tl = downloaded > 0 || unread > 0 || caught_up;
+    let has_tr = !hide_top_right && (is_local || !lang.is_empty());
+    div()
+        .relative()
+        .rounded(u(4.))
+        .overflow_hidden()
+        .child(cover)
+        .when(caught_up, |d| d.child(div().absolute().inset_0().bg(crate::with_alpha(crate::theme().background, 0x99))))
+        .when(has_tl, |d| {
+            d.child(
                 div()
                     .absolute()
                     .top(u(8.))
                     .left(u(8.))
-                    .h(u(24.))
-                    .px(u(8.))
-                    .rounded(u(12.))
                     .flex()
                     .items_center()
-                    .bg(rgb(if caught_up { 0x0D0C0B } else { crate::theme().primary }))
-                    .font_family(crate::fonts::mono())
-                    .text_size(u(10.5))
-                    .text_color(rgb(if caught_up { crate::theme().on_surface } else { 0x0D0C0B }))
-                    .child(label),
+                    .gap(u(4.))
+                    .when(downloaded > 0, |d| d.child(cover_pill(&format!("↓{downloaded}"), crate::theme().secondary_container, crate::theme().on_secondary_container)))
+                    .when(unread > 0, |d| d.child(cover_pill(&unread.to_string(), crate::theme().primary, crate::theme().background)))
+                    .when(caught_up && downloaded == 0 && unread == 0, |d| d.child(cover_pill("CAUGHT UP", 0x0D0C0B, crate::theme().on_surface))),
             )
-            .child(
+        })
+        .when(has_tr, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .top(u(8.))
+                    .right(u(8.))
+                    .flex()
+                    .items_center()
+                    .gap(u(4.))
+                    .when(is_local, |d| {
+                        d.child(
+                            div()
+                                .h(u(20.))
+                                .px(u(6.))
+                                .rounded(u(10.))
+                                .flex()
+                                .items_center()
+                                .bg(crate::with_alpha(crate::theme().background, 0xCC))
+                                .font_family(crate::fonts::mono())
+                                .text_size(u(10.))
+                                .text_color(rgb(crate::theme().on_surface))
+                                .child("LOCAL"),
+                        )
+                    })
+                    .when(!lang.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .h(u(20.))
+                                .px(u(6.))
+                                .rounded(u(10.))
+                                .flex()
+                                .items_center()
+                                .bg(crate::with_alpha(crate::theme().background, 0xCC))
+                                .font_family(crate::fonts::mono())
+                                .text_size(u(10.))
+                                .text_color(rgb(crate::theme().on_surface))
+                                .child(lang.to_string()),
+                        )
+                    }),
+            )
+        })
+        .when(compact_title, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .pt(u(22.))
+                    .pb(u(if bar.is_some() { 10. } else { 8. }))
+                    .px(u(8.))
+                    .bg(crate::with_alpha(0x000000, 0xB8))
+                    .child(
+                        div()
+                            .text_size(u(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .line_height(relative(1.2))
+                            .line_clamp(2)
+                            .text_color(rgb(0xFFFFFF))
+                            .child(title.to_string()),
+                    ),
+            )
+        })
+        .when_some(bar, |d, f| {
+            d.child(
                 div()
                     .absolute()
                     .bottom_0()
                     .left_0()
                     .right_0()
                     .h(u(3.))
-                    .rounded_b(u(4.))
                     .bg(crate::with_alpha(crate::theme().background, 0x80))
                     .child(div().h_full().w(relative(f)).bg(rgb(crate::theme().primary))),
             )
-    })
+        })
 }
 
 impl Render for Library {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let page_changed = self.page_seen != self.updates_page;
+        if page_changed {
+            self.selecting = false;
+            self.selected.clear();
+            self.move_menu = None;
+            self.updates_selecting = false;
+            self.updates_selected.clear();
+        }
+        let mode = self.effective_display_mode(cx);
+        let as_list = mode == LibraryDisplayMode::List;
+        if self.display_mode_seen != mode {
+            self.display_mode_seen = mode;
+            self.list.remeasure();
+            self.relayout = true;
+        }
         if self.zoom_seen != crate::zoom() {
             self.zoom_seen = crate::zoom();
             self.list.remeasure();
@@ -1954,14 +2716,23 @@ impl Render for Library {
             }).collect();
             self.library_len = self.series.len();
             self.stats = self.series.iter().map(|s| s.stats_of(&s.chapters)).collect();
-            self.downloaded = self
-                .series
-                .iter()
-                .map(|s| {
-                    let source = self.registry.read(cx).source_or_saved(&s.source, &s.source_name);
-                    !crate::downloads::downloaded(&source, s.title()).is_empty()
-                })
-                .collect();
+            let mut downloaded_counts = Vec::with_capacity(self.series.len());
+            let mut source_langs = Vec::with_capacity(self.series.len());
+            {
+                let registry = self.registry.read(cx);
+                for s in &self.series {
+                    let source = registry.source_or_saved(&s.source, &s.source_name);
+                    downloaded_counts.push(crate::downloads::downloaded(&source, s.title()).len());
+                    let lang = if source.id == crate::local::ID || source.lang.is_empty() || source.lang.eq_ignore_ascii_case("all") {
+                        String::new()
+                    } else {
+                        source.lang.to_uppercase()
+                    };
+                    source_langs.push(lang);
+                }
+            }
+            self.downloaded_counts = downloaded_counts;
+            self.source_langs = source_langs;
             self.unread_total = self.stats.iter().map(|st| st.unread).sum();
             let reading: Vec<Series> = store.history().into_iter().filter(|s| !store.hides_series(crate::store::Area::History, s)).take(CONTINUE_READING_SIZE).cloned().map(|mut s| {
                 s.chapters = Arc::new(s.visible());
@@ -2002,6 +2773,7 @@ impl Render for Library {
             } else {
                 self.updates.clear();
                 self.drops.clear();
+                self.drop_rows.clear();
                 self.fresh_total = 0;
             }
             // Something read from Browse without saving still belongs on the shelf.
@@ -2024,17 +2796,19 @@ impl Render for Library {
             let (sort, asc) = effective_sort(p, self.category);
             (sort, asc, p.library_random_seed, p.library_filters, p.library_group)
         };
-        let view_key = (self.category, sort, asc, seed, filters, group);
-        if self.built_view != Some(view_key) {
+        let query = self.search.read(cx).text.trim().to_string();
+        let view_key = (self.category, sort, asc, seed, filters, group, query.clone());
+        if self.built_view.as_ref() != Some(&view_key) {
             self.move_menu = None;
             let labels: Vec<String> = std::iter::once("All".to_string()).chain(self.shelves.iter().map(|c| c.name.clone())).collect();
             let at = self.category.and_then(|o| self.shelves.iter().position(|c| c.order == o)).map_or(0, |p| p + 1);
             self.dial_labels = Some((labels, at));
             let mut shown: Vec<usize> = (0..self.library_len)
                 .filter(|&i| self.category.is_none_or(|o| self.series[i].categories.contains(&o)))
+                .filter(|&i| matches_library_query(&self.series[i], &query))
                 .filter(|&i| {
                     let s = &self.series[i];
-                    filters.downloaded.allows(self.downloaded[i])
+                    filters.downloaded.allows(self.downloaded_counts[i] > 0)
                         && filters.unread.allows(self.stats[i].unread > 0)
                         && filters.started.allows(s.progress.is_some())
                         && filters.bookmarked.allows(!s.bookmarks.is_empty())
@@ -2108,21 +2882,28 @@ impl Render for Library {
 
         let mut items = vec![Item::Heading];
         if self.updates_page {
-            if self.drops.is_empty() {
+            items.push(Item::UpdatesControls);
+            self.drop_rows.clear();
+            let visible_drops = self.visible_drop_indices();
+            if visible_drops.is_empty() {
                 items.push(Item::NoMatch);
             }
             let avail = self.width / crate::zoom() - 2. * crate::page_pad();
             let cols = ((avail + 12.) / 472.).floor().max(1.) as usize;
             self.drop_w = (avail - 12. * (cols - 1) as f32) / cols as f32;
             let mut start = 0;
-            while start < self.drops.len() {
-                let day = &self.drops[start].day;
-                let end = start + self.drops[start..].iter().take_while(|d| &d.day == day).count();
-                items.push(Item::Day(start));
+            while start < visible_drops.len() {
+                let first = visible_drops[start];
+                let day = &self.drops[first].day;
+                let end = start + visible_drops[start..].iter().take_while(|&&i| &self.drops[i].day == day).count();
+                items.push(Item::Day(first));
                 let mut row = start;
                 while row < end {
-                    items.push(Item::Drops(row, (row + cols).min(end)));
-                    row += cols;
+                    let row_end = (row + cols).min(end);
+                    let row_idx = self.drop_rows.len();
+                    self.drop_rows.push(visible_drops[row..row_end].to_vec());
+                    items.push(Item::Drops(row_idx));
+                    row = row_end;
                 }
                 start = end;
             }
@@ -2147,20 +2928,20 @@ impl Render for Library {
                             continue;
                         }
                         items.push(Item::Group(g));
-                        if self.as_list {
+                        if as_list {
                             items.extend(group.items.iter().copied().map(Item::Line));
                         } else {
                             items.extend((0..group.items.len().div_ceil(self.cols)).map(|row| Item::GroupRow(g, row)));
                         }
                     }
-                } else if self.as_list {
+                } else if as_list {
                     items.extend((0..self.shown.len()).map(Item::Line));
                 } else {
                     items.extend((0..self.shown.len().div_ceil(self.cols)).map(Item::Row));
                 }
             }
         }
-        if self.page_seen != self.updates_page {
+        if page_changed {
             self.page_seen = self.updates_page;
             self.list.reset(items.len());
         }
@@ -2168,7 +2949,7 @@ impl Render for Library {
         let old = self.list.item_count();
         if self.relayout || items.len() != old {
             self.relayout = false;
-            let keep = items.iter().position(|i| matches!(i, Item::Controls)).map_or(0, |c| c + 1);
+            let keep = items.iter().position(|i| matches!(i, Item::Controls | Item::UpdatesControls)).map_or(0, |c| c + 1);
             let top = self.list.logical_scroll_top();
             if keep == self.kept && keep <= old {
                 self.list.splice(keep..old, items.len() - keep);
@@ -2179,7 +2960,7 @@ impl Render for Library {
             // A new width reflows the rows, so go back to the row holding the same series
             if was_width != width && was_width > 0. {
                 let mut item_ix = top.item_ix;
-                if !self.updates_page && !self.as_list && !self.grouping && item_ix > keep {
+                if !self.updates_page && !as_list && !self.grouping && item_ix > keep {
                     item_ix = keep + (item_ix - keep) * was_cols / self.cols;
                 }
                 self.list.scroll_to(gpui::ListOffset { item_ix, offset_in_item: top.offset_in_item });
@@ -2354,6 +3135,82 @@ mod tests {
         // Reordered rebuild preserves both if both are in shown, or drops whichever is filtered out.
         assert_eq!(super::remap_selected_series(&rebuilt, &[0, 1, 2], &kept), BTreeSet::from([0usize, 2usize]));
         assert_eq!(super::remap_selected_series(&rebuilt, &[1, 2], &kept), BTreeSet::from([2usize]));
+    }
+
+    #[test]
+    fn smart_update_rules_respect_categories_completed_unread_and_unstarted() {
+        use std::sync::Arc;
+        let mut s = crate::store::Series::new("src".into(), "Src".into(), serde_json::json!({ "url": "/a", "title": "A", "status": 1 }));
+        s.categories = vec![2];
+        s.chapters = Arc::new(vec![
+            serde_json::json!({ "url": "/c2", "name": "Ch 2" }),
+            serde_json::json!({ "url": "/c1", "name": "Ch 1" }),
+        ]);
+
+        // Category include/exclude checks.
+        assert!(!super::should_update_series(&s, &[1], &[], false, false, false));
+        assert!(!super::should_update_series(&s, &[], &[2], false, false, false));
+        assert!(super::should_update_series(&s, &[2], &[1], false, false, false));
+
+        // Unstarted series (no progress and no read chapters): skipped when skip_unstarted or skip_unread is set.
+        assert!(!super::should_update_series(&s, &[], &[], false, true, false));
+        assert!(!super::should_update_series(&s, &[], &[], true, false, false));
+
+        // Started and caught up (all read): allowed under skip_unread & skip_unstarted.
+        s.mark(&["/c1".into(), "/c2".into()], true);
+        assert!(super::should_update_series(&s, &[], &[], true, true, false));
+
+        // Completed series (status 2): skipped when skip_completed is set.
+        s.manga["status"] = serde_json::json!(2);
+        assert!(!super::should_update_series(&s, &[], &[], true, true, true));
+
+        // Empty chapters list: allowed unless category/completed blocks it.
+        s.manga["status"] = serde_json::json!(1);
+        s.chapters = Arc::new(vec![]);
+        assert!(super::should_update_series(&s, &[], &[], true, true, true));
+    }
+
+    #[test]
+    fn library_search_matches_title_author_genre_and_source() {
+        let s = crate::store::Series::new(
+            "src".into(),
+            "MangaDex".into(),
+            serde_json::json!({
+                "url": "/m",
+                "title": "Dungeon Meshi",
+                "author": "Ryoko Kui",
+                "artist": "Ryoko Kui",
+                "genre": "Comedy, Fantasy"
+            }),
+        );
+        assert!(super::matches_library_query(&s, ""));
+        assert!(super::matches_library_query(&s, "   "));
+        assert!(super::matches_library_query(&s, "meshi"));
+        assert!(super::matches_library_query(&s, "kui fantasy"));
+        assert!(super::matches_library_query(&s, "mangadex dungeon"));
+        assert!(!super::matches_library_query(&s, "dungeon horror"));
+    }
+
+    #[test]
+    fn unread_updates_counts_only_unread_dated_chapters_up_to_cap() {
+        use std::sync::Arc;
+        let mut s1 = crate::store::Series::new("src".into(), "Src".into(), serde_json::json!({ "url": "/a" }));
+        s1.chapters = Arc::new(vec![
+            serde_json::json!({ "url": "/a1", "dateUpload": 1000 }),
+            serde_json::json!({ "url": "/a2", "dateUpload": 2000 }),
+            serde_json::json!({ "url": "/a0", "dateUpload": 0 }), // undated ignored
+        ]);
+        s1.mark(&["/a1".into()], true);
+
+        let mut s2 = crate::store::Series::new("src".into(), "Src".into(), serde_json::json!({ "url": "/b" }));
+        s2.chapters = Arc::new(
+            (1..=110)
+                .map(|i| serde_json::json!({ "url": format!("/b{i}"), "dateUpload": 10_000 + i }))
+                .collect(),
+        );
+        // Capped at super::UPDATES (100) total dated updates across the library.
+        assert_eq!(super::unread_updates_in([&s1].into_iter()), 1);
+        assert_eq!(super::unread_updates_in([&s1, &s2].into_iter()), super::UPDATES);
     }
 }
 

@@ -602,6 +602,33 @@ pub enum LibraryGroup {
     Ungrouped,
 }
 
+/// How the library lays out its cards.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryDisplayMode {
+    #[default]
+    ComfortableGrid,
+    CompactGrid,
+    CoverOnlyGrid,
+    List,
+}
+
+/// Which badges appear on library series covers and rows.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(default)]
+pub struct LibraryBadges {
+    pub unread: bool,
+    pub downloaded: bool,
+    pub local: bool,
+    pub language: bool,
+}
+
+impl Default for LibraryBadges {
+    fn default() -> Self {
+        Self { unread: true, downloaded: false, local: true, language: false }
+    }
+}
+
 /// A three-way library filter: leave it alone, keep only matches, or drop matches.
 #[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
@@ -826,6 +853,18 @@ pub struct Prefs {
     /// Categories the library update never touches.
     #[serde(default)]
     pub library_update_exclude: Vec<i64>,
+    /// Skip checking series that already have unread chapters.
+    #[serde(default)]
+    pub update_skip_unread: bool,
+    /// Skip checking series that haven't been started yet.
+    #[serde(default)]
+    pub update_skip_unstarted: bool,
+    /// Skip checking series whose publication status is Completed.
+    #[serde(default)]
+    pub update_skip_completed: bool,
+    /// Hides the unread updates badge on the Updates sidebar tab.
+    #[serde(default)]
+    pub hide_updates_badge: bool,
     #[serde(default)]
     pub last_update_check: i64,
     #[serde(default)]
@@ -877,6 +916,12 @@ pub struct Prefs {
     /// The library's tri-state filters.
     #[serde(default)]
     pub library_filters: LibraryFilters,
+    /// Card or row layout for the library grid/list.
+    #[serde(default)]
+    pub library_display_mode: LibraryDisplayMode,
+    /// Which cover/row badges appear on library series.
+    #[serde(default)]
+    pub library_badges: LibraryBadges,
 }
 
 impl Prefs {

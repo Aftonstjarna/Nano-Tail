@@ -634,6 +634,54 @@ impl Render for Settings {
             .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Skip categories"))
             .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("New chapters in a chosen category are never auto-downloaded."))
             .child(div().flex().flex_wrap().gap(u(8.)).children(exclude_rows));
+        let display_mode = self.store.read(cx).prefs().library_display_mode;
+        let display_chip = |id: &'static str, label: &'static str, value: crate::store::LibraryDisplayMode, store: Entity<Store>| {
+            small_button(id, label, display_mode == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.library_display_mode = value)))
+        };
+        let library_display_row = div()
+            .w_full()
+            .py(u(14.))
+            .border_t_1()
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Display mode"))
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Choose how series appear in the Library.")),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_wrap()
+                    .gap(u(6.))
+                    .child(display_chip("lib-mode-comfortable", "Comfortable", crate::store::LibraryDisplayMode::ComfortableGrid, self.store.clone()))
+                    .child(display_chip("lib-mode-compact", "Compact", crate::store::LibraryDisplayMode::CompactGrid, self.store.clone()))
+                    .child(display_chip("lib-mode-cover", "Cover only", crate::store::LibraryDisplayMode::CoverOnlyGrid, self.store.clone()))
+                    .child(display_chip("lib-mode-list", "List", crate::store::LibraryDisplayMode::List, self.store.clone())),
+            );
+        let badges = self.store.read(cx).prefs().library_badges;
+        let badge_chip = |id: &'static str, label: &'static str, on: bool, flip: fn(&mut crate::store::LibraryBadges), store: Entity<Store>| {
+            small_button(id, label, on).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| flip(&mut p.library_badges))))
+        };
+        let library_badges_row = row(
+            "Cover badges",
+            "Choose which badges appear on library series covers and rows.".into(),
+            div()
+                .flex_wrap()
+                .child(badge_chip("lib-badge-unread", "Unread", badges.unread, |b| b.unread = !b.unread, self.store.clone()))
+                .child(badge_chip("lib-badge-downloaded", "Downloaded", badges.downloaded, |b| b.downloaded = !b.downloaded, self.store.clone()))
+                .child(badge_chip("lib-badge-local", "Local", badges.local, |b| b.local = !b.local, self.store.clone()))
+                .child(badge_chip("lib-badge-language", "Language", badges.language, |b| b.language = !b.language, self.store.clone())),
+        );
         let interval = self.store.read(cx).prefs().library_update_interval_hours;
         let interval_chip = |id: &'static str, label: &'static str, value: i64, store: Entity<Store>| {
             small_button(id, label, interval == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.library_update_interval_hours = value)))
@@ -642,6 +690,37 @@ impl Render for Settings {
             "Check for new chapters",
             "How often the library checks sources for new chapters. Every launch is the default.".into(),
             div().child(interval_chip("int-0", "Every launch", 0, self.store.clone())).child(interval_chip("int-12", "12 h", 12, self.store.clone())).child(interval_chip("int-24", "24 h", 24, self.store.clone())).child(interval_chip("int-48", "48 h", 48, self.store.clone())).child(interval_chip("int-72", "72 h", 72, self.store.clone())).child(interval_chip("int-168", "Weekly", 168, self.store.clone())),
+        );
+        let (skip_unread, skip_unstarted, skip_completed, hide_updates_badge) = {
+            let p = self.store.read(cx).prefs();
+            (p.update_skip_unread, p.update_skip_unstarted, p.update_skip_completed, p.hide_updates_badge)
+        };
+        let smart_chip = |id: &'static str, label: &'static str, on: bool, flip: fn(&mut crate::store::Prefs), store: Entity<Store>| {
+            small_button(id, label, on).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, flip)))
+        };
+        let smart_update_row = row(
+            "Smart update rules",
+            "Skip checking series that match any highlighted rule during library updates.".into(),
+            div()
+                .flex_wrap()
+                .child(smart_chip("upd-skip-unread", "Skip with unread chapters", skip_unread, |p| p.update_skip_unread = !p.update_skip_unread, self.store.clone()))
+                .child(smart_chip("upd-skip-unstarted", "Skip unstarted series", skip_unstarted, |p| p.update_skip_unstarted = !p.update_skip_unstarted, self.store.clone()))
+                .child(smart_chip("upd-skip-completed", "Skip completed series", skip_completed, |p| p.update_skip_completed = !p.update_skip_completed, self.store.clone())),
+        );
+        let upd_badge_chip = |id: &'static str, label: &'static str, hide: bool, store: Entity<Store>| {
+            small_button(id, label, hide_updates_badge == hide).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.hide_updates_badge = hide)))
+        };
+        let updates_badge_row = row(
+            "Updates badge",
+            "Show the count of unread new chapters on the Updates sidebar tab.".into(),
+            div()
+                .child(upd_badge_chip("upd-badge-off", "Off", true, self.store.clone()))
+                .child(upd_badge_chip("upd-badge-on", "On", false, self.store.clone())),
+        );
+        let refresh_library_row = row(
+            "Refresh library",
+            "Check your library categories now for newly released chapters.".into(),
+            div().child(small_button("upd-refresh-now", "Refresh now", false).on_click(|_, _, cx| crate::library::refresh(cx))),
         );
         let upd_include = self.store.read(cx).prefs().library_update_include.clone();
         let upd_include_rows: Vec<_> = cats.iter().map(|c| {
@@ -2190,8 +2269,9 @@ impl Render for Settings {
         let show_fonts = show(SettingsTab::Appearance, "Fonts", "font family sans serif mono cjk typeface");
         let show_reading = show(SettingsTab::Reading, "Reading", "reading mode ltr rtl vertical paged single double page layout spacing gap crop borders split wide pages order image scale fit width height original webtoon side padding scrubber position height tap zones long strip invert always show fullscreen scroll wheel turn pages bottom bar background black gray white page number keep screen on awake color filter brightness grayscale invert inverted blend multiply screen overlay lighten darken rgba dimming tint skip read duplicate chapters");
         let show_categories = show(SettingsTab::Library, "Categories", "category tabs organize library picker dial tabs shelves categorized display sort");
+        let show_library_display = show(SettingsTab::Library, "Library display", "display mode grid list compact comfortable cover only badges unread downloaded local language");
         let show_downloads = show(SettingsTab::Library, "Downloads", "auto download location folder cbz pages remove read bookmarked exclude categories slots speed limit ahead hash");
-        let show_library_updates = show(SettingsTab::Library, "Library updates", "check new chapters interval update categories");
+        let show_library_updates = show(SettingsTab::Library, "Library updates", "check new chapters interval update categories smart skip unread unstarted completed badge refresh");
         let show_nsfw = show(SettingsTab::Library, "NSFW", "nsfw adult mature hide filter");
         let show_tracking = show(SettingsTab::Services, "Tracking", "tracker anilist mal mangabaka mangaupdates shiksha login update read add");
         let show_sync = show(SettingsTab::Services, "Sync", "sync server host key device");
@@ -2204,6 +2284,7 @@ impl Render for Settings {
             || show_fonts
             || show_reading
             || show_categories
+            || show_library_display
             || show_downloads
             || show_library_updates
             || show_nsfw
@@ -2315,8 +2396,9 @@ impl Render for Settings {
                     .child(fonts_note)
             })
             .when(show_categories, |d| d.child(section("Categories")).child(categories))
+            .when(show_library_display, |d| d.child(section("Library display")).child(library_display_row).child(library_badges_row))
             .when(show_downloads, |d| d.child(section("Downloads")).child(downloads).child(unread_row).child(include_cats).child(skip_cats).child(location).child(kind).child(hash_row).child(slots_row).child(speed_row).child(ahead_row).child(remove_read_row).child(remove_bookmarked_row).child(remove_offset_row).child(exclude_cats))
-            .when(show_library_updates, |d| d.child(section("Library updates")).child(interval_row).child(upd_include_cats).child(upd_exclude_cats))
+            .when(show_library_updates, |d| d.child(section("Library updates")).child(interval_row).child(smart_update_row).child(updates_badge_row).child(refresh_library_row).child(upd_include_cats).child(upd_exclude_cats))
             .when(show_nsfw, |d| d.child(section("NSFW")).child(nsfw_rows).child(nsfw_categories).child(nsfw_note))
             .when(show_tracking, |d| d.child(section("Tracking")).child(tracking))
             .when(show_sync, |d| d.child(section("Sync")).child(sync))

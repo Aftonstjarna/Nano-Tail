@@ -720,6 +720,7 @@ struct Root {
     side_moves: sidebar::Reflow,
     /// Extension icons shown in the sidebar.
     icons: covers::Covers,
+    pub(crate) updates_count: usize,
     focus: gpui::FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -727,6 +728,7 @@ struct Root {
 impl Root {
     fn new(host: Arc<Host>, data_dir: PathBuf, store: Store, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let cache = cx.new(|_| ImageCache::new(images::BUDGET_BYTES));
+        let updates_count = library::unread_updates_count(&store);
         let store = cx.new(|_| store);
         sync::run(store.clone(), cx);
         set_zoom(store.read(cx).zoom());
@@ -749,6 +751,10 @@ impl Root {
         let global = cx.new(|cx| global::GlobalSearch::new(registry.clone(), store.clone(), cache.clone(), cx));
         let menu = menu::init(store.clone(), cx);
         let subs = vec![
+            cx.observe(&store, |this, store, cx| {
+                this.updates_count = library::unread_updates_count(store.read(cx));
+                cx.notify();
+            }),
             cx.observe_window_bounds(window, |this, window, cx| {
                 // While fullscreen the window isn't maximized, so leave the saved state alone.
                 if window.is_fullscreen() {
@@ -818,7 +824,7 @@ impl Root {
             let (store, registry, cache) = (store.clone(), registry.clone(), cache.clone());
             cx.new(|cx| History::new(store, registry, cache, cx))
         });
-        Root { cache, store, registry, tab, library, browse, global, catalog, history, saved: None, settings, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, pin_menu: None, side_moves: Default::default(), icons: Default::default(), focus, _subs: subs }
+        Root { cache, store, registry, tab, library, browse, global, catalog, history, saved: None, settings, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, pin_menu: None, side_moves: Default::default(), icons: Default::default(), updates_count, focus, _subs: subs }
     }
 
     /// Remembers which sources the repos flag as 18+, or as mixing 18+ in, so they can be hidden.
