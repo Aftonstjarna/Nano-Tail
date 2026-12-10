@@ -226,6 +226,7 @@ fn settings(d: &Data) -> Settings {
                 crate::store::ReaderBarButton::Zoom => "zoom",
             }).collect::<Vec<_>>().join(","))),
             ("sidebar_collapsed", flag(p.sidebar_collapsed)),
+            ("sidebar_icons", flag(p.sidebar_icons)),
             ("auto_download", flag(p.auto_download)),
             ("reader_fullscreen", flag(p.reader_fullscreen)),
             ("chapters_oldest_first", flag(p.chapters_oldest_first)),
@@ -384,6 +385,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
             .collect();
     }
     p.sidebar_collapsed = on("sidebar_collapsed", p.sidebar_collapsed);
+    p.sidebar_icons = on("sidebar_icons", p.sidebar_icons);
     p.auto_download = on("auto_download", p.auto_download);
     p.reader_fullscreen = on("reader_fullscreen", p.reader_fullscreen);
     p.chapters_oldest_first = on("chapters_oldest_first", p.chapters_oldest_first);
@@ -992,6 +994,7 @@ mod tests {
                 allow_screen_sleep: true,
                 reader_bar_hidden: vec![crate::store::ReaderBarButton::PageGap, crate::store::ReaderBarButton::Zoom],
                 sidebar_collapsed: true,
+                sidebar_icons: true,
                 auto_download: true,
                 fonts: [("ui".to_string(), "Inter".to_string())].into(),
                 reader_fullscreen: true,
@@ -1139,6 +1142,7 @@ mod tests {
         (expected.prefs.crop_borders_paged, expected.prefs.crop_borders_vertical) = (false, false);
         expected.prefs.allow_screen_sleep = false;
         expected.prefs.reader_bar_hidden.clear();
+        expected.prefs.sidebar_icons = false;
         expected.prefs.density = crate::store::Density::Touch;
         expected.prefs.theme_mode = crate::store::ThemeMode::System;
         expected.prefs.app_theme.clear();
