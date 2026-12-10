@@ -1363,7 +1363,8 @@ impl Render for Settings {
                                 .flex()
                                 .gap(u(8.))
                                 .children(found.map(|u| small_button("update-download", "Download", true).on_click(move |_, _, cx| cx.open_url(&u.url))))
-                                .child(small_button("update-check", "Check now", false).on_click(move |_, _, cx| crate::update::check(store.clone(), true, cx))),
+                                .child(small_button("update-check", "Check now", false).on_click(move |_, _, cx| crate::update::check(store.clone(), true, cx)))
+                                .child(small_button("library-refresh", "Refresh library", false).on_click(|_, _, cx| crate::library::refresh(cx))),
                         ),
                 )
         };

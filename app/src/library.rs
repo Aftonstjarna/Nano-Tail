@@ -32,6 +32,17 @@ pub struct Resume {
     pub page: usize,
 }
 
+pub struct Shared(pub Entity<Library>);
+impl gpui::Global for Shared {}
+
+/// Re-runs the library update check from anywhere, e.g. Settings → Updates.
+pub fn refresh(cx: &mut gpui::App) {
+    if let Some(shared) = cx.try_global::<Shared>() {
+        let library = shared.0.clone();
+        library.update(cx, |library, cx| library.check_for_updates(cx));
+    }
+}
+
 pub struct GoBrowse;
 
 /// The add or rename dialog for a category. `order` is None when adding.

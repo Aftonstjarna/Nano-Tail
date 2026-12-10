@@ -742,6 +742,7 @@ impl Root {
         let repos = store.read(cx).repos().to_vec();
         registry.update(cx, |r, cx| r.load_cached_index(repos, cx));
         let library = cx.new(|cx| Library::new(store.clone(), registry.clone(), cache.clone(), cx));
+        cx.set_global(crate::library::Shared(library.clone()));
         let browse = cx.new(|cx| Browse::new(registry.clone(), store.clone(), cache.clone(), cx));
         let global = cx.new(|cx| global::GlobalSearch::new(registry.clone(), store.clone(), cache.clone(), cx));
         let menu = menu::init(store.clone(), cx);
