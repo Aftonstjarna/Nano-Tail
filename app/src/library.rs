@@ -16,6 +16,7 @@ use gpui::{
     ScrollHandle, point
 };
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 use std::sync::Arc;
 
@@ -148,6 +149,12 @@ pub struct Library {
     built_view: Option<(Option<i64>, Filter, Sort)>,
     unread_total: usize,
     fresh_total: usize,
+    /// Multi-select mode over the visible library.
+    selecting: bool,
+    /// Selected series, as indexes into `shown`.
+    selected: BTreeSet<usize>,
+    /// Where the "Move to category" menu was clicked, while selecting.
+    move_menu: Option<Point<Pixels>>,
     _subs: Vec<Subscription>,
 }
 
@@ -323,6 +330,9 @@ impl Library {
             built_view: None,
             unread_total: 0,
             fresh_total: 0,
+            selecting: false,
+            selected: BTreeSet::new(),
+            move_menu: None,
             _subs: subs,
         }
     }
@@ -700,14 +710,7 @@ impl Library {
                     this.relayout = true;
                     cx.notify();
                 })))
-                .child(
-                    div().ml_auto().flex().flex_wrap().gap(u(10.)).child(self.sort_menu(cx)).child(self.layout_switch.render("layout", cx.listener(|this, i: &usize, _, cx| {
-                        this.layout_switch.pick(*i);
-                        this.as_list = *i == 1;
-                        this.relayout = true;
-                        cx.notify();
-                    }))),
-                )
+                .child(self.right_controls(cx))
                 .into_any_element();
         }
         let library = &self.series[..self.library_len.min(self.series.len())];
@@ -771,14 +774,7 @@ impl Library {
                         this.relayout = true;
                         cx.notify();
                     })))
-                    .child(
-                        div().ml_auto().flex().flex_wrap().gap(u(10.)).child(self.sort_menu(cx)).child(self.layout_switch.render("layout", cx.listener(|this, i: &usize, _, cx| {
-                            this.layout_switch.pick(*i);
-                            this.as_list = *i == 1;
-                            this.relayout = true;
-                            cx.notify();
-                        }))),
-                    ),
+                    .child(self.right_controls(cx)),
             )
             .when_some(self.cat_menu, |d, (order, at)| {
                 let item = |id: &'static str, label: &'static str| {
@@ -975,6 +971,190 @@ impl Library {
             .into_any_element()
     }
 
+    /// The checkbox-style indicator drawn over a card's cover while selecting.
+    fn select_check(on: bool, i: usize) -> AnyElement {
+        div()
+            .id(("lib-check", i))
+            .absolute()
+            .top(u(8.))
+            .right(u(8.))
+            .size(u(24.))
+            .rounded(u(6.))
+            .border_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(on, |d| d.bg(rgb(crate::theme().primary)).border_color(rgb(crate::theme().primary)).child(crate::check(14., crate::theme().background)))
+            .when(!on, |d| d.bg(crate::with_alpha(crate::theme().background, 0xCC)).border_color(rgb(crate::theme().on_surface)))
+            .into_any_element()
+    }
+
+    fn toggle_selected(&mut self, i: usize, cx: &mut Context<Self>) {
+        if !self.selected.remove(&i) {
+            self.selected.insert(i);
+        }
+        cx.notify();
+    }
+
+    fn enter_selection(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.selecting = true;
+        self.selected.insert(i);
+        self.relayout = true;
+        cx.notify();
+    }
+
+    fn end_selection(&mut self, cx: &mut Context<Self>) {
+        self.selecting = false;
+        self.selected.clear();
+        self.move_menu = None;
+        self.relayout = true;
+        cx.notify();
+    }
+
+    /// Marks every visible chapter of each selected series read or unread.
+    fn mark_selected(&mut self, read: bool, cx: &mut Context<Self>) {
+        let targets: Vec<(String, String, Value, Vec<String>)> = self.selected.iter().map(|&i| {
+            let s = &self.series[i];
+            let urls = s.chapters.iter().filter_map(|c| c["url"].as_str().map(String::from)).collect();
+            (s.source.clone(), s.source_name.clone(), s.manga.clone(), urls)
+        }).collect();
+        self.store.update(cx, |store, cx| {
+            for (source, name, manga, urls) in &targets {
+                store.update(source, name, manga, cx, |s| s.mark(urls, read));
+            }
+        });
+        crate::sync::run(self.store.clone(), cx);
+        self.end_selection(cx);
+    }
+
+    /// Removes each selected series from the library, ready to be undone.
+    fn remove_selected(&mut self, cx: &mut Context<Self>) {
+        let targets: Vec<(String, String)> = self.selected.iter().map(|&i| {
+            let s = &self.series[i];
+            (s.source.clone(), s.url().to_string())
+        }).collect();
+        self.store.update(cx, |store, cx| {
+            for (source, url) in &targets {
+                store.remove_from_library(source, url, cx);
+            }
+        });
+        crate::sync::run(self.store.clone(), cx);
+        self.end_selection(cx);
+    }
+
+    /// Adds or removes `order` from every selected series, per its presence in each.
+    fn toggle_category(&mut self, order: i64, cx: &mut Context<Self>) {
+        let targets: Vec<(String, String, Value)> = self.selected.iter().map(|&i| {
+            let s = &self.series[i];
+            (s.source.clone(), s.source_name.clone(), s.manga.clone())
+        }).collect();
+        self.store.update(cx, |store, cx| {
+            for (source, name, manga) in &targets {
+                store.update(source, name, manga, cx, |s| match s.categories.iter().position(|o| *o == order) {
+                    Some(i) => _ = s.categories.remove(i),
+                    None => s.categories.push(order),
+                });
+            }
+        });
+        crate::sync::run(self.store.clone(), cx);
+    }
+
+    fn move_category_menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> AnyElement {
+        let first = self.selected.iter().next().copied();
+        let current: Vec<i64> = first.map(|i| self.series[i].categories.clone()).unwrap_or_default();
+        let categories: Vec<AnyElement> = self.store.read(cx).categories().into_iter().map(|c| {
+            let (order, on) = (c.order, current.contains(&c.order));
+            div()
+                .id(("move-category", order as usize))
+                .px(u(12.))
+                .py(u(7.))
+                .flex()
+                .items_center()
+                .gap(u(10.))
+                .rounded(u(6.))
+                .text_size(u(13.))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(u(16.))
+                        .rounded(u(4.))
+                        .border_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(on, |d| d.bg(rgb(crate::theme().primary)).border_color(rgb(crate::theme().primary)).child(crate::check(12., crate::theme().background)))
+                        .when(!on, |d| d.border_color(rgb(crate::theme().outline))),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(c.name))
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_category(order, cx)))
+                .into_any_element()
+        }).collect();
+        let menu = div()
+            .id("move-menu")
+            .occlude()
+            .w(u(220.))
+            .p(u(5.))
+            .rounded(u(10.))
+            .border_1()
+            .border_color(rgb(crate::theme().outline))
+            .bg(rgb(crate::theme().surface_container_high))
+            .shadow_lg()
+            .children(categories)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.move_menu = None;
+                cx.notify();
+            }));
+        gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(u(8.)).child(menu)).with_priority(2).into_any_element()
+    }
+
+    /// The header's right-hand controls: sort/layout normally, batch actions while selecting.
+    fn right_controls(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let mut controls = div().ml_auto().flex().flex_wrap().items_center().gap(u(10.));
+        if self.selecting {
+            let n = self.selected.len();
+            controls = controls
+                .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(format!("{n} selected")))
+                .child(crate::catalog::small_button("sel-all", "All", false).on_click(cx.listener(|this, _, _, cx| {
+                    this.selected = this.shown.iter().copied().collect();
+                    cx.notify();
+                })))
+                .child(crate::catalog::small_button("sel-none", "None", false).on_click(cx.listener(|this, _, _, cx| {
+                    this.selected.clear();
+                    cx.notify();
+                })))
+                .child(crate::catalog::small_button("sel-read", "Mark read", false).on_click(cx.listener(|this, _, _, cx| this.mark_selected(true, cx))))
+                .child(crate::catalog::small_button("sel-unread", "Mark unread", false).on_click(cx.listener(|this, _, _, cx| this.mark_selected(false, cx))))
+                .child(crate::catalog::small_button("sel-move", "Move to category", false).on_click(cx.listener(|this, _, window, cx| {
+                    if !this.selected.is_empty() && !this.store.read(cx).categories().is_empty() {
+                        this.move_menu = Some(window.mouse_position());
+                    }
+                    cx.notify();
+                })))
+                .child(crate::catalog::small_button("sel-remove", "Remove", false).on_click(cx.listener(|this, _, _, cx| this.remove_selected(cx))))
+                .child(crate::catalog::small_button("sel-done", "Done", true).on_click(cx.listener(|this, _, _, cx| this.end_selection(cx))));
+            if let Some(at) = self.move_menu {
+                controls = controls.child(self.move_category_menu(at, cx));
+            }
+        } else {
+            controls = controls
+                .child(self.sort_menu(cx))
+                .child(self.layout_switch.render("layout", cx.listener(|this, i: &usize, _, cx| {
+                    this.layout_switch.pick(*i);
+                    this.as_list = *i == 1;
+                    this.relayout = true;
+                    cx.notify();
+                })))
+                .child(crate::catalog::small_button("select", "Select", false).on_click(cx.listener(|this, _, _, cx| {
+                    this.selecting = true;
+                    this.relayout = true;
+                    cx.notify();
+                })));
+        }
+        controls.into_any_element()
+    }
+
     fn line(&mut self, row: usize, cx: &mut Context<Self>) -> AnyElement {
         let i = self.shown[row];
         let image = self.cover_of(i, cx);
@@ -982,6 +1162,7 @@ impl Library {
         let chapter = s.progress.as_ref().map_or_else(|| format!("{} chapters", s.chapters.len()), |p| p.chapter_name.clone());
         let when = s.progress.as_ref().map_or(String::new(), |p| ago(p.at, now_ms()));
         let unread = self.stats[i].unread;
+        let (selecting, selected) = (self.selecting, self.selected.contains(&i));
         let row = div()
             .id(("line", i))
             .relative()
@@ -994,6 +1175,21 @@ impl Library {
             .border_color(rgb(crate::theme().outline_variant))
             .cursor_pointer()
             .hover(|d| d.bg(rgb(crate::theme().surface_container_high)))
+            .when(selecting, |d| {
+                d.child(
+                    div()
+                        .id(("line-check", i))
+                        .flex_none()
+                        .size(u(18.))
+                        .rounded(u(5.))
+                        .border_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(selected, |d| d.bg(rgb(crate::theme().primary)).border_color(rgb(crate::theme().primary)).child(crate::check(12., crate::theme().background)))
+                        .when(!selected, |d| d.border_color(rgb(crate::theme().outline))),
+                )
+            })
             .child(div().flex_none().child(cover(image, "", 40., 56., 0)))
             .child(
                 div()
@@ -1016,8 +1212,20 @@ impl Library {
                     .map(|d| if unread > 0 { d.child(format!("{unread} new")) } else { d.child(crate::check(16., crate::theme().primary_text)) }),
             )
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(i, ev.position, cx)))
-            .child(crate::long_press_target(cx.listener(move |this, ev: &gpui::LongPressEvent, _, cx| this.menu(i, ev.start_position, cx))))
-            .on_click(cx.listener(move |this, _, _, cx| this.open(i, cx)));
+            .child(crate::long_press_target(cx.listener(move |this, _ev: &gpui::LongPressEvent, _, cx| {
+                if this.selecting {
+                    this.toggle_selected(i, cx);
+                } else {
+                    this.enter_selection(i, cx);
+                }
+            })))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.selecting {
+                    this.toggle_selected(i, cx);
+                } else {
+                    this.open(i, cx);
+                }
+            }));
         div().w_full().px(u(crate::page_pad())).child(row).into_any_element()
     }
 
@@ -1031,6 +1239,7 @@ impl Library {
             0 => s.source_name.clone(),
             n => format!("{n} new · {}", s.source_name),
         };
+        let (selecting, selected) = (self.selecting, self.selected.contains(&i));
         div()
             .id(("lib", i))
             .relative()
@@ -1039,12 +1248,29 @@ impl Library {
             .flex_col()
             .gap_2()
             .cursor_pointer()
-            .child(card_cover(cover(image, &title, self.card_w, self.card_w * CARD_H / CARD_W, st.unread), st.read_fraction, st.caught_up))
+            .child(
+                div()
+                    .relative()
+                    .child(card_cover(cover(image, &title, self.card_w, self.card_w * CARD_H / CARD_W, st.unread), st.read_fraction, st.caught_up))
+                    .when(selecting, |d| d.child(Self::select_check(selected, i))),
+            )
             .child(div().text_size(u(13.5)).font_weight(FontWeight::MEDIUM).truncate().child(title))
             .child(div().mt(u(-5.)).text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).truncate().child(sub))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(i, ev.position, cx)))
-            .child(crate::long_press_target(cx.listener(move |this, ev: &gpui::LongPressEvent, _, cx| this.menu(i, ev.start_position, cx))))
-            .on_click(cx.listener(move |this, _, _, cx| this.open(i, cx)))
+            .child(crate::long_press_target(cx.listener(move |this, _ev: &gpui::LongPressEvent, _, cx| {
+                if this.selecting {
+                    this.toggle_selected(i, cx);
+                } else {
+                    this.enter_selection(i, cx);
+                }
+            })))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.selecting {
+                    this.toggle_selected(i, cx);
+                } else {
+                    this.open(i, cx);
+                }
+            }))
             .into_any_element()
     }
 
