@@ -283,6 +283,22 @@ fn doh_from(s: &str) -> crate::store::DohProvider {
     }
 }
 
+fn content_filter_name(v: crate::store::ContentFilter) -> &'static str {
+    match v {
+        crate::store::ContentFilter::Safe => "safe",
+        crate::store::ContentFilter::Mixed => "mixed",
+        crate::store::ContentFilter::All => "all",
+    }
+}
+
+fn content_filter_from(s: &str) -> crate::store::ContentFilter {
+    match s {
+        "safe" => crate::store::ContentFilter::Safe,
+        "all" => crate::store::ContentFilter::All,
+        _ => crate::store::ContentFilter::Mixed,
+    }
+}
+
 fn settings(d: &Data) -> Settings {
     let (p, n, s) = (&d.prefs, &d.prefs.nsfw, &d.sync);
     let opt = |v: Option<u32>| v.map_or(Sql::Null, |v| int(v as i64));
@@ -458,6 +474,8 @@ fn settings(d: &Data) -> Settings {
             ("doh_bootstrap", text(&p.doh_bootstrap)),
             ("solver_enabled", flag(p.solver_enabled)),
             ("solver_timeout_secs", int(p.solver_timeout_secs as i64)),
+            ("content_filter", text(content_filter_name(p.content_filter))),
+            ("content_filter_installed", flag(p.content_filter_installed)),
         ],
         ..Default::default()
     };
@@ -750,6 +768,8 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.doh_bootstrap = txt("doh_bootstrap", &p.doh_bootstrap);
     p.solver_enabled = on("solver_enabled", true);
     p.solver_timeout_secs = num("solver_timeout_secs", 60).clamp(15, 300) as u32;
+    p.content_filter = content_filter_from(&txt("content_filter", "mixed"));
+    p.content_filter_installed = on("content_filter_installed", p.content_filter_installed);
     d.prefs.fonts = fonts.into_iter().collect();
     for (key, sub, value) in items {
         let word = || if let Sql::Text(t) = &value { Some(t.clone()) } else { None };
@@ -1437,6 +1457,8 @@ mod tests {
                 doh_bootstrap: "1.1.1.1, 8.8.8.8".into(),
                 solver_enabled: false,
                 solver_timeout_secs: 90,
+                content_filter: crate::store::ContentFilter::Safe,
+                content_filter_installed: true,
                 download_dir: "/dl".into(),
                 download_format: Format::Cbz,
                 nsfw: Nsfw { all: true, mixed: true, library: true, updates: true, history: true, downloaded: true, sources: true, extensions: true },
@@ -1654,6 +1676,8 @@ mod tests {
         expected.prefs.doh_bootstrap.clear();
         expected.prefs.solver_enabled = true;
         expected.prefs.solver_timeout_secs = 60;
+        expected.prefs.content_filter = crate::store::ContentFilter::Mixed;
+        expected.prefs.content_filter_installed = false;
         for l in expected.trackers.values_mut() {
             l.score_format.clear();
         }

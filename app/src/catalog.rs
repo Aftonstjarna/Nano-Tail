@@ -58,14 +58,13 @@ pub struct Catalog {
     lang: Option<String>,
     /// An extension's settings drawer, while open.
     settings: Option<(Entity<crate::ext_settings::ExtSettings>, Subscription)>,
-    nsfw: bool,
     data_gen: u64,
     index_key: Option<(usize, usize)>,
     index_len: usize,
     expanded: Vec<Ext>,
     known_pkgs: HashSet<String>,
     top_langs: Vec<String>,
-    built_list: Option<(u64, String, Option<String>, bool)>,
+    built_list: Option<(u64, String, Option<String>, crate::store::ContentFilter, bool)>,
     moves: crate::sidebar::Reflow,
     _subs: Vec<Subscription>,
 }
@@ -120,7 +119,6 @@ impl Catalog {
             card_w: CARD_MIN,
             lang: None,
             settings: None,
-            nsfw: false,
             data_gen: 0,
             index_key: None,
             index_len: 0,
@@ -803,7 +801,11 @@ impl Render for Catalog {
                 self.top_langs.clear();
             }
         }
-        let list_key = (self.data_gen, query, self.lang.clone(), self.nsfw);
+        let (content_filter, content_filter_installed) = {
+            let p = self.store.read(cx).prefs();
+            (p.content_filter, p.content_filter_installed)
+        };
+        let list_key = (self.data_gen, query, self.lang.clone(), content_filter, content_filter_installed);
         if self.built_list.as_ref() != Some(&list_key) {
             let query = &list_key.1;
             let registry = self.registry.read(cx);
@@ -815,13 +817,14 @@ impl Render for Catalog {
             let matches = |e: &Ext| {
                 (query.is_empty() || e.name.to_lowercase().contains(query))
                     && list_key.2.as_ref().is_none_or(|l| e.langs.iter().any(|x| x == l || x == "all"))
-                    && (list_key.3 || !e.nsfw) && !flagged(e)
+                    && content_filter.allows(e.nsfw, e.mixed)
+                    && !flagged(e)
             };
             self.installed.clear();
             self.available.clear();
             for r in &self.expanded {
                 if is_on(r) {
-                    if !flagged(r) {
+                    if !flagged(r) && (!content_filter_installed || content_filter.allows(r.nsfw, r.mixed)) {
                         self.installed.push(r.clone());
                     }
                 } else if matches(r) {
@@ -846,7 +849,7 @@ impl Render for Catalog {
         let at: Vec<(String, f32)> = self.installed.iter().enumerate().map(|(i, e)| (row_key(e), i as f32 * 73.)).collect();
         self.moves.step(&self.store.read(cx).prefs().pinned, at);
         (self.cols, self.card_w) = grid(crate::content_width(window), crate::page_pad(), crate::catalog_gap(), CARD_MIN);
-        let (lang, nsfw) = (self.lang.clone(), self.nsfw);
+        let lang = self.lang.clone();
         let top = &self.top_langs;
 
         let repos = self.store.read(cx).repos().len();
@@ -880,6 +883,12 @@ impl Render for Catalog {
         let body = if on_repos {
             div().id("repos-scroll").flex_1().min_h_0().overflow_y_scroll().child(self.repos(cx)).into_any_element()
         } else {
+            let content_chip = |id: &'static str, label: &'static str, mode: crate::store::ContentFilter| {
+                chip(id, label, content_filter == mode).on_click(cx.listener(move |this, _, _, cx| {
+                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.content_filter = mode));
+                    cx.notify();
+                }))
+            };
             div()
                 .flex_1()
                 .min_h_0()
@@ -905,10 +914,9 @@ impl Render for Catalog {
                             }))
                         }))
                         .child(div().w(u(12.)))
-                        .child(chip("nsfw", "show 18+", nsfw).on_click(cx.listener(|this, _, _, cx| {
-                            this.nsfw = !this.nsfw;
-                            cx.notify();
-                        }))),
+                        .child(content_chip("content-safe", "Safe", crate::store::ContentFilter::Safe))
+                        .child(content_chip("content-mixed", "Mixed", crate::store::ContentFilter::Mixed))
+                        .child(content_chip("content-all", "18+", crate::store::ContentFilter::All)),
                 )
                 .child(
                     div()

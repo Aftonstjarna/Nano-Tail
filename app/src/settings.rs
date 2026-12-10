@@ -920,6 +920,16 @@ impl Render for Settings {
             ("nsfw-sources", "Sources", "sidebar, Browse, search and palette", crate::store::Area::Sources, |n| n.sources = !n.sources),
             ("nsfw-extensions", "Installed extensions", "", crate::store::Area::Extensions, |n| n.extensions = !n.extensions),
         ];
+        let content_filter = self.store.read(cx).prefs().content_filter;
+        let content_filter_installed = self.store.read(cx).prefs().content_filter_installed;
+        let content_chip = |id: &'static str, label: &'static str, mode: crate::store::ContentFilter, store: Entity<Store>| {
+            small_button(id, label, content_filter == mode)
+                .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.content_filter = mode)))
+        };
+        let content_installed_chip = |id: &'static str, label: &'static str, val: bool, store: Entity<Store>| {
+            small_button(id, label, content_filter_installed == val)
+                .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.content_filter_installed = val)))
+        };
         let nsfw_rows = div()
             .w_full()
             .py(u(10.))
@@ -928,6 +938,63 @@ impl Render for Settings {
             .border_color(rgb(crate::theme().outline_variant))
             .flex()
             .flex_col()
+            .child(
+                div()
+                    .pb(u(12.))
+                    .mb(u(10.))
+                    .border_b_1()
+                    .border_color(rgb(crate::theme().outline_variant))
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(u(4.))
+                            .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Content filter"))
+                            .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Choose Safe only, Safe + Mixed, or All (18+) extensions in the Extensions catalog.")),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .gap(u(6.))
+                            .child(content_chip("content-safe", "Safe only", crate::store::ContentFilter::Safe, self.store.clone()))
+                            .child(content_chip("content-mixed", "Safe + Mixed", crate::store::ContentFilter::Mixed, self.store.clone()))
+                            .child(content_chip("content-all", "All (18+)", crate::store::ContentFilter::All, self.store.clone())),
+                    ),
+            )
+            .child(
+                div()
+                    .pb(u(12.))
+                    .mb(u(10.))
+                    .border_b_1()
+                    .border_color(rgb(crate::theme().outline_variant))
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(u(4.))
+                            .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Apply content filter to installed"))
+                            .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Also hide already-installed sources and extensions blocked by the content filter above.")),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .gap(u(6.))
+                            .child(content_installed_chip("content-inst-off", "Off", false, self.store.clone()))
+                            .child(content_installed_chip("content-inst-on", "On", true, self.store.clone())),
+                    ),
+            )
             .child(toggle("nsfw-all", "Hide all NSFW", "Everything from sources the extension repos flag as 18+, in every place below.", nsfw.all, false, false, |n| n.all = !n.all, self.store.clone()))
             .child(
                 div()
@@ -2485,7 +2552,7 @@ impl Render for Settings {
         let show_library_display = show(SettingsTab::Library, "Library display", "display mode grid list compact comfortable cover only badges unread downloaded local language");
         let show_downloads = show(SettingsTab::Library, "Downloads", "auto download location folder cbz pages remove read bookmarked exclude categories slots speed limit ahead hash");
         let show_library_updates = show(SettingsTab::Library, "Library updates", "check new chapters interval update categories smart skip unread unstarted completed badge refresh");
-        let show_nsfw = show(SettingsTab::Library, "NSFW", "nsfw adult mature hide filter");
+        let show_nsfw = show(SettingsTab::Library, "NSFW", "nsfw adult mature hide filter content warning safe mixed 18+");
         let show_tracking = show(SettingsTab::Services, "Tracking", "tracker anilist mal mangabaka mangaupdates shiksha login update read mark read ask always never smart sync refresh add");
         let show_sync = show(SettingsTab::Services, "Sync", "sync server host key device");
         let show_backup = show(SettingsTab::Services, "Backup", "backup restore export import mihon tachiyomi");

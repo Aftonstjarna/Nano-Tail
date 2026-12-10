@@ -746,6 +746,25 @@ impl DohProvider {
     }
 }
 
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum ContentFilter {
+    Safe,
+    #[default]
+    Mixed,
+    All,
+}
+
+impl ContentFilter {
+    pub fn allows(self, nsfw: bool, mixed: bool) -> bool {
+        match self {
+            ContentFilter::Safe => !nsfw && !mixed,
+            ContentFilter::Mixed => !nsfw,
+            ContentFilter::All => true,
+        }
+    }
+}
+
 fn default_true() -> bool {
     true
 }
@@ -1026,6 +1045,12 @@ pub struct Prefs {
     /// Timeout in seconds sent to FlareSolverr/Byparr (`15..=300`).
     #[serde(default = "default_solver_timeout")]
     pub solver_timeout_secs: u32,
+    /// Tri-state content filter for extension repos and catalog (`Safe`, `Mixed`, `All`).
+    #[serde(default)]
+    pub content_filter: ContentFilter,
+    /// When enabled, also applies `content_filter` to already-installed sources and extensions.
+    #[serde(default)]
+    pub content_filter_installed: bool,
 }
 
 impl Default for Prefs {
@@ -1131,6 +1156,8 @@ impl Default for Prefs {
             doh_bootstrap: Default::default(),
             solver_enabled: true,
             solver_timeout_secs: 60,
+            content_filter: ContentFilter::Mixed,
+            content_filter_installed: false,
         }
     }
 }
@@ -1448,9 +1475,13 @@ impl Store {
     /// Whether series from this source stay out of `area`.
     pub fn hides(&self, area: Area, source: &str) -> bool {
         let p = &self.data.prefs;
-        p.nsfw.get(area)
-            && (p.nsfw_sources.iter().any(|s| s == source)
-                || (p.nsfw.mixed && p.mixed_sources.iter().any(|s| s == source)))
+        let is_nsfw = p.nsfw_sources.iter().any(|s| s == source);
+        let is_mixed = p.mixed_sources.iter().any(|s| s == source);
+        let by_nsfw = p.nsfw.get(area) && (is_nsfw || (p.nsfw.mixed && is_mixed));
+        let by_content = p.content_filter_installed
+            && matches!(area, Area::Sources | Area::Extensions)
+            && !p.content_filter.allows(is_nsfw, is_mixed);
+        by_nsfw || by_content
     }
 
     /// Whether a series stays out of `area`, because of its source or because it's in a category marked NSFW.
@@ -2799,6 +2830,22 @@ mod tests {
         assert_eq!(reset_series_viewer_flags(&mut list), 1);
         assert_eq!(list[0].reading_mode, SeriesReadingMode::Default);
         assert_eq!(reset_series_viewer_flags(&mut list), 0);
+    }
+
+    #[test]
+    fn content_filter_tri_state_rules() {
+        assert!(ContentFilter::Safe.allows(false, false));
+        assert!(!ContentFilter::Safe.allows(false, true));
+        assert!(!ContentFilter::Safe.allows(true, false));
+
+        assert!(ContentFilter::Mixed.allows(false, false));
+        assert!(ContentFilter::Mixed.allows(false, true));
+        assert!(!ContentFilter::Mixed.allows(true, false));
+
+        assert!(ContentFilter::All.allows(false, false));
+        assert!(ContentFilter::All.allows(false, true));
+        assert!(ContentFilter::All.allows(true, false));
+        assert!(ContentFilter::All.allows(true, true));
     }
 }
 
