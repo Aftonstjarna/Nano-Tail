@@ -267,6 +267,8 @@ pub struct Downloads {
     pub completed_gen: u64,
     pub last_completed: Option<(String, String, String)>,
     running: bool,
+    /// Holds the queue: `next` won't start another chapter until resumed. The one in flight finishes.
+    paused: bool,
     /// Set when the running chapter is cancelled.
     cancelled: HashSet<String>,
 }
@@ -276,7 +278,7 @@ impl Global for Shared {}
 
 pub fn init(cx: &mut App) {
     clear_scratch();
-    let entity = cx.new(|_| Downloads { scroll: Default::default(), queue: VecDeque::new(), states: HashMap::new(), completed_gen: 0, last_completed: None, running: false, cancelled: HashSet::new() });
+    let entity = cx.new(|_| Downloads { scroll: Default::default(), queue: VecDeque::new(), states: HashMap::new(), completed_gen: 0, last_completed: None, running: false, paused: false, cancelled: HashSet::new() });
     cx.set_global(Shared(entity));
 }
 
@@ -320,6 +322,18 @@ impl Downloads {
         }
     }
 
+    /// Stops the queue from starting new chapters; the one already downloading finishes.
+    pub fn pause(&mut self, cx: &mut Context<Self>) {
+        self.paused = true;
+        cx.notify();
+    }
+
+    pub fn resume(&mut self, cx: &mut Context<Self>) {
+        self.paused = false;
+        cx.notify();
+        self.next(cx);
+    }
+
     /// Puts failed chapters back in line.
     pub fn retry(&mut self, cx: &mut Context<Self>) {
         for job in &self.queue {
@@ -332,7 +346,7 @@ impl Downloads {
     }
 
     fn next(&mut self, cx: &mut Context<Self>) {
-        if self.running {
+        if self.running || self.paused {
             return;
         }
         let Some(job) = self.queue.iter().find(|j| self.states.get(&j.url()) == Some(&State::Queued)).cloned() else { return };
@@ -452,7 +466,9 @@ impl gpui::Render for Downloads {
         let failed = self.states.values().filter(|s| matches!(s, State::Failed(_))).count();
         let note = match (self.queue.len(), failed) {
             (0, _) => "nothing queued".to_string(),
+            (n, 0) if self.paused => format!("{n} in queue · paused"),
             (n, 0) => format!("{n} in queue"),
+            (n, f) if self.paused => format!("{n} in queue · {f} failed · paused"),
             (n, f) => format!("{n} in queue · {f} failed"),
         };
         let button = |id: &'static str, label: &'static str| {
@@ -502,6 +518,9 @@ impl gpui::Render for Downloads {
                     .gap_3()
                     .child(div().flex_1().child(heading("Downloads", note)))
                     .when(failed > 0, |d| d.child(button("retry", "Retry failed").on_click(cx.listener(|this, _, _, cx| this.retry(cx)))))
+                    .when(!empty, |d| d.child(button("pause", if self.paused { "Resume" } else { "Pause" }).on_click(cx.listener(|this, _, _, cx| {
+                        if this.paused { this.resume(cx) } else { this.pause(cx) }
+                    }))))
                     .when(!empty, |d| d.child(button("cancel-all", "Cancel all").on_click(cx.listener(|this, _, _, cx| this.cancel_all(cx)))))
                     .child(button("open-folder", "Open folder").on_click(|_, _, cx| {
                         if let Some(dir) = dir() {
