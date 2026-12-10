@@ -354,6 +354,10 @@ impl Render for Settings {
         let category_picker = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
             small_button(id, label, category_dial == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.category_dial = value)))
         };
+        let categorized_display = self.store.read(cx).prefs().categorized_display;
+        let categorized_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
+            small_button(id, label, categorized_display == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.categorized_display = value)))
+        };
         let picker_row = div()
             .py(u(14.))
             .border_b_1()
@@ -379,12 +383,38 @@ impl Render for Settings {
                     .child(category_picker("category-tabs", "Tabs", false, self.store.clone()))
                     .child(category_picker("category-dial", "Dial", true, self.store.clone())),
             );
+        let categorized_row = div()
+            .py(u(14.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Categorized display"))
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Keep a separate sort for each category tab.")),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap(u(6.))
+                    .child(categorized_chip("categorized-off", "Off", false, self.store.clone()))
+                    .child(categorized_chip("categorized-on", "On", true, self.store.clone())),
+            );
         let categories = div()
             .w_full()
             .border_t_1()
             .border_color(rgb(crate::theme().outline_variant))
             .children(category_rows)
             .child(picker_row)
+            .child(categorized_row)
             .child(
                 div()
                     .py(u(12.))
@@ -1507,7 +1537,7 @@ impl Render for Settings {
         let show_appearance = show(SettingsTab::Appearance, "Appearance", "theme mode light dark system pure black custom density touch classic color scheme sidebar icons kanji tabs labels");
         let show_fonts = show(SettingsTab::Appearance, "Fonts", "font family sans serif mono cjk typeface");
         let show_reading = show(SettingsTab::Reading, "Reading", "reading mode ltr rtl vertical paged single double page layout spacing gap scrubber position height tap zones fullscreen");
-        let show_categories = show(SettingsTab::Library, "Categories", "category tabs organize library picker dial tabs shelves");
+        let show_categories = show(SettingsTab::Library, "Categories", "category tabs organize library picker dial tabs shelves categorized display sort");
         let show_downloads = show(SettingsTab::Library, "Downloads", "auto download location folder cbz pages");
         let show_nsfw = show(SettingsTab::Library, "NSFW", "nsfw adult mature hide filter");
         let show_tracking = show(SettingsTab::Services, "Tracking", "tracker anilist mal mangabaka mangaupdates shiksha login");

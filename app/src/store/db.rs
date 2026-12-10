@@ -185,6 +185,12 @@ fn sort_from(s: &str) -> crate::store::LibrarySort {
     }
 }
 
+/// Parses a per-category sort value, like `"latest_chapter:false"`.
+fn category_sort_from(s: &str) -> Option<(crate::store::LibrarySort, bool)> {
+    let (name, asc) = s.split_once(':')?;
+    Some((sort_from(name), asc == "true"))
+}
+
 fn tri(v: crate::store::TriState) -> Sql {
     int(v as i64)
 }
@@ -276,6 +282,7 @@ fn settings(d: &Data) -> Settings {
             ("window_maximized", flag(p.window_maximized)),
             ("window_rect", text(&p.window_rect.map(|r| format!("{}, {}, {}, {}", r[0], r[1], r[2], r[3])).unwrap_or_default())),
             ("category_dial", flag(p.category_dial)),
+            ("categorized_display", flag(p.categorized_display)),
             ("auto_download", flag(p.auto_download)),
             ("reader_fullscreen", flag(p.reader_fullscreen)),
             ("chapters_oldest_first", flag(p.chapters_oldest_first)),
@@ -336,6 +343,10 @@ fn settings(d: &Data) -> Settings {
         for (name, values) in map {
             list(key, name, strings(values));
         }
+    }
+    // A sort per category, one `category_sort` item row per category.
+    for (order, (sort, asc)) in &p.category_sorts {
+        out.items.push(("category_sort", order.to_string(), 0, text(&format!("{}:{}", sort_name(*sort), asc))));
     }
     out.fonts = p.fonts.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     out.items.sort_by(|a, b| (a.0, &a.1, a.2).cmp(&(b.0, &b.1, b.2)));
@@ -450,6 +461,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
         _ => p.window_rect,
     };
     p.category_dial = on("category_dial", p.category_dial);
+    p.categorized_display = on("categorized_display", p.categorized_display);
     p.auto_download = on("auto_download", p.auto_download);
     p.reader_fullscreen = on("reader_fullscreen", p.reader_fullscreen);
     p.chapters_oldest_first = on("chapters_oldest_first", p.chapters_oldest_first);
@@ -514,6 +526,13 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
                 let map = if key == "languages" { &mut d.languages } else { &mut d.sites };
                 let entry = map.entry(sub).or_default();
                 entry.extend(word());
+            }
+            "category_sort" => {
+                if let Some((sort, asc)) = word().as_deref().and_then(category_sort_from)
+                    && let Ok(order) = sub.parse::<i64>()
+                {
+                    d.prefs.category_sorts.insert(order, (sort, asc));
+                }
             }
             _ => {}
         }
@@ -1071,6 +1090,7 @@ mod tests {
                 window_maximized: true,
                 window_rect: Some([12.0, 34.0, 1280.0, 860.0]),
                 category_dial: true,
+                categorized_display: true,
                 auto_download: true,
                 fonts: [("ui".to_string(), "Inter".to_string())].into(),
                 reader_fullscreen: true,
@@ -1091,6 +1111,7 @@ mod tests {
                 nsfw_categories: vec![2, 1],
                 library_sort: crate::store::LibrarySort::DateAdded,
                 library_sort_asc: false,
+                category_sorts: [(1, (crate::store::LibrarySort::LatestChapter, true))].into(),
                 library_random_seed: 42,
                 library_filters: crate::store::LibraryFilters {
                     downloaded: crate::store::TriState::Include,
@@ -1233,6 +1254,8 @@ mod tests {
         expected.prefs.window_maximized = false;
         expected.prefs.window_rect = None;
         expected.prefs.category_dial = false;
+        expected.prefs.categorized_display = false;
+        expected.prefs.category_sorts.clear();
         expected.prefs.density = crate::store::Density::Touch;
         expected.prefs.theme_mode = crate::store::ThemeMode::System;
         expected.prefs.app_theme.clear();

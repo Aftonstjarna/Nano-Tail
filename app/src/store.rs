@@ -673,6 +673,9 @@ pub struct Prefs {
     /// Pick the library category from the dial instead of the tab strip.
     #[serde(default)]
     pub category_dial: bool,
+    /// Each category keeps its own library sort instead of sharing the global one.
+    #[serde(default)]
+    pub categorized_display: bool,
     #[serde(default)]
     pub auto_download: bool,
     #[serde(default)]
@@ -722,6 +725,9 @@ pub struct Prefs {
     /// Sorts ascending; false keeps the newest first.
     #[serde(default)]
     pub library_sort_asc: bool,
+    /// A sort (type and ascending) per category, keyed by its `order`. Used only when `categorized_display` is on.
+    #[serde(default)]
+    pub category_sorts: std::collections::HashMap<i64, (LibrarySort, bool)>,
     /// Seed for the Random sort, refreshed each time it's picked.
     #[serde(default)]
     pub library_random_seed: i64,

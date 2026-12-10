@@ -5,7 +5,7 @@ use crate::browse::OpenManga;
 use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover, grid};
 use crate::images::ImageCache;
 use crate::registry::Registry;
-use crate::store::{LibraryFilters, LibrarySort, Series, Store, TriState, ago, now_ms};
+use crate::store::{LibraryFilters, LibrarySort, Prefs, Series, Store, TriState, ago, now_ms};
 use crate::segmented::Segmented;
 use gpui::{AnimationExt, App, ClickEvent, Div, MouseButton, MouseDownEvent, Pixels, Point, Task, px};
 use crate::{Source, heading, pill};
@@ -91,6 +91,19 @@ fn sort_arrow(sort: LibrarySort, asc: bool) -> &'static str {
     } else {
         "↓"
     }
+}
+
+/// The sort in force for the selected category. With categorized display on, a category's own
+/// sort wins and falls back to the global one when it has none set.
+fn effective_sort(p: &Prefs, category: Option<i64>) -> (LibrarySort, bool) {
+    if p.categorized_display {
+        if let Some(order) = category {
+            if let Some(&(sort, asc)) = p.category_sorts.get(&order) {
+                return (sort, asc);
+            }
+        }
+    }
+    (p.library_sort, p.library_sort_asc)
 }
 
 /// A splitmix64 step, for a deterministic Random shuffle.
@@ -937,7 +950,7 @@ impl Library {
     fn sort_menu(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let (sort, asc) = {
             let p = self.store.read(cx).prefs();
-            (p.library_sort, p.library_sort_asc)
+            effective_sort(p, self.category)
         };
         let open = self.sort_open;
         let button = div()
@@ -1208,11 +1221,25 @@ impl Library {
     fn pick_sort(&mut self, sort: LibrarySort, cx: &mut Context<Self>) {
         let (current, asc) = {
             let p = self.store.read(cx).prefs();
-            (p.library_sort, p.library_sort_asc)
+            effective_sort(p, self.category)
+        };
+        // With categorized display on and a category tab chosen, the sort belongs to that category.
+        let category = {
+            let p = self.store.read(cx).prefs();
+            if p.categorized_display { self.category } else { None }
         };
         self.store.update(cx, |store, cx| {
             store.save_prefs(cx, |p| {
-                if sort == LibrarySort::Random {
+                if let Some(order) = category {
+                    if sort == LibrarySort::Random {
+                        p.category_sorts.insert(order, (sort, false));
+                        p.library_random_seed = now_ms();
+                    } else if sort == current {
+                        p.category_sorts.insert(order, (sort, !asc));
+                    } else {
+                        p.category_sorts.insert(order, (sort, asc));
+                    }
+                } else if sort == LibrarySort::Random {
                     p.library_sort = sort;
                     p.library_random_seed = now_ms();
                 } else if sort == current {
@@ -1661,7 +1688,8 @@ impl Render for Library {
         }
         let (sort, asc, seed, filters) = {
             let p = self.store.read(cx).prefs();
-            (p.library_sort, p.library_sort_asc, p.library_random_seed, p.library_filters)
+            let (sort, asc) = effective_sort(p, self.category);
+            (sort, asc, p.library_random_seed, p.library_filters)
         };
         let view_key = (self.category, sort, asc, seed, filters);
         if self.built_view != Some(view_key) {
@@ -1890,5 +1918,25 @@ mod tests {
         let b: Vec<u64> = (0..32).map(|i| super::random_key(2, i)).collect();
         assert_ne!(a, b);
         assert_eq!((0..32).map(|i| super::random_key(1, i)).collect::<Vec<u64>>(), a);
+    }
+
+    #[test]
+    fn effective_sort_falls_back_and_uses_category_sorts() {
+        use crate::store::{LibrarySort, Prefs};
+        let mut p = Prefs::default();
+        p.library_sort = LibrarySort::Title;
+        p.library_sort_asc = false;
+        p.category_sorts.insert(2, (LibrarySort::LatestChapter, true));
+
+        // Categorized display off uses the global sort even with a category chosen.
+        assert_eq!(super::effective_sort(&p, Some(2)), (LibrarySort::Title, false));
+
+        // On, a category with its own sort wins.
+        p.categorized_display = true;
+        assert_eq!(super::effective_sort(&p, Some(2)), (LibrarySort::LatestChapter, true));
+
+        // A category without an entry, or no category, falls back to the global sort.
+        assert_eq!(super::effective_sort(&p, Some(3)), (LibrarySort::Title, false));
+        assert_eq!(super::effective_sort(&p, None), (LibrarySort::Title, false));
     }
 }
