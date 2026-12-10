@@ -65,9 +65,12 @@ fn listing(latest: bool, query: Option<&str>) -> Value {
         series.retain(|(name, _, _)| name.to_lowercase().contains(&query));
     }
     if latest {
+        let cutoff = now_ms() - 7 * 24 * 60 * 60 * 1000;
+        series.retain(|(_, _, at)| *at >= cutoff);
         series.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| natural_cmp(&a.0, &b.0)));
     } else {
-        series.sort_by(|a, b| natural_cmp(&a.0, &b.0));
+        // Animetail orders Popular and search results by name, case-insensitively.
+        series.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
     }
     let mangas: Vec<Value> = series.iter().map(|(name, dir, _)| manga_json(name, dir)).collect();
     json!({ "mangas": mangas, "hasNextPage": false })
@@ -77,8 +80,10 @@ fn update(params: &Value) -> Result<Value, String> {
     let mut manga = params["manga"].clone();
     let name = manga["url"].as_str().unwrap_or_default().to_string();
     let dir = series_dir(&name).ok_or_else(|| "That folder is no longer in the local library".to_string())?;
-    manga["title"] = json!(name);
+    let meta = metadata(&dir);
+    manga["title"] = json!(meta.title.as_deref().filter(|t| !t.trim().is_empty()).unwrap_or(&name));
     manga["thumbnailUrl"] = json!(cover(&dir).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default());
+    apply_meta(&mut manga, meta);
     Ok(json!({ "manga": manga, "chapters": chapters(&name, &dir) }))
 }
 
@@ -86,48 +91,83 @@ fn manga_json(name: &str, dir: &Path) -> Value {
     json!({
         "url": name,
         "title": name,
-        "thumbnailUrl": cover(dir).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+        "thumbnailUrl": cover_file(dir).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
         "author": "",
         "artist": "",
         "description": "",
-        "genre": [],
+        "genre": "",
         "status": 0,
         "initialized": true,
     })
 }
 
+fn apply_meta(manga: &mut Value, meta: Meta) {
+    for (key, value) in [("author", meta.author), ("artist", meta.artist), ("description", meta.description), ("genre", meta.genre)] {
+        if let Some(value) = value.filter(|v| !v.trim().is_empty()) {
+            manga[key] = json!(value);
+        }
+    }
+    if let Some(status) = meta.status {
+        manga["status"] = json!(status);
+    }
+}
+
 /// Subfolders with pages, then archive chapters, then pages directly in the series folder.
 /// Newest first, the order every other source returns.
 fn chapters(name: &str, dir: &Path) -> Vec<Value> {
-    let mut out: Vec<(String, String, i64)> = vec![];
+    let title = metadata(dir).title.unwrap_or_else(|| name.to_string());
+    let mut out: Vec<(String, String, i64, f64)> = vec![];
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let file = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
         if path.is_dir() && !hidden(&file) {
             if images_in(&path).is_some() {
-                out.push((file.clone(), format!("{name}/{file}"), modified(&path)));
+                let number = parse_chapter_number(&title, &file);
+                out.push((file.clone(), format!("{name}/{file}"), modified(&path), number));
             }
         } else if is_archive(&path) {
             let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| file.clone());
-            out.push((stem, format!("{name}/{file}"), modified(&path)));
+            let number = parse_chapter_number(&title, &stem);
+            out.push((stem, format!("{name}/{file}"), modified(&path), number));
         }
     }
     if out.is_empty() && images_in(dir).is_some() {
-        out.push(("Chapter 1".into(), name.to_string(), modified(dir)));
+        out.push(("Chapter 1".into(), name.to_string(), modified(dir), 1.0));
     }
-    out.sort_by(|a, b| natural_cmp(&b.0, &a.0));
-    out.into_iter()
-        .map(|(name, url, at)| {
+    // Highest chapter first, ties by name, the order Animetail and the extensions use.
+    out.sort_by(|a, b| b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal).then_with(|| natural_cmp(&b.0, &a.0)));
+    let overrides: Vec<Value> = std::fs::read(dir.join("chapters.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let mut chapters: Vec<Value> = out
+        .into_iter()
+        .map(|(name, url, at, number)| {
             json!({
                 "url": url,
                 "name": name,
-                "chapterNumber": chapter_number(&name),
+                "chapterNumber": number,
                 "scanlator": "",
                 "dateUpload": at,
                 "version": 1,
             })
         })
-        .collect()
+        .collect();
+    // chapters.json wins over the folder names, matched by chapter number like Animetail.
+    for chapter in &mut chapters {
+        let Some(number) = chapter["chapterNumber"].as_f64() else { continue };
+        let Some(data) = overrides.iter().find(|o| o["chapter_number"].as_f64().is_some_and(|n| (n - number).abs() < 1e-4)) else { continue };
+        if let Some(name) = data["name"].as_str().filter(|n| !n.trim().is_empty()) {
+            chapter["name"] = json!(name);
+        }
+        if let Some(scanlator) = data["scanlator"].as_str() {
+            chapter["scanlator"] = json!(scanlator);
+        }
+        if let Some(at) = data["date_upload"].as_str().and_then(iso_date_ms) {
+            chapter["dateUpload"] = json!(at);
+        }
+    }
+    chapters
 }
 
 fn pages(url: &str) -> Result<Value, String> {
@@ -151,22 +191,233 @@ fn pages(url: &str) -> Result<Value, String> {
     Ok(Value::Array(files.into_iter().map(|p| json!({ "local": p.to_string_lossy() })).collect()))
 }
 
-/// The folder's own cover image, else the first page of its first chapter.
+/// A file named cover.* in the series folder, which is all the listing shows.
+fn cover_file(dir: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.is_file() && p.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("cover")) && is_image(p))
+}
+
+/// The cover file, else the first page of the first chapter, unpacking an archive if needed.
 fn cover(dir: &Path) -> Option<PathBuf> {
-    let entries: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).collect();
-    if let Some(named) = entries.iter().find(|p| {
-        p.is_file() && p.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("cover")) && is_image(p)
-    }) {
-        return Some(named.clone());
+    if let Some(cover) = cover_file(dir) {
+        return Some(cover);
     }
-    let mut chapters: Vec<PathBuf> = entries.into_iter().filter(|p| p.is_dir() && !hidden(&file_name(p))).collect();
+    let mut chapters: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir() && !hidden(&file_name(p))).collect();
     chapters.sort_by(|a, b| natural_cmp(&file_name(a), &file_name(b)));
     for chapter in chapters {
         if let Some(files) = images_in(&chapter) {
             return files.into_iter().next();
         }
     }
-    images_in(dir).and_then(|files| files.into_iter().next())
+    if let Some(files) = images_in(dir) {
+        return files.into_iter().next();
+    }
+    let mut archives: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| is_archive(p)).collect();
+    archives.sort_by(|a, b| natural_cmp(&file_name(a), &file_name(b)));
+    archives.into_iter().find_map(|archive| crate::downloads::extract(&archive).and_then(|pages| pages.into_iter().next()))
+}
+
+/// Series metadata from the folder, the same files Animetail reads.
+#[derive(Default)]
+struct Meta {
+    title: Option<String>,
+    author: Option<String>,
+    artist: Option<String>,
+    description: Option<String>,
+    genre: Option<String>,
+    status: Option<i64>,
+}
+
+/// ComicInfo.xml at the series root wins, then the legacy details.json, then a ComicInfo.xml
+/// sitting inside a chapter archive.
+fn metadata(dir: &Path) -> Meta {
+    if let Ok(xml) = std::fs::read_to_string(dir.join("ComicInfo.xml")) {
+        if let Some(meta) = from_comic_info(&xml) {
+            return meta;
+        }
+    }
+    if let Some(meta) = std::fs::read(dir.join("details.json")).ok().and_then(|bytes| from_details(&bytes)) {
+        return meta;
+    }
+    comic_info_in_archives(dir).and_then(|xml| from_comic_info(&xml)).unwrap_or_default()
+}
+
+fn from_comic_info(xml: &str) -> Option<Meta> {
+    let tag = |name: &str| tag_text(xml, name).filter(|t| !t.trim().is_empty());
+    let title = tag("Series").or_else(|| tag("Title"));
+    let author = tag("Writer");
+    let artist = join_list([tag("Penciller"), tag("Inker"), tag("Colorist"), tag("Letterer"), tag("CoverArtist")]);
+    let description = tag("Summary");
+    let genre = join_list([tag("Genre"), tag("Tags"), tag("Categories")]);
+    let status = tag("PublishingStatus").map(|s| status_value(&s));
+    (title.is_some() || author.is_some() || description.is_some() || genre.is_some() || status.is_some())
+        .then_some(Meta { title, author, artist, description, genre, status })
+}
+
+fn from_details(bytes: &[u8]) -> Option<Meta> {
+    let v: Value = serde_json::from_slice(bytes).ok()?;
+    let text = |key: &str| v[key].as_str().filter(|s| !s.trim().is_empty()).map(str::to_string);
+    let genre = match &v["genre"] {
+        Value::Array(items) => join_list(items.iter().map(|g| g.as_str().map(str::to_string))),
+        other => other.as_str().filter(|s| !s.trim().is_empty()).map(str::to_string),
+    };
+    let meta = Meta {
+        title: text("title"),
+        author: text("author"),
+        artist: text("artist"),
+        description: text("description"),
+        genre,
+        status: v["status"].as_i64(),
+    };
+    (meta.title.is_some() || meta.author.is_some() || meta.artist.is_some() || meta.description.is_some() || meta.genre.is_some() || meta.status.is_some()).then_some(meta)
+}
+
+/// The first ComicInfo.xml found inside the series' CBZ/ZIP chapters.
+fn comic_info_in_archives(dir: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut archives: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| is_archive(p)).collect();
+    archives.sort_by(|a, b| natural_cmp(&file_name(a), &file_name(b)));
+    for archive in archives {
+        let Ok(file) = std::fs::File::open(&archive) else { continue };
+        let Ok(mut zip) = zip::ZipArchive::new(file) else { continue };
+        for i in 0..zip.len() {
+            let Ok(mut entry) = zip.by_index(i) else { continue };
+            let name = entry.name().rsplit('/').next().unwrap_or_default();
+            if !name.eq_ignore_ascii_case("ComicInfo.xml") {
+                continue;
+            }
+            let mut text = String::new();
+            if entry.read_to_string(&mut text).is_ok() {
+                return Some(text);
+            }
+        }
+    }
+    None
+}
+
+/// Text of the first `<tag>` element. ComicInfo is flat, so a scanner is enough
+/// and avoids pulling in an XML parser for a few fields.
+fn tag_text(xml: &str, tag: &str) -> Option<String> {
+    let lower = xml.to_ascii_lowercase();
+    let needle = format!("<{}", tag.to_ascii_lowercase());
+    let close = format!("</{}", tag.to_ascii_lowercase());
+    let mut from = 0;
+    while let Some(found) = lower[from..].find(&needle) {
+        let start = from + found;
+        let after = start + needle.len();
+        let boundary = lower[after..].chars().next();
+        if boundary.is_none_or(|c| !(c.is_whitespace() || c == '>' || c == '/')) {
+            from = after;
+            continue;
+        }
+        let Some(open_end) = lower[after..].find('>') else { return None };
+        let body = after + open_end + 1;
+        let Some(close_at) = lower[body..].find(&close) else { return None };
+        let raw = xml[body..body + close_at].trim();
+        let raw = raw.strip_prefix("<![CDATA[").and_then(|t| t.strip_suffix("]]>")).unwrap_or(raw).trim();
+        let text = unescape(raw);
+        return (!text.is_empty()).then_some(text);
+    }
+    None
+}
+
+fn unescape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let Some(end) = rest.find(';').filter(|end| *end <= 10) else {
+            out.push('&');
+            rest = &rest[1..];
+            continue;
+        };
+        let entity = &rest[1..end];
+        let decoded = match entity {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            _ => entity.strip_prefix('#').and_then(|n| {
+                if let Some(hex) = n.strip_prefix('x').or_else(|| n.strip_prefix('X')) {
+                    u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
+                } else {
+                    n.parse::<u32>().ok().and_then(char::from_u32)
+                }
+            }),
+        };
+        match decoded {
+            Some(c) => {
+                out.push(c);
+                rest = &rest[end + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn join_list(parts: impl IntoIterator<Item = Option<String>>) -> Option<String> {
+    let mut seen: Vec<String> = Vec::new();
+    for part in parts.into_iter().flatten() {
+        for item in part.split(',').map(str::trim).filter(|i| !i.is_empty()) {
+            if !seen.iter().any(|s| s.eq_ignore_ascii_case(item)) {
+                seen.push(item.to_string());
+            }
+        }
+    }
+    (!seen.is_empty()).then(|| seen.join(", "))
+}
+
+fn status_value(status: &str) -> i64 {
+    match status.trim().to_ascii_lowercase().as_str() {
+        "ongoing" => 1,
+        "completed" => 2,
+        "licensed" => 3,
+        "publishing finished" => 4,
+        "cancelled" | "canceled" => 5,
+        "on hiatus" => 6,
+        _ => 0,
+    }
+}
+
+/// "2024-01-31T12:34:56" as milliseconds since the epoch, for chapters.json.
+fn iso_date_ms(text: &str) -> Option<i64> {
+    let (date, time) = text.trim().split_once('T')?;
+    let mut date = date.split('-');
+    let (year, month, day) = (date.next()?.parse::<i64>().ok()?, date.next()?.parse::<i64>().ok()?, date.next()?.parse::<i64>().ok()?);
+    let mut time = time.split(':');
+    let hours = time.next()?.parse::<i64>().ok()?;
+    let minutes = time.next()?.parse::<i64>().ok()?;
+    let seconds = time
+        .next()
+        .unwrap_or("0")
+        .trim_end_matches(|c: char| c == 'Z' || c == 'z')
+        .split('.')
+        .next()?
+        .parse::<i64>()
+        .unwrap_or(0);
+    let days = days_from_civil(year, month, day);
+    Some((days * 86_400 + hours * 3_600 + minutes * 60 + seconds) * 1_000)
+}
+
+/// Days since 1970-01-01 for a civil date (Howard Hinnant's algorithm).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let yoe = year - era * 400;
+    let month = (month + 9) % 12;
+    let doy = (153 * month + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
 }
 
 fn series_dir(name: &str) -> Option<PathBuf> {
@@ -213,24 +464,150 @@ fn modified(path: &Path) -> i64 {
         .unwrap_or(0)
 }
 
-/// The first number in a chapter name, so "12.5" displays as a number.
-fn chapter_number(name: &str) -> Value {
-    let mut number = String::new();
-    let mut started = false;
-    for c in name.chars() {
-        if c.is_ascii_digit() {
-            started = true;
-            number.push(c);
-        } else if started && c == '.' && !number.contains('.') {
-            number.push(c);
-        } else if started {
-            break;
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Animetail's ChapterRecognition: a chapter marker wins, volume and version tags are
+/// ignored, then the first number. -1 when the name has no number.
+fn parse_chapter_number(title: &str, name: &str) -> f64 {
+    let title = title.to_lowercase();
+    let mut clean = name.to_lowercase();
+    if !title.is_empty() {
+        clean = clean.replace(&title, "");
+    }
+    let clean = clean.trim().replace([',', '-'], ".");
+    let candidates = numbers(&clean);
+    if candidates.len() > 1 {
+        let stripped = strip_volume_tags(&clean);
+        if let Some(n) = after_marker(&stripped, "ch.").or_else(|| after_marker(&stripped, "chapter")) {
+            return n;
+        }
+        if let Some((value, _)) = numbers(&stripped).first() {
+            return *value;
         }
     }
-    match number.trim_end_matches('.').parse::<f64>() {
-        Ok(n) => json!(n),
-        Err(_) => Value::Null,
+    candidates.first().map(|(value, _)| *value).unwrap_or(-1.0)
+}
+
+/// Number, decimal and letter suffix, as whole [0-9]+(\.[0-9]+)?([a-z]+)? matches.
+fn numbers(text: &str) -> Vec<(f64, usize)> {
+    let bytes = text.as_bytes();
+    let mut out = vec![];
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            if let Some((value, end)) = number_at(text, i) {
+                out.push((value, end));
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
     }
+    out
+}
+
+fn number_at(text: &str, start: usize) -> Option<(f64, usize)> {
+    let bytes = text.as_bytes();
+    let mut i = start;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    let mut value: f64 = text[start..i].parse().ok()?;
+    if i + 1 < bytes.len() && bytes[i] == b'.' && bytes[i + 1].is_ascii_digit() {
+        let mut j = i + 1;
+        while j < bytes.len() && bytes[j].is_ascii_digit() {
+            j += 1;
+        }
+        value += text[i..j].parse::<f64>().ok()?;
+        i = j;
+    }
+    let mut j = i;
+    while j < bytes.len() && bytes[j].is_ascii_alphabetic() {
+        j += 1;
+    }
+    value += suffix_value(&text[i..j]);
+    Some((value, j))
+}
+
+/// "12extra" counts as 12.99, "12a" as 12.1, and so on.
+fn suffix_value(suffix: &str) -> f64 {
+    if suffix.contains("extra") {
+        return 0.99;
+    }
+    if suffix.contains("omake") {
+        return 0.98;
+    }
+    if suffix.contains("special") {
+        return 0.97;
+    }
+    let suffix = suffix.trim_start_matches('.');
+    if suffix.len() == 1 {
+        let n = suffix.chars().next().unwrap() as i32 - 'a' as i32 + 1;
+        if n < 10 {
+            return n as f64 / 10.0;
+        }
+    }
+    0.0
+}
+
+fn after_marker(text: &str, marker: &str) -> Option<f64> {
+    let mut from = 0;
+    while let Some(found) = text[from..].find(marker) {
+        let start = from + found + marker.len();
+        let rest = &text[start..];
+        let skip = rest.len() - rest.trim_start_matches([' ', '.', ':']).len();
+        if let Some((value, _)) = number_at(text, start + skip) {
+            return Some(value);
+        }
+        from = start;
+    }
+    None
+}
+
+/// Drops "vol 2", "v2", "version 3", "season 1" and similar, which aren't chapter numbers.
+fn strip_volume_tags(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let at_boundary = i == 0 || !bytes[i - 1].is_ascii_alphabetic();
+        if at_boundary {
+            if let Some(len) = volume_tag(&text[i..]) {
+                i += len;
+                continue;
+            }
+        }
+        let ch = text[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn volume_tag(text: &str) -> Option<usize> {
+    let lower = text.to_ascii_lowercase();
+    for key in ["version", "volume", "vol", "ver", "season", "v", "s"] {
+        if !lower.starts_with(key) {
+            continue;
+        }
+        let mut i = key.len();
+        if let Some(c) = lower[i..].chars().next().filter(|c| !c.is_ascii_alphabetic()) {
+            i += c.len_utf8();
+        }
+        let digits = i;
+        while i < lower.len() && lower.as_bytes()[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i > digits {
+            return Some(i);
+        }
+    }
+    None
 }
 
 /// Compares names with their digit runs as numbers, so "2" comes before "10".
@@ -281,9 +658,14 @@ mod tests {
 
     #[test]
     fn chapter_numbers_are_read_from_the_name() {
-        assert_eq!(chapter_number("Chapter 12.5"), json!(12.5));
-        assert_eq!(chapter_number("Ch. 007"), json!(7.0));
-        assert_eq!(chapter_number("Extras"), Value::Null);
+        assert_eq!(parse_chapter_number("Naruto", "Chapter 12.5"), 12.5);
+        assert_eq!(parse_chapter_number("Naruto", "Ch. 007"), 7.0);
+        assert_eq!(parse_chapter_number("Naruto", "Vol. 2 Ch. 5"), 5.0, "the volume number is not the chapter");
+        assert_eq!(parse_chapter_number("Naruto", "Bleach 567: Down With Snowwhite"), 567.0);
+        assert_eq!(parse_chapter_number("Naruto", "Ch. 7extra"), 7.99);
+        assert_eq!(parse_chapter_number("Naruto", "Ch. 2b"), 2.2);
+        assert_eq!(parse_chapter_number("5-toubun no Hanayome", "5-toubun no Hanayome 12"), 12.0, "the series title is dropped first");
+        assert_eq!(parse_chapter_number("Naruto", "Extras"), -1.0);
     }
 
     #[test]
@@ -308,6 +690,89 @@ mod tests {
         assert_eq!(pages.len(), 2);
         assert!(pages[0]["local"].as_str().unwrap().ends_with("001.jpg"));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn comic_info_supplies_series_metadata() {
+        let dir = std::env::temp_dir().join(format!("nano-local-meta-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("ComicInfo.xml"),
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<ComicInfo>
+  <Series>Yamatai &amp; Co</Series>
+  <Title>Volume 1</Title>
+  <Writer>Someone</Writer>
+  <Penciller>Artist A</Penciller>
+  <Inker>Artist B</Inker>
+  <Genre>Action, Drama</Genre>
+  <Tags>Fantasy</Tags>
+  <Summary>About &lt;things&gt;.</Summary>
+  <PublishingStatus>Ongoing</PublishingStatus>
+</ComicInfo>"#,
+        )
+        .unwrap();
+        let meta = metadata(&dir);
+        assert_eq!(meta.title.as_deref(), Some("Yamatai & Co"));
+        assert_eq!(meta.author.as_deref(), Some("Someone"));
+        assert_eq!(meta.artist.as_deref(), Some("Artist A, Artist B"));
+        assert_eq!(meta.genre.as_deref(), Some("Action, Drama, Fantasy"));
+        assert_eq!(meta.description.as_deref(), Some("About <things>."));
+        assert_eq!(meta.status, Some(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn details_json_is_the_fallback() {
+        let dir = std::env::temp_dir().join(format!("nano-local-details-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("details.json"),
+            r#"{"title":"Local Title","author":"An Author","description":"Words","genre":["One","Two"],"status":2}"#,
+        )
+        .unwrap();
+        let meta = metadata(&dir);
+        assert_eq!(meta.title.as_deref(), Some("Local Title"));
+        assert_eq!(meta.author.as_deref(), Some("An Author"));
+        assert_eq!(meta.genre.as_deref(), Some("One, Two"));
+        assert_eq!(meta.status, Some(2));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chapters_json_overrides_folder_names() {
+        let dir = std::env::temp_dir().join(format!("nano-local-chapters-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Series/Chapter 5")).unwrap();
+        std::fs::write(dir.join("Series/Chapter 5/001.jpg"), b"x").unwrap();
+        std::fs::write(
+            dir.join("Series/chapters.json"),
+            r#"[{"name":"The Good One","chapter_number":5.0,"scanlator":"Team","date_upload":"2024-01-31T12:00:00"}]"#,
+        )
+        .unwrap();
+        let chapters = chapters("Series", &dir.join("Series"));
+        assert_eq!(chapters[0]["name"], "The Good One");
+        assert_eq!(chapters[0]["scanlator"], "Team");
+        assert_eq!(chapters[0]["dateUpload"], 1_706_702_400_000i64);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn comic_info_inside_an_archive_is_used() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("nano-local-archive-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Series")).unwrap();
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(dir.join("Series/Chapter 1.cbz")).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("ComicInfo.xml", options).unwrap();
+        zip.write_all(b"<ComicInfo><Series>From The Archive</Series></ComicInfo>").unwrap();
+        zip.finish().unwrap();
+        let meta = metadata(&dir.join("Series"));
+        assert_eq!(meta.title.as_deref(), Some("From The Archive"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
