@@ -493,6 +493,16 @@ pub enum ReaderBackground {
     White,
 }
 
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageScale {
+    #[default]
+    FitScreen,
+    FitWidth,
+    FitHeight,
+    Original,
+}
+
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq, Eq, Debug)]
 pub struct CustomTheme {
     #[serde(default)]
@@ -638,6 +648,11 @@ pub struct Prefs {
     pub reader_background: ReaderBackground,
     #[serde(default)]
     pub show_page_number: bool,
+    #[serde(default)]
+    pub image_scale: ImageScale,
+    /// Horizontal margin on each side in vertical mode as a percentage (0..=25).
+    #[serde(default)]
+    pub webtoon_side_padding: u8,
     #[serde(default)]
     pub vertical_reader: bool,
     /// Paged mode turns pages right to left, as most manga reads.

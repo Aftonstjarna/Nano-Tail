@@ -550,8 +550,8 @@ impl Reader {
         format!("page:{:?}:{}#{i}", self.mode, self.chapters[self.chapter]["url"].as_str().unwrap_or_default())
     }
 
-    fn column_width(&self) -> f32 {
-        f32::from(self.viewport.width).min(COLUMN_MAX)
+    fn column_width(&self, cx: &Context<Self>) -> f32 {
+        vertical_column_width(f32::from(self.viewport.width), self.store.read(cx).prefs().webtoon_side_padding)
     }
 
     /// `usize::MAX` opens the chapter at its last page.
@@ -1051,15 +1051,16 @@ impl Reader {
         let mode = self.mode;
         let (w, h) = match mode {
             Mode::Paged => (f32::from(self.viewport.width) * self.scale * self.decoded_zoom, f32::from(self.viewport.height) * self.scale * self.decoded_zoom),
-            Mode::Vertical => (self.column_width() * self.scale * self.decoded_zoom, 0.),
+            Mode::Vertical => (self.column_width(cx) * self.scale * self.decoded_zoom, 0.),
         };
         let generation = self.generation;
-        let crop = {
+        let (crop, image_scale) = {
             let p = self.store.read(cx).prefs();
-            match mode {
+            let crop = match mode {
                 Mode::Paged => p.crop_borders_paged,
                 Mode::Vertical => p.crop_borders_vertical,
-            }
+            };
+            (crop, p.image_scale)
         };
         cx.spawn(async move |this, cx| {
             let result: Result<Picture, String> = async {
@@ -1092,7 +1093,12 @@ impl Reader {
                     .spawn(async move {
                         let crop_or_not = move |img| if crop { images::crop_borders(img) } else { img };
                         let result = match mode {
-                            Mode::Paged => images::decode_bytes(bytes, move |img| images::fit(w as u32, h as u32)(crop_or_not(img))).await,
+                            Mode::Paged => match image_scale {
+                                crate::store::ImageScale::FitScreen => images::decode_bytes(bytes, move |img| images::fit(w as u32, h as u32)(crop_or_not(img))).await,
+                                crate::store::ImageScale::FitWidth => images::decode_bytes(bytes, move |img| images::fit_width(w as u32)(crop_or_not(img))).await,
+                                crate::store::ImageScale::FitHeight => images::decode_bytes(bytes, move |img| images::fit(u32::MAX, h as u32)(crop_or_not(img))).await,
+                                crate::store::ImageScale::Original => images::decode_bytes(bytes, move |img| images::fit_width(u32::MAX)(crop_or_not(img))).await,
+                            },
                             Mode::Vertical => images::decode_bytes(bytes, move |img| images::fit_width(w as u32)(crop_or_not(img))).await,
                         };
                         if result.is_err() {
@@ -1844,6 +1850,7 @@ impl Reader {
         let (skip_read, skip_dupe) = (prefs.skip_read, prefs.skip_dupe);
         let reader_fullscreen = prefs.reader_fullscreen;
         let (reader_background, show_page_number) = (prefs.reader_background, prefs.show_page_number);
+        let (image_scale, side_padding) = (prefs.image_scale, prefs.webtoon_side_padding);
         let (split_wide, split_invert) = (prefs.split_wide_pages, prefs.split_wide_invert);
         let crop_on = if paged { prefs.crop_borders_paged } else { prefs.crop_borders_vertical };
         let keep_on = !prefs.allow_screen_sleep;
@@ -2060,6 +2067,41 @@ impl Reader {
                         })
                         .collect();
                     col = col.child(group("Page spacing", gap_chips));
+                }
+                if paged {
+                    let scale_chips = [
+                        (crate::store::ImageScale::FitScreen, "Fit screen"),
+                        (crate::store::ImageScale::FitWidth, "Fit width"),
+                        (crate::store::ImageScale::FitHeight, "Fit height"),
+                        (crate::store::ImageScale::Original, "Original"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (scale, label))| {
+                        chip(("dlg-scale", i).into(), label, image_scale == scale).on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.image_scale = scale));
+                            this.pan = point(0., 1e9);
+                            this.reload_pages(window, cx);
+                            cx.notify();
+                        }))
+                    })
+                    .collect();
+                    col = col.child(group("Image scale", scale_chips));
+                } else {
+                    let padding_chips = [(0u8, "0%"), (5, "5%"), (10, "10%"), (15, "15%"), (20, "20%"), (25, "25%")]
+                        .into_iter()
+                        .map(|(pct, label)| {
+                            chip(("dlg-pad", pct as usize).into(), label, side_padding == pct).on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.webtoon_side_padding = pct));
+                                this.strip.remeasure();
+                                this.reload_pages(window, cx);
+                                cx.notify();
+                            }))
+                        })
+                        .collect();
+                    col = col.child(group("Side padding", padding_chips));
                 }
                 col
             }
@@ -2544,7 +2586,7 @@ impl Reader {
     }
 
     fn strip_item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
-        let col = self.column_width() * self.zoom;
+        let col = self.column_width(cx) * self.zoom;
         if ix >= self.pages.len() {
             let has_next = self.next_skippable(self.chapter, -1, cx).is_some();
             let label = if has_next { "Next chapter →" } else { "You're on the latest chapter" };
@@ -2818,7 +2860,7 @@ impl Render for Reader {
             self.swiping = false;
         }
         if self.mode == Mode::Vertical {
-            self.pan.x = clamp_pan(self.pan.x, self.column_width() * self.zoom, f32::from(self.viewport.width));
+            self.pan.x = clamp_pan(self.pan.x, self.column_width(cx) * self.zoom, f32::from(self.viewport.width));
         }
 
         // In vertical mode the reading position is the page at the top.
@@ -2870,7 +2912,8 @@ impl Render for Reader {
                     (Some(picture), None) if self.splits(self.page, cx) => {
                         let (w, h) = picture_size(&picture);
                         let half = (w / 2).max(1);
-                        let half_w = fit_width((half, h), self.viewport) * self.zoom;
+                        let image_scale = self.store.read(cx).prefs().image_scale;
+                        let half_w = scaled_page_width((half, h), self.viewport, image_scale, self.scale) * self.zoom;
                         let height = half_w * h as f32 / half as f32;
                         self.pan.x = clamp_pan(self.pan.x, half_w, f32::from(self.viewport.width));
                         self.pan.y = clamp_pan(self.pan.y, height, f32::from(self.viewport.height));
@@ -2897,7 +2940,8 @@ impl Render for Reader {
                     }
                     (Some(picture), None) => {
                         let (w, h) = picture_size(&picture);
-                        let width = fit_width((w, h), self.viewport) * self.zoom;
+                        let image_scale = self.store.read(cx).prefs().image_scale;
+                        let width = scaled_page_width((w, h), self.viewport, image_scale, self.scale) * self.zoom;
                         self.pan.x = clamp_pan(self.pan.x, width, f32::from(self.viewport.width));
                         self.pan.y = clamp_pan(self.pan.y, width * h as f32 / w.max(1) as f32, f32::from(self.viewport.height));
                         div()
@@ -3756,6 +3800,42 @@ mod tests {
         assert_eq!(reader_fg_color(ReaderBackground::Gray, 0xAABBCC), 0xE6E7EB);
         assert_eq!(reader_bg_color(ReaderBackground::White, 0x112233), 0xFFFFFF);
         assert_eq!(reader_fg_color(ReaderBackground::White, 0xAABBCC), 0x1A1B1E);
+    }
+
+    #[test]
+    fn image_scale_and_webtoon_padding_size_pages() {
+        use super::{scaled_page_width, vertical_column_width};
+        use crate::store::ImageScale;
+
+        let vp = size(px(1280.), px(800.));
+        // Portrait page 1000x1500
+        assert!((scaled_page_width((1000, 1500), vp, ImageScale::FitScreen, 2.0) - (800. * 1000. / 1500.)).abs() < 0.01);
+        assert_eq!(scaled_page_width((1000, 1500), vp, ImageScale::FitWidth, 2.0), 1280.);
+        assert!((scaled_page_width((1000, 1500), vp, ImageScale::FitHeight, 2.0) - (800. * 1000. / 1500.)).abs() < 0.01);
+        assert_eq!(scaled_page_width((1000, 1500), vp, ImageScale::Original, 2.0), 500.);
+        // Wide page 2400x1000: FitHeight expands beyond 1280px width while FitScreen stays 1280px
+        assert!((scaled_page_width((2400, 1000), vp, ImageScale::FitScreen, 1.0) - 1280.).abs() < 0.01);
+        assert!((scaled_page_width((2400, 1000), vp, ImageScale::FitHeight, 1.0) - 1920.).abs() < 0.01);
+
+        // Webtoon column width respects side padding up to 25% per side
+        assert_eq!(vertical_column_width(1280., 0), 900.);
+        assert_eq!(vertical_column_width(1280., 10), 720.);
+        assert_eq!(vertical_column_width(1280., 25), 450.);
+        assert_eq!(vertical_column_width(1280., 40), 450.);
+    }
+}
+
+fn vertical_column_width(vw: f32, side_padding_pct: u8) -> f32 {
+    let pct = side_padding_pct.min(25) as f32 / 100.;
+    (vw.min(COLUMN_MAX) * (1. - 2. * pct)).max(120.)
+}
+
+fn scaled_page_width((w, h): (u32, u32), viewport: Size<Pixels>, scale: crate::store::ImageScale, display_scale: f32) -> f32 {
+    match scale {
+        crate::store::ImageScale::FitScreen => fit_width((w, h), viewport),
+        crate::store::ImageScale::FitWidth => f32::from(viewport.width),
+        crate::store::ImageScale::FitHeight => w as f32 * (f32::from(viewport.height) / h.max(1) as f32),
+        crate::store::ImageScale::Original => (w as f32 / display_scale.max(1.)).max(1.),
     }
 }
 

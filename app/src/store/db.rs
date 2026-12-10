@@ -261,6 +261,13 @@ fn settings(d: &Data) -> Settings {
                 crate::store::ReaderBackground::White => "white",
             })),
             ("show_page_number", flag(p.show_page_number)),
+            ("image_scale", text(match p.image_scale {
+                crate::store::ImageScale::FitScreen => "fit_screen",
+                crate::store::ImageScale::FitWidth => "fit_width",
+                crate::store::ImageScale::FitHeight => "fit_height",
+                crate::store::ImageScale::Original => "original",
+            })),
+            ("webtoon_side_padding", int(p.webtoon_side_padding as i64)),
             ("vertical_reader", flag(p.vertical_reader)),
             ("right_to_left", flag(p.right_to_left)),
             ("double_page", flag(p.double_page)),
@@ -467,6 +474,13 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
         _ => crate::store::ReaderBackground::Theme,
     };
     p.show_page_number = on("show_page_number", p.show_page_number);
+    p.image_scale = match txt("image_scale", "").as_str() {
+        "fit_width" => crate::store::ImageScale::FitWidth,
+        "fit_height" => crate::store::ImageScale::FitHeight,
+        "original" => crate::store::ImageScale::Original,
+        _ => crate::store::ImageScale::FitScreen,
+    };
+    p.webtoon_side_padding = num("webtoon_side_padding", p.webtoon_side_padding as i64).clamp(0, 25) as u8;
     p.vertical_reader = on("vertical_reader", p.vertical_reader);
     p.right_to_left = on("right_to_left", p.right_to_left);
     p.double_page = on("double_page", p.double_page);
@@ -1176,6 +1190,8 @@ mod tests {
                 },
                 reader_background: crate::store::ReaderBackground::Black,
                 show_page_number: true,
+                image_scale: crate::store::ImageScale::FitWidth,
+                webtoon_side_padding: 10,
                 vertical_reader: true,
                 right_to_left: true,
                 double_page: true,
@@ -1415,6 +1431,8 @@ mod tests {
         expected.prefs.reader_filter = Default::default();
         expected.prefs.reader_background = Default::default();
         expected.prefs.show_page_number = false;
+        expected.prefs.image_scale = Default::default();
+        expected.prefs.webtoon_side_padding = 0;
         (expected.prefs.migrate_skip_chapters, expected.prefs.migrate_skip_categories, expected.prefs.migrate_delete_downloads) = (false, false, false);
         expected.prefs.library_sort = crate::store::LibrarySort::LastRead;
         expected.prefs.library_group = crate::store::LibraryGroup::Default;

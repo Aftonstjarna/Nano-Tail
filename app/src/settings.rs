@@ -1587,6 +1587,33 @@ impl Render for Settings {
                 })
             })),
         );
+        let image_scale = prefs.image_scale;
+        let image_scale_row = setting_row(
+            "Image scale",
+            "How single pages fit inside the reader window in paged mode.",
+            div().flex_none().flex().flex_wrap().gap(u(6.)).children([
+                (crate::store::ImageScale::FitScreen, "Fit screen"),
+                (crate::store::ImageScale::FitWidth, "Fit width"),
+                (crate::store::ImageScale::FitHeight, "Fit height"),
+                (crate::store::ImageScale::Original, "Original"),
+            ].into_iter().enumerate().map(|(i, (scale, label))| {
+                let store = self.store.clone();
+                small_button(("img-scale", i), label, image_scale == scale).on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.image_scale = scale))
+                })
+            })),
+        );
+        let side_padding = prefs.webtoon_side_padding;
+        let padding_row = setting_row(
+            "Webtoon side padding",
+            "Side margins around pages in vertical long strip mode.",
+            div().flex_none().flex().flex_wrap().gap(u(6.)).children([(0u8, "0%"), (5, "5%"), (10, "10%"), (15, "15%"), (20, "20%"), (25, "25%")].into_iter().map(|(pct, label)| {
+                let store = self.store.clone();
+                small_button(("webtoon-pad", pct as usize), label, side_padding == pct).on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.webtoon_side_padding = pct))
+                })
+            })),
+        );
 
         let (skip_read, skip_dupe) = { let p = self.store.read(cx).prefs(); (p.skip_read, p.skip_dupe) };
         let skip_row = div()
@@ -2045,7 +2072,7 @@ impl Render for Settings {
         };
         let show_appearance = show(SettingsTab::Appearance, "Appearance", "theme mode light dark system pure black custom density touch classic color scheme sidebar icons kanji tabs labels");
         let show_fonts = show(SettingsTab::Appearance, "Fonts", "font family sans serif mono cjk typeface");
-        let show_reading = show(SettingsTab::Reading, "Reading", "reading mode ltr rtl vertical paged single double page layout spacing gap crop borders split wide pages order scrubber position height tap zones long strip invert always show fullscreen scroll wheel turn pages bottom bar background black gray white page number keep screen on awake color filter dimming tint skip read duplicate chapters");
+        let show_reading = show(SettingsTab::Reading, "Reading", "reading mode ltr rtl vertical paged single double page layout spacing gap crop borders split wide pages order image scale fit width height original webtoon side padding scrubber position height tap zones long strip invert always show fullscreen scroll wheel turn pages bottom bar background black gray white page number keep screen on awake color filter dimming tint skip read duplicate chapters");
         let show_categories = show(SettingsTab::Library, "Categories", "category tabs organize library picker dial tabs shelves categorized display sort");
         let show_downloads = show(SettingsTab::Library, "Downloads", "auto download location folder cbz pages remove read bookmarked exclude categories slots speed limit ahead hash");
         let show_library_updates = show(SettingsTab::Library, "Library updates", "check new chapters interval update categories");
@@ -2140,6 +2167,8 @@ impl Render for Settings {
                     .child(reading)
                     .when(paged_mode, |d| d.child(page_layout))
                     .child(page_spacing)
+                    .child(image_scale_row)
+                    .child(padding_row)
                     .child(crop_row)
                     .when(paged_mode, |d| d.child(split_row))
                     .when(paged_mode && split_wide, |d| d.child(split_invert_row))
