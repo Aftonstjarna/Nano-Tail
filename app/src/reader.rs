@@ -817,18 +817,12 @@ impl Reader {
                 return;
             }
         };
-        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Export".into()),
-        });
+        let dir = crate::store::resolve_export_dir(&self.store.read(cx).prefs().export_dir);
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else { return };
-            let Some(dir) = paths.into_iter().next() else { return };
             let result = cx
                 .background_executor()
                 .spawn(async move {
+                    std::fs::create_dir_all(&dir).map_err(|e| format!("Export failed: {e}"))?;
                     let (bytes, second_page, ext) = match right_bytes {
                         Some(right) => (combine_spread_bytes(&left_bytes, &right)?, Some(page_num + 1), "png"),
                         None => {
@@ -839,12 +833,12 @@ impl Reader {
                     let filename = export_filename(&series_title, &chapter_name, page_num, second_page, ext);
                     let path = unique_export_path(&dir, &filename);
                     std::fs::write(&path, &bytes).map_err(|e| format!("Export failed: {e}"))?;
-                    Ok::<String, String>(path.file_name().map_or(filename, |n| n.to_string_lossy().into_owned()))
+                    Ok::<String, String>(path.display().to_string())
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let msg = match result {
-                    Ok(name) => format!("Exported {name}"),
+                    Ok(path) => format!("Exported {path}"),
                     Err(e) => e,
                 };
                 this.show_toast(msg, cx);
@@ -880,9 +874,9 @@ impl Reader {
             .shadow_lg()
             .child(item("set-cover", "Set as cover").on_click(cx.listener(|this, _, _, cx| this.set_cover(cx))))
             .child(item("save-page", "Save page").on_click(cx.listener(|this, _, _, cx| this.save_page(cx))))
-            .child(item("export-page", "Export page…").on_click(cx.listener(|this, _, _, cx| this.export_page(false, cx))))
+            .child(item("export-page", "Export page").on_click(cx.listener(|this, _, _, cx| this.export_page(false, cx))))
             .when(has_spread, |d| {
-                d.child(item("export-spread", "Export spread…").on_click(cx.listener(|this, _, _, cx| this.export_page(true, cx))))
+                d.child(item("export-spread", "Export spread").on_click(cx.listener(|this, _, _, cx| this.export_page(true, cx))))
             })
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.page_menu = None;

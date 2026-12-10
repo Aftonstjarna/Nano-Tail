@@ -38,6 +38,7 @@ pub struct Settings {
     user_agent: Entity<TextInput>,
     doh_url: Entity<TextInput>,
     doh_bootstrap: Entity<TextInput>,
+    export_dir: Entity<TextInput>,
     network_note: String,
     maintenance_note: String,
     logs_open: bool,
@@ -89,9 +90,9 @@ impl Settings {
             this.store.update(cx, |s, cx| s.set_solver_url(&url, cx));
         })
         .detach();
-        let (ua_text, doh_url_text, doh_boot_text) = {
+        let (ua_text, doh_url_text, doh_boot_text, export_dir_text) = {
             let p = store.read(cx).prefs();
-            (p.custom_user_agent.clone(), p.doh_custom_url.clone(), p.doh_bootstrap.clone())
+            (p.custom_user_agent.clone(), p.doh_custom_url.clone(), p.doh_bootstrap.clone(), p.export_dir.clone())
         };
         let user_agent = plain("Default (Chrome desktop)", &ua_text, cx);
         let doh_url = plain("https://dns.example/dns-query", &doh_url_text, cx);
@@ -99,6 +100,14 @@ impl Settings {
         for input in [&user_agent, &doh_url, &doh_bootstrap] {
             cx.subscribe(input, |this, _, _: &InputEvent, cx| this.apply_network_config(cx)).detach();
         }
+        let export_dir = plain(&crate::store::default_export_dir().display().to_string(), &export_dir_text, cx);
+        cx.observe(&export_dir, |this, input, cx| {
+            let next = input.read(cx).text.trim().to_string();
+            if this.store.read(cx).prefs().export_dir != next {
+                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.export_dir = next));
+            }
+        })
+        .detach();
         let new_category = plain("New category name", "", cx);
         cx.subscribe(&new_category, |this, _, _: &InputEvent, cx| this.add_category(cx)).detach();
         let login_user = plain("Username", "", cx);
@@ -127,6 +136,7 @@ impl Settings {
             user_agent,
             doh_url,
             doh_bootstrap,
+            export_dir,
             network_note: String::new(),
             maintenance_note: String::new(),
             logs_open: false,
@@ -253,6 +263,24 @@ impl Settings {
             let Ok(Ok(Some(paths))) = rx.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
             let _ = this.update(cx, |this, cx| set_downloads(&this.store, cx, |p| p.download_dir = crate::portable::stored(&path)));
+        })
+        .detach();
+    }
+
+    fn pick_export_dir(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Choose".into()) });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let stored = crate::portable::stored(&path);
+            let _ = this.update(cx, |this, cx| {
+                this.export_dir.update(cx, |i, cx| {
+                    i.clear(cx);
+                    i.text = stored.clone();
+                    cx.notify();
+                });
+                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.export_dir = stored));
+            });
         })
         .detach();
     }
@@ -2041,7 +2069,7 @@ impl Render for Settings {
         let long_tap = prefs.long_tap_menu;
         let long_tap_row = setting_row(
             "Long tap menu",
-            "Long-pressing a reader page opens the Save / Set as cover menu.",
+            "Long-pressing a reader page opens the Export / Save / Set as cover menu.",
             div().flex_none().flex().gap(u(6.)).children([(false, "Off"), (true, "On")].into_iter().enumerate().map(|(i, (on, label))| {
                 let store = self.store.clone();
                 small_button(("long-tap-menu", i), label, long_tap == on).on_click(move |_, _, cx| {
@@ -2049,6 +2077,42 @@ impl Render for Settings {
                 })
             })),
         );
+        let export_custom = !prefs.export_dir.trim().is_empty();
+        let active_export_dir = crate::store::resolve_export_dir(&prefs.export_dir).display().to_string();
+        let export_dir_row = div()
+            .w_full()
+            .py(u(14.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .flex_col()
+            .gap(u(10.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Export folder"))
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(format!(
+                        "Where Export page and Export spread save images. Currently: {active_export_dir}"
+                    ))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(u(8.))
+                    .child(div().flex_1().min_w_0().child(self.export_dir.clone()))
+                    .child(small_button("export-folder-change", "Change", false).on_click(cx.listener(|this, _, _, cx| this.pick_export_dir(cx))))
+                    .when(export_custom, |d| {
+                        d.child(small_button("export-folder-reset", "Default", false).on_click(cx.listener(|this, _, _, cx| {
+                            this.export_dir.update(cx, |i, cx| i.clear(cx));
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.export_dir.clear()));
+                        })))
+                    }),
+            );
         let (flash_on, flash_duration, flash_interval, flash_color) = (
             prefs.flash_on_page_change,
             prefs.flash_duration_ms,
@@ -2625,7 +2689,7 @@ impl Render for Settings {
         };
         let show_appearance = show(SettingsTab::Appearance, "Appearance", "theme mode light dark system pure black custom density touch classic color scheme sidebar icons kanji tabs labels");
         let show_fonts = show(SettingsTab::Appearance, "Fonts", "font family sans serif mono cjk typeface");
-        let show_reading = show(SettingsTab::Reading, "Reading", "reading mode ltr rtl vertical paged single double page layout spacing gap crop borders split wide pages order image scale fit width height original zoom start automatic left right center webtoon side padding scrubber position height tap zones long strip invert always show long tap menu fullscreen scroll wheel turn pages bottom bar background black gray white page number keep screen on awake color filter brightness grayscale invert inverted blend multiply screen overlay lighten darken rgba dimming tint skip read duplicate chapters eink e-ink flash duration interval");
+        let show_reading = show(SettingsTab::Reading, "Reading", "reading mode ltr rtl vertical paged single double page layout spacing gap crop borders split wide pages order image scale fit width height original zoom start automatic left right center webtoon side padding scrubber position height tap zones long strip invert always show long tap menu export folder downloads save page spread fullscreen scroll wheel turn pages bottom bar background black gray white page number keep screen on awake color filter brightness grayscale invert inverted blend multiply screen overlay lighten darken rgba dimming tint skip read duplicate chapters eink e-ink flash duration interval");
         let show_categories = show(SettingsTab::Library, "Categories", "category tabs organize library picker dial tabs shelves categorized display sort");
         let show_library_display = show(SettingsTab::Library, "Library display", "display mode grid list compact comfortable cover only badges unread downloaded local language");
         let show_downloads = show(SettingsTab::Library, "Downloads", "auto download location folder cbz pages remove read bookmarked exclude categories slots speed limit ahead hash");
@@ -3236,6 +3300,7 @@ impl Render for Settings {
                     .child(vert_tap_invert_row)
                     .child(tap_show_row)
                     .child(long_tap_row)
+                    .child(export_dir_row)
                     .child(fullscreen)
                     .child(bg_row)
                     .child(page_num_row)

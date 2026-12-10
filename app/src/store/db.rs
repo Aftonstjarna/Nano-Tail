@@ -516,6 +516,7 @@ fn settings(d: &Data) -> Settings {
             ("flash_interval", int(p.flash_interval as i64)),
             ("flash_color", text(flash_color_name(p.flash_color))),
             ("long_tap_menu", flag(p.long_tap_menu)),
+            ("export_dir", text(&p.export_dir)),
         ],
         ..Default::default()
     };
@@ -816,6 +817,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.flash_interval = num("flash_interval", 1).clamp(1, 10) as u32;
     p.flash_color = flash_color_from(&txt("flash_color", "black"));
     p.long_tap_menu = on("long_tap_menu", true);
+    p.export_dir = txt("export_dir", &p.export_dir);
     d.prefs.fonts = fonts.into_iter().collect();
     for (key, sub, value) in items {
         let word = || if let Sql::Text(t) = &value { Some(t.clone()) } else { None };
@@ -1511,6 +1513,7 @@ mod tests {
                 flash_interval: 3,
                 flash_color: crate::store::FlashColor::WhiteAndBlack,
                 long_tap_menu: false,
+                export_dir: "/exports".into(),
                 download_dir: "/dl".into(),
                 download_format: Format::Cbz,
                 nsfw: Nsfw { all: true, mixed: true, library: true, updates: true, history: true, downloaded: true, sources: true, extensions: true },
@@ -1736,6 +1739,7 @@ mod tests {
         expected.prefs.flash_interval = 1;
         expected.prefs.flash_color = crate::store::FlashColor::Black;
         expected.prefs.long_tap_menu = true;
+        expected.prefs.export_dir.clear();
         for l in expected.trackers.values_mut() {
             l.score_format.clear();
         }

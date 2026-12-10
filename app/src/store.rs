@@ -1096,6 +1096,9 @@ pub struct Prefs {
     /// Allow long-press / right-click on a reader page to open the page actions menu.
     #[serde(default = "default_true")]
     pub long_tap_menu: bool,
+    /// Folder where reader page/spread exports are written. Empty defaults to the user's Downloads folder.
+    #[serde(default)]
+    pub export_dir: String,
 }
 
 impl Default for Prefs {
@@ -1209,8 +1212,37 @@ impl Default for Prefs {
             flash_interval: 1,
             flash_color: FlashColor::Black,
             long_tap_menu: true,
+            export_dir: Default::default(),
         }
     }
+}
+
+pub fn default_export_dir() -> PathBuf {
+    std::env::var_os("XDG_DOWNLOAD_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|h| h.join("Downloads")))
+        .unwrap_or_else(|| crate::data_dir().join("saved"))
+}
+
+pub fn resolve_export_dir(configured: &str) -> PathBuf {
+    resolve_export_dir_with(configured, std::env::home_dir().as_deref(), default_export_dir())
+}
+
+fn resolve_export_dir_with(configured: &str, home: Option<&Path>, default: PathBuf) -> PathBuf {
+    let trimmed = configured.trim();
+    if trimmed.is_empty() {
+        return default;
+    }
+    if trimmed == "~" {
+        return home.map(Path::to_path_buf).unwrap_or(default);
+    }
+    if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\"))
+        && let Some(h) = home
+    {
+        return h.join(rest);
+    }
+    crate::portable::resolve(trimmed)
 }
 
 impl Prefs {
@@ -3074,4 +3106,22 @@ fn undoing_a_removal_brings_the_series_back_and_resends_it() {
     let mut dropped = vec![];
     restore_removed(&mut dropped, vec![old]);
     assert!(dropped[0].in_library && crate::sync::unsent(&dropped[0]));
+}
+
+#[cfg(test)]
+#[test]
+fn export_dir_resolves_default_tilde_and_custom() {
+    let home = PathBuf::from("/home/tester");
+    let default = home.join("Downloads");
+    assert_eq!(resolve_export_dir_with("", Some(&home), default.clone()), default);
+    assert_eq!(resolve_export_dir_with("   ", Some(&home), default.clone()), default);
+    assert_eq!(resolve_export_dir_with("~", Some(&home), default.clone()), home);
+    assert_eq!(
+        resolve_export_dir_with("~/Pictures/Manga", Some(&home), default.clone()),
+        home.join("Pictures/Manga")
+    );
+    assert_eq!(
+        resolve_export_dir_with(" /tmp/custom-exports ", Some(&home), default),
+        PathBuf::from("/tmp/custom-exports")
+    );
 }
