@@ -64,7 +64,17 @@ const MIGRATIONS: &[&str] = &[
     UPDATE setting_items
     SET value = CAST(value AS INTEGER) + 1
     WHERE key = 'nsfw_categories';
+    ",
+    // Create a table that stores category order snapshot for each sync version
     "
+    CREATE TABLE IF NOT EXISTS sent_category_orders (
+        key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE,
+        kind INTEGER NOT NULL,
+        pos INTEGER NOT NULL,
+        category_order INTEGER NOT NULL,
+        PRIMARY KEY (key, kind, pos)
+    ) WITHOUT ROWID;
+    ",
 ];
 
 const SCHEMA: &str = "
@@ -87,6 +97,13 @@ CREATE TABLE IF NOT EXISTS marks (key TEXT NOT NULL REFERENCES series(key) ON DE
 CREATE TABLE IF NOT EXISTS bookmarks (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, chapter TEXT NOT NULL, PRIMARY KEY (key, kind, chapter)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS chapter_progress (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, chapter TEXT NOT NULL, page INTEGER NOT NULL, pages INTEGER NOT NULL, PRIMARY KEY (key, chapter)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS series_categories (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, pos INTEGER NOT NULL, category INTEGER NOT NULL, PRIMARY KEY (key, kind, pos)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS sent_category_orders (
+    key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE,
+    kind INTEGER NOT NULL,
+    pos INTEGER NOT NULL,
+    category_order INTEGER NOT NULL,
+    PRIMARY KEY (key, kind, pos)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS tracks (
     key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, pos INTEGER NOT NULL, tracker INTEGER NOT NULL, library_id INTEGER NOT NULL,
     media_id INTEGER NOT NULL, url TEXT NOT NULL, title TEXT NOT NULL, last_read REAL NOT NULL, total INTEGER NOT NULL, score REAL NOT NULL, status INTEGER NOT NULL,
@@ -398,7 +415,7 @@ fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<()> 
         read.map(|p| p.pages as i64),
         read.map(|p| p.at),
     ])?;
-    for table in ["hidden_scanlators", "sent", "marks", "bookmarks", "chapter_progress", "series_categories", "tracks"] {
+    for table in ["hidden_scanlators", "sent", "marks", "bookmarks", "chapter_progress", "series_categories", "sent_category_orders", "tracks"] {
         tx.prepare_cached(&format!("DELETE FROM {table} WHERE key = ?1"))?.execute([key])?;
     }
     let mut hidden = tx.prepare_cached("INSERT INTO hidden_scanlators(key, pos, name) VALUES(?1, ?2, ?3)")?;
@@ -409,6 +426,9 @@ fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<()> 
     let mut mark = tx.prepare_cached("INSERT INTO marks(key, kind, chapter, read) VALUES(?1, ?2, ?3, ?4)")?;
     let mut bookmark = tx.prepare_cached("INSERT INTO bookmarks(key, kind, chapter) VALUES(?1, ?2, ?3)")?;
     let mut category = tx.prepare_cached("INSERT INTO series_categories(key, kind, pos, category) VALUES(?1, ?2, ?3, ?4)")?;
+    let mut category_order = tx.prepare_cached(
+        "INSERT INTO sent_category_orders(key, kind, pos, category_order) VALUES(?1, ?2, ?3, ?4)"
+    )?;
     let mut track = tx.prepare_cached(
         "INSERT INTO tracks(key, kind, pos, tracker, library_id, media_id, url, title, last_read, total, score, status, started, finished, private)
          VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
@@ -417,6 +437,15 @@ fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<()> 
         if let Some(x) = v.sent {
             let p = x.progress.as_ref();
             sent.execute(params![key, v.kind, x.in_library, p.map(|p| p.0.as_str()), p.map(|p| p.1 as i64), p.map(|p| p.2)])?;
+
+            for (i, order) in x.category_orders.iter().enumerate() {
+                category_order.execute(params![
+                    key,
+                    v.kind,
+                    i as i64,
+                    order
+                ])?;
+            }
         }
         for (chapter, read) in v.marks {
             mark.execute(params![key, v.kind, chapter, read])?;
@@ -646,6 +675,23 @@ impl Db {
                 p.categories.push(category);
             }
         }
+        for row in conn.prepare("SELECT key, kind, category_order FROM sent_category_orders ORDER BY key, kind, pos")?.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?,)))? {
+            let (key, kind, category_order) = row?;
+
+            if let Some(&i) = index.get(key.as_str()) {
+                let s = &mut data.series[i];
+
+                let snapshot = match kind {
+                    1 => s.sync.as_mut().map(|m| &mut m.sent),
+                    2 => s.sync1.as_mut().map(|m| &mut m.sent),
+                    _ => None,
+                };
+
+                if let Some(snapshot) = snapshot {
+                    snapshot.category_orders.push(category_order);
+                }
+            }
+        }
         for row in conn
             .prepare("SELECT key, kind, tracker, library_id, media_id, url, title, last_read, total, score, status, started, finished, private FROM tracks ORDER BY key, kind, pos")?
             .query_map([], |r| {
@@ -806,6 +852,7 @@ mod tests {
             marks: [(format!("/s{n}/c1"), true), (format!("/s{n}/c2"), false)].into(),
             bookmarks: [format!("/s{n}/c3")].into(),
             categories: vec![n + 1, n + 2],
+            category_orders: vec![n, n + 1],
             tracks: vec![track(n)],
         };
         let series = Series {
@@ -972,6 +1019,14 @@ mod tests {
         let mut db = Db::new(path.clone());
         let back = db.load().expect("add an upgrade step to MIGRATIONS for the change to the tables").unwrap();
         let mut expected = full();
+        for s in &mut expected.series {
+            if let Some(sync) = &mut s.sync {
+                sync.sent.category_orders.clear();
+            }
+            if let Some(sync1) = &mut s.sync1 {
+                sync1.sent.category_orders.clear();
+            }
+        }
         // Settings added since the file was written
         expected.prefs.pinned.clear();
         expected.prefs.double_page = false;
