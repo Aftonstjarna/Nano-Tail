@@ -924,7 +924,7 @@ impl MangaView {
                                         )
                                     }),
                             )
-                            .children(self.download_badge(i, cx))
+                            .when(!selecting, |d| d.children(self.download_badge(i, cx)))
                             .child(mono(div()).flex_none().w(u(DATE_W)).text_color(rgb(if read { crate::theme().on_surface_faint } else { crate::theme().on_surface_variant })).child(date))
                             .when(!selecting, |d| {
                                 d.child(
@@ -1005,12 +1005,36 @@ impl MangaView {
                     cx.notify();
                 }))
                 .into_any_element(),
+                small("sel-invert", "Invert", false).on_click(cx.listener(|this, _, _, cx| {
+                    for &i in &this.rows {
+                        if !this.selected.remove(&i) {
+                            this.selected.insert(i);
+                        }
+                    }
+                    cx.notify();
+                }))
+                .into_any_element(),
             ];
             if any_unread {
                 buttons.push(small("sel-read", "Mark read", false).on_click(cx.listener(|this, _, _, cx| this.mark_selected(true, cx))).into_any_element());
             }
             if any_read {
                 buttons.push(small("sel-unread", "Mark unread", false).on_click(cx.listener(|this, _, _, cx| this.mark_selected(false, cx))).into_any_element());
+            }
+            if self.selected.len() == 1 {
+                let i = *self.selected.iter().next().unwrap();
+                let older = self.visible.len().saturating_sub(i + 1);
+                if older > 0 {
+                    buttons.push(
+                        small("sel-prev", "Mark previous as read", false)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let urls: Vec<String> = (i + 1..this.visible.len()).map(|j| this.url_of(j)).collect();
+                                this.edit(cx, |s| s.mark(&urls, true));
+                                this.end_selection(cx);
+                            }))
+                            .into_any_element(),
+                    );
+                }
             }
             buttons.push(
                 small("sel-bookmark", if any_unbookmarked { "Bookmark" } else { "Remove bookmark" }, false)
