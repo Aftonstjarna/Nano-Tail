@@ -413,15 +413,39 @@ fn add_to_group(groups: &mut Vec<(String, Vec<usize>)>, name: String, index: usi
     }
 }
 
+/// Selects all `members` if any are unselected, or removes all `members` if all are already selected.
+/// Returns `true` when members were selected, `false` when deselected.
+fn toggle_group_members(selected: &mut BTreeSet<usize>, members: &[usize]) -> bool {
+    if members.is_empty() {
+        return false;
+    }
+    if members.iter().all(|i| selected.contains(i)) {
+        for i in members {
+            selected.remove(i);
+        }
+        false
+    } else {
+        for &i in members {
+            selected.insert(i);
+        }
+        true
+    }
+}
+
 /// A group's header: its name in bold with the member count beside it.
-fn group_header(name: &str, count: usize) -> impl IntoElement {
+fn group_header(name: &str, count: usize) -> Div {
     div()
         .flex()
-        .items_baseline()
-        .gap_2()
-        .child(div().font_weight(FontWeight::SEMIBOLD).text_size(u(17.)).child(name.to_string()))
-        .child(div().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).child(format!("· {count}")))
-
+        .items_center()
+        .gap(u(10.))
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap_2()
+                .child(div().font_weight(FontWeight::SEMIBOLD).text_size(u(17.)).child(name.to_string()))
+                .child(div().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).child(format!("· {count}"))),
+        )
 }
 
 /// A splitmix64 step, for a deterministic Random shuffle.
@@ -947,7 +971,33 @@ impl Library {
             }
             Some(Item::Group(g)) => {
                 let group = &self.groups[g];
-                div().px(u(crate::page_pad())).pt(u(24.)).child(group_header(&group.name, group.items.len())).into_any_element()
+                let count = group.items.len();
+                let all_selected = self.selecting
+                    && count > 0
+                    && group.items.iter().all(|&pos| self.shown.get(pos).is_some_and(|ix| self.selected.contains(ix)));
+                let action: AnyElement = if self.selecting {
+                    crate::catalog::small_button(("group-sel", g), if all_selected { "Deselect" } else { "Select all" }, all_selected)
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_group_selection(g, cx)))
+                        .into_any_element()
+                } else {
+                    div()
+                        .id(("group-sel", g))
+                        .px(u(8.))
+                        .py(u(3.))
+                        .rounded(u(6.))
+                        .cursor_pointer()
+                        .text_size(u(12.))
+                        .text_color(rgb(crate::theme().on_surface_faint))
+                        .hover(|s| s.bg(rgb(crate::theme().surface_container_high)).text_color(rgb(crate::theme().on_surface)))
+                        .child("Select all")
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_group_selection(g, cx)))
+                        .into_any_element()
+                };
+                div()
+                    .px(u(crate::page_pad()))
+                    .pt(u(24.))
+                    .child(group_header(&group.name, count).child(action))
+                    .into_any_element()
             }
             Some(Item::GroupRow(g, row)) => {
                 let start = row * self.cols;
@@ -1981,6 +2031,20 @@ impl Library {
         self.selecting = true;
         self.selected.insert(i);
         self.relayout = true;
+        cx.notify();
+    }
+
+    fn toggle_group_selection(&mut self, g: usize, cx: &mut Context<Self>) {
+        let Some(group) = self.groups.get(g) else { return };
+        let members: Vec<usize> = group.items.iter().filter_map(|&pos| self.shown.get(pos).copied()).collect();
+        if members.is_empty() {
+            return;
+        }
+        let selected_now = toggle_group_members(&mut self.selected, &members);
+        if selected_now && !self.selecting {
+            self.selecting = true;
+            self.relayout = true;
+        }
         cx.notify();
     }
 
@@ -3459,6 +3523,26 @@ mod tests {
         // Capped at super::UPDATES (100) total dated updates across the library.
         assert_eq!(super::unread_updates_in([&s1].into_iter()), 1);
         assert_eq!(super::unread_updates_in([&s1, &s2].into_iter()), super::UPDATES);
+    }
+
+    #[test]
+    fn toggle_group_members_selects_deselects_and_preserves_other_groups() {
+        use std::collections::BTreeSet;
+        let mut selected = BTreeSet::new();
+        assert!(!super::toggle_group_members(&mut selected, &[]));
+        assert!(selected.is_empty());
+
+        // Select an entire unselected group.
+        assert!(super::toggle_group_members(&mut selected, &[1, 3, 5]));
+        assert_eq!(selected, BTreeSet::from([1, 3, 5]));
+
+        // Selecting a partially selected group adds remaining members without disturbing other groups.
+        assert!(super::toggle_group_members(&mut selected, &[3, 7, 9]));
+        assert_eq!(selected, BTreeSet::from([1, 3, 5, 7, 9]));
+
+        // Toggling a fully selected group deselects only its members.
+        assert!(!super::toggle_group_members(&mut selected, &[1, 3, 5]));
+        assert_eq!(selected, BTreeSet::from([7, 9]));
     }
 }
 
