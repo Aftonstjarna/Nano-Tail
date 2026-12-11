@@ -458,9 +458,9 @@ impl Reader {
             cx.notify();
             return;
         }
-        let (wheel_on, wheel_sens) = {
+        let (wheel_on, wheel_sens, wheel_invert) = {
             let p = self.store.read(cx).prefs();
-            (p.wheel_turn_pages, p.wheel_sensitivity())
+            (p.wheel_turn_pages, p.wheel_sensitivity(), p.wheel_turn_invert)
         };
         if self.mode == Mode::Paged && self.zoom <= 1.01 && wheel_on {
             cx.stop_propagation();
@@ -473,7 +473,7 @@ impl Reader {
                 self.wheel_at = Instant::now();
                 self.swipe_x = 0.;
                 self.wheel_gen += 1;
-                if let Some(dir) = wheel_discrete_dir(dx, dy, forward)
+                if let Some(dir) = wheel_discrete_dir(dx, dy, forward, wheel_invert)
                     && let Some(turn) = wheel_discrete_step(&mut self.wheel_accum, dir, wheel_sens)
                 {
                     self.go_with_slide(turn, window, cx);
@@ -483,7 +483,7 @@ impl Reader {
                     self.wheel_accum = 0.;
                 }
                 self.wheel_at = Instant::now();
-                let step = if dx.abs() > dy.abs() { -dx * forward as f32 } else { -dy };
+                let step = wheel_precise_step(dx, dy, forward, wheel_invert);
                 self.wheel_accum += step;
                 let threshold = wheel_turn_threshold(f32::from(self.viewport.width), wheel_sens);
                 if self.wheel_accum.abs() >= threshold {
@@ -501,7 +501,8 @@ impl Reader {
                     self.wheel_accum = 0.;
                     self.wheel_gen += 1;
                 } else {
-                    self.swipe_x = (-self.wheel_accum * forward as f32).clamp(-threshold, threshold);
+                    let preview_max = (f32::from(self.viewport.width) * 0.15).clamp(48., 140.);
+                    self.swipe_x = (-(self.wheel_accum / threshold) * preview_max * forward as f32).clamp(-preview_max, preview_max);
                     self.turn_slide = 0.;
                     self.wheel_gen += 1;
                     let generation = self.wheel_gen;
@@ -2049,7 +2050,7 @@ impl Reader {
         let prefs = self.store.read(cx).prefs();
         let (cur_tap, cur_invert) = self.tap_config(prefs);
         let tap_always = prefs.tap_zones_always_show;
-        let wheel_turn = prefs.wheel_turn_pages;
+        let (wheel_turn, wheel_invert) = (prefs.wheel_turn_pages, prefs.wheel_turn_invert);
         let (skip_read, skip_dupe) = (prefs.skip_read, prefs.skip_dupe);
         let reader_fullscreen = prefs.reader_fullscreen;
         let (reader_background, show_page_number) = (prefs.reader_background, prefs.show_page_number);
@@ -2436,6 +2437,20 @@ impl Reader {
                         })
                         .collect();
                     toggles.push(group("Scroll wheel turns pages", wheel_chips));
+                    if wheel_turn {
+                        let wheel_invert_chips = [(false, "Off"), (true, "On")]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, (on, label))| {
+                                chip(("dlg-wheel-invert", i).into(), label, wheel_invert == on).on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.wheel_turn_invert = on));
+                                    cx.notify();
+                                }))
+                            })
+                            .collect();
+                        toggles.push(group("Invert scroll wheel", wheel_invert_chips));
+                    }
                 }
                 toggles.push(group(
                     "Skip chapters",
@@ -3115,28 +3130,34 @@ fn turn_slide_offset(dir: isize, forward: isize, viewport_width: f32) -> f32 {
 }
 
 /// Converts a discrete mouse wheel delta into a page-turn direction (`1` = next, `-1` = previous).
-fn wheel_discrete_dir(dx: f32, dy: f32, forward: isize) -> Option<isize> {
-    if dy.abs() >= dx.abs() && dy != 0. {
-        Some(if dy < 0. { 1 } else { -1 })
+fn wheel_discrete_dir(dx: f32, dy: f32, forward: isize, invert: bool) -> Option<isize> {
+    let dir = if dy.abs() >= dx.abs() && dy != 0. {
+        if dy < 0. { 1 } else { -1 }
     } else if dx != 0. {
-        Some(if dx < 0. { forward } else { -forward })
+        if dx < 0. { forward } else { -forward }
     } else {
-        None
-    }
+        return None;
+    };
+    Some(if invert { -dir } else { dir })
+}
+
+fn wheel_precise_step(dx: f32, dy: f32, forward: isize, invert: bool) -> f32 {
+    let step = if dx.abs() > dy.abs() { -dx * forward as f32 } else { -dy };
+    if invert { -step } else { step }
 }
 
 fn wheel_turn_threshold(viewport_width: f32, sensitivity: u8) -> f32 {
-    let base = (viewport_width * 0.12).clamp(48., 110.);
+    let base = (viewport_width * 0.48).clamp(192., 440.);
     base * (100. / sensitivity.clamp(25, 200) as f32)
 }
 
 fn wheel_discrete_step(accum: &mut f32, dir: isize, sensitivity: u8) -> Option<isize> {
-    let step = dir as f32 * (sensitivity.clamp(25, 200) as f32 / 100.);
+    let step = dir as f32 * (sensitivity.clamp(25, 200) as f32 / 400.);
     if (*accum > 0. && step < 0.) || (*accum < 0. && step > 0.) {
         *accum = 0.;
     }
     *accum += step;
-    if accum.abs() >= 1.0 {
+    if accum.abs() >= 1.0 - 1e-5 {
         *accum = 0.;
         Some(dir)
     } else {
@@ -3894,15 +3915,25 @@ mod tests {
 
     #[test]
     fn wheel_turn_direction_and_slide_match_reading_order() {
-        use super::{slide_step, turn_slide_offset, wheel_discrete_dir};
+        use super::{slide_step, turn_slide_offset, wheel_discrete_dir, wheel_precise_step};
 
         // Vertical wheel: scroll down turns next, scroll up turns previous.
-        assert_eq!(wheel_discrete_dir(0., -80., 1), Some(1));
-        assert_eq!(wheel_discrete_dir(0., 80., -1), Some(-1));
+        assert_eq!(wheel_discrete_dir(0., -80., 1, false), Some(1));
+        assert_eq!(wheel_discrete_dir(0., 80., -1, false), Some(-1));
         // Horizontal wheel follows swipe direction (matches LTR / RTL).
-        assert_eq!(wheel_discrete_dir(-80., 0., 1), Some(1));
-        assert_eq!(wheel_discrete_dir(-80., 0., -1), Some(-1));
-        assert_eq!(wheel_discrete_dir(0., 0., 1), None);
+        assert_eq!(wheel_discrete_dir(-80., 0., 1, false), Some(1));
+        assert_eq!(wheel_discrete_dir(-80., 0., -1, false), Some(-1));
+        assert_eq!(wheel_discrete_dir(0., 0., 1, false), None);
+
+        // Inverting reverses both vertical and horizontal wheel directions as well as precise scrolling.
+        assert_eq!(wheel_discrete_dir(0., -80., 1, true), Some(-1));
+        assert_eq!(wheel_discrete_dir(0., 80., -1, true), Some(1));
+        assert_eq!(wheel_discrete_dir(-80., 0., 1, true), Some(-1));
+        assert_eq!(wheel_discrete_dir(-80., 0., -1, true), Some(1));
+        assert_eq!(wheel_precise_step(0., -20., 1, false), 20.);
+        assert_eq!(wheel_precise_step(0., -20., 1, true), -20.);
+        assert_eq!(wheel_precise_step(-20., 0., -1, false), -20.);
+        assert_eq!(wheel_precise_step(-20., 0., -1, true), 20.);
 
         // Slide direction and clamping: LTR forward comes from the right (+dist); RTL forward comes from left (-dist).
         assert_eq!(turn_slide_offset(1, 1, 1000.), 280.);
@@ -4414,21 +4445,24 @@ mod tests {
         let normal = wheel_turn_threshold(800., 100);
         let sensitive = wheel_turn_threshold(800., 200);
         let stiff = wheel_turn_threshold(800., 50);
-        assert!((normal - 96.).abs() < 0.01);
-        assert!((sensitive - 48.).abs() < 0.01);
-        assert!((stiff - 192.).abs() < 0.01);
+        assert!((normal - 384.).abs() < 0.01);
+        assert!((sensitive - 192.).abs() < 0.01);
+        assert!((stiff - 768.).abs() < 0.01);
 
         let mut accum = 0.;
+        assert_eq!(wheel_discrete_step(&mut accum, 1, 100), None);
+        assert_eq!(wheel_discrete_step(&mut accum, 1, 100), None);
+        assert_eq!(wheel_discrete_step(&mut accum, 1, 100), None);
         assert_eq!(wheel_discrete_step(&mut accum, 1, 100), Some(1));
         assert_eq!(accum, 0.);
 
-        assert_eq!(wheel_discrete_step(&mut accum, 1, 50), None);
-        assert_eq!(wheel_discrete_step(&mut accum, 1, 50), Some(1));
+        assert_eq!(wheel_discrete_step(&mut accum, 1, 200), None);
+        assert_eq!(wheel_discrete_step(&mut accum, 1, 200), Some(1));
 
         // Reversing direction clears partial notch accumulation instead of fighting it.
-        assert_eq!(wheel_discrete_step(&mut accum, 1, 50), None);
-        assert_eq!(wheel_discrete_step(&mut accum, -1, 50), None);
-        assert_eq!(wheel_discrete_step(&mut accum, -1, 50), Some(-1));
+        assert_eq!(wheel_discrete_step(&mut accum, 1, 200), None);
+        assert_eq!(wheel_discrete_step(&mut accum, -1, 200), None);
+        assert_eq!(wheel_discrete_step(&mut accum, -1, 200), Some(-1));
     }
 }
 

@@ -979,6 +979,9 @@ pub struct Prefs {
     /// Scroll wheel page-turn sensitivity percentage (`25..=200`, default `100`).
     #[serde(default = "default_wheel_sensitivity")]
     pub wheel_turn_sensitivity: u8,
+    /// Reverses scroll wheel page-turn direction.
+    #[serde(default)]
+    pub wheel_turn_invert: bool,
     #[serde(default)]
     pub reader_bar_hidden: Vec<ReaderBarButton>,
     #[serde(default)]
@@ -1242,6 +1245,7 @@ impl Default for Prefs {
             skip_dupe: Default::default(),
             wheel_turn_pages: Default::default(),
             wheel_turn_sensitivity: 100,
+            wheel_turn_invert: Default::default(),
             reader_bar_hidden: Default::default(),
             sidebar_collapsed: Default::default(),
             sidebar_icons: default_sidebar_icons(),

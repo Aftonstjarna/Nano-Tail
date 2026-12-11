@@ -429,6 +429,7 @@ fn settings(d: &Data) -> Settings {
             ("skip_dupe", flag(p.skip_dupe)),
             ("wheel_turn_pages", flag(p.wheel_turn_pages)),
             ("wheel_turn_sensitivity", int(p.wheel_turn_sensitivity as i64)),
+            ("wheel_turn_invert", flag(p.wheel_turn_invert)),
             ("reader_bar_hidden", text(&p.reader_bar_hidden.iter().map(|b| match b {
                 crate::store::ReaderBarButton::Chapters => "chapters",
                 crate::store::ReaderBarButton::ReadingMode => "reading_mode",
@@ -725,6 +726,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.skip_dupe = on("skip_dupe", p.skip_dupe);
     p.wheel_turn_pages = on("wheel_turn_pages", p.wheel_turn_pages);
     p.wheel_turn_sensitivity = num("wheel_turn_sensitivity", 100).clamp(25, 200) as u8;
+    p.wheel_turn_invert = on("wheel_turn_invert", p.wheel_turn_invert);
     if let Some(Sql::Text(v)) = scalars.get("reader_bar_hidden") {
         p.reader_bar_hidden = v
             .split(',')
@@ -1521,6 +1523,7 @@ mod tests {
                 skip_dupe: true,
                 wheel_turn_pages: true,
                 wheel_turn_sensitivity: 150,
+                wheel_turn_invert: true,
                 reader_bar_hidden: vec![crate::store::ReaderBarButton::PageGap, crate::store::ReaderBarButton::Zoom],
                 sidebar_collapsed: true,
                 sidebar_icons: !crate::store::default_sidebar_icons(),
@@ -1785,6 +1788,7 @@ mod tests {
         expected.prefs.skip_dupe = false;
         expected.prefs.wheel_turn_pages = false;
         expected.prefs.wheel_turn_sensitivity = 100;
+        expected.prefs.wheel_turn_invert = false;
         expected.prefs.reader_bar_hidden.clear();
         expected.prefs.sidebar_icons = crate::store::default_sidebar_icons();
         expected.prefs.window_maximized = false;

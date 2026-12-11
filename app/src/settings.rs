@@ -2420,12 +2420,15 @@ impl Render for Settings {
             })),
         );
 
-        let (wheel_turn, wheel_sens) = {
+        let (wheel_turn, wheel_invert, wheel_sens) = {
             let p = self.store.read(cx).prefs();
-            (p.wheel_turn_pages, p.wheel_sensitivity())
+            (p.wheel_turn_pages, p.wheel_turn_invert, p.wheel_sensitivity())
         };
         let wheel_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
             small_button(id, label, wheel_turn == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.wheel_turn_pages = value)))
+        };
+        let wheel_invert_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
+            small_button(id, label, wheel_invert == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.wheel_turn_invert = value)))
         };
         let wheel_turn_row = div()
             .w_full()
@@ -2446,6 +2449,25 @@ impl Render for Settings {
                     .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("In paged mode, scrolling turns pages smoothly when not zoomed in.")),
             )
             .child(div().flex_none().flex().gap(u(6.)).child(wheel_chip("wheel-turn-off", "Off", false, self.store.clone())).child(wheel_chip("wheel-turn-on", "On", true, self.store.clone())));
+        let wheel_invert_row = div()
+            .w_full()
+            .py(u(14.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Invert scroll wheel direction"))
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Reverse which way scrolling turns to the next or previous page.")),
+            )
+            .child(div().flex_none().flex().gap(u(6.)).child(wheel_invert_chip("wheel-invert-off", "Off", false, self.store.clone())).child(wheel_invert_chip("wheel-invert-on", "On", true, self.store.clone())));
         let wheel_sens_row = div()
             .w_full()
             .py(u(12.))
@@ -3958,6 +3980,7 @@ impl Render for Settings {
         reading_rows.push(("keep screen on awake dim lock sleep", awake_row.into_any_element()));
         reading_rows.push(("scroll wheel turns pages smooth paged", wheel_turn_row.into_any_element()));
         if wheel_turn || searching {
+            reading_rows.push(("invert scroll wheel direction reverse turns pages", wheel_invert_row.into_any_element()));
             reading_rows.push(("scroll wheel sensitivity threshold notches speed turns pages", wheel_sens_row.into_any_element()));
         }
         reading_rows.push(("eink e-ink flash page change", flash_row.into_any_element()));
