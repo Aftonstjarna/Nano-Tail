@@ -378,6 +378,7 @@ fn settings(d: &Data) -> Settings {
                 crate::store::ReaderBackground::Black => "black",
                 crate::store::ReaderBackground::Gray => "gray",
                 crate::store::ReaderBackground::White => "white",
+                crate::store::ReaderBackground::Automatic => "auto",
             })),
             ("show_page_number", flag(p.show_page_number)),
             ("page_number_position", text(match p.page_number_position {
@@ -413,6 +414,13 @@ fn settings(d: &Data) -> Settings {
             ("preload_size", int(p.preload_size_clamped() as i64)),
             ("folder_per_manga", flag(p.folder_per_manga)),
             ("show_reading_mode", flag(p.show_reading_mode)),
+            ("webtoon_double_tap_zoom", flag(p.webtoon_double_tap_zoom)),
+            ("webtoon_disable_zoom_out", flag(p.webtoon_disable_zoom_out)),
+            ("split_wide_vertical", flag(p.split_wide_vertical)),
+            ("split_wide_vertical_invert", flag(p.split_wide_vertical_invert)),
+            ("detect_webtoons", flag(p.detect_webtoons)),
+            ("autoscroll_interval_tenths", int(p.autoscroll_interval_tenths.clamp(5, 150) as i64)),
+            ("smooth_auto_scroll", flag(p.smooth_auto_scroll)),
             ("page_gap", int(p.page_gap as i64)),
             ("scrubber_position", text(match p.scrubber_position {
                 crate::store::ScrubberPosition::Auto => "auto",
@@ -706,6 +714,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
         "black" => crate::store::ReaderBackground::Black,
         "gray" => crate::store::ReaderBackground::Gray,
         "white" => crate::store::ReaderBackground::White,
+        "auto" => crate::store::ReaderBackground::Automatic,
         _ => crate::store::ReaderBackground::Theme,
     };
     p.show_page_number = on("show_page_number", p.show_page_number);
@@ -750,6 +759,13 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.preload_size = num("preload_size", p.preload_size as i64).clamp(4, 20) as u8;
     p.folder_per_manga = on("folder_per_manga", p.folder_per_manga);
     p.show_reading_mode = on("show_reading_mode", p.show_reading_mode);
+    p.webtoon_double_tap_zoom = on("webtoon_double_tap_zoom", p.webtoon_double_tap_zoom);
+    p.webtoon_disable_zoom_out = on("webtoon_disable_zoom_out", p.webtoon_disable_zoom_out);
+    p.split_wide_vertical = on("split_wide_vertical", p.split_wide_vertical);
+    p.split_wide_vertical_invert = on("split_wide_vertical_invert", p.split_wide_vertical_invert);
+    p.detect_webtoons = on("detect_webtoons", p.detect_webtoons);
+    p.autoscroll_interval_tenths = num("autoscroll_interval_tenths", p.autoscroll_interval_tenths as i64).clamp(5, 150) as u8;
+    p.smooth_auto_scroll = on("smooth_auto_scroll", p.smooth_auto_scroll);
     p.page_gap = num("page_gap", p.page_gap as i64).max(0) as u32;
     p.scrubber_position = match scalars.get("scrubber_position") {
         Some(Sql::Text(v)) if v == "bottom" => crate::store::ScrubberPosition::Bottom,
@@ -1584,7 +1600,7 @@ mod tests {
                     grayscale: true,
                     inverted: true,
                 },
-                reader_background: crate::store::ReaderBackground::Black,
+                reader_background: crate::store::ReaderBackground::Automatic,
                 show_page_number: true,
                 page_number_position: crate::store::PageNumberPosition::TopRight,
                 image_scale: crate::store::ImageScale::FitWidth,
@@ -1599,6 +1615,13 @@ mod tests {
                 preload_size: 10,
                 folder_per_manga: true,
                 show_reading_mode: false,
+                webtoon_double_tap_zoom: false,
+                webtoon_disable_zoom_out: true,
+                split_wide_vertical: true,
+                split_wide_vertical_invert: true,
+                detect_webtoons: false,
+                autoscroll_interval_tenths: 65,
+                smooth_auto_scroll: false,
                 page_gap: 16,
                 scrubber_position: crate::store::ScrubberPosition::Left,
                 scrubber_height_pct: 65,
@@ -1879,6 +1902,13 @@ mod tests {
         expected.prefs.preload_size = 4;
         expected.prefs.folder_per_manga = false;
         expected.prefs.show_reading_mode = true;
+        expected.prefs.webtoon_double_tap_zoom = true;
+        expected.prefs.webtoon_disable_zoom_out = false;
+        expected.prefs.split_wide_vertical = false;
+        expected.prefs.split_wide_vertical_invert = false;
+        expected.prefs.detect_webtoons = true;
+        expected.prefs.autoscroll_interval_tenths = 30;
+        expected.prefs.smooth_auto_scroll = true;
         expected.prefs.page_gap = 0;
         expected.prefs.scrubber_position = crate::store::ScrubberPosition::Auto;
         expected.prefs.scrubber_height_pct = 0;

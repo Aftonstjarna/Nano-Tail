@@ -589,6 +589,7 @@ pub enum ReaderBackground {
     Black,
     Gray,
     White,
+    Automatic,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -931,6 +932,10 @@ fn default_preload_size() -> u8 {
     4
 }
 
+fn default_autoscroll_tenths() -> u8 {
+    30
+}
+
 #[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
 pub enum PageLayout {
@@ -1038,6 +1043,27 @@ pub struct Prefs {
     /// Show a brief reading mode toast when opening the reader.
     #[serde(default = "default_true")]
     pub show_reading_mode: bool,
+    /// Double-tap to zoom in long-strip mode.
+    #[serde(default = "default_true")]
+    pub webtoon_double_tap_zoom: bool,
+    /// Prevent zooming below 100% width in long-strip mode.
+    #[serde(default)]
+    pub webtoon_disable_zoom_out: bool,
+    /// Split wide pages vertically in long-strip mode.
+    #[serde(default)]
+    pub split_wide_vertical: bool,
+    /// Invert split half order in long-strip mode.
+    #[serde(default)]
+    pub split_wide_vertical_invert: bool,
+    /// Automatically switch tall strips and webtoon metadata series to long-strip mode.
+    #[serde(default = "default_true")]
+    pub detect_webtoons: bool,
+    /// Auto-scroll step or viewport pass interval in tenths of a second (`5..=150`).
+    #[serde(default = "default_autoscroll_tenths")]
+    pub autoscroll_interval_tenths: u8,
+    /// Smoothly scroll in long-strip mode while auto-scrolling.
+    #[serde(default = "default_true")]
+    pub smooth_auto_scroll: bool,
     /// Space in px between side-by-side pages (double mode) and stacked pages (vertical mode).
     #[serde(default)]
     pub page_gap: u32,
@@ -1360,6 +1386,13 @@ impl Default for Prefs {
             preload_size: 4,
             folder_per_manga: false,
             show_reading_mode: true,
+            webtoon_double_tap_zoom: true,
+            webtoon_disable_zoom_out: false,
+            split_wide_vertical: false,
+            split_wide_vertical_invert: false,
+            detect_webtoons: true,
+            autoscroll_interval_tenths: 30,
+            smooth_auto_scroll: true,
             page_gap: Default::default(),
             scrubber_position: Default::default(),
             scrubber_height_pct: Default::default(),
@@ -1516,6 +1549,11 @@ impl Prefs {
 
     pub fn preload_size_clamped(&self) -> u8 {
         if self.preload_size == 0 { 4 } else { self.preload_size.clamp(4, 20) }
+    }
+
+    pub fn autoscroll_interval_secs(&self) -> f32 {
+        let tenths = if self.autoscroll_interval_tenths == 0 { 30 } else { self.autoscroll_interval_tenths };
+        tenths.clamp(5, 150) as f32 / 10.0
     }
 
     pub fn toggle_pin(&mut self, pkg: &str) {

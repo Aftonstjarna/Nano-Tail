@@ -15,7 +15,7 @@ use gpui::{
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -178,6 +178,14 @@ pub struct Reader {
     flash_gen: u64,
     toast: Option<SharedString>,
     toast_gen: u64,
+    /// Per-page edge-sampled background colors (`0xRRGGBB`) for `ReaderBackground::Automatic`.
+    page_bg: HashMap<usize, u32>,
+    /// Automatic webtoon detection state for the active series (`Undecided` until resolved).
+    webtoon_verdict: WebtoonVerdict,
+    /// Unscaled cropped dimensions sampled for loaded pages while `webtoon_verdict` is `Undecided`.
+    webtoon_samples: HashMap<usize, (u32, u32)>,
+    auto_scroll: bool,
+    auto_scroll_gen: u64,
 }
 
 impl EventEmitter<ReaderEvent> for Reader {}
@@ -202,7 +210,17 @@ impl Reader {
             .get(&source.id, manga["url"].as_str().unwrap_or_default())
             .map_or(crate::store::SeriesReadingMode::Default, |s| s.reading_mode);
         let (resolved_mode, rtl) = resolve_reading_mode(series_mode, prefs);
-        let mode = if crate::demo_mode() == "vertical" { Mode::Vertical } else { resolved_mode };
+        let genres = extract_manga_genres(&manga);
+        let mut webtoon_verdict = if series_mode == crate::store::SeriesReadingMode::Default && prefs.detect_webtoons {
+            webtoon_verdict_from_metadata(&genres, &source.name)
+        } else {
+            WebtoonVerdict::NotWebtoon
+        };
+        let detected_mode = if webtoon_verdict == WebtoonVerdict::Webtoon { Mode::Vertical } else { resolved_mode };
+        let mode = if crate::demo_mode() == "vertical" { Mode::Vertical } else { detected_mode };
+        if mode == Mode::Vertical && webtoon_verdict == WebtoonVerdict::Undecided {
+            webtoon_verdict = WebtoonVerdict::Webtoon;
+        }
         let viewport = crate::titlebar::viewport(window);
         let double_page = effective_double_page(prefs.page_layout, f32::from(viewport.width), f32::from(viewport.height));
         let page_gap = prefs.page_gap;
@@ -280,6 +298,11 @@ impl Reader {
             flash_gen: 0,
             toast: None,
             toast_gen: 0,
+            page_bg: HashMap::new(),
+            webtoon_verdict,
+            webtoon_samples: HashMap::new(),
+            auto_scroll: false,
+            auto_scroll_gen: 0,
         };
         if this.store.read(cx).prefs().reader_fullscreen && !window.is_fullscreen() {
             window.toggle_fullscreen();
@@ -362,9 +385,86 @@ impl Reader {
         self.entered_fullscreen = false;
     }
 
+    fn min_zoom(&self, cx: &Context<Self>) -> f32 {
+        if self.mode == Mode::Vertical && self.store.read(cx).prefs().webtoon_disable_zoom_out {
+            1.0
+        } else {
+            ZOOM_MIN
+        }
+    }
+
     fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
         self.zoom_anim += 1;
         self.apply_zoom(zoom, point(0., 0.), cx);
+    }
+
+    fn set_auto_scroll(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.auto_scroll = enabled;
+        self.auto_scroll_gen += 1;
+        let scroll_gen = self.auto_scroll_gen;
+        self.show_toast(if enabled { "Auto-scroll on" } else { "Auto-scroll off" }, cx);
+        cx.notify();
+        if !enabled {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let mut waited = Duration::ZERO;
+            let mut next_tick = Duration::from_millis(16);
+            loop {
+                let tick_started = Instant::now();
+                cx.background_executor().timer(next_tick).await;
+                let elapsed = tick_started.elapsed();
+                let next = this
+                    .update_in(cx, |this, window, cx| -> Option<u64> {
+                        if !this.auto_scroll || this.auto_scroll_gen != scroll_gen {
+                            return None;
+                        }
+                        let paused = this.settings_open
+                            || this.chapter_menu
+                            || this.page_menu.is_some()
+                            || this.tap_editor.is_some()
+                            || this.scrubbing;
+                        if paused {
+                            waited = Duration::ZERO;
+                            return Some(100);
+                        }
+                        let prefs = this.store.read(cx).prefs();
+                        let interval_secs = prefs.autoscroll_interval_secs().max(0.1);
+                        let smooth = prefs.smooth_auto_scroll;
+                        if this.mode == Mode::Vertical && smooth {
+                            waited = Duration::ZERO;
+                            let vh = f32::from(this.viewport.height).max(100.);
+                            let dt = elapsed.as_secs_f32().clamp(0.001, 0.1);
+                            let dy = (vh / interval_secs) * dt;
+                            this.strip.scroll_by(px(dy));
+                            cx.notify();
+                            Some(16)
+                        } else {
+                            waited += elapsed;
+                            let target = Duration::from_secs_f32(interval_secs);
+                            if waited >= target {
+                                waited = Duration::ZERO;
+                                match this.mode {
+                                    Mode::Vertical => {
+                                        let vh = f32::from(this.viewport.height) * 0.85;
+                                        this.glide_by(vh, cx);
+                                    }
+                                    Mode::Paged => this.turn(1, window, cx),
+                                }
+                            }
+                            let remaining = target.saturating_sub(waited).as_millis().clamp(16, 100) as u64;
+                            Some(remaining)
+                        }
+                    })
+                    .ok()
+                    .flatten();
+                let Some(ms) = next else {
+                    break;
+                };
+                next_tick = Duration::from_millis(ms);
+            }
+        })
+        .detach();
     }
 
     fn zoom_focal(&self, focal: Point<Pixels>, window: &Window) -> Point<f32> {
@@ -384,7 +484,7 @@ impl Reader {
     fn animate_zoom_at(&mut self, target: f32, focal: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
         let focal = self.zoom_focal(focal, window);
         let start = self.zoom;
-        let target = target.clamp(ZOOM_MIN, ZOOM_MAX);
+        let target = target.clamp(self.min_zoom(cx), ZOOM_MAX);
         self.zoom_anim += 1;
         let dur = self.store.read(cx).prefs().double_tap_anim_speed.duration_secs();
         if dur <= 0.0 {
@@ -417,7 +517,7 @@ impl Reader {
     }
 
     fn apply_zoom(&mut self, zoom: f32, focal: Point<f32>, cx: &mut Context<Self>) {
-        let zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
+        let zoom = zoom.clamp(self.min_zoom(cx), ZOOM_MAX);
         let ratio = zoom / self.zoom;
         if ratio == 1. {
             return;
@@ -650,6 +750,8 @@ impl Reader {
         self.chapter_transition = None;
         self.stale.clear();
         self.inflight.clear();
+        self.page_bg.clear();
+        self.webtoon_samples.clear();
         self.generation += 1;
         self.glide = 0.;
         self.swipe_x = 0.;
@@ -1450,8 +1552,8 @@ impl Reader {
         self.set_series_reading_mode(next, window, cx);
     }
 
-    fn apply_mode_switch(&mut self, new_mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
-        self.release_all(Some(window), cx);
+    fn apply_mode_switch(&mut self, new_mode: Mode, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        self.release_all(window, cx);
         self.mode = new_mode;
         self.chapter_transition = None;
         self.stale.clear();
@@ -1464,11 +1566,15 @@ impl Reader {
         self.turn_transition = None;
         self.wheel_accum = 0.;
         self.pinch_pos = None;
+        if self.zoom < self.min_zoom(cx) {
+            self.zoom = self.min_zoom(cx);
+            self.pan = point(0., 0.);
+        }
         if !self.pages.is_empty() {
             self.strip.reset(self.pages.len() + 1);
             self.strip.scroll_to(ListOffset { item_ix: self.page, offset_in_item: px(0.) });
         }
-        self.sync(Some(window), cx);
+        self.sync(None, cx);
         cx.notify();
     }
 
@@ -1480,10 +1586,21 @@ impl Reader {
                 s.reading_mode = override_mode;
             })
         });
-        let (new_mode, new_rtl) = resolve_reading_mode(override_mode, self.store.read(cx).prefs());
+        let prefs = self.store.read(cx).prefs();
+        let (resolved_mode, new_rtl) = resolve_reading_mode(override_mode, prefs);
+        let genres = extract_manga_genres(&self.manga);
+        self.webtoon_verdict = if override_mode == crate::store::SeriesReadingMode::Default && prefs.detect_webtoons {
+            webtoon_verdict_from_metadata(&genres, &self.source.name)
+        } else {
+            WebtoonVerdict::NotWebtoon
+        };
+        let new_mode = if self.webtoon_verdict == WebtoonVerdict::Webtoon { Mode::Vertical } else { resolved_mode };
+        if new_mode == Mode::Vertical && self.webtoon_verdict == WebtoonVerdict::Undecided {
+            self.webtoon_verdict = WebtoonVerdict::Webtoon;
+        }
         self.rtl = new_rtl;
         if self.mode != new_mode {
-            self.apply_mode_switch(new_mode, window, cx);
+            self.apply_mode_switch(new_mode, Some(window), cx);
         } else {
             cx.notify();
         }
@@ -1581,7 +1698,7 @@ impl Reader {
             (crop, p.image_scale, p.reader_filter)
         };
         cx.spawn(async move |this, cx| {
-            let result: Result<Picture, String> = async {
+            let (result, sampled_bg, orig_dims): (Result<Picture, String>, u32, u64) = async {
                 let cache_key = page.to_string();
                 let k = cache_key.clone();
                 let local = page["local"].as_str().map(PathBuf::from);
@@ -1591,25 +1708,47 @@ impl Reader {
                 } }).await;
                 let bytes = match cached {
                     Some(bytes) => bytes,
-                    None => {
-                        let path = source.call(cx, "download", json!({ "page": page })).await?;
-                        let path = PathBuf::from(path.as_str().ok_or("no file from host")?);
-                        let k = cache_key.clone();
-                        cx.background_executor()
-                            .spawn(async move {
-                                let kept = page_cache::put(&k, path.clone());
-                                let bytes = std::fs::read(&kept).map_err(|e| format!("{}: {e}", kept.display()));
-                                if kept == path {
-                                    let _ = std::fs::remove_file(&path); // not cached, so don't leave it behind
-                                }
-                                bytes
-                            })
-                            .await?
-                    }
+                    None => match source.call(cx, "download", json!({ "page": page })).await {
+                        Ok(path) => {
+                            let Some(path_str) = path.as_str() else {
+                                return (Err("no file from host".into()), u32::MAX, 0);
+                            };
+                            let path = PathBuf::from(path_str);
+                            let k = cache_key.clone();
+                            match cx
+                                .background_executor()
+                                .spawn(async move {
+                                    let kept = page_cache::put(&k, path.clone());
+                                    let bytes = std::fs::read(&kept).map_err(|e| format!("{}: {e}", kept.display()));
+                                    if kept == path {
+                                        let _ = std::fs::remove_file(&path); // not cached, so don't leave it behind
+                                    }
+                                    bytes
+                                })
+                                .await
+                            {
+                                Ok(bytes) => bytes,
+                                Err(e) => return (Err(e), u32::MAX, 0),
+                            }
+                        }
+                        Err(e) => return (Err(e), u32::MAX, 0),
+                    },
                 };
                 cx.background_executor()
                     .spawn(async move {
-                        let crop_or_not = move |img| if crop { images::crop_borders(img) } else { img };
+                        let sampled_bg = Arc::new(std::sync::atomic::AtomicU32::new(u32::MAX));
+                        let orig_dims = Arc::new(std::sync::atomic::AtomicU64::new(0));
+                        let bg_out = sampled_bg.clone();
+                        let dims_out = orig_dims.clone();
+                        let crop_or_not = move |img| {
+                            let cropped = if crop { images::crop_borders(img) } else { img };
+                            dims_out.store(
+                                ((cropped.width() as u64) << 32) | (cropped.height() as u64),
+                                std::sync::atomic::Ordering::Relaxed,
+                            );
+                            bg_out.store(images::choose_background_color(&cropped), std::sync::atomic::Ordering::Relaxed);
+                            cropped
+                        };
                         let finish = move |tiles: Vec<image::DynamicImage>| -> Vec<image::DynamicImage> {
                             if !filter.needs_pixel_pass() {
                                 return tiles;
@@ -1628,7 +1767,11 @@ impl Reader {
                         if result.is_err() {
                             page_cache::remove(&cache_key); // an error page, not an image
                         }
-                        result
+                        (
+                            result,
+                            sampled_bg.load(std::sync::atomic::Ordering::Relaxed),
+                            orig_dims.load(std::sync::atomic::Ordering::Relaxed),
+                        )
                     })
                     .await
             }
@@ -1645,6 +1788,30 @@ impl Reader {
                 match result {
                     Ok(picture) if i + behind >= this.page && i <= this.page + ahead => {
                         this.stale.remove(&i);
+                        if sampled_bg != u32::MAX {
+                            this.page_bg.insert(i, sampled_bg);
+                        }
+                        if orig_dims != 0
+                            && this.series_mode == crate::store::SeriesReadingMode::Default
+                            && this.webtoon_verdict == WebtoonVerdict::Undecided
+                            && this.store.read(cx).prefs().detect_webtoons
+                        {
+                            let ow = (orig_dims >> 32) as u32;
+                            let oh = (orig_dims & 0xFFFF_FFFF) as u32;
+                            this.webtoon_samples.insert(i, (ow, oh));
+                            let samples: Vec<(u32, u32)> = this.webtoon_samples.values().copied().collect();
+                            let verdict = webtoon_verdict_from_pages(&samples, this.pages.len());
+                            if verdict != WebtoonVerdict::Undecided {
+                                this.webtoon_verdict = verdict;
+                                if verdict == WebtoonVerdict::Webtoon && this.mode != Mode::Vertical {
+                                    this.apply_mode_switch(Mode::Vertical, None, cx);
+                                    if this.store.read(cx).prefs().show_reading_mode {
+                                        this.show_toast(reading_mode_toast_label(Mode::Vertical, this.rtl), cx);
+                                    }
+                                    return;
+                                }
+                            }
+                        }
                         let evicted = this.cache.update(cx, |c, _| c.insert(key, picture));
                         drop_images(cx, None, evicted);
                         if this.mode == Mode::Vertical {
@@ -2407,6 +2574,23 @@ impl Reader {
             prefs.folder_per_manga,
             prefs.show_reading_mode,
         );
+        let (
+            webtoon_double_tap_zoom,
+            webtoon_disable_zoom_out,
+            split_wide_vertical,
+            split_wide_vertical_invert,
+            detect_webtoons,
+            autoscroll_tenths,
+            smooth_auto_scroll,
+        ) = (
+            prefs.webtoon_double_tap_zoom,
+            prefs.webtoon_disable_zoom_out,
+            prefs.split_wide_vertical,
+            prefs.split_wide_vertical_invert,
+            prefs.detect_webtoons,
+            if prefs.autoscroll_interval_tenths == 0 { 30 } else { prefs.autoscroll_interval_tenths.clamp(5, 150) },
+            prefs.smooth_auto_scroll,
+        );
         let crop_on = if paged { prefs.crop_borders_paged } else { prefs.crop_borders_vertical };
         let keep_on = !prefs.allow_screen_sleep;
         let scrubber_pos = prefs.scrubber_position;
@@ -2639,7 +2823,75 @@ impl Reader {
                         })
                         .collect();
                     toggles.push(group("Animate page transitions", transition_chips));
+                } else {
+                    let wt_split_chips = [(false, "Off"), (true, "On")]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (on, label))| {
+                            chip(("dlg-wt-split", i).into(), label, split_wide_vertical == on).on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.split_wide_vertical = on));
+                                this.strip.remeasure();
+                                cx.notify();
+                            }))
+                        })
+                        .collect();
+                    toggles.push(group("Split wide pages", wt_split_chips));
+                    if split_wide_vertical {
+                        let wt_inv_chips = [(false, "Normal"), (true, "Inverted")]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, (inv, label))| {
+                                chip(("dlg-wt-split-inv", i).into(), label, split_wide_vertical_invert == inv).on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.split_wide_vertical_invert = inv));
+                                    this.strip.remeasure();
+                                    cx.notify();
+                                }))
+                            })
+                            .collect();
+                        toggles.push(group("Split order", wt_inv_chips));
+                    }
+                    let wt_dtap_chips = [(false, "Off"), (true, "On")]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (on, label))| {
+                            chip(("dlg-wt-dtap", i).into(), label, webtoon_double_tap_zoom == on).on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.webtoon_double_tap_zoom = on));
+                                cx.notify();
+                            }))
+                        })
+                        .collect();
+                    toggles.push(group("Double-tap zoom", wt_dtap_chips));
+                    let wt_no_zoom_out_chips = [(false, "Off"), (true, "On")]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (on, label))| {
+                            chip(("dlg-wt-no-zoom-out", i).into(), label, webtoon_disable_zoom_out == on).on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.webtoon_disable_zoom_out = on));
+                                if on && this.mode == Mode::Vertical && this.zoom < 1.0 {
+                                    this.set_zoom(1.0, cx);
+                                }
+                                cx.notify();
+                            }))
+                        })
+                        .collect();
+                    toggles.push(group("Disable zoom out", wt_no_zoom_out_chips));
                 }
+                let detect_wt_chips = [(false, "Off"), (true, "On")]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (on, label))| {
+                        chip(("dlg-detect-wt", i).into(), label, detect_webtoons == on).on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.detect_webtoons = on));
+                            cx.notify();
+                        }))
+                    })
+                    .collect();
+                toggles.push(group("Detect webtoons", detect_wt_chips));
                 col = col.child(compact_grid(toggles));
                 if show_gap {
                     let gap_chips = PAGE_GAPS
@@ -2877,7 +3129,52 @@ impl Reader {
                         })),
                     ],
                 ));
+                let auto_scroll_chips = [(false, "Off"), (true, "On")]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (on, label))| {
+                        chip(("dlg-autoscroll", i).into(), label, self.auto_scroll == on).on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            if this.auto_scroll != on {
+                                this.set_auto_scroll(on, window, cx);
+                            }
+                        }))
+                    })
+                    .collect();
+                toggles.push(group("Auto-scroll", auto_scroll_chips));
+                let smooth_scroll_chips = [(false, "Off"), (true, "On")]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (on, label))| {
+                        chip(("dlg-smooth-autoscroll", i).into(), label, smooth_auto_scroll == on).on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.smooth_auto_scroll = on));
+                            cx.notify();
+                        }))
+                    })
+                    .collect();
+                toggles.push(group("Smooth auto-scroll", smooth_scroll_chips));
                 let wheel_sens = prefs.wheel_sensitivity();
+                let e_auto = cx.entity().downgrade();
+                let autoscroll_slider = crate::slider::slider(
+                    "dlg-autoscroll-speed",
+                    "Auto-scroll interval",
+                    autoscroll_tenths as i32,
+                    5,
+                    150,
+                    false,
+                    crate::theme().primary,
+                    format!("{:.1}s", autoscroll_tenths as f32 / 10.0),
+                    self.slider_drag.clone(),
+                    Rc::new(move |v, _, cx| {
+                        let tenths = v.clamp(5, 150) as u8;
+                        let _ = e_auto.update(cx, |this, cx| {
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.autoscroll_interval_tenths = tenths));
+                            cx.notify();
+                        });
+                    }),
+                    None,
+                );
                 div()
                     .flex()
                     .flex_col()
@@ -2885,6 +3182,7 @@ impl Reader {
                     .child(group(if paged { "Tap zones (paged)" } else { "Tap zones (long strip)" }, tap_chips))
                     .child(group("Invert tap zones", invert_chips))
                     .child(compact_grid(toggles))
+                    .child(autoscroll_slider)
                     .when(paged && wheel_turn, |d| {
                         let e = cx.entity().downgrade();
                         d.child(crate::slider::slider(
@@ -3052,6 +3350,7 @@ impl Reader {
                     (crate::store::ReaderBackground::Black, "Black"),
                     (crate::store::ReaderBackground::Gray, "Gray"),
                     (crate::store::ReaderBackground::White, "White"),
+                    (crate::store::ReaderBackground::Automatic, "Automatic"),
                 ]
                 .into_iter()
                 .enumerate()
@@ -3600,6 +3899,7 @@ impl Reader {
             (_, "v") => self.toggle_mode(window, cx),
             (_, "s") => self.toggle_settings(cx),
             (_, "g") if self.mode == Mode::Vertical || self.double_page => self.cycle_page_gap(cx),
+            (_, "a") => self.set_auto_scroll(!self.auto_scroll, window, cx),
             (_, "f") => window.toggle_fullscreen(),
             (Mode::Paged, "d") => self.set_double_page(!self.double_page, window, cx),
             (Mode::Paged, "right") if ev.keystroke.modifiers.shift => self.step_single(self.forward(), window, cx),
@@ -3646,9 +3946,37 @@ impl Reader {
                 )
                 .into_any_element();
         }
-        let grayscale = self.store.read(cx).prefs().reader_filter.grayscale;
+        let (grayscale, split_wide, split_invert) = {
+            let p = self.store.read(cx).prefs();
+            (p.reader_filter.grayscale, p.split_wide_vertical, p.split_wide_vertical_invert)
+        };
+        let gap = if ix + 1 < self.pages.len() { self.page_gap as f32 * self.zoom } else { 0. };
         let body = match self.cache.update(cx, |c, _| c.get(&self.key(ix))) {
-            Some(picture) => picture_element(&picture, col, grayscale).into_any_element(),
+            Some(picture) => {
+                let (w, h) = picture_size(&picture);
+                if split_wide && w > h {
+                    let half = (w / 2).max(1);
+                    let half_h = col * h as f32 / half as f32;
+                    let half_el = |second: bool| {
+                        let offset = if split_shows_left(second, self.rtl, split_invert) { 0. } else { -col };
+                        div()
+                            .relative()
+                            .w(px(col))
+                            .h(px(half_h))
+                            .overflow_hidden()
+                            .child(div().absolute().top_0().left(px(offset)).child(picture_element(&picture, col * 2., grayscale)))
+                    };
+                    div()
+                        .flex()
+                        .flex_col()
+                        .when(gap > 0., |d| d.gap(px(gap)))
+                        .child(half_el(false))
+                        .child(half_el(true))
+                        .into_any_element()
+                } else {
+                    picture_element(&picture, col, grayscale).into_any_element()
+                }
+            }
             None => div()
                 .w(px(col))
                 .h(px(col * 1.42))
@@ -3659,7 +3987,6 @@ impl Reader {
                 .child(format!("Page {}", ix + 1))
                 .into_any_element(),
         };
-        let gap = if ix + 1 < self.pages.len() { self.page_gap as f32 * self.zoom } else { 0. };
         div()
             .w_full()
             .when(gap > 0., |d| d.pb(px(gap)))
@@ -3703,8 +4030,9 @@ impl Reader {
         let vw = f32::from(self.viewport.width);
         let card_w = (vw - 32.).clamp(200., 460.);
         let card_h = 260.;
-        let fg = reader_fg_color(reader_bg, crate::theme().on_surface);
-        let muted = reader_fg_color(reader_bg, crate::theme().on_surface_variant);
+        let auto_bg = self.page_bg.get(&self.page).copied();
+        let fg = reader_fg_color(reader_bg, crate::theme().on_surface, auto_bg);
+        let muted = reader_fg_color(reader_bg, crate::theme().on_surface_variant, auto_bg);
         let cur = &self.chapters[self.chapter];
         let (target_ix, gap) = self.transition_target_and_gap(edge, cx);
         let target = target_ix.map(|i| &self.chapters[i]);
@@ -4400,6 +4728,9 @@ impl Render for Reader {
                     .size_full()
                     .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
                         if ev.click_count() >= 2 {
+                            if !this.store.read(cx).prefs().webtoon_double_tap_zoom {
+                                return;
+                            }
                             let target = if this.zoom > 1.05 { 1.0 } else { 2.0 };
                             this.animate_zoom_at(target, ev.position(), window, cx);
                             this.chrome = false;
@@ -4435,9 +4766,9 @@ impl Render for Reader {
         let last_shown = self.last_visible(cx);
         let position = format_page_position(self.page, last_shown, len);
         let keys = match self.mode {
-            Mode::Paged if self.double_page => "← → turn · + − zoom · D double · G gap · V mode · S settings · F fullscreen · esc close",
-            Mode::Paged => "← → turn · + − zoom · D double · V mode · S settings · F fullscreen · esc close",
-            Mode::Vertical => "↑ ↓ scroll · ← → chapter · + − zoom · G gap · V mode · S settings · F fullscreen · esc close",
+            Mode::Paged if self.double_page => "← → turn · + − zoom · D double · G gap · A auto · V mode · S settings · F fullscreen · esc close",
+            Mode::Paged => "← → turn · + − zoom · D double · A auto · V mode · S settings · F fullscreen · esc close",
+            Mode::Vertical => "↑ ↓ scroll · ← → chapter · + − zoom · G gap · A auto · V mode · S settings · F fullscreen · esc close",
         };
         let entity = cx.entity().downgrade();
         let wheel = canvas(|_, _, _| (), move |bounds, _, window, _| {
@@ -4461,6 +4792,7 @@ impl Render for Reader {
             let (d, t) = filter_overlay_rgba(p.reader_filter);
             (d, t, p.reader_background, p.show_page_number, p.page_number_position)
         };
+        let auto_bg = self.page_bg.get(&self.page).copied();
         let mut root = div()
             .id("reader")
             .track_focus(&self.focus)
@@ -4493,8 +4825,8 @@ impl Render for Reader {
             }))
             .size_full()
             .relative()
-            .bg(rgb(reader_bg_color(reader_bg, crate::theme().background)))
-            .text_color(rgb(reader_fg_color(reader_bg, crate::theme().on_surface)))
+            .bg(rgb(reader_bg_color(reader_bg, crate::theme().background, auto_bg)))
+            .text_color(rgb(reader_fg_color(reader_bg, crate::theme().on_surface, auto_bg)))
             .child(body)
             .when_some(dim_rgba, |d, c| d.child(div().absolute().top_0().left_0().size_full().bg(gpui::rgba(c))))
             .when_some(tint_rgba, |d, c| d.child(div().absolute().top_0().left_0().size_full().bg(gpui::rgba(c))))
@@ -4750,7 +5082,7 @@ impl Render for Reader {
                                 mode_button("zoom-out", "−", false)
                                     .flex_1()
                                     .px(crate::u(4.))
-                                    .when(self.zoom <= ZOOM_MIN, |d| d.opacity(0.3))
+                                    .when(self.zoom <= self.min_zoom(cx), |d| d.opacity(0.3))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         cx.stop_propagation();
                                         this.set_zoom(this.zoom - ZOOM_STEP, cx)
@@ -4957,7 +5289,7 @@ impl Render for Reader {
                     bar = bar.child(sep());
                 }
                 bar = bar
-                    .child(mode_button("zoom-out", "−", false).when(self.zoom <= ZOOM_MIN, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
+                    .child(mode_button("zoom-out", "−", false).when(self.zoom <= self.min_zoom(cx), |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
                         this.set_zoom(this.zoom - ZOOM_STEP, cx)
                     })))
@@ -5688,14 +6020,67 @@ mod tests {
         use super::{reader_bg_color, reader_fg_color};
         use crate::store::ReaderBackground;
 
-        assert_eq!(reader_bg_color(ReaderBackground::Theme, 0x112233), 0x112233);
-        assert_eq!(reader_fg_color(ReaderBackground::Theme, 0xAABBCC), 0xAABBCC);
-        assert_eq!(reader_bg_color(ReaderBackground::Black, 0x112233), 0x000000);
-        assert_eq!(reader_fg_color(ReaderBackground::Black, 0xAABBCC), 0xE6E7EB);
-        assert_eq!(reader_bg_color(ReaderBackground::Gray, 0x112233), 0x202125);
-        assert_eq!(reader_fg_color(ReaderBackground::Gray, 0xAABBCC), 0xE6E7EB);
-        assert_eq!(reader_bg_color(ReaderBackground::White, 0x112233), 0xFFFFFF);
-        assert_eq!(reader_fg_color(ReaderBackground::White, 0xAABBCC), 0x1A1B1E);
+        assert_eq!(reader_bg_color(ReaderBackground::Theme, 0x112233, None), 0x112233);
+        assert_eq!(reader_fg_color(ReaderBackground::Theme, 0xAABBCC, None), 0xAABBCC);
+        assert_eq!(reader_bg_color(ReaderBackground::Black, 0x112233, None), 0x000000);
+        assert_eq!(reader_fg_color(ReaderBackground::Black, 0xAABBCC, None), 0xE6E7EB);
+        assert_eq!(reader_bg_color(ReaderBackground::Gray, 0x112233, None), 0x202125);
+        assert_eq!(reader_fg_color(ReaderBackground::Gray, 0xAABBCC, None), 0xE6E7EB);
+        assert_eq!(reader_bg_color(ReaderBackground::White, 0x112233, None), 0xFFFFFF);
+        assert_eq!(reader_fg_color(ReaderBackground::White, 0xAABBCC, None), 0x1A1B1E);
+        assert_eq!(reader_bg_color(ReaderBackground::Automatic, 0x112233, None), 0x112233);
+        assert_eq!(reader_fg_color(ReaderBackground::Automatic, 0xAABBCC, None), 0xAABBCC);
+        assert_eq!(reader_bg_color(ReaderBackground::Automatic, 0x112233, Some(0xF5F5F5)), 0xF5F5F5);
+        assert_eq!(reader_fg_color(ReaderBackground::Automatic, 0xAABBCC, Some(0xF5F5F5)), 0x1A1B1E);
+        assert_eq!(reader_bg_color(ReaderBackground::Automatic, 0x112233, Some(0x101010)), 0x101010);
+        assert_eq!(reader_fg_color(ReaderBackground::Automatic, 0xAABBCC, Some(0x101010)), 0xE6E7EB);
+    }
+
+    #[test]
+    fn webtoon_detection_matches_animetail_heuristics() {
+        use super::{WebtoonVerdict, extract_manga_genres, webtoon_verdict_from_metadata, webtoon_verdict_from_pages};
+
+        // Metadata detection via tags and source name
+        assert_eq!(
+            webtoon_verdict_from_metadata(&["Action".into(), "Long Strip".into()], "MangaDex"),
+            WebtoonVerdict::Webtoon
+        );
+        assert_eq!(
+            webtoon_verdict_from_metadata(&["Manhwa".into()], "OtherSource"),
+            WebtoonVerdict::Webtoon
+        );
+        assert_eq!(
+            webtoon_verdict_from_metadata(&["Comedy".into()], "Toonily"),
+            WebtoonVerdict::Webtoon
+        );
+        assert_eq!(
+            webtoon_verdict_from_metadata(&["Action".into(), "Adventure".into()], "MangaDex"),
+            WebtoonVerdict::Undecided
+        );
+
+        let arr = serde_json::json!({ "genre": ["Fantasy", "Webtoon"] });
+        assert_eq!(extract_manga_genres(&arr), vec!["Fantasy", "Webtoon"]);
+        let csv = serde_json::json!({ "genre": "Action, Long Strip" });
+        assert_eq!(extract_manga_genres(&csv), vec!["Action", "Long Strip"]);
+
+        // Page dimension heuristic (ratio >= 2.5, sample size 4, >= 2/3 tall)
+        assert_eq!(
+            webtoon_verdict_from_pages(&[(800, 2400), (800, 2400), (800, 2400)], 10),
+            WebtoonVerdict::Undecided
+        );
+        assert_eq!(
+            webtoon_verdict_from_pages(&[(800, 2400), (800, 2400), (800, 2400), (800, 1200)], 10),
+            WebtoonVerdict::Webtoon
+        );
+        assert_eq!(
+            webtoon_verdict_from_pages(&[(800, 2400), (800, 2400), (800, 1200), (800, 1200)], 10),
+            WebtoonVerdict::NotWebtoon
+        );
+        assert_eq!(
+            webtoon_verdict_from_pages(&[(800, 2400), (800, 2400), (800, 1200)], 3),
+            WebtoonVerdict::Webtoon
+        );
+        assert_eq!(webtoon_verdict_from_pages(&[(800, 2400)], 1), WebtoonVerdict::Webtoon);
     }
 
     #[test]
@@ -6014,20 +6399,98 @@ fn scaled_page_width((w, h): (u32, u32), viewport: Size<Pixels>, scale: crate::s
     }
 }
 
-fn reader_bg_color(bg: crate::store::ReaderBackground, theme_bg: u32) -> u32 {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum WebtoonVerdict {
+    Undecided,
+    Webtoon,
+    NotWebtoon,
+}
+
+const WEBTOON_TALL_PAGE_RATIO: f64 = 2.5;
+const WEBTOON_SAMPLE_SIZE: usize = 4;
+
+fn extract_manga_genres(manga: &Value) -> Vec<String> {
+    match &manga["genre"] {
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+            .filter(|s| !s.is_empty())
+            .collect(),
+        Value::String(s) => s
+            .split(',')
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn webtoon_verdict_from_metadata(genres: &[String], source_name: &str) -> WebtoonVerdict {
+    const WEBTOON_TAGS: &[&str] = &[
+        "webtoon",
+        "webtoons",
+        "manhwa",
+        "manhua",
+        "longstrip",
+        "vertical",
+        "verticalscroll",
+    ];
+    const SOURCE_PARTS: &[&str] = &["webtoon", "toon", "manhwa", "manhua"];
+
+    let tagged = genres.iter().any(|g| {
+        let norm: String = g
+            .chars()
+            .filter(|c| c.is_ascii_alphabetic())
+            .flat_map(|c| c.to_lowercase())
+            .collect();
+        WEBTOON_TAGS.contains(&norm.as_str())
+    });
+    let src_lower = source_name.to_lowercase();
+    let from_source = SOURCE_PARTS.iter().any(|part| src_lower.contains(part));
+    if tagged || from_source {
+        WebtoonVerdict::Webtoon
+    } else {
+        WebtoonVerdict::Undecided
+    }
+}
+
+fn webtoon_verdict_from_pages(sizes: &[(u32, u32)], chapter_page_count: usize) -> WebtoonVerdict {
+    let measured: Vec<(u32, u32)> = sizes.iter().copied().filter(|&(w, h)| w > 0 && h > 0).collect();
+    let needed = WEBTOON_SAMPLE_SIZE.min(chapter_page_count).max(1);
+    if measured.len() < needed {
+        return WebtoonVerdict::Undecided;
+    }
+    let tall = measured
+        .iter()
+        .filter(|&&(w, h)| (h as f64) / (w as f64) >= WEBTOON_TALL_PAGE_RATIO)
+        .count();
+    if tall * 3 >= measured.len() * 2 {
+        WebtoonVerdict::Webtoon
+    } else {
+        WebtoonVerdict::NotWebtoon
+    }
+}
+
+fn reader_bg_color(bg: crate::store::ReaderBackground, theme_bg: u32, auto_bg: Option<u32>) -> u32 {
     match bg {
         crate::store::ReaderBackground::Theme => theme_bg,
         crate::store::ReaderBackground::Black => 0x000000,
         crate::store::ReaderBackground::Gray => 0x202125,
         crate::store::ReaderBackground::White => 0xFFFFFF,
+        crate::store::ReaderBackground::Automatic => auto_bg.unwrap_or(theme_bg),
     }
 }
 
-fn reader_fg_color(bg: crate::store::ReaderBackground, theme_fg: u32) -> u32 {
+fn reader_fg_color(bg: crate::store::ReaderBackground, theme_fg: u32, auto_bg: Option<u32>) -> u32 {
     match bg {
         crate::store::ReaderBackground::Theme => theme_fg,
         crate::store::ReaderBackground::White => 0x1A1B1E,
         crate::store::ReaderBackground::Black | crate::store::ReaderBackground::Gray => 0xE6E7EB,
+        crate::store::ReaderBackground::Automatic => match auto_bg {
+            Some(c) if images::is_light_rgb(c) => 0x1A1B1E,
+            Some(_) => 0xE6E7EB,
+            None => theme_fg,
+        },
     }
 }
 

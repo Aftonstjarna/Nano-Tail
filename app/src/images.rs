@@ -245,6 +245,193 @@ pub fn apply_page_filter(img: DynamicImage, f: crate::store::ReaderFilter) -> Dy
     DynamicImage::ImageRgba8(rgba)
 }
 
+/// Samples perimeter and vertical edge strips (matching Animetail `ImageUtil.chooseBackground`)
+/// and returns an RGB `0xRRGGBB` background color for the reader canvas.
+pub fn choose_background_color(img: &DynamicImage) -> u32 {
+    const WHITE: u32 = 0xFFFFFF;
+    let w = img.width();
+    let h = img.height();
+    if w < 50 || h < 50 {
+        return WHITE;
+    }
+    let rgba = img.to_rgba8();
+    let px = |x: u32, y: u32| -> [u8; 4] { rgba.get_pixel(x.min(w - 1), y.min(h - 1)).0 };
+    let is_dark = |p: [u8; 4]| p[0] < 40 && p[1] < 40 && p[2] < 40 && p[3] > 200;
+    let is_white = |p: [u8; 4]| p[0] as u16 + p[1] as u16 + p[2] as u16 > 740;
+    let is_close_to = |a: [u8; 4], b: [u8; 4]| {
+        (a[0] as i16 - b[0] as i16).abs() < 30
+            && (a[1] as i16 - b[1] as i16).abs() < 30
+            && (a[2] as i16 - b[2] as i16).abs() < 30
+    };
+    let to_rgb = |p: [u8; 4]| ((p[0] as u32) << 16) | ((p[1] as u32) << 8) | (p[2] as u32);
+
+    let top = 5;
+    let bot = h - 5;
+    let left = ((w as f64) * 0.0275) as u32;
+    let right = (w - left).min(w - 1);
+    let mid_x = w / 2;
+    let mid_y = h / 2;
+    let offset_x = ((w as f64) * 0.01) as u32;
+    let left_offset_x = left.saturating_sub(offset_x);
+    let right_offset_x = (right + offset_x).min(w - 1);
+
+    let top_left = px(left, top);
+    let top_right = px(right, top);
+    let mid_left = px(left, mid_y);
+    let mid_right = px(right, mid_y);
+    let top_center = px(mid_x, top);
+    let bot_left = px(left, bot);
+    let bot_center = px(mid_x, bot);
+    let bot_right = px(right, bot);
+
+    let top_left_dark = is_dark(top_left);
+    let top_right_dark = is_dark(top_right);
+    let mid_left_dark = is_dark(mid_left);
+    let mid_right_dark = is_dark(mid_right);
+    let top_mid_dark = is_dark(top_center);
+    let bot_left_dark = is_dark(bot_left);
+    let bot_right_dark = is_dark(bot_right);
+
+    let mut dark_bg = (top_left_dark
+        && (bot_left_dark || bot_right_dark || top_right_dark || mid_left_dark || top_mid_dark))
+        || (top_right_dark && (bot_right_dark || bot_left_dark || mid_right_dark || top_mid_dark));
+
+    let top_and_bot = [top_left, top_center, top_right, bot_right, bot_center, bot_left];
+    if top_and_bot.iter().enumerate().all(|(idx, &color)| {
+        let other = top_and_bot[(idx + 1) % top_and_bot.len()];
+        !is_white(color) && is_close_to(color, other)
+    }) {
+        return to_rgb(top_left);
+    }
+
+    let corners = [top_left, top_right, bot_left, bot_right];
+    if corners.iter().filter(|&&c| is_white(c)).count() > 2 {
+        dark_bg = false;
+    }
+
+    let mut black_color = if top_left_dark {
+        to_rgb(top_left)
+    } else if top_right_dark {
+        to_rgb(top_right)
+    } else if bot_left_dark {
+        to_rgb(bot_left)
+    } else if bot_right_dark {
+        to_rgb(bot_right)
+    } else {
+        WHITE
+    };
+
+    let mut overall_white_pixels = 0usize;
+    let mut overall_black_pixels = 0usize;
+    let mut top_black_streak = 0usize;
+    let mut top_white_streak = 0usize;
+    let mut bot_black_streak = 0usize;
+    let mut bot_white_streak = 0usize;
+    let step = (h / 25).max(1) as usize;
+
+    for x in [left, right, left_offset_x, right_offset_x] {
+        let mut white_pixels_streak = 0usize;
+        let mut white_pixels = 0usize;
+        let mut black_pixels_streak = 0usize;
+        let mut black_pixels = 0usize;
+        let mut black_streak = false;
+        let mut white_streak = false;
+        let not_offset = x == left || x == right;
+        let off_x = if x < mid_x { x.saturating_sub(offset_x) } else { (x + offset_x).min(w - 1) };
+
+        for (index, y) in (0..h).step_by(step).enumerate() {
+            let pixel = px(x, y);
+            let pixel_off = px(off_x, y);
+            if is_white(pixel) {
+                white_pixels_streak += 1;
+                white_pixels += 1;
+                if not_offset {
+                    overall_white_pixels += 1;
+                }
+                if white_pixels_streak > 14 {
+                    white_streak = true;
+                }
+                if white_pixels_streak > 6 && white_pixels_streak + 1 >= index {
+                    top_white_streak = white_pixels_streak;
+                }
+            } else {
+                white_pixels_streak = 0;
+                if is_dark(pixel) && is_dark(pixel_off) {
+                    black_pixels += 1;
+                    if not_offset {
+                        overall_black_pixels += 1;
+                    }
+                    black_pixels_streak += 1;
+                    if black_pixels_streak >= 14 {
+                        black_streak = true;
+                    }
+                    continue;
+                }
+            }
+            if black_pixels_streak > 6 && black_pixels_streak + 1 >= index {
+                top_black_streak = black_pixels_streak;
+            }
+            black_pixels_streak = 0;
+        }
+        if black_pixels_streak > 6 {
+            bot_black_streak = black_pixels_streak;
+        } else if white_pixels_streak > 6 {
+            bot_white_streak = white_pixels_streak;
+        }
+
+        if black_pixels > 22 {
+            if x == right || x == right_offset_x {
+                black_color = if top_right_dark {
+                    to_rgb(top_right)
+                } else if bot_right_dark {
+                    to_rgb(bot_right)
+                } else {
+                    black_color
+                };
+            }
+            dark_bg = true;
+            overall_white_pixels = 0;
+            break;
+        } else if black_streak {
+            dark_bg = true;
+            if x == right || x == right_offset_x {
+                black_color = if top_right_dark {
+                    to_rgb(top_right)
+                } else if bot_right_dark {
+                    to_rgb(bot_right)
+                } else {
+                    black_color
+                };
+            }
+            if black_pixels > 18 {
+                overall_white_pixels = 0;
+                break;
+            }
+        } else if white_streak || white_pixels > 22 {
+            dark_bg = false;
+        }
+    }
+
+    let top_is_black_streak = top_black_streak > top_white_streak;
+    let bottom_is_black_streak = bot_black_streak > bot_white_streak;
+    if overall_white_pixels > 9 && overall_white_pixels > overall_black_pixels {
+        dark_bg = false;
+    }
+    if top_is_black_streak && bottom_is_black_streak {
+        dark_bg = true;
+    }
+
+    if dark_bg { black_color } else { WHITE }
+}
+
+/// True when an `0xRRGGBB` color is light enough that dark text should be paired with it.
+pub fn is_light_rgb(color: u32) -> bool {
+    let r = (color >> 16) & 0xFF;
+    let g = (color >> 8) & 0xFF;
+    let b = color & 0xFF;
+    (r * 299 + g * 587 + b * 114) / 1000 >= 128
+}
+
 /// GPUI uploads BGRA frames as-is.
 fn to_render(img: DynamicImage) -> Arc<RenderImage> {
     let mut rgba = img.into_rgba8();
@@ -380,5 +567,21 @@ mod tests {
             let px = apply_page_filter(sample(), f).to_rgba8().get_pixel(0, 0).0;
             assert_ne!(px, [100, 150, 200, 255], "expected blend mode {mode:?} to modify pixels");
         }
+    }
+
+    #[test]
+    fn choose_background_color_handles_white_dark_and_colored_edges() {
+        let solid = |r, g, b, w, h| DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(w, h, image::Rgba([r, g, b, 255])));
+
+        assert_eq!(choose_background_color(&solid(255, 255, 255, 200, 300)), 0xFFFFFF);
+        assert_eq!(choose_background_color(&solid(16, 18, 20, 200, 300)), 0x101214);
+        assert_eq!(choose_background_color(&solid(210, 196, 168, 200, 300)), 0xD2C4A8);
+        // Tiny images return white
+        assert_eq!(choose_background_color(&solid(10, 10, 10, 32, 32)), 0xFFFFFF);
+
+        assert!(is_light_rgb(0xFFFFFF));
+        assert!(is_light_rgb(0xD2C4A8));
+        assert!(!is_light_rgb(0x101214));
+        assert!(!is_light_rgb(0x202125));
     }
 }

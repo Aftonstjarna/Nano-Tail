@@ -2846,6 +2846,7 @@ impl Render for Settings {
                 (crate::store::ReaderBackground::Black, "Black"),
                 (crate::store::ReaderBackground::Gray, "Gray"),
                 (crate::store::ReaderBackground::White, "White"),
+                (crate::store::ReaderBackground::Automatic, "Automatic"),
             ].into_iter().enumerate().map(|(i, (bg, label))| {
                 let store = self.store.clone();
                 small_button(("reader-bg", i), label, reader_bg == bg).on_click(move |_, _, cx| {
@@ -2999,6 +3000,90 @@ impl Render for Settings {
             div().flex_none().flex().gap(u(6.)).children([(false, "Off"), (true, "On")].into_iter().enumerate().map(|(i, (on, label))| {
                 let store = self.store.clone();
                 small_button(("show-mode", i), label, show_reading_mode == on).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_reading_mode = on)))
+            })),
+        );
+        let detect_webtoons = prefs.detect_webtoons;
+        let detect_webtoons_row = setting_row(
+            "Detect webtoons",
+            "Automatically switch webtoons and tall vertical strips to long-strip mode when a series uses the default reading mode.",
+            div().flex_none().flex().gap(u(6.)).children([(false, "Off"), (true, "On")].into_iter().enumerate().map(|(i, (on, label))| {
+                let store = self.store.clone();
+                small_button(("detect-webtoons", i), label, detect_webtoons == on).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.detect_webtoons = on)))
+            })),
+        );
+        let (split_wide_vertical, split_wide_vertical_invert) = (prefs.split_wide_vertical, prefs.split_wide_vertical_invert);
+        let webtoon_split_row = setting_row(
+            "Split wide pages (long strip)",
+            "Split landscape spreads into sequential halves in long-strip mode.",
+            div().flex_none().flex().gap(u(6.)).children([(false, "Off"), (true, "On")].into_iter().enumerate().map(|(i, (on, label))| {
+                let store = self.store.clone();
+                small_button(("wt-split-wide", i), label, split_wide_vertical == on).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.split_wide_vertical = on)))
+            })),
+        );
+        let webtoon_split_invert_row = setting_row(
+            "Split order (long strip)",
+            "Reverse which half of a split wide spread appears first in long-strip mode.",
+            div().flex_none().flex().gap(u(6.)).children([(false, "Normal"), (true, "Inverted")].into_iter().enumerate().map(|(i, (inv, label))| {
+                let store = self.store.clone();
+                small_button(("wt-split-inv", i), label, split_wide_vertical_invert == inv).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.split_wide_vertical_invert = inv)))
+            })),
+        );
+        let webtoon_dtap_zoom = prefs.webtoon_double_tap_zoom;
+        let webtoon_dtap_row = setting_row(
+            "Double-tap zoom (long strip)",
+            "Double-click or double-tap to zoom in and out while reading in long-strip mode.",
+            div().flex_none().flex().gap(u(6.)).children([(false, "Off"), (true, "On")].into_iter().enumerate().map(|(i, (on, label))| {
+                let store = self.store.clone();
+                small_button(("wt-dtap-zoom", i), label, webtoon_dtap_zoom == on).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.webtoon_double_tap_zoom = on)))
+            })),
+        );
+        let webtoon_disable_zoom_out = prefs.webtoon_disable_zoom_out;
+        let webtoon_no_zoom_out_row = setting_row(
+            "Disable zoom out (long strip)",
+            "Keep long-strip pages at least 100% column width so zooming out never shrinks below fit width.",
+            div().flex_none().flex().gap(u(6.)).children([(false, "Off"), (true, "On")].into_iter().enumerate().map(|(i, (on, label))| {
+                let store = self.store.clone();
+                small_button(("wt-no-zoom-out", i), label, webtoon_disable_zoom_out == on).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.webtoon_disable_zoom_out = on)))
+            })),
+        );
+        let autoscroll_tenths = if prefs.autoscroll_interval_tenths == 0 { 30 } else { prefs.autoscroll_interval_tenths.clamp(5, 150) };
+        let autoscroll_interval_row = div()
+            .w_full()
+            .py(u(12.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .flex_col()
+            .gap(u(6.))
+            .child(crate::slider::slider(
+                "set-autoscroll-interval",
+                "Auto-scroll interval",
+                autoscroll_tenths as i32,
+                5,
+                150,
+                false,
+                crate::theme().primary,
+                format!("{:.1}s", autoscroll_tenths as f32 / 10.0),
+                self.slider_drag.clone(),
+                {
+                    let store = self.store.clone();
+                    Rc::new(move |v, _, cx| {
+                        let tenths = v.clamp(5, 150) as u8;
+                        store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.autoscroll_interval_tenths = tenths));
+                    })
+                },
+                None,
+            ))
+            .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
+                "Time between page turns or per viewport scroll pass when auto-scroll (A) is active.",
+            ));
+        let smooth_auto_scroll = prefs.smooth_auto_scroll;
+        let smooth_autoscroll_row = setting_row(
+            "Smooth auto-scroll",
+            "Scroll continuously in long-strip mode instead of jumping once per interval.",
+            div().flex_none().flex().gap(u(6.)).children([(false, "Off"), (true, "On")].into_iter().enumerate().map(|(i, (on, label))| {
+                let store = self.store.clone();
+                small_button(("smooth-autoscroll", i), label, smooth_auto_scroll == on).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.smooth_auto_scroll = on)))
             })),
         );
         let folder_per_manga_row = setting_row(
@@ -4216,7 +4301,16 @@ impl Render for Settings {
         reading_rows.push(("double tap zoom animation speed normal fast none", zoom_speed_row.into_any_element()));
         reading_rows.push(("page preload amount cache ahead pages", preload_row.into_any_element()));
         reading_rows.push(("show reading mode toast open chapter", show_reading_mode_row.into_any_element()));
-        reading_rows.push(("webtoon side padding margin long strip", padding_row.into_any_element()));
+        reading_rows.push(("detect webtoons auto long strip manhwa manhua", detect_webtoons_row.into_any_element()));
+        if !paged_mode || searching {
+            reading_rows.push(("webtoon side padding margin long strip", padding_row.into_any_element()));
+            reading_rows.push(("split wide pages long strip vertical spreads", webtoon_split_row.into_any_element()));
+            if split_wide_vertical || searching {
+                reading_rows.push(("split order invert wide spreads long strip vertical", webtoon_split_invert_row.into_any_element()));
+            }
+            reading_rows.push(("double tap zoom long strip webtoon", webtoon_dtap_row.into_any_element()));
+            reading_rows.push(("disable zoom out long strip webtoon", webtoon_no_zoom_out_row.into_any_element()));
+        }
         reading_rows.push(("crop borders trim margins paged long strip", crop_row.into_any_element()));
         if paged_mode {
             reading_rows.push(("split wide pages spreads single", split_row.into_any_element()));
@@ -4240,7 +4334,9 @@ impl Render for Settings {
         reading_rows.push(("export folder downloads save page spread directory path", export_dir_row.into_any_element()));
         reading_rows.push(("save pages in series folders export subfolder manga", folder_per_manga_row.into_any_element()));
         reading_rows.push(("fullscreen window", fullscreen.into_any_element()));
-        reading_rows.push(("reader background theme black gray white", bg_row.into_any_element()));
+        reading_rows.push(("reader background theme black gray white automatic auto", bg_row.into_any_element()));
+        reading_rows.push(("auto scroll autoscroll interval speed", autoscroll_interval_row.into_any_element()));
+        reading_rows.push(("smooth auto scroll autoscroll webtoon", smooth_autoscroll_row.into_any_element()));
         reading_rows.push(("show page number counter hud", page_num_row.into_any_element()));
         if show_page_num || searching {
             reading_rows.push(("page number position counter hud corner top bottom left right center", page_num_pos_row.into_any_element()));
