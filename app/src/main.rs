@@ -1,6 +1,7 @@
 // No terminal beside the window in Windows release builds
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod background;
 mod browse;
 mod catalog;
 mod challenge;
@@ -1191,12 +1192,96 @@ fn webkit_flags() {
     }
 }
 
+fn maybe_run_cli(args: &[String], data_dir: PathBuf) -> Option<i32> {
+    if args.iter().any(|a| a == "--background-update") {
+        let force = args.iter().any(|a| a == "--force");
+        return Some(background::run_update(data_dir, force));
+    }
+    if args.iter().any(|a| a == "--write-service") {
+        return Some(match background::write_unit_files() {
+            Ok(dir) => {
+                println!("Wrote {} and {} to {}", background::SERVICE_NAME, background::TIMER_NAME, dir.display());
+                println!("Enable with:\n  {}", background::ENABLE_CMD);
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        });
+    }
+    if args.iter().any(|a| a == "--remove-service") {
+        return Some(match background::remove_unit_files() {
+            Ok(()) => {
+                println!("Removed {} and {}", background::SERVICE_NAME, background::TIMER_NAME);
+                println!("If still active on host, disable with:\n  {}", background::DISABLE_CMD);
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        });
+    }
+    if args.iter().any(|a| a == "--install-service") {
+        return Some(match background::enable_native() {
+            Ok(()) => {
+                if background::is_flatpak() {
+                    println!("Wrote systemd unit files. Enable on host with:\n  {}", background::ENABLE_CMD);
+                } else {
+                    println!("Enabled and started {}", background::TIMER_NAME);
+                }
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        });
+    }
+    if args.iter().any(|a| a == "--uninstall-service") {
+        return Some(match background::disable_native() {
+            Ok(()) => {
+                if background::is_flatpak() {
+                    println!("Removed systemd unit files. Disable on host with:\n  {}", background::DISABLE_CMD);
+                } else {
+                    println!("Disabled and removed {}", background::TIMER_NAME);
+                }
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        });
+    }
+    if args.iter().any(|a| a == "--service-status") {
+        println!("units_present={}", background::unit_files_exist());
+        if let Some(enabled) = background::is_timer_enabled_native() {
+            println!("timer_enabled={enabled}");
+        }
+        if let Some(st) = background::read_status(&data_dir) {
+            println!(
+                "last_run_at={} checked={} updated={} downloaded={} failed={} note={}",
+                st.last_run_at, st.checked, st.updated, st.downloaded, st.failed, st.note
+            );
+        }
+        return Some(0);
+    }
+    None
+}
+
 fn main() {
-    #[cfg(target_os = "linux")]
-    webkit_flags();
+    let args: Vec<String> = std::env::args().skip(1).collect();
     portable::check();
     let data_dir = data_dir();
     std::fs::create_dir_all(&data_dir).expect("create data dir");
+    if let Some(code) = maybe_run_cli(&args, data_dir.clone()) {
+        std::process::exit(code);
+    }
+    let _gui_lock = background::acquire_gui_lock(&data_dir);
+    #[cfg(target_os = "linux")]
+    webkit_flags();
     logs::install_panic_hook(data_dir.clone());
     covers::set_cache_dir(data_dir.join("covers"));
     cache_db::open(&data_dir.join("cache.db"));

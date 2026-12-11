@@ -577,15 +577,92 @@ async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncA
     }
     if CBZ.load(Ordering::Relaxed) {
         let (part, archive) = (dir.join(format!("{name}.cbz.part")), dir.join(format!("{name}.cbz")));
-        let tmp = tmp.clone();
+        let tmp_clone = tmp.clone();
         cx.background_executor()
             .spawn(async move {
-                pack(&tmp, &part)?;
+                pack(&tmp_clone, &part)?;
                 std::fs::rename(&part, &archive).map_err(|e| e.to_string())?;
-                let _ = std::fs::remove_dir_all(&tmp);
+                let _ = std::fs::remove_dir_all(&tmp_clone);
                 Ok::<_, String>(())
             })
             .await?;
+    } else {
+        std::fs::rename(&tmp, &done).map_err(|e| e.to_string())?;
+    }
+    remember(job);
+    Ok(())
+}
+
+/// Downloads a single chapter outside the GPUI app loop using a caller-supplied host RPC closure.
+pub(crate) async fn download_headless<F, Fut>(
+    job: &Job,
+    should_stop: impl Fn() -> bool,
+    mut call: F,
+) -> Result<(), String>
+where
+    F: FnMut(&'static str, Value) -> Fut,
+    Fut: std::future::Future<Output = Result<Value, String>>,
+{
+    let dir = series_dir(&job.source, &job.title).ok_or("No downloads folder")?;
+    let name = chapter_name(&job.chapter);
+    let done = dir.join(&name);
+    if done.is_dir() || has_chapter(&chapter_names(&dir), &job.chapter) {
+        return Ok(());
+    }
+    let tmp = dir.join(format!("{name}{TMP}"));
+    std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let pages = call("pages", json!({ "chapter": job.chapter })).await?;
+    let pages = pages.as_array().cloned().unwrap_or_default();
+    if pages.is_empty() {
+        return Err("This chapter has no pages".into());
+    }
+    let digits = pages.len().to_string().len().max(3);
+    for (i, page) in pages.iter().enumerate() {
+        if should_stop() {
+            delete(&job.source, &job.title, &job.chapter);
+            return Err("Stopped".into());
+        }
+        let stem = format!("{:0digits$}", i + 1);
+        let have = std::fs::read_dir(&tmp)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| e.path().file_stem().is_some_and(|s| s == stem.as_str()));
+        if !have {
+            let bytes = match crate::page_cache::get(&page.to_string()) {
+                Some(bytes) => bytes,
+                None => {
+                    let path = call("download", json!({ "page": page })).await?;
+                    let path = PathBuf::from(path.as_str().ok_or("no file from host")?);
+                    let ephemeral = job.source.id != crate::local::ID;
+                    let bytes = std::fs::read(&path).map_err(|e| e.to_string());
+                    if ephemeral {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                    bytes?
+                }
+            };
+            let limit = SPEED.load(std::sync::atomic::Ordering::Relaxed);
+            if limit > 0 {
+                std::thread::sleep(std::time::Duration::from_secs_f64(bytes.len() as f64 / (limit as f64 * 1024.0)));
+            }
+            let ext = image::guess_format(&bytes)
+                .ok()
+                .and_then(|f| f.extensions_str().first().copied())
+                .ok_or("A page isn't an image")?;
+            std::fs::write(tmp.join(format!("{stem}.{ext}")), bytes).map_err(|e| e.to_string())?;
+        }
+    }
+    if should_stop() {
+        delete(&job.source, &job.title, &job.chapter);
+        return Err("Stopped".into());
+    }
+    if CBZ.load(Ordering::Relaxed) {
+        let (part, archive) = (dir.join(format!("{name}.cbz.part")), dir.join(format!("{name}.cbz")));
+        pack(&tmp, &part)?;
+        std::fs::rename(&part, &archive).map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_dir_all(&tmp);
     } else {
         std::fs::rename(&tmp, &done).map_err(|e| e.to_string())?;
     }

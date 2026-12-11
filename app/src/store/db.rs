@@ -458,6 +458,7 @@ fn settings(d: &Data) -> Settings {
             ("updates_off", flag(p.updates_off)),
             ("library_update_interval_hours", int(p.library_update_interval_hours)),
             ("library_update_check", int(p.library_update_check)),
+            ("background_skip_busy", flag(p.background_skip_busy)),
             ("update_skip_unread", flag(p.update_skip_unread)),
             ("update_skip_unstarted", flag(p.update_skip_unstarted)),
             ("update_skip_completed", flag(p.update_skip_completed)),
@@ -759,6 +760,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.updates_off = on("updates_off", p.updates_off);
     p.library_update_interval_hours = num("library_update_interval_hours", p.library_update_interval_hours);
     p.library_update_check = num("library_update_check", p.library_update_check);
+    p.background_skip_busy = on("background_skip_busy", true);
     p.update_skip_unread = on("update_skip_unread", p.update_skip_unread);
     p.update_skip_unstarted = on("update_skip_unstarted", p.update_skip_unstarted);
     p.update_skip_completed = on("update_skip_completed", p.update_skip_completed);
@@ -1110,6 +1112,7 @@ impl Db {
     fn open(&mut self) -> Res<&mut Connection> {
         if self.conn.is_none() {
             let mut conn = Connection::open(&self.path)?;
+            conn.busy_timeout(std::time::Duration::from_secs(5))?;
             let _: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
             conn.pragma_update(None, "synchronous", "NORMAL")?;
             conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -1351,6 +1354,42 @@ impl Db {
     }
 }
 
+/// Updates only `library_update_check` and changed `chapters` rows so background runs never
+/// overwrite reading progress, marks, categories, or sync state in a concurrent session.
+pub fn save_background_update(
+    path: &Path,
+    checked_at: i64,
+    updated_chapters: &[(String, String, Vec<Value>)],
+) -> Res<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let mut conn = Connection::open(path)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    let _: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    prepare(&mut conn, MIGRATIONS)?;
+    let tx = conn.transaction()?;
+    tx.execute(
+        "INSERT OR REPLACE INTO settings(key, value) VALUES (?1, ?2)",
+        params!["library_update_check", checked_at],
+    )?;
+    {
+        let mut find_key = tx.prepare_cached(
+            "SELECT key FROM series WHERE source = ?1 AND json_extract(manga, '$.url') = ?2 LIMIT 1",
+        )?;
+        let mut put_chapters = tx.prepare_cached("INSERT OR REPLACE INTO chapters(key, list) VALUES (?1, ?2)")?;
+        for (source, url, chapters) in updated_chapters {
+            if let Ok(key) = find_key.query_row(params![source, url], |r| r.get::<_, String>(0)) {
+                put_chapters.execute(params![key, serde_json::to_string(chapters)?])?;
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{Progress, Series};
@@ -1535,6 +1574,7 @@ mod tests {
                 flash_color: crate::store::FlashColor::WhiteAndBlack,
                 long_tap_menu: false,
                 export_dir: "/exports".into(),
+                background_skip_busy: false,
                 download_dir: "/dl".into(),
                 download_format: Format::Cbz,
                 nsfw: Nsfw { all: true, mixed: true, library: true, updates: true, history: true, downloaded: true, sources: true, extensions: true },
@@ -1702,6 +1742,7 @@ mod tests {
         expected.prefs.auto_download_exclude.clear();
         expected.prefs.library_update_interval_hours = 0;
         expected.prefs.library_update_check = 0;
+        expected.prefs.background_skip_busy = true;
         expected.prefs.library_update_include.clear();
         expected.prefs.library_update_exclude.clear();
         expected.prefs.update_skip_unread = false;
@@ -1848,5 +1889,26 @@ mod tests {
     #[test]
     fn no_database_means_nothing_to_load() {
         assert!(Db::new(dir("none").join("library.db")).load().unwrap().is_none());
+    }
+
+    #[test]
+    fn save_background_update_updates_only_chapters_and_timestamp() {
+        let path = dir("bg-upd").join("library.db");
+        let original = full();
+        Db::new(path.clone()).save(original.clone()).unwrap();
+
+        let new_chapters = vec![
+            serde_json::json!({ "url": "/full/c2", "name": "Ch.2" }),
+            serde_json::json!({ "url": "/full/c1", "name": "Ch.1", "scanlator": "Group" }),
+        ];
+        save_background_update(&path, 987_654_321, &[("9".into(), "/full".into(), new_chapters.clone())]).unwrap();
+
+        let loaded = Db::new(path).load().unwrap().unwrap();
+        assert_eq!(loaded.prefs.library_update_check, 987_654_321);
+        assert_eq!(loaded.series[0].chapters.as_slice(), new_chapters.as_slice());
+        assert!(loaded.series[0].progress == original.series[0].progress);
+        assert_eq!(loaded.series[0].marks, original.series[0].marks);
+        assert_eq!(loaded.series[0].categories, original.series[0].categories);
+        assert!(loaded.series[0].sync.is_some());
     }
 }

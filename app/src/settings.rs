@@ -69,6 +69,9 @@ pub struct Settings {
     custom_wheel_hsv: [(f32, f32, f32); 4],
     wheel_drag: Rc<Cell<Option<usize>>>,
     last_sys_dark: bool,
+    bg_units_written: bool,
+    bg_timer_enabled: Option<bool>,
+    bg_service_note: String,
 }
 
 impl Settings {
@@ -225,6 +228,9 @@ impl Settings {
             custom_wheel_hsv,
             wheel_drag: Rc::new(Cell::new(None)),
             last_sys_dark: init_dark,
+            bg_units_written: crate::background::unit_files_exist(),
+            bg_timer_enabled: crate::background::is_timer_enabled_native(),
+            bg_service_note: String::new(),
         }
     }
 
@@ -1086,6 +1092,169 @@ impl Render for Settings {
             .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Skip categories"))
             .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Series in a chosen category are never checked."))
             .child(div().flex().flex_wrap().gap(u(8.)).children(upd_exclude_rows));
+        let (auto_dl_on, bg_skip_busy) = {
+            let p = self.store.read(cx).prefs();
+            (p.auto_download, p.background_skip_busy)
+        };
+        let bg_flatpak = crate::background::is_flatpak();
+        let bg_enabled = self.bg_timer_enabled == Some(true);
+        let bg_status = crate::background::read_status(&crate::data_dir());
+        let bg_status_line = bg_status.map(|st| {
+            let when = crate::store::ago(st.last_run_at, crate::store::now_ms());
+            if !st.note.is_empty() {
+                format!("Last run {when} · {}", st.note)
+            } else {
+                format!(
+                    "Last run {when} · checked {}, updated {}, downloaded {}",
+                    st.checked, st.updated, st.downloaded
+                )
+            }
+        });
+        let bg_controls: gpui::AnyElement = if bg_flatpak {
+            div()
+                .flex_none()
+                .flex()
+                .gap(u(6.))
+                .child(
+                    small_button(
+                        "bg-write-units",
+                        if self.bg_units_written { "Update files" } else { "Write service files" },
+                        self.bg_units_written,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        match crate::background::write_unit_files() {
+                            Ok(dir) => {
+                                this.bg_units_written = true;
+                                this.bg_service_note = format!(
+                                    "Wrote unit files to {}. Run the command below in a host terminal to enable.",
+                                    dir.display()
+                                );
+                            }
+                            Err(e) => this.bg_service_note = e,
+                        }
+                        cx.notify();
+                    })),
+                )
+                .when(self.bg_units_written, |d| {
+                    d.child(small_button("bg-remove-units", "Remove files", false).on_click(cx.listener(|this, _, _, cx| {
+                        match crate::background::remove_unit_files() {
+                            Ok(()) => {
+                                this.bg_units_written = false;
+                                this.bg_service_note = format!("Removed unit files. To disable an active timer, run: {}", crate::background::DISABLE_CMD);
+                            }
+                            Err(e) => this.bg_service_note = e,
+                        }
+                        cx.notify();
+                    })))
+                })
+                .into_any_element()
+        } else {
+            div()
+                .flex_none()
+                .flex()
+                .gap(u(6.))
+                .child(small_button("bg-native-off", "Off", !bg_enabled).on_click(cx.listener(|this, _, _, cx| {
+                    match crate::background::disable_native() {
+                        Ok(()) => this.bg_service_note = "Disabled background service".into(),
+                        Err(e) => this.bg_service_note = e,
+                    }
+                    this.bg_units_written = crate::background::unit_files_exist();
+                    this.bg_timer_enabled = crate::background::is_timer_enabled_native();
+                    cx.notify();
+                })))
+                .child(small_button("bg-native-on", "On", bg_enabled).on_click(cx.listener(|this, _, _, cx| {
+                    match crate::background::enable_native() {
+                        Ok(()) => this.bg_service_note = "Enabled background service (hourly check)".into(),
+                        Err(e) => this.bg_service_note = e,
+                    }
+                    this.bg_units_written = crate::background::unit_files_exist();
+                    this.bg_timer_enabled = crate::background::is_timer_enabled_native();
+                    cx.notify();
+                })))
+                .when(bg_enabled, |d| {
+                    d.child(small_button("bg-run-now", "Run now", false).on_click(cx.listener(|this, _, _, cx| {
+                        match crate::background::start_native_now() {
+                            Ok(()) => this.bg_service_note = "Started background update check".into(),
+                            Err(e) => this.bg_service_note = e,
+                        }
+                        cx.notify();
+                    })))
+                })
+                .into_any_element()
+        };
+        let show_enable_cmd = bg_flatpak || (self.bg_units_written && !bg_enabled);
+        let bg_service_row = div()
+            .w_full()
+            .py(u(14.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .flex_col()
+            .gap(u(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(u(4.))
+                            .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Background service"))
+                            .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
+                                "Checks for new chapters and runs auto-downloads between sessions via systemd (works in Steam Gaming Mode). Uses your Library updates and Downloads settings.",
+                            )),
+                    )
+                    .child(bg_controls),
+            )
+            .when_some(bg_status_line, |d, line| {
+                d.child(div().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).child(line))
+            })
+            .when(!auto_dl_on && (self.bg_units_written || bg_enabled), |d| {
+                d.child(div().text_size(u(12.)).text_color(rgb(crate::theme().on_surface_variant)).child("Auto-download is off (background service checks for new chapters only)."))
+            })
+            .when(!self.bg_service_note.is_empty(), |d| {
+                d.child(div().text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(self.bg_service_note.clone()))
+            })
+            .when(show_enable_cmd, |d| {
+                d.child(
+                    div()
+                        .w_full()
+                        .px(u(10.))
+                        .py(u(8.))
+                        .rounded(u(8.))
+                        .border_1()
+                        .border_color(rgb(crate::theme().outline_variant))
+                        .bg(rgb(crate::theme().surface_container_high))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(u(10.))
+                        .child(div().flex_1().min_w_0().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(crate::theme().on_surface)).child(crate::background::ENABLE_CMD))
+                        .child(small_button("bg-copy-cmd", "Copy", false).on_click(cx.listener(|this, _, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(crate::background::ENABLE_CMD.to_string()));
+                            this.bg_service_note = "Copied enable command".into();
+                            cx.notify();
+                        }))),
+                )
+            })
+            .when(bg_flatpak && self.bg_units_written, |d| {
+                d.child(div().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).child(format!("To disable: {}", crate::background::DISABLE_CMD)))
+            });
+        let bg_busy_chip = |id: &'static str, label: &'static str, on: bool, store: Entity<Store>| {
+            small_button(id, label, bg_skip_busy == on).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.background_skip_busy = on)))
+        };
+        let bg_skip_busy_row = row(
+            "Pause while gaming",
+            "Skip background checks when CPU load is high (for example during a game) and retry on the next hourly tick.".into(),
+            div()
+                .child(bg_busy_chip("bg-busy-off", "Off", false, self.store.clone()))
+                .child(bg_busy_chip("bg-busy-on", "On", true, self.store.clone())),
+        );
         let nsfw = self.store.read(cx).prefs().nsfw;
         let toggle = |id: &'static str, title: &'static str, note: &'static str, on: bool, locked: bool, nested: bool, flip: fn(&mut crate::store::Nsfw), store: Entity<Store>| {
             let row = checkbox(id, title, note, on, locked, nested);
@@ -3843,18 +4012,22 @@ impl Render for Settings {
         };
         let show_downloads = !visible_downloads.is_empty();
 
+        let mut update_rows = vec![
+            ("check new chapters interval launch hours weekly", interval_row.into_any_element()),
+            ("smart update rules skip unread unstarted completed", smart_update_row.into_any_element()),
+            ("updates badge sidebar unread count", updates_badge_row.into_any_element()),
+            ("refresh library now manual check", refresh_library_row.into_any_element()),
+            ("update in categories include", upd_include_cats.into_any_element()),
+            ("skip categories exclude update", upd_exclude_cats.into_any_element()),
+        ];
+        if crate::background::is_supported() {
+            update_rows.push(("background service systemd timer gaming mode daemon auto update download flatpak", bg_service_row.into_any_element()));
+            if self.bg_units_written || bg_enabled || searching {
+                update_rows.push(("pause skip while gaming cpu busy pressure background", bg_skip_busy_row.into_any_element()));
+            }
+        }
         let visible_library_updates = if searching || active_tab == SettingsTab::Library {
-            filter_rows(
-                "Library updates",
-                vec![
-                    ("check new chapters interval launch hours weekly", interval_row.into_any_element()),
-                    ("smart update rules skip unread unstarted completed", smart_update_row.into_any_element()),
-                    ("updates badge sidebar unread count", updates_badge_row.into_any_element()),
-                    ("refresh library now manual check", refresh_library_row.into_any_element()),
-                    ("update in categories include", upd_include_cats.into_any_element()),
-                    ("skip categories exclude update", upd_exclude_cats.into_any_element()),
-                ],
-            )
+            filter_rows("Library updates", update_rows)
         } else {
             vec![]
         };

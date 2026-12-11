@@ -1186,6 +1186,9 @@ pub struct Prefs {
     /// Folder where reader page/spread exports are written. Empty defaults to the user's Downloads folder.
     #[serde(default)]
     pub export_dir: String,
+    /// Skip background library update ticks when system CPU pressure is high (for example during a game).
+    #[serde(default = "default_true")]
+    pub background_skip_busy: bool,
 }
 
 impl Default for Prefs {
@@ -1301,6 +1304,7 @@ impl Default for Prefs {
             flash_color: FlashColor::Black,
             long_tap_menu: true,
             export_dir: Default::default(),
+            background_skip_busy: true,
         }
     }
 }
@@ -1654,6 +1658,16 @@ impl Store {
             update_note: "",
             history_undo: vec![],
         }
+    }
+
+    /// Persists background update timestamps and chapter lists without touching reading state or sync snapshots.
+    pub(crate) fn save_background_update(
+        data_dir: &Path,
+        checked_at: i64,
+        updated_chapters: &[(String, String, Vec<Value>)],
+    ) -> Result<(), String> {
+        db::save_background_update(&data_dir.join("library.db"), checked_at, updated_chapters)
+            .map_err(|e| e.to_string())
     }
 
     pub fn get(&self, source: &str, url: &str) -> Option<&Series> {

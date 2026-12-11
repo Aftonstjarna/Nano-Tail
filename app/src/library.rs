@@ -212,7 +212,7 @@ fn display_mode_label(mode: LibraryDisplayMode) -> &'static str {
 }
 
 /// Whether a library series should be checked during a library update under category and smart rules.
-fn should_update_series(
+pub(crate) fn should_update_series(
     s: &Series,
     include: &[i64],
     exclude: &[i64],
@@ -240,6 +240,39 @@ fn should_update_series(
         }
     }
     true
+}
+
+/// Filters newly discovered chapters for auto-download according to category scope, unread-only,
+/// and the updated scanlator visibility, ordered oldest-first.
+pub(crate) fn new_chapters_for_download(
+    s: &Series,
+    chapters: &[Value],
+    auto: bool,
+    unread_only: bool,
+    include: &[i64],
+    exclude: &[i64],
+) -> Vec<Value> {
+    let known: std::collections::HashSet<String> =
+        s.chapters.iter().filter_map(|c| c["url"].as_str().map(str::to_string)).collect();
+    // Only when the list was known before, or a first check would download everything.
+    if !auto || !s.in_library || known.is_empty() || !crate::store::matches_category_scope(&s.categories, include, exclude) {
+        return vec![];
+    }
+    let fresh: Vec<Value> = chapters
+        .iter()
+        .filter(|c| {
+            let url = c["url"].as_str().unwrap_or_default();
+            !known.contains(url) && (!unread_only || !s.marks.get(url).copied().unwrap_or(false))
+        })
+        .cloned()
+        .collect();
+    if fresh.is_empty() {
+        return vec![];
+    }
+    let mut updated = s.clone();
+    updated.chapters = Arc::new(chapters.to_vec());
+    let visible = updated.visible();
+    fresh.into_iter().filter(|c| visible.iter().any(|v| v["url"] == c["url"])).rev().collect()
 }
 
 fn unread_updates_in<'a>(series: impl Iterator<Item = &'a Series>) -> usize {
@@ -851,25 +884,9 @@ impl Library {
                         let include = store.prefs().auto_download_include.clone();
                         let exclude = store.prefs().auto_download_exclude.clone();
                         store.update(&source.id, &source.name, &manga, cx, |s| {
-                            let known: std::collections::HashSet<String> = s.chapters.iter().filter_map(|c| c["url"].as_str().map(str::to_string)).collect();
-                            // Only when the list was known before, or a first check would download everything.
-                            let fresh = if auto && s.in_library && !known.is_empty() {
-                                let allowed = crate::store::matches_category_scope(&s.categories, &include, &exclude);
-                                if !allowed {
-                                    vec![]
-                                } else {
-                                    chapters.iter().filter(|c| {
-                                        let url = c["url"].as_str().unwrap_or_default();
-                                        !known.contains(url) && (!unread_only || !s.marks.get(url).copied().unwrap_or(false))
-                                    }).cloned().collect()
-                                }
-                            } else {
-                                vec![]
-                            };
+                            let out = new_chapters_for_download(s, &chapters, auto, unread_only, &include, &exclude);
                             s.chapters = Arc::new(chapters);
-                            // Within the scanlator filter, oldest first.
-                            let visible = s.visible();
-                            fresh.into_iter().filter(|c: &Value| visible.iter().any(|v| v["url"] == c["url"])).rev().collect::<Vec<Value>>()
+                            out
                         })
                     });
                     if !new.is_empty() {
