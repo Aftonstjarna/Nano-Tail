@@ -1633,6 +1633,9 @@ impl Store {
         for s in &mut data.series {
             s.migrate_read_marks();
         }
+        if Self::dedup_category_orders(&mut data.categories) && db_path.exists() {
+            let _ = db.save(data.clone());
+        }
         Store {
             history_undo_gen: 0,
             library_undo: vec![],
@@ -2156,17 +2159,45 @@ impl Store {
         }
     }
 
+fn dedup_category_orders(categories: &mut [Category]) -> bool {
+    let mut best_for_order: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
+    for (i, c) in categories.iter().enumerate() {
+        if c.order < 0 {
+            continue;
+        }
+        let rank = (c.uid != 0, c.version);
+        match best_for_order.get(&c.order).copied() {
+            Some(prev) if rank <= (categories[prev].uid != 0, categories[prev].version) => {}
+            _ => {
+                best_for_order.insert(c.order, i);
+            }
+        }
+    }
+    let mut next_free = categories.iter().map(|c| c.order).max().unwrap_or(-1).max(-1) + 1;
+    let mut changed = false;
+    for (i, c) in categories.iter_mut().enumerate() {
+        if c.order >= 0 && best_for_order.get(&c.order) == Some(&i) {
+            continue;
+        }
+        c.order = next_free;
+        next_free += 1;
+        changed = true;
+    }
+    changed
+}
+
     /// Adopts the server's category list, matching first by UID+name, then by name, then by UID
     /// (for renames). Server order numbers win and series/sync snapshots remap alongside them.
     /// When `prune_missing` is true, local categories absent from `server` were deleted elsewhere.
     pub(crate) fn take_categories(&mut self, server: Vec<Category>, prune_missing: bool) {
-        let filtered: Vec<Category> = server
+        let mut filtered: Vec<Category> = server
             .into_iter()
             .filter(|c| {
                 !(c.uid != 0 && self.data.pending_deleted_category_uids.contains(&c.uid))
                     && !(c.uid == 0 && self.data.deleted_categories.contains(&c.name.to_lowercase()))
             })
             .collect();
+        Self::dedup_category_orders(&mut filtered);
 
         let local = std::mem::take(&mut self.data.categories);
         let mut matched_local: Vec<Option<usize>> = vec![None; filtered.len()];
@@ -2206,7 +2237,7 @@ impl Store {
         for (si, srv) in filtered.into_iter().enumerate() {
             if let Some(li) = matched_local[si] {
                 let old_order = local[li].order;
-                if old_order != srv.order {
+                if old_order != srv.order && local.iter().filter(|l| l.order == old_order).count() == 1 {
                     remap.insert(old_order, srv.order);
                 }
             }
@@ -2223,7 +2254,7 @@ impl Store {
                 continue;
             }
             if next_categories.iter().any(|existing| existing.order == c.order) {
-                let free = next_categories.iter().map(|existing| existing.order).max().unwrap_or(0) + 1;
+                let free = next_categories.iter().map(|existing| existing.order).max().unwrap_or(-1).max(-1) + 1;
                 remap.insert(c.order, free);
                 c.order = free;
                 c.version = c.version.max(1) + 1;
@@ -3544,4 +3575,82 @@ fn take_categories_renames_by_uid_reorders_without_dirtying_and_prunes_deleted()
     assert_eq!(ordered, vec![("Beta".into(), 0, 1002), ("Reading".into(), 1, 1001)]);
     assert_eq!(store.data.series[0].categories, [1]);
     assert!(!crate::sync::unsent(&store.data.series[0]), "sync snapshot remapped alongside series");
+}
+
+#[cfg(test)]
+#[test]
+fn take_categories_deduplicates_duplicate_orders_idempotently() {
+    let mut store = Store::load(std::env::temp_dir().join("nano-no-such-dedup-take.json"));
+    let server = vec![
+        Category { name: "Keeping Up".into(), order: 0, flags: 0, uid: 100, version: 12 },
+        Category { name: "To-Read Ongoing".into(), order: 2, flags: 0, uid: 0, version: 0 },
+        Category { name: "FM".into(), order: 2, flags: 0, uid: 200, version: 12 },
+        Category { name: "Comics".into(), order: 3, flags: 0, uid: 300, version: 12 },
+    ];
+    store.take_categories(server.clone(), true);
+    let ordered: Vec<(String, i64)> = store.categories().into_iter().map(|c| (c.name, c.order)).collect();
+    assert_eq!(
+        ordered,
+        vec![
+            ("Keeping Up".into(), 0),
+            ("FM".into(), 2),
+            ("Comics".into(), 3),
+            ("To-Read Ongoing".into(), 4),
+        ]
+    );
+    assert!(!store.categories_changed());
+
+    let mut s = Series::new("s".into(), "S".into(), serde_json::json!({ "url": "/fm" }));
+    s.categories = vec![2];
+    store.data.series = vec![s];
+
+    // Repeating the same server payload must keep FM at 2, To-Read Ongoing at 4, and not touch series[0].categories.
+    store.take_categories(server, true);
+    let ordered2: Vec<(String, i64)> = store.categories().into_iter().map(|c| (c.name, c.order)).collect();
+    assert_eq!(ordered2, ordered);
+    assert_eq!(store.data.series[0].categories, [2]);
+    assert!(!store.categories_changed());
+}
+
+#[cfg(test)]
+#[test]
+fn store_load_repairs_duplicate_category_orders_without_moving_winning_series() {
+    let dir = std::env::temp_dir().join(format!("nano-dedup-load-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("library.json");
+
+    let mut data = Data::default();
+    data.categories = vec![
+        Category { name: "Keeping Up".into(), order: 0, flags: 0, uid: 100, version: 12 },
+        Category { name: "To-Read Ongoing".into(), order: 2, flags: 0, uid: 0, version: 0 },
+        Category { name: "FM".into(), order: 2, flags: 0, uid: 200, version: 12 },
+        Category { name: "Comics".into(), order: 3, flags: 0, uid: 300, version: 12 },
+    ];
+    let mut s = Series::new("s".into(), "S".into(), serde_json::json!({ "url": "/fm" }));
+    s.in_library = true;
+    s.categories = vec![2];
+    data.series.push(s);
+    db::Db::new(path.with_extension("db")).save(data).unwrap();
+
+    let store = Store::load(path.clone());
+    let ordered: Vec<(String, i64)> = store.categories().into_iter().map(|c| (c.name, c.order)).collect();
+    assert_eq!(
+        ordered,
+        vec![
+            ("Keeping Up".into(), 0),
+            ("FM".into(), 2),
+            ("Comics".into(), 3),
+            ("To-Read Ongoing".into(), 4),
+        ]
+    );
+    assert_eq!(store.data.series[0].categories, [2]);
+
+    // Repaired orders are persisted in SQLite on load.
+    let reloaded = db::Db::new(path.with_extension("db")).load().unwrap().unwrap();
+    let mut reloaded_cats = reloaded.categories;
+    reloaded_cats.sort_by_key(|c| c.order);
+    let reloaded_pairs: Vec<(String, i64)> = reloaded_cats.into_iter().map(|c| (c.name, c.order)).collect();
+    assert_eq!(reloaded_pairs, ordered);
+    let _ = std::fs::remove_dir_all(&dir);
 }
