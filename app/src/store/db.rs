@@ -163,6 +163,7 @@ fn sort_name(s: crate::store::LibrarySort) -> &'static str {
         crate::store::LibrarySort::LastRead => "last_read",
         crate::store::LibrarySort::LatestChapter => "latest_chapter",
         crate::store::LibrarySort::MostNew => "most_new",
+        crate::store::LibrarySort::UnreadChapters => "unread_chapters",
         crate::store::LibrarySort::Title => "title",
         crate::store::LibrarySort::TotalChapters => "total_chapters",
         crate::store::LibrarySort::LastUpdate => "last_update",
@@ -176,6 +177,7 @@ fn sort_from(s: &str) -> crate::store::LibrarySort {
     match s {
         "latest_chapter" => crate::store::LibrarySort::LatestChapter,
         "most_new" => crate::store::LibrarySort::MostNew,
+        "unread_chapters" => crate::store::LibrarySort::UnreadChapters,
         "title" => crate::store::LibrarySort::Title,
         "total_chapters" => crate::store::LibrarySort::TotalChapters,
         "last_update" => crate::store::LibrarySort::LastUpdate,
@@ -1584,7 +1586,10 @@ mod tests {
                 library_sort: crate::store::LibrarySort::DateAdded,
                 library_group: crate::store::LibraryGroup::Tag,
                 library_sort_asc: false,
-                category_sorts: [(1, (crate::store::LibrarySort::LatestChapter, true))].into(),
+                category_sorts: [
+                    (1, (crate::store::LibrarySort::LatestChapter, true)),
+                    (2, (crate::store::LibrarySort::UnreadChapters, false)),
+                ].into(),
                 library_random_seed: 42,
                 library_filters: crate::store::LibraryFilters {
                     downloaded: crate::store::TriState::Include,

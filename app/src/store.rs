@@ -25,6 +25,7 @@ mod arc_vec {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Stats {
     pub unread: usize,
+    pub unread_chapters: usize,
     pub caught_up: bool,
     pub read_fraction: Option<f32>,
 }
@@ -275,6 +276,13 @@ impl Series {
         self.new_flags(&self.visible()).iter().filter(|n| **n).count()
     }
 
+    #[cfg(test)]
+    pub fn unread_chapters(&self) -> usize {
+        let list = self.visible();
+        let read = self.read_flags(&list).into_iter().filter(|r| *r).count();
+        list.len() - read
+    }
+
     /// Single-pass unread, caught-up, and progress fraction over an already-filtered slice.
     pub fn stats_of(&self, list: &[Value]) -> Stats {
         let mark = |c: &Value| self.marks.get(c["url"].as_str().unwrap_or_default()).copied();
@@ -295,7 +303,7 @@ impl Series {
             };
             ((read_count as f32 + partial) / list.len() as f32).min(1.)
         });
-        Stats { unread, caught_up, read_fraction }
+        Stats { unread, unread_chapters: list.len() - read_count, caught_up, read_fraction }
     }
 
     /// Marks chapters read or unread by hand.
@@ -648,6 +656,7 @@ pub enum LibrarySort {
     LastRead,
     LatestChapter,
     MostNew,
+    UnreadChapters,
     Title,
     TotalChapters,
     LastUpdate,
@@ -3012,12 +3021,19 @@ mod tests {
             copy.scanlators_chosen = true;
             assert_eq!(
                 copy.stats_of(&copy.chapters),
-                Stats { unread: copy.unread(), caught_up: copy.caught_up(), read_fraction: copy.read_fraction() }
+                Stats {
+                    unread: copy.unread(),
+                    unread_chapters: copy.unread_chapters(),
+                    caught_up: copy.caught_up(),
+                    read_fraction: copy.read_fraction(),
+                }
             );
         };
         assert_parity(&s);
         s.chapters = Arc::new((0..5).rev().map(|i| json!({ "url": format!("/c{i}") })).collect());
         s.scanlators_chosen = true;
+        assert_eq!(s.unread(), 0);
+        assert_eq!(s.unread_chapters(), 5);
         assert_parity(&s);
         s.progress = Some(Progress { chapter_url: "/c2".into(), chapter_name: "".into(), page: 0, pages: 4, at: 0 });
         assert_parity(&s);

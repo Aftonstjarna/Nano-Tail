@@ -320,10 +320,11 @@ fn matches_library_query(s: &Series, query: &str) -> bool {
 }
 
 /// The sort modes the library offers, in menu order.
-const SORTS: [LibrarySort; 9] = [
+const SORTS: [LibrarySort; 10] = [
     LibrarySort::LastRead,
     LibrarySort::LatestChapter,
     LibrarySort::MostNew,
+    LibrarySort::UnreadChapters,
     LibrarySort::Title,
     LibrarySort::TotalChapters,
     LibrarySort::LastUpdate,
@@ -337,6 +338,7 @@ fn sort_label(sort: LibrarySort) -> &'static str {
         LibrarySort::LastRead => "Last read",
         LibrarySort::LatestChapter => "Latest chapter",
         LibrarySort::MostNew => "Most new",
+        LibrarySort::UnreadChapters => "Unread chapters",
         LibrarySort::Title => "Title",
         LibrarySort::TotalChapters => "Total chapters",
         LibrarySort::LastUpdate => "Last update",
@@ -354,6 +356,18 @@ fn sort_arrow(sort: LibrarySort, asc: bool) -> &'static str {
         "↑"
     } else {
         "↓"
+    }
+}
+
+/// Orders two series by total unread chapter count, keeping 0-unread series at the bottom
+/// in both ascending (fewest unread first) and descending (most unread first) directions.
+fn compare_unread_chapters(a: usize, b: usize, asc: bool) -> std::cmp::Ordering {
+    match (a, b) {
+        (x, y) if x == y => std::cmp::Ordering::Equal,
+        (0, _) => std::cmp::Ordering::Greater,
+        (_, 0) => std::cmp::Ordering::Less,
+        (x, y) if asc => x.cmp(&y),
+        (x, y) => y.cmp(&x),
     }
 }
 
@@ -3147,43 +3161,46 @@ impl Render for Library {
                 LibrarySort::LatestChapter => {
                     // Series from sources that give no dates go last.
                     shown.sort_by_cached_key(|&i| self.series[i].chapters.iter().filter_map(|c| c["dateUpload"].as_i64()).max().unwrap_or(0));
-                    if asc {
+                    if !asc {
                         shown.reverse();
                     }
                 }
                 LibrarySort::MostNew => {
                     shown.sort_by_key(|&i| self.stats[i].unread);
-                    if asc {
+                    if !asc {
                         shown.reverse();
                     }
                 }
+                LibrarySort::UnreadChapters => {
+                    shown.sort_by(|&a, &b| compare_unread_chapters(self.stats[a].unread_chapters, self.stats[b].unread_chapters, asc));
+                }
                 LibrarySort::Title => {
                     shown.sort_by_cached_key(|&i| self.series[i].title().to_lowercase());
-                    if asc {
+                    if !asc {
                         shown.reverse();
                     }
                 }
                 LibrarySort::TotalChapters => {
                     shown.sort_by_key(|&i| self.series[i].chapters.len());
-                    if asc {
+                    if !asc {
                         shown.reverse();
                     }
                 }
                 LibrarySort::LastUpdate => {
                     shown.sort_by_key(|&i| self.series[i].manga["lastUpdate"].as_i64().unwrap_or(0));
-                    if asc {
+                    if !asc {
                         shown.reverse();
                     }
                 }
                 LibrarySort::DateAdded => {
                     shown.sort_by_key(|&i| self.series[i].added_at);
-                    if asc {
+                    if !asc {
                         shown.reverse();
                     }
                 }
                 LibrarySort::TrackerScore => {
                     shown.sort_by(|&a, &b| self.series[a].tracker_score().total_cmp(&self.series[b].tracker_score()));
-                    if asc {
+                    if !asc {
                         shown.reverse();
                     }
                 }
@@ -3560,6 +3577,23 @@ mod tests {
         // Toggling a fully selected group deselects only its members.
         assert!(!super::toggle_group_members(&mut selected, &[1, 3, 5]));
         assert_eq!(selected, BTreeSet::from([7, 9]));
+    }
+
+    #[test]
+    fn unread_chapters_sort_puts_zero_last_in_both_directions() {
+        let mut desc = vec![0usize, 12, 3, 0, 50, 1];
+        desc.sort_by(|&a, &b| super::compare_unread_chapters(a, b, false));
+        assert_eq!(desc, vec![50, 12, 3, 1, 0, 0]);
+
+        let mut asc = vec![0usize, 12, 3, 0, 50, 1];
+        asc.sort_by(|&a, &b| super::compare_unread_chapters(a, b, true));
+        assert_eq!(asc, vec![1, 3, 12, 50, 0, 0]);
+
+        assert_eq!(super::sort_label(crate::store::LibrarySort::UnreadChapters), "Unread chapters");
+        let serialized = serde_json::to_string(&crate::store::LibrarySort::UnreadChapters).unwrap();
+        assert_eq!(serialized, r#""unread_chapters""#);
+        let parsed: crate::store::LibrarySort = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(parsed, crate::store::LibrarySort::UnreadChapters);
     }
 }
 
