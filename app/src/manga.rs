@@ -899,12 +899,18 @@ impl MangaView {
     }
 
     fn read(&mut self, index: usize, page: usize, cx: &mut Context<Self>) {
+        let url = self.visible.get(index).and_then(|c| c["url"].as_str()).unwrap_or_default().to_string();
         let page = if page > 0 {
             page
         } else {
-            let url = self.visible.get(index).and_then(|c| c["url"].as_str()).unwrap_or_default();
-            self.store.read(cx).get(&self.source.id, self.url()).map_or(0, |s| s.resume_page(url))
+            self.store.read(cx).get(&self.source.id, self.url()).map_or(0, |s| s.resume_page(&url))
         };
+        if !self.store.read(cx).prefs().skip_filtered
+            && let Some(full_ix) = self.chapters.iter().position(|c| c["url"].as_str().unwrap_or_default() == url)
+        {
+            cx.emit(MangaEvent::Read { chapters: self.chapters.clone(), index: full_ix, page });
+            return;
+        }
         cx.emit(MangaEvent::Read { chapters: self.visible.clone(), index, page });
     }
 

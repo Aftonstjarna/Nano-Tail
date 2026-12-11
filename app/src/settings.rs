@@ -2115,9 +2115,16 @@ impl Render for Settings {
             )
             .child(div().flex_none().flex().gap(u(6.)).child(mode_chip("mode-ltr", "Left to right", (false, false), self.store.clone())).child(mode_chip("mode-rtl", "Right to left", (false, true), self.store.clone())).child(mode_chip("mode-vertical", "Vertical", (true, false), self.store.clone())));
         let paged_mode = !prefs.vertical_reader;
-        let double = prefs.double_page;
-        let layout_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
-            small_button(id, label, double == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.double_page = value)))
+        let (page_layout_pref, invert_double) = (prefs.page_layout, prefs.invert_double_pages);
+        let layout_chip = |id: &'static str, label: &'static str, value: crate::store::PageLayout, store: Entity<Store>| {
+            small_button(id, label, page_layout_pref == value).on_click(move |_, _, cx| {
+                store.update(cx, |s, cx| {
+                    s.edit_prefs(cx, |p| {
+                        p.page_layout = value;
+                        p.double_page = matches!(value, crate::store::PageLayout::Double);
+                    })
+                })
+            })
         };
         let page_layout = div()
             .w_full()
@@ -2136,10 +2143,18 @@ impl Render for Settings {
                     .gap(u(4.))
                     .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Page layout"))
                     .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
-                        "Show one page or two pages side by side in paged mode. Press D in the reader to toggle.",
+                        "Single page, side-by-side double pages, or automatic in landscape. Press D in the reader to toggle.",
                     )),
             )
-            .child(div().flex_none().flex().gap(u(6.)).child(layout_chip("layout-single", "Single", false, self.store.clone())).child(layout_chip("layout-double", "Double", true, self.store.clone())));
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap(u(6.))
+                    .child(layout_chip("layout-single", "Single", crate::store::PageLayout::Single, self.store.clone()))
+                    .child(layout_chip("layout-double", "Double", crate::store::PageLayout::Double, self.store.clone()))
+                    .child(layout_chip("layout-auto", "Automatic", crate::store::PageLayout::Automatic, self.store.clone())),
+            );
         let gap = prefs.page_gap;
         let gap_chips: Vec<_> = crate::reader::PAGE_GAPS
             .into_iter()
@@ -2279,6 +2294,14 @@ impl Render for Settings {
                 )
                 .child(controls)
         };
+        let invert_double_row = setting_row(
+            "Invert double pages",
+            "Swap left and right order within side-by-side double-page spreads.",
+            div().flex_none().flex().gap(u(6.)).children([(false, "Off"), (true, "On")].into_iter().enumerate().map(|(i, (on, label))| {
+                let store = self.store.clone();
+                small_button(("inv-double", i), label, invert_double == on).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.invert_double_pages = on)))
+            })),
+        );
         let tap_zones_row = setting_row(
             "Tap zones (paged)",
             "Tap regions in paged mode. Changing presets shows the guide once on next open.",
@@ -2907,6 +2930,85 @@ impl Render for Settings {
                 })
             })),
         );
+        let (nav_to_pan, zoom_anim_speed, preload_size, folder_per_manga, show_reading_mode) = (
+            prefs.navigate_to_pan,
+            prefs.double_tap_anim_speed,
+            prefs.preload_size_clamped(),
+            prefs.folder_per_manga,
+            prefs.show_reading_mode,
+        );
+        let nav_to_pan_row = setting_row(
+            "Navigate to pan",
+            "When zoomed in, tapping or pressing turn keys pans across the page before turning.",
+            div().flex_none().flex().gap(u(6.)).children([(false, "Off"), (true, "On")].into_iter().enumerate().map(|(i, (on, label))| {
+                let store = self.store.clone();
+                small_button(("nav-pan", i), label, nav_to_pan == on).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.navigate_to_pan = on)))
+            })),
+        );
+        let zoom_speed_row = setting_row(
+            "Double-tap zoom animation speed",
+            "How quickly double-tap zoom eases between zoom levels.",
+            div().flex_none().flex().gap(u(6.)).children(
+                [
+                    (crate::store::DoubleTapAnimSpeed::Normal, "Normal"),
+                    (crate::store::DoubleTapAnimSpeed::Fast, "Fast"),
+                    (crate::store::DoubleTapAnimSpeed::Off, "None"),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(i, (speed, label))| {
+                    let store = self.store.clone();
+                    small_button(("zoom-anim-speed", i), label, zoom_anim_speed == speed)
+                        .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.double_tap_anim_speed = speed)))
+                }),
+            ),
+        );
+        let preload_row = div()
+            .w_full()
+            .py(u(12.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .flex_col()
+            .gap(u(6.))
+            .child(crate::slider::slider(
+                "set-preload-size",
+                "Page preload amount",
+                preload_size as i32,
+                4,
+                20,
+                false,
+                crate::theme().primary,
+                format!("{preload_size} pages"),
+                self.slider_drag.clone(),
+                {
+                    let store = self.store.clone();
+                    Rc::new(move |v, _, cx| {
+                        let count = v.clamp(4, 20) as u8;
+                        store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.preload_size = count));
+                    })
+                },
+                None,
+            ))
+            .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
+                "How many upcoming pages stay decoded ahead of your reading position.",
+            ));
+        let show_reading_mode_row = setting_row(
+            "Show reading mode",
+            "Briefly show the active reading mode when opening a chapter.",
+            div().flex_none().flex().gap(u(6.)).children([(false, "Off"), (true, "On")].into_iter().enumerate().map(|(i, (on, label))| {
+                let store = self.store.clone();
+                small_button(("show-mode", i), label, show_reading_mode == on).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_reading_mode = on)))
+            })),
+        );
+        let folder_per_manga_row = setting_row(
+            "Save pages in series folders",
+            "Create a subfolder per series inside the export folder when saving or exporting pages.",
+            div().flex_none().flex().gap(u(6.)).children([(false, "Off"), (true, "On")].into_iter().enumerate().map(|(i, (on, label))| {
+                let store = self.store.clone();
+                small_button(("folder-per-manga", i), label, folder_per_manga == on).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.folder_per_manga = on)))
+            })),
+        );
         let export_custom = !prefs.export_dir.trim().is_empty();
         let active_export_dir = crate::store::resolve_export_dir(&prefs.export_dir).display().to_string();
         let export_dir_row = div()
@@ -3006,7 +3108,7 @@ impl Render for Settings {
             })),
         );
 
-        let (skip_read, skip_dupe) = { let p = self.store.read(cx).prefs(); (p.skip_read, p.skip_dupe) };
+        let (skip_read, skip_filtered, skip_dupe) = { let p = self.store.read(cx).prefs(); (p.skip_read, p.skip_filtered, p.skip_dupe) };
         let skip_row = div()
             .w_full()
             .py(u(14.))
@@ -3023,7 +3125,7 @@ impl Render for Settings {
                     .flex_col()
                     .gap(u(4.))
                     .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Skip chapters"))
-                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Turning between chapters steps past the chosen ones. Chapters hidden by the scanlator filter are already skipped.")),
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Turning between chapters steps past the chosen ones.")),
             )
             .child(
                 div()
@@ -3031,6 +3133,7 @@ impl Render for Settings {
                     .flex()
                     .gap(u(6.))
                     .child(small_button("skip-read", "Read", skip_read).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.skip_read = !p.skip_read)) }))
+                    .child(small_button("skip-filtered", "Filtered", skip_filtered).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.skip_filtered = !p.skip_filtered)) }))
                     .child(small_button("skip-dupe", "Duplicates", skip_dupe).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.skip_dupe = !p.skip_dupe)) })),
             );
 
@@ -4099,13 +4202,20 @@ impl Render for Settings {
             ("reading mode ltr rtl vertical paged switcher shortcut", reading.into_any_element()),
         ];
         if paged_mode {
-            reading_rows.push(("page layout single double spread paged", page_layout.into_any_element()));
+            reading_rows.push(("page layout single double automatic spread paged", page_layout.into_any_element()));
+            if page_layout_pref != crate::store::PageLayout::Single || searching {
+                reading_rows.push(("invert double pages swap spread left right", invert_double_row.into_any_element()));
+            }
         }
         reading_rows.push(("page spacing gap margins", page_spacing.into_any_element()));
         reading_rows.push(("image scale fit width height original screen paged", image_scale_row.into_any_element()));
         if paged_mode {
             reading_rows.push(("zoom start position automatic left right center", zoom_start_row.into_any_element()));
+            reading_rows.push(("navigate to pan zoomed turn arrow tap", nav_to_pan_row.into_any_element()));
         }
+        reading_rows.push(("double tap zoom animation speed normal fast none", zoom_speed_row.into_any_element()));
+        reading_rows.push(("page preload amount cache ahead pages", preload_row.into_any_element()));
+        reading_rows.push(("show reading mode toast open chapter", show_reading_mode_row.into_any_element()));
         reading_rows.push(("webtoon side padding margin long strip", padding_row.into_any_element()));
         reading_rows.push(("crop borders trim margins paged long strip", crop_row.into_any_element()));
         if paged_mode {
@@ -4128,6 +4238,7 @@ impl Render for Settings {
         reading_rows.push(("show tap zones always open guide", tap_show_row.into_any_element()));
         reading_rows.push(("long tap menu page actions export save cover", long_tap_row.into_any_element()));
         reading_rows.push(("export folder downloads save page spread directory path", export_dir_row.into_any_element()));
+        reading_rows.push(("save pages in series folders export subfolder manga", folder_per_manga_row.into_any_element()));
         reading_rows.push(("fullscreen window", fullscreen.into_any_element()));
         reading_rows.push(("reader background theme black gray white", bg_row.into_any_element()));
         reading_rows.push(("show page number counter hud", page_num_row.into_any_element()));
@@ -4149,7 +4260,7 @@ impl Render for Settings {
         reading_rows.push(("bottom bar position toolbar top left right side vertical", bar_pos_row.into_any_element()));
         reading_rows.push(("bottom bar size width height dimensions toolbar px auto", bar_size_row.into_any_element()));
         reading_rows.push(("bottom bar controls toolbar chapters mode layout spacing zoom", bar_row.into_any_element()));
-        reading_rows.push(("skip read duplicate chapters", skip_row.into_any_element()));
+        reading_rows.push(("skip read filtered duplicate chapters scanlator", skip_row.into_any_element()));
         reading_rows.push(("always show chapter transition card boundary between chapters", chapter_transition_row.into_any_element()));
         reading_rows.push(("custom brightness dimming color filter", brightness_enable_row.into_any_element()));
         if filter.custom_brightness {

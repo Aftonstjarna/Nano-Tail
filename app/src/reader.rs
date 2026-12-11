@@ -203,7 +203,8 @@ impl Reader {
             .map_or(crate::store::SeriesReadingMode::Default, |s| s.reading_mode);
         let (resolved_mode, rtl) = resolve_reading_mode(series_mode, prefs);
         let mode = if crate::demo_mode() == "vertical" { Mode::Vertical } else { resolved_mode };
-        let double_page = prefs.double_page;
+        let viewport = crate::titlebar::viewport(window);
+        let double_page = effective_double_page(prefs.page_layout, f32::from(viewport.width), f32::from(viewport.height));
         let page_gap = prefs.page_gap;
         let hint_preset = match mode {
             Mode::Paged => prefs.tap_zones,
@@ -297,6 +298,9 @@ impl Reader {
         if !this.store.read(cx).prefs().allow_screen_sleep {
             this.keep_awake(true, cx);
         }
+        if this.store.read(cx).prefs().show_reading_mode {
+            this.show_toast(reading_mode_toast_label(this.mode, this.rtl), cx);
+        }
         if crate::demo().is_some() {
             this.run_demo(window, cx);
         }
@@ -376,18 +380,24 @@ impl Reader {
         self.apply_zoom(zoom, focal, cx);
     }
 
-    /// Eases the zoom to `target` around `focal` over a short animation, as on double-tap.
+    /// Eases the zoom to `target` around `focal` over the configured animation duration, as on double-tap.
     fn animate_zoom_at(&mut self, target: f32, focal: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
         let focal = self.zoom_focal(focal, window);
         let start = self.zoom;
         let target = target.clamp(ZOOM_MIN, ZOOM_MAX);
         self.zoom_anim += 1;
+        let dur = self.store.read(cx).prefs().double_tap_anim_speed.duration_secs();
+        if dur <= 0.0 {
+            self.apply_zoom(target, focal, cx);
+            cx.notify();
+            return;
+        }
         let anim = self.zoom_anim;
         cx.spawn(async move |this, cx| {
             let began = Instant::now();
             loop {
                 cx.background_executor().timer(Duration::from_millis(16)).await;
-                let t = began.elapsed().as_secs_f32() / ZOOM_ANIM_SECS;
+                let t = began.elapsed().as_secs_f32() / dur;
                 let done = this
                     .update(cx, |this, cx| {
                         if this.zoom_anim != anim {
@@ -754,12 +764,20 @@ impl Reader {
     /// Whether advancing should step over chapter `i`, per the skip settings.
     fn skip_this(&self, i: usize, cx: &Context<Self>) -> bool {
         let prefs = self.store.read(cx).prefs();
-        if !prefs.skip_read && !prefs.skip_dupe {
+        if !prefs.skip_read && !prefs.skip_filtered && !prefs.skip_dupe {
             return false;
         }
-        if prefs.skip_read {
-            let read = self.store.read(cx).get(&self.source.id, self.manga["url"].as_str().unwrap_or_default()).map_or(false, |s| s.read_flags(&self.chapters).get(i).copied().unwrap_or(false));
-            if read {
+        if prefs.skip_read || prefs.skip_filtered {
+            let series = self.store.read(cx).get(&self.source.id, self.manga["url"].as_str().unwrap_or_default());
+            if prefs.skip_read && series.is_some_and(|s| s.read_flags(&self.chapters).get(i).copied().unwrap_or(false)) {
+                return true;
+            }
+            if prefs.skip_filtered
+                && series.is_some_and(|s| {
+                    let group = crate::store::scanlator(&self.chapters[i]);
+                    s.hidden_scanlators.iter().any(|h| h == group)
+                })
+            {
                 return true;
             }
         }
@@ -831,7 +849,9 @@ impl Reader {
     }
 
     fn save_page(&mut self, cx: &mut Context<Self>) {
-        let dir = crate::data_dir().join("saved");
+        let series_title = self.manga["title"].as_str().unwrap_or("Series");
+        let folder_per_manga = self.store.read(cx).prefs().folder_per_manga;
+        let dir = export_target_dir(&crate::data_dir().join("saved"), series_title, folder_per_manga);
         let msg = match self.page_bytes().and_then(|bytes| {
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             let ext = image_ext(&bytes);
@@ -852,11 +872,15 @@ impl Reader {
         let series_title = self.manga["title"].as_str().unwrap_or("Series").to_string();
         let chapter_name = self.chapters.get(self.chapter).and_then(|c| c["name"].as_str()).unwrap_or("Chapter").to_string();
         let page_num = self.page + 1;
-        let rtl = self.rtl;
+        let (invert_double, folder_per_manga, export_dir) = {
+            let p = self.store.read(cx).prefs();
+            (p.invert_double_pages, p.folder_per_manga, p.export_dir.clone())
+        };
+        let ltr = spread_is_ltr(self.rtl, invert_double);
         let payload = if is_spread {
             match (self.page_bytes_at(self.page), self.page_bytes_at(self.page + 1)) {
                 (Ok(first), Ok(second)) => {
-                    let (left, right) = if rtl { (second, first) } else { (first, second) };
+                    let (left, right) = if ltr { (first, second) } else { (second, first) };
                     Ok((left, Some(right)))
                 }
                 (Err(e), _) | (_, Err(e)) => Err(e),
@@ -871,7 +895,8 @@ impl Reader {
                 return;
             }
         };
-        let dir = crate::store::resolve_export_dir(&self.store.read(cx).prefs().export_dir);
+        let base_dir = crate::store::resolve_export_dir(&export_dir);
+        let dir = export_target_dir(&base_dir, &series_title, folder_per_manga);
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -988,12 +1013,10 @@ impl Reader {
         .detach();
     }
 
-    fn window(&self) -> (usize, usize) {
-        match self.mode {
-            Mode::Paged if self.double_page => (2, 5),
-            Mode::Paged => (1, 3),
-            Mode::Vertical => (2, 5), // strips are shorter than pages and scroll faster
-        }
+    fn window(&self, cx: &Context<Self>) -> (usize, usize) {
+        let ahead = self.store.read(cx).prefs().preload_size_clamped() as usize;
+        let behind = if self.mode == Mode::Paged && !self.double_page { 1 } else { 2 };
+        (behind, ahead)
     }
 
     fn page_size(&self, i: usize, cx: &Context<Self>) -> Option<(u32, u32)> {
@@ -1137,7 +1160,8 @@ impl Reader {
         if self.showing_pair_at(slot.page, cx) {
             let first = self.page_size(slot.page, cx)?;
             let second = self.page_size(slot.page + 1, cx)?;
-            let (left, right) = if self.rtl { (second, first) } else { (first, second) };
+            let ltr = spread_is_ltr(self.rtl, self.store.read(cx).prefs().invert_double_pages);
+            let (left, right) = if ltr { (first, second) } else { (second, first) };
             let gap = self.page_gap as f32;
             let (lw, rw, _) = fit_pair(left, right, gap, self.viewport);
             return Some((lw + rw + gap) * zoom);
@@ -1181,7 +1205,19 @@ impl Reader {
 
     /// Turns page `delta` and slides horizontally when `page_transitions` is enabled.
     fn turn(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.mode == Mode::Paged && self.store.read(cx).prefs().page_transitions {
+        let (page_transitions, nav_to_pan) = {
+            let p = self.store.read(cx).prefs();
+            (p.page_transitions, p.navigate_to_pan)
+        };
+        if self.mode == Mode::Paged && self.zoom > 1.01 && self.chapter_transition.is_none() && nav_to_pan
+            && let Some(cur_w) = self.item_width(self.current_item(), self.zoom, cx)
+            && let Some(next_pan) = navigate_pan_step(self.pan.x, cur_w, f32::from(self.viewport.width), delta * self.forward())
+        {
+            self.pan.x = next_pan;
+            cx.notify();
+            return;
+        }
+        if self.mode == Mode::Paged && page_transitions {
             self.go_with_slide_from(delta, 0., window, cx);
         } else {
             self.go(delta, window, cx);
@@ -1347,8 +1383,16 @@ impl Reader {
         }
     }
 
-    fn set_double_page(&mut self, double: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_page_layout(&mut self, layout: crate::store::PageLayout, window: &mut Window, cx: &mut Context<Self>) {
+        self.store.update(cx, |s, cx| {
+            s.edit_prefs(cx, |p| {
+                p.page_layout = layout;
+                p.double_page = matches!(layout, crate::store::PageLayout::Double);
+            })
+        });
+        let double = effective_double_page(layout, f32::from(self.viewport.width), f32::from(self.viewport.height));
         if self.double_page == double {
+            cx.notify();
             return;
         }
         self.double_page = double;
@@ -1357,9 +1401,13 @@ impl Reader {
         self.swiping = false;
         self.turn_slide = 0.;
         self.turn_transition = None;
-        self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.double_page = double));
         self.sync(Some(window), cx);
         cx.notify();
+    }
+
+    fn set_double_page(&mut self, double: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let layout = if double { crate::store::PageLayout::Double } else { crate::store::PageLayout::Single };
+        self.set_page_layout(layout, window, cx);
     }
 
     fn set_page_gap(&mut self, gap: u32, cx: &mut Context<Self>) {
@@ -1447,7 +1495,7 @@ impl Reader {
             return;
         }
         self.save_progress(cx);
-        let (behind, ahead) = self.window();
+        let (behind, ahead) = self.window(cx);
         let lo = self.page.saturating_sub(behind);
         let hi = (self.page + ahead).min(len - 1);
         let outside: Vec<String> = (0..len).filter(|i| *i < lo || *i > hi).map(|i| self.key(i)).collect();
@@ -1466,7 +1514,7 @@ impl Reader {
         if len == 0 || !self.inflight.is_empty() {
             return;
         }
-        let (behind, ahead) = self.window();
+        let (behind, ahead) = self.window(cx);
         let lo = self.page.saturating_sub(behind);
         let hi = (self.page + ahead).min(len - 1);
         // Only the page on screen is fetched twice, so pages pushing each other out can't loop forever
@@ -1593,7 +1641,7 @@ impl Reader {
                     return; // the chapter or mode changed, so this page was never shown
                 }
                 this.inflight.remove(&i);
-                let (behind, ahead) = this.window();
+                let (behind, ahead) = this.window(cx);
                 match result {
                     Ok(picture) if i + behind >= this.page && i <= this.page + ahead => {
                         this.stale.remove(&i);
@@ -2336,7 +2384,7 @@ impl Reader {
         let (cur_tap, cur_invert) = self.tap_config(prefs);
         let tap_always = prefs.tap_zones_always_show;
         let (wheel_turn, wheel_invert) = (prefs.wheel_turn_pages, prefs.wheel_turn_invert);
-        let (skip_read, skip_dupe) = (prefs.skip_read, prefs.skip_dupe);
+        let (skip_read, skip_filtered, skip_dupe) = (prefs.skip_read, prefs.skip_filtered, prefs.skip_dupe);
         let reader_fullscreen = prefs.reader_fullscreen;
         let (reader_background, show_page_number, page_number_pos) =
             (prefs.reader_background, prefs.show_page_number, prefs.page_number_position);
@@ -2350,6 +2398,15 @@ impl Reader {
         );
         let (split_wide, split_invert) = (prefs.split_wide_pages, prefs.split_wide_invert);
         let (page_transitions, show_chapter_transition) = (prefs.page_transitions, prefs.show_chapter_transition);
+        let (page_layout_pref, invert_double, nav_to_pan, zoom_anim_speed, preload_size, folder_per_manga, show_reading_mode) = (
+            prefs.page_layout,
+            prefs.invert_double_pages,
+            prefs.navigate_to_pan,
+            prefs.double_tap_anim_speed,
+            prefs.preload_size_clamped(),
+            prefs.folder_per_manga,
+            prefs.show_reading_mode,
+        );
         let crop_on = if paged { prefs.crop_borders_paged } else { prefs.crop_borders_vertical };
         let keep_on = !prefs.allow_screen_sleep;
         let scrubber_pos = prefs.scrubber_position;
@@ -2476,13 +2533,17 @@ impl Reader {
                     toggles.push(group(
                         "Page layout",
                         vec![
-                            chip("dlg-single".into(), "Single", !self.double_page).on_click(cx.listener(|this, _, window, cx| {
+                            chip("dlg-single".into(), "Single", page_layout_pref == crate::store::PageLayout::Single).on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.set_double_page(false, window, cx);
+                                this.set_page_layout(crate::store::PageLayout::Single, window, cx);
                             })),
-                            chip("dlg-double".into(), "Double", self.double_page).on_click(cx.listener(|this, _, window, cx| {
+                            chip("dlg-double".into(), "Double", page_layout_pref == crate::store::PageLayout::Double).on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.set_double_page(true, window, cx);
+                                this.set_page_layout(crate::store::PageLayout::Double, window, cx);
+                            })),
+                            chip("dlg-auto-layout".into(), "Automatic", page_layout_pref == crate::store::PageLayout::Automatic).on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.set_page_layout(crate::store::PageLayout::Automatic, window, cx);
                             })),
                         ],
                     ));
@@ -2500,6 +2561,20 @@ impl Reader {
                                 })),
                             ],
                         ));
+                    }
+                    if page_layout_pref != crate::store::PageLayout::Single {
+                        let inv_chips = [(false, "Off"), (true, "On")]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, (on, label))| {
+                                chip(("dlg-inv-double", i).into(), label, invert_double == on).on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.invert_double_pages = on));
+                                    cx.notify();
+                                }))
+                            })
+                            .collect();
+                        toggles.push(group("Invert double pages", inv_chips));
                     }
                 }
                 let crop_chips = [(false, "Off"), (true, "On")]
@@ -2752,12 +2827,47 @@ impl Reader {
                         toggles.push(group("Invert scroll wheel", wheel_invert_chips));
                     }
                 }
+                if paged {
+                    let nav_pan_chips = [(false, "Off"), (true, "On")]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (on, label))| {
+                            chip(("dlg-nav-pan", i).into(), label, nav_to_pan == on).on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.navigate_to_pan = on));
+                                cx.notify();
+                            }))
+                        })
+                        .collect();
+                    toggles.push(group("Navigate to pan", nav_pan_chips));
+                }
+                let zoom_speed_chips = [
+                    (crate::store::DoubleTapAnimSpeed::Normal, "Normal"),
+                    (crate::store::DoubleTapAnimSpeed::Fast, "Fast"),
+                    (crate::store::DoubleTapAnimSpeed::Off, "None"),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(i, (speed, label))| {
+                    chip(("dlg-zoom-speed", i).into(), label, zoom_anim_speed == speed).on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.double_tap_anim_speed = speed));
+                        cx.notify();
+                    }))
+                })
+                .collect();
+                toggles.push(group("Double-tap zoom speed", zoom_speed_chips));
                 toggles.push(group(
                     "Skip chapters",
                     vec![
                         chip("dlg-skip-read".into(), "Read", skip_read).on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.skip_read = !p.skip_read));
+                            cx.notify();
+                        })),
+                        chip("dlg-skip-filtered".into(), "Filtered", skip_filtered).on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.skip_filtered = !p.skip_filtered));
                             cx.notify();
                         })),
                         chip("dlg-skip-dupe".into(), "Duplicates", skip_dupe).on_click(cx.listener(|this, _, _, cx| {
@@ -3013,13 +3123,59 @@ impl Reader {
                         }))
                     })
                     .collect();
+                let show_mode_chips = [(false, "Off"), (true, "On")]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (on, label))| {
+                        chip(("dlg-show-mode", i).into(), label, show_reading_mode == on).on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_reading_mode = on));
+                            cx.notify();
+                        }))
+                    })
+                    .collect();
+                let folder_chips = [(false, "Off"), (true, "On")]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (on, label))| {
+                        chip(("dlg-folder-manga", i).into(), label, folder_per_manga == on).on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.folder_per_manga = on));
+                            cx.notify();
+                        }))
+                    })
+                    .collect();
                 col = col.child(compact_grid(vec![
                     group("Keep screen on", awake_chips),
                     group("Fullscreen on open", fullscreen_chips),
                     group("Show page number", page_num_chips),
                     group("E-ink flash", flash_chips),
                     group("Chapter transitions", ch_transition_chips),
+                    group("Show reading mode", show_mode_chips),
+                    group("Folder per manga", folder_chips),
                 ]));
+                {
+                    let e_pre = cx.entity().downgrade();
+                    col = col.child(crate::slider::slider(
+                        "dlg-preload-size",
+                        "Page preload amount",
+                        preload_size as i32,
+                        4,
+                        20,
+                        false,
+                        crate::theme().primary,
+                        format!("{preload_size} pages"),
+                        self.slider_drag.clone(),
+                        Rc::new(move |v, _, cx| {
+                            let count = v.clamp(4, 20) as u8;
+                            let _ = e_pre.update(cx, |this, cx| {
+                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.preload_size = count));
+                                cx.notify();
+                            });
+                        }),
+                        None,
+                    ));
+                }
                 if show_page_number {
                     let page_num_pos_chips = [
                         (crate::store::PageNumberPosition::BottomLeft, "Bottom left"),
@@ -3661,7 +3817,8 @@ impl Reader {
         };
         match (first, second) {
             (Some(a), Some(b)) => {
-                let (left_pic, right_pic) = if self.rtl { (b, a) } else { (a, b) };
+                let ltr = spread_is_ltr(self.rtl, self.store.read(cx).prefs().invert_double_pages);
+                let (left_pic, right_pic) = if ltr { (a, b) } else { (b, a) };
                 let base_gap = self.page_gap as f32;
                 let (lw, rw, h) = fit_pair(picture_size(&left_pic), picture_size(&right_pic), base_gap, self.viewport);
                 let (lw, rw, h, gap) = (lw * self.zoom, rw * self.zoom, h * self.zoom, base_gap * self.zoom);
@@ -3938,8 +4095,42 @@ fn is_wide((w, h): (u32, u32)) -> bool {
     w > h
 }
 
-/// Length of the double-tap zoom animation.
-const ZOOM_ANIM_SECS: f32 = 0.18;
+/// Effective double-page mode from `layout` and the current viewport dimensions.
+fn effective_double_page(layout: crate::store::PageLayout, vw: f32, vh: f32) -> bool {
+    match layout {
+        crate::store::PageLayout::Single => false,
+        crate::store::PageLayout::Double => true,
+        crate::store::PageLayout::Automatic => vw > vh,
+    }
+}
+
+/// Whether paired pages draw left-to-right (flipped by RTL or `invert_double_pages`).
+fn spread_is_ltr(rtl: bool, invert_double_pages: bool) -> bool {
+    (!rtl) ^ invert_double_pages
+}
+
+/// When zoomed horizontally past the viewport, returns the next clamped `pan.x` in `screen_dir`, or `None` at the edge.
+fn navigate_pan_step(pan_x: f32, content_w: f32, view_w: f32, screen_dir: isize) -> Option<f32> {
+    let room = ((content_w - view_w) * 0.5).max(0.);
+    if room <= 1.0 || screen_dir == 0 {
+        return None;
+    }
+    if screen_dir > 0 && pan_x > -room + 1.0 {
+        Some((pan_x - view_w).max(-room))
+    } else if screen_dir < 0 && pan_x < room - 1.0 {
+        Some((pan_x + view_w).min(room))
+    } else {
+        None
+    }
+}
+
+fn reading_mode_toast_label(mode: Mode, rtl: bool) -> &'static str {
+    match mode {
+        Mode::Vertical => "Long strip",
+        Mode::Paged if rtl => "Right to left",
+        Mode::Paged => "Left to right",
+    }
+}
 
 /// Fast start, gentle stop; `t` is clamped to `0..=1`.
 fn ease_out_cubic(t: f32) -> f32 {
@@ -4041,10 +4232,24 @@ impl Render for Reader {
         }
 
         // A newly turned page starts at its configured zoom corner/edge.
-        let (zoom_start, long_tap_menu) = {
+        let (zoom_start, long_tap_menu, page_layout) = {
             let p = self.store.read(cx).prefs();
-            (p.zoom_start, p.long_tap_menu)
+            (p.zoom_start, p.long_tap_menu, p.page_layout)
         };
+        if self.mode == Mode::Paged && page_layout == crate::store::PageLayout::Automatic {
+            let want_double = effective_double_page(page_layout, f32::from(self.viewport.width), f32::from(self.viewport.height));
+            if self.double_page != want_double {
+                self.double_page = want_double;
+                self.chapter_transition = None;
+                self.swipe_x = 0.;
+                self.swiping = false;
+                self.turn_slide = 0.;
+                self.turn_transition = None;
+                if len > 0 {
+                    self.sync(Some(window), cx);
+                }
+            }
+        }
         if self.shown != (self.chapter, self.page) {
             self.shown = (self.chapter, self.page);
             self.pan = initial_pan(zoom_start, self.rtl);
@@ -5615,6 +5820,50 @@ mod tests {
     }
 
     #[test]
+    fn paged_layout_nav_to_pan_export_folder_and_reading_mode_toast() {
+        use super::{
+            Mode, effective_double_page, export_target_dir, navigate_pan_step, reading_mode_toast_label, spread_is_ltr,
+        };
+        use crate::store::{DoubleTapAnimSpeed, PageLayout, Prefs};
+
+        assert!(!effective_double_page(PageLayout::Single, 1600., 900.));
+        assert!(effective_double_page(PageLayout::Double, 800., 1200.));
+        assert!(effective_double_page(PageLayout::Automatic, 1600., 900.));
+        assert!(!effective_double_page(PageLayout::Automatic, 800., 1200.));
+
+        assert!(spread_is_ltr(false, false));
+        assert!(!spread_is_ltr(false, true));
+        assert!(!spread_is_ltr(true, false));
+        assert!(spread_is_ltr(true, true));
+
+        // Zoomed content 1600px inside 1000px viewport -> room 300px each side.
+        assert_eq!(navigate_pan_step(300., 1600., 1000., 1), Some(-300.));
+        assert_eq!(navigate_pan_step(-300., 1600., 1000., 1), None);
+        assert_eq!(navigate_pan_step(-300., 1600., 1000., -1), Some(300.));
+        assert_eq!(navigate_pan_step(300., 1600., 1000., -1), None);
+        assert_eq!(navigate_pan_step(0., 800., 1000., 1), None);
+
+        let base = std::path::Path::new("/exports");
+        assert_eq!(export_target_dir(base, "Series: One?", false), base);
+        assert_eq!(export_target_dir(base, "Series: One?", true), base.join("Series_ One_"));
+
+        assert_eq!(reading_mode_toast_label(Mode::Paged, false), "Left to right");
+        assert_eq!(reading_mode_toast_label(Mode::Paged, true), "Right to left");
+        assert_eq!(reading_mode_toast_label(Mode::Vertical, true), "Long strip");
+
+        assert_eq!(DoubleTapAnimSpeed::Normal.duration_secs(), 0.50);
+        assert_eq!(DoubleTapAnimSpeed::Fast.duration_secs(), 0.25);
+        assert_eq!(DoubleTapAnimSpeed::Off.duration_secs(), 0.0);
+
+        let mut p = Prefs::default();
+        assert_eq!(p.preload_size_clamped(), 4);
+        p.preload_size = 2;
+        assert_eq!(p.preload_size_clamped(), 4);
+        p.preload_size = 50;
+        assert_eq!(p.preload_size_clamped(), 20);
+    }
+
+    #[test]
     fn wheel_sensitivity_scales_threshold_and_discrete_notches() {
         use super::{wheel_discrete_step, wheel_turn_threshold};
 
@@ -5662,6 +5911,14 @@ fn sanitize_filename_part(raw: &str) -> String {
     let truncated: String = trimmed.chars().take(60).collect();
     let final_part = truncated.trim_matches(|c: char| c == ' ' || c == '.');
     if final_part.is_empty() { "page".into() } else { final_part.to_string() }
+}
+
+fn export_target_dir(base: &std::path::Path, series: &str, folder_per_manga: bool) -> PathBuf {
+    if folder_per_manga {
+        base.join(sanitize_filename_part(series))
+    } else {
+        base.to_path_buf()
+    }
 }
 
 fn export_filename(series: &str, chapter: &str, first_page: usize, second_page: Option<usize>, ext: &str) -> String {

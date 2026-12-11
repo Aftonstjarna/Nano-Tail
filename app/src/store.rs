@@ -927,6 +927,38 @@ fn default_wheel_sensitivity() -> u8 {
     100
 }
 
+fn default_preload_size() -> u8 {
+    4
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum PageLayout {
+    #[default]
+    Single,
+    Double,
+    Automatic,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum DoubleTapAnimSpeed {
+    #[default]
+    Normal,
+    Fast,
+    Off,
+}
+
+impl DoubleTapAnimSpeed {
+    pub fn duration_secs(self) -> f32 {
+        match self {
+            DoubleTapAnimSpeed::Normal => 0.50,
+            DoubleTapAnimSpeed::Fast => 0.25,
+            DoubleTapAnimSpeed::Off => 0.0,
+        }
+    }
+}
+
 fn locale_is_japanese(locale: &str) -> bool {
     let first = locale.split(':').find(|s| !s.trim().is_empty()).unwrap_or_default().trim();
     let lang = first.split(['_', '-', '.', '@']).next().unwrap_or_default();
@@ -985,6 +1017,27 @@ pub struct Prefs {
     /// Paged mode shows two pages side by side when neither is a wide spread.
     #[serde(default)]
     pub double_page: bool,
+    /// Paged layout mode: single page, double page, or automatic (based on window orientation).
+    #[serde(default)]
+    pub page_layout: PageLayout,
+    /// Swaps left/right order inside double-page spreads.
+    #[serde(default)]
+    pub invert_double_pages: bool,
+    /// When zoomed in, tapping or pressing turn keys pans across the page before turning.
+    #[serde(default = "default_true")]
+    pub navigate_to_pan: bool,
+    /// Animation speed for double-tap zoom transitions.
+    #[serde(default)]
+    pub double_tap_anim_speed: DoubleTapAnimSpeed,
+    /// How many upcoming pages stay decoded ahead of the current page (`4..=20`).
+    #[serde(default = "default_preload_size")]
+    pub preload_size: u8,
+    /// Place exported/saved pages in a subfolder named after the series.
+    #[serde(default)]
+    pub folder_per_manga: bool,
+    /// Show a brief reading mode toast when opening the reader.
+    #[serde(default = "default_true")]
+    pub show_reading_mode: bool,
     /// Space in px between side-by-side pages (double mode) and stacked pages (vertical mode).
     #[serde(default)]
     pub page_gap: u32,
@@ -1026,6 +1079,9 @@ pub struct Prefs {
     /// Advancing skips chapters already marked read.
     #[serde(default)]
     pub skip_read: bool,
+    /// Advancing skips chapters hidden by the active series chapter filter.
+    #[serde(default = "default_true")]
+    pub skip_filtered: bool,
     /// Advancing skips chapters with a repeated number.
     #[serde(default)]
     pub skip_dupe: bool,
@@ -1297,6 +1353,13 @@ impl Default for Prefs {
             vertical_reader: Default::default(),
             right_to_left: true,
             double_page: Default::default(),
+            page_layout: PageLayout::Single,
+            invert_double_pages: false,
+            navigate_to_pan: true,
+            double_tap_anim_speed: DoubleTapAnimSpeed::Normal,
+            preload_size: 4,
+            folder_per_manga: false,
+            show_reading_mode: true,
             page_gap: Default::default(),
             scrubber_position: Default::default(),
             scrubber_height_pct: Default::default(),
@@ -1313,6 +1376,7 @@ impl Default for Prefs {
             crop_borders_vertical: Default::default(),
             allow_screen_sleep: Default::default(),
             skip_read: Default::default(),
+            skip_filtered: true,
             skip_dupe: Default::default(),
             wheel_turn_pages: Default::default(),
             wheel_turn_sensitivity: 100,
@@ -1448,6 +1512,10 @@ impl Prefs {
         } else {
             self.wheel_turn_sensitivity.clamp(25, 200)
         }
+    }
+
+    pub fn preload_size_clamped(&self) -> u8 {
+        if self.preload_size == 0 { 4 } else { self.preload_size.clamp(4, 20) }
     }
 
     pub fn toggle_pin(&mut self, pkg: &str) {

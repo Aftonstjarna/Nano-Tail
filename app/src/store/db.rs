@@ -398,6 +398,21 @@ fn settings(d: &Data) -> Settings {
             ("vertical_reader", flag(p.vertical_reader)),
             ("right_to_left", flag(p.right_to_left)),
             ("double_page", flag(p.double_page)),
+            ("page_layout", text(match p.page_layout {
+                crate::store::PageLayout::Single => "single",
+                crate::store::PageLayout::Double => "double",
+                crate::store::PageLayout::Automatic => "automatic",
+            })),
+            ("invert_double_pages", flag(p.invert_double_pages)),
+            ("navigate_to_pan", flag(p.navigate_to_pan)),
+            ("double_tap_anim_speed", text(match p.double_tap_anim_speed {
+                crate::store::DoubleTapAnimSpeed::Normal => "normal",
+                crate::store::DoubleTapAnimSpeed::Fast => "fast",
+                crate::store::DoubleTapAnimSpeed::Off => "off",
+            })),
+            ("preload_size", int(p.preload_size_clamped() as i64)),
+            ("folder_per_manga", flag(p.folder_per_manga)),
+            ("show_reading_mode", flag(p.show_reading_mode)),
             ("page_gap", int(p.page_gap as i64)),
             ("scrubber_position", text(match p.scrubber_position {
                 crate::store::ScrubberPosition::Auto => "auto",
@@ -434,6 +449,7 @@ fn settings(d: &Data) -> Settings {
             ("crop_borders_vertical", flag(p.crop_borders_vertical)),
             ("allow_screen_sleep", flag(p.allow_screen_sleep)),
             ("skip_read", flag(p.skip_read)),
+            ("skip_filtered", flag(p.skip_filtered)),
             ("skip_dupe", flag(p.skip_dupe)),
             ("wheel_turn_pages", flag(p.wheel_turn_pages)),
             ("wheel_turn_sensitivity", int(p.wheel_turn_sensitivity as i64)),
@@ -711,6 +727,29 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.vertical_reader = on("vertical_reader", p.vertical_reader);
     p.right_to_left = on("right_to_left", p.right_to_left);
     p.double_page = on("double_page", p.double_page);
+    p.page_layout = match scalars.get("page_layout") {
+        Some(Sql::Text(v)) if v == "double" => crate::store::PageLayout::Double,
+        Some(Sql::Text(v)) if v == "automatic" => crate::store::PageLayout::Automatic,
+        Some(Sql::Text(_)) => crate::store::PageLayout::Single,
+        _ => {
+            if p.double_page {
+                crate::store::PageLayout::Double
+            } else {
+                crate::store::PageLayout::Single
+            }
+        }
+    };
+    p.invert_double_pages = on("invert_double_pages", p.invert_double_pages);
+    p.navigate_to_pan = on("navigate_to_pan", p.navigate_to_pan);
+    p.double_tap_anim_speed = match scalars.get("double_tap_anim_speed") {
+        Some(Sql::Text(v)) if v == "fast" => crate::store::DoubleTapAnimSpeed::Fast,
+        Some(Sql::Text(v)) if v == "off" => crate::store::DoubleTapAnimSpeed::Off,
+        Some(Sql::Text(_)) => crate::store::DoubleTapAnimSpeed::Normal,
+        _ => p.double_tap_anim_speed,
+    };
+    p.preload_size = num("preload_size", p.preload_size as i64).clamp(4, 20) as u8;
+    p.folder_per_manga = on("folder_per_manga", p.folder_per_manga);
+    p.show_reading_mode = on("show_reading_mode", p.show_reading_mode);
     p.page_gap = num("page_gap", p.page_gap as i64).max(0) as u32;
     p.scrubber_position = match scalars.get("scrubber_position") {
         Some(Sql::Text(v)) if v == "bottom" => crate::store::ScrubberPosition::Bottom,
@@ -749,6 +788,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.crop_borders_vertical = on("crop_borders_vertical", p.crop_borders_vertical);
     p.allow_screen_sleep = on("allow_screen_sleep", p.allow_screen_sleep);
     p.skip_read = on("skip_read", p.skip_read);
+    p.skip_filtered = on("skip_filtered", p.skip_filtered);
     p.skip_dupe = on("skip_dupe", p.skip_dupe);
     p.wheel_turn_pages = on("wheel_turn_pages", p.wheel_turn_pages);
     p.wheel_turn_sensitivity = num("wheel_turn_sensitivity", 100).clamp(25, 200) as u8;
@@ -1552,6 +1592,13 @@ mod tests {
                 vertical_reader: true,
                 right_to_left: true,
                 double_page: true,
+                page_layout: crate::store::PageLayout::Automatic,
+                invert_double_pages: true,
+                navigate_to_pan: false,
+                double_tap_anim_speed: crate::store::DoubleTapAnimSpeed::Fast,
+                preload_size: 10,
+                folder_per_manga: true,
+                show_reading_mode: false,
                 page_gap: 16,
                 scrubber_position: crate::store::ScrubberPosition::Left,
                 scrubber_height_pct: 65,
@@ -1568,6 +1615,7 @@ mod tests {
                 crop_borders_vertical: true,
                 allow_screen_sleep: true,
                 skip_read: true,
+                skip_filtered: false,
                 skip_dupe: true,
                 wheel_turn_pages: true,
                 wheel_turn_sensitivity: 150,
@@ -1824,6 +1872,13 @@ mod tests {
         expected.prefs.download_ahead = 0;
         expected.prefs.download_filename_hash = false;
         expected.prefs.double_page = false;
+        expected.prefs.page_layout = crate::store::PageLayout::Single;
+        expected.prefs.invert_double_pages = false;
+        expected.prefs.navigate_to_pan = true;
+        expected.prefs.double_tap_anim_speed = crate::store::DoubleTapAnimSpeed::Normal;
+        expected.prefs.preload_size = 4;
+        expected.prefs.folder_per_manga = false;
+        expected.prefs.show_reading_mode = true;
         expected.prefs.page_gap = 0;
         expected.prefs.scrubber_position = crate::store::ScrubberPosition::Auto;
         expected.prefs.scrubber_height_pct = 0;
@@ -1838,6 +1893,7 @@ mod tests {
         (expected.prefs.crop_borders_paged, expected.prefs.crop_borders_vertical) = (false, false);
         expected.prefs.allow_screen_sleep = false;
         expected.prefs.skip_read = false;
+        expected.prefs.skip_filtered = true;
         expected.prefs.skip_dupe = false;
         expected.prefs.wheel_turn_pages = false;
         expected.prefs.wheel_turn_sensitivity = 100;
