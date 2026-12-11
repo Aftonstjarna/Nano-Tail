@@ -773,7 +773,6 @@ impl Root {
         let cache = cx.new(|_| ImageCache::new(images::BUDGET_BYTES));
         let updates_count = library::unread_updates_count(&store);
         let store = cx.new(|_| store);
-        sync::run(store.clone(), cx);
         set_zoom(store.read(cx).zoom());
         set_density(store.read(cx).prefs().density);
         theme::apply(&store.read(cx).prefs(), theme::system_dark(window));
@@ -851,6 +850,7 @@ impl Root {
                 })
             },
         ];
+        sync::run(store.clone(), cx);
         let tab = if demo().is_some() { Tab::Browse } else { Tab::Library };
         // NANO_TAB=library|browse|extensions|history|settings|search starts on that tab (for testing).
         let tab = match std::env::var("NANO_TAB").as_deref() {

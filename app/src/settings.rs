@@ -3108,7 +3108,7 @@ impl Render for Settings {
                 },
                 false,
             ),
-            SyncStatus::Syncing => ("Syncing…".into(), false),
+            SyncStatus::Syncing(stage) => ((*stage).into(), false),
             SyncStatus::Done(at) => (format!("Synced {}", crate::store::ago(*at, crate::store::now_ms())), false),
             SyncStatus::Failed(e) => (e.clone(), true),
         };

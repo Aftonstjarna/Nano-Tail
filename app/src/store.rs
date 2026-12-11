@@ -1513,7 +1513,7 @@ struct Data {
 #[derive(Clone)]
 pub enum SyncStatus {
     Idle,
-    Syncing,
+    Syncing(&'static str),
     Done(i64),
     Failed(String),
 }
@@ -1529,6 +1529,7 @@ pub struct Store {
     saving: bool,
     dirty: bool,
     pub sync_status: SyncStatus,
+    pub sync_run: u64,
     /// A sync was asked for while one was running
     sync_again: bool,
     /// Monotonic counter incremented on local category mutations so in-flight syncs don't clear newer changes.
@@ -1673,6 +1674,7 @@ impl Store {
             categories_gen: 0,
             sync_caps: None,
             sync_status: SyncStatus::Idle,
+            sync_run: 0,
             track_error: None,
             update: None,
             update_note: "",
@@ -1959,16 +1961,24 @@ impl Store {
         if c.host.is_empty() || c.key.is_empty() || !c.options.can_sync() {
             return None;
         }
-        if matches!(self.sync_status, SyncStatus::Syncing) {
+        if matches!(self.sync_status, SyncStatus::Syncing(_)) {
             self.sync_again = true;
             return None;
         }
         if c.device_id.is_empty() {
             c.device_id = format!("nano-{:x}-{:x}", now_ms(), std::process::id());
         }
-        self.sync_status = SyncStatus::Syncing;
+        self.sync_run = self.sync_run.wrapping_add(1);
+        self.sync_status = SyncStatus::Syncing("Syncing…");
         cx.notify();
         Some(self.data.sync.clone())
+    }
+
+    pub fn set_sync_stage(&mut self, stage: &'static str, cx: &mut Context<Self>) {
+        if matches!(self.sync_status, SyncStatus::Syncing(_)) {
+            self.sync_status = SyncStatus::Syncing(stage);
+            cx.notify();
+        }
     }
 
     /// True when another sync was asked for in the meantime

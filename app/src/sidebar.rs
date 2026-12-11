@@ -346,6 +346,7 @@ impl Root {
             text: String,
             tip: String,
             syncing: bool,
+            run: u64,
             failed: bool,
             hover_sync: bool,
         }
@@ -353,6 +354,7 @@ impl Root {
             let store = self.store.read(cx);
             let cfg = store.sync_config();
             let configured = !cfg.host.is_empty() && !cfg.key.is_empty() && cfg.options.can_sync();
+            let sync_run = store.sync_run;
             match &store.sync_status {
                 SyncStatus::Idle if configured => Some(SyncButton {
                     icon: "icons/sync.svg",
@@ -361,17 +363,19 @@ impl Root {
                     text: "Sync now".to_string(),
                     tip: "Click to sync now".to_string(),
                     syncing: false,
+                    run: sync_run,
                     failed: false,
                     hover_sync: false,
                 }),
                 SyncStatus::Idle => None,
-                SyncStatus::Syncing => Some(SyncButton {
+                SyncStatus::Syncing(stage) => Some(SyncButton {
                     icon: "icons/sync.svg",
                     icon_color: crate::theme().warning,
                     border_color: crate::theme().warning,
-                    text: "Syncing…".to_string(),
-                    tip: "Syncing…".to_string(),
+                    text: (*stage).to_string(),
+                    tip: (*stage).to_string(),
                     syncing: true,
+                    run: sync_run,
                     failed: false,
                     hover_sync: false,
                 }),
@@ -385,6 +389,7 @@ impl Root {
                         text,
                         tip,
                         syncing: false,
+                        run: sync_run,
                         failed: false,
                         hover_sync: true,
                     })
@@ -402,6 +407,7 @@ impl Root {
                         text: "Sync failed".to_string(),
                         tip,
                         syncing: false,
+                        run: sync_run,
                         failed: true,
                         hover_sync: true,
                     })
@@ -584,7 +590,7 @@ impl Root {
                         .text_color(rgb(s.icon_color));
                     let icon = if s.syncing {
                         icon.with_animation(
-                            "side-sync-spin",
+                            ("side-sync-spin", s.run),
                             Animation::new(std::time::Duration::from_millis(900)).repeat(),
                             |svg, t| svg.with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::TAU * t))),
                         )
@@ -613,6 +619,7 @@ impl Root {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
                                     crate::sync::run(this.store.clone(), cx);
+                                    cx.notify();
                                 }))
                         })
                         .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into())).into())

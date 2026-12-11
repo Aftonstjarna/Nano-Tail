@@ -1160,20 +1160,22 @@ async fn v1_pass(store: &Entity<Store>, cfg: &mut Config, cx: &mut gpui::AsyncAp
         Skip,
         Got { bytes: Vec<u8>, tag: String, remote: Msg, reply: Reply },
     }
-    let parsed = cx
-        .background_executor()
-        .spawn(async move {
-            match v1_get(&c, &etag)? {
-                V1Get::Got(bytes, tag) => {
-                    let raw = gunzip(bytes.clone())?;
-                    let remote = Msg::parse(&raw).ok_or("The server's old library file couldn't be read")?;
-                    let reply = reply_from(&remote, 0, false);
-                    Ok::<_, String>(V1Parsed::Got { bytes, tag, remote, reply })
+    let parsed = {
+        store.update(cx, |s, cx| s.set_sync_stage("Pulling…", cx));
+        cx.background_executor()
+            .spawn(async move {
+                match v1_get(&c, &etag)? {
+                    V1Get::Got(bytes, tag) => {
+                        let raw = gunzip(bytes.clone())?;
+                        let remote = Msg::parse(&raw).ok_or("The server's old library file couldn't be read")?;
+                        let reply = reply_from(&remote, 0, false);
+                        Ok::<_, String>(V1Parsed::Got { bytes, tag, remote, reply })
+                    }
+                    V1Get::Missing | V1Get::Unchanged => Ok(V1Parsed::Skip),
                 }
-                V1Get::Missing | V1Get::Unchanged => Ok(V1Parsed::Skip),
-            }
-        })
-        .await?;
+            })
+            .await?
+    };
     let V1Parsed::Got { bytes, tag, remote, reply } = parsed else { return Ok(0) };
     let taken = store.update(cx, |s, cx| s.apply_v1(&reply, opts, cx));
     cfg.v1_etag = tag.clone();
@@ -1185,6 +1187,7 @@ async fn v1_pass(store: &Entity<Store>, cfg: &mut Config, cx: &mut gpui::AsyncAp
     // The file is replaced whole, so keep the last one we saw.
     let kept = store.read_with(cx, |s, _| s.sync_dir().join("v1-before-upload.bin"));
     let c = cfg.clone();
+    store.update(cx, |s, cx| s.set_sync_stage("Uploading…", cx));
     let put = cx
         .background_executor()
         .spawn(async move {
@@ -1214,12 +1217,16 @@ async fn v1_pass(store: &Entity<Store>, cfg: &mut Config, cx: &mut gpui::AsyncAp
 pub fn run(store: Entity<Store>, cx: &mut App) {
     let Some(cfg) = store.update(cx, |s, cx| s.start_sync(cx)) else { return };
     cx.spawn(async move |cx| {
+        let started = std::time::Instant::now();
+        // Yield once so GPUI renders the Syncing state before synchronous diffing starts.
+        cx.background_executor().timer(std::time::Duration::from_millis(20)).await;
         let mut cfg = cfg;
         let opts = cfg.options;
         let result: Result<usize, String> = async {
             let caps = match store.read_with(cx, |s, _| s.cached_sync_caps(&cfg.host, &cfg.key)) {
                 Some(c) => c,
                 None => {
+                    store.update(cx, |s, cx| s.set_sync_stage("Connecting…", cx));
                     let c = {
                         let cfg = cfg.clone();
                         cx.background_executor().spawn(async move { fetch_capabilities(&cfg) }).await?
@@ -1241,6 +1248,7 @@ pub fn run(store: Entity<Store>, cx: &mut App) {
             let mut taken = 0;
             let dirty = store.read_with(cx, |s, _| s.sync_dirty(opts));
             if cfg.cursor == 0 || !dirty {
+                store.update(cx, |s, cx| s.set_sync_stage("Pulling…", cx));
                 let (c, prev_cursor) = (cfg.clone(), cfg.cursor);
                 if let Some(reply) = cx.background_executor().spawn(async move { snapshot(&c, prev_cursor) }).await? {
                     cfg.cursor = reply.cursor;
@@ -1256,6 +1264,7 @@ pub fn run(store: Entity<Store>, cx: &mut App) {
                 }
             }
             if store.read_with(cx, |s, _| s.sync_dirty(opts)) {
+                store.update(cx, |s, cx| s.set_sync_stage("Uploading…", cx));
                 let (body, sent, deleted_uids, deleted_names, cat_gen) = store.read_with(cx, |s, _| s.sync_outgoing(false, opts));
                 let sent_count = sent.len();
                 let deleted_count = deleted_uids.len();
@@ -1324,6 +1333,7 @@ pub fn run(store: Entity<Store>, cx: &mut App) {
                     ),
                 );
                 if full_requested {
+                    store.update(cx, |s, cx| s.set_sync_stage("Uploading…", cx));
                     let (full_body, full_sent, _, _, _) = store.read_with(cx, |s, _| s.sync_outgoing(true, opts));
                     let full_reply = cx
                         .background_executor()
@@ -1350,6 +1360,12 @@ pub fn run(store: Entity<Store>, cx: &mut App) {
         .await;
         if let Err(ref e) = result {
             crate::logs::push(crate::logs::LogLevel::Warn, "sync", format!("sync failed: {e}"));
+        }
+        let min_visible = std::time::Duration::from_millis(650);
+        if let Some(rem) = min_visible.checked_sub(started.elapsed())
+            && !rem.is_zero()
+        {
+            cx.background_executor().timer(rem).await;
         }
         if store.update(cx, |s, cx| s.finish_sync(result, cx)) {
             cx.update(|cx| run(store, cx));
