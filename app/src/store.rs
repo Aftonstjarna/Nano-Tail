@@ -658,6 +658,12 @@ impl Store {
             category_ids.insert(category.order, category.id);
         }
 
+        let category_orders: HashMap<i64, i64> = data
+            .categories
+            .iter()
+            .map(|category| (category.id, category.order))
+            .collect();
+
         // Convert the series' category references from orders to IDs.
         for series in &mut data.series {
             series.categories = series
@@ -671,12 +677,22 @@ impl Store {
                 for category in &mut meta.sent.categories {
                     *category += 1;
                 }
+
+                meta.sent.category_orders = meta.sent.categories
+                    .iter()
+                    .filter_map(|id| category_orders.get(id).copied())
+                    .collect();
             }
 
             if let Some(meta) = &mut series.sync1 {
                 for category in &mut meta.sent.categories {
                     *category += 1;
                 }
+
+                meta.sent.category_orders = meta.sent.categories
+                    .iter()
+                    .filter_map(|id| category_orders.get(id).copied())
+                    .collect();
             }
         }
 
@@ -2118,4 +2134,13 @@ fn old_json_category_orders_are_migrated_to_ids() {
     );
 
     assert_eq!(migrated.prefs.nsfw_categories, vec![3]);
+    assert_eq!(
+        migrated.series[0].sync.as_ref().unwrap().sent.category_orders,
+        vec![0, 2]
+    );
+
+    assert_eq!(
+        migrated.series[0].sync1.as_ref().unwrap().sent.category_orders,
+        vec![0, 2]
+    );
 }

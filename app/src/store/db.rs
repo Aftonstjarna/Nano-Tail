@@ -74,6 +74,12 @@ const MIGRATIONS: &[&str] = &[
         category_order INTEGER NOT NULL,
         PRIMARY KEY (key, kind, pos)
     ) WITHOUT ROWID;
+
+    INSERT INTO sent_category_orders (key, kind, pos, category_order)
+    SELECT sc.key, sc.kind, sc.pos, c.sort
+    FROM series_categories sc
+    JOIN categories c ON c.id = sc.category
+    WHERE sc.kind != 0;
     ",
 ];
 
