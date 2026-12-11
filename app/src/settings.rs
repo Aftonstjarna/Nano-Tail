@@ -2388,6 +2388,23 @@ impl Render for Settings {
                 small_button(("split-order", i), label, split_invert == inv).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.split_wide_invert = inv)))
             })),
         );
+        let (page_transitions, show_chapter_transition) = (prefs.page_transitions, prefs.show_chapter_transition);
+        let page_transitions_row = setting_row(
+            "Animate page transitions",
+            "Slide between pages when tapping, scrolling, or turning with the keyboard.",
+            div().flex_none().flex().gap(u(6.)).children([(false, "Off"), (true, "On")].into_iter().enumerate().map(|(i, (on, label))| {
+                let store = self.store.clone();
+                small_button(("page-transitions", i), label, page_transitions == on).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.page_transitions = on)))
+            })),
+        );
+        let chapter_transition_row = setting_row(
+            "Always show chapter transition",
+            "Show a chapter transition card between chapters in paged mode.",
+            div().flex_none().flex().gap(u(6.)).children([(false, "Off"), (true, "On")].into_iter().enumerate().map(|(i, (on, label))| {
+                let store = self.store.clone();
+                small_button(("chapter-transition", i), label, show_chapter_transition == on).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_chapter_transition = on)))
+            })),
+        );
         let full = self.store.read(cx).prefs().reader_fullscreen;
         let full_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
             small_button(id, label, full == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_fullscreen = value)))
@@ -4097,6 +4114,9 @@ impl Render for Settings {
                 reading_rows.push(("split order invert wide spreads", split_invert_row.into_any_element()));
             }
         }
+        if paged_mode || searching {
+            reading_rows.push(("animate page transitions slide swipe paged turn", page_transitions_row.into_any_element()));
+        }
         reading_rows.push(("scrubber position bottom left right auto", scrubber_pos_row.into_any_element()));
         if scrubber_pos != crate::store::ScrubberPosition::Bottom {
             reading_rows.push(("scrubber height length vertical", scrubber_height_row.into_any_element()));
@@ -4130,6 +4150,7 @@ impl Render for Settings {
         reading_rows.push(("bottom bar size width height dimensions toolbar px auto", bar_size_row.into_any_element()));
         reading_rows.push(("bottom bar controls toolbar chapters mode layout spacing zoom", bar_row.into_any_element()));
         reading_rows.push(("skip read duplicate chapters", skip_row.into_any_element()));
+        reading_rows.push(("always show chapter transition card boundary between chapters", chapter_transition_row.into_any_element()));
         reading_rows.push(("custom brightness dimming color filter", brightness_enable_row.into_any_element()));
         if filter.custom_brightness {
             reading_rows.push(("brightness slider dim dimming color filter", brightness_slider_row.into_any_element()));

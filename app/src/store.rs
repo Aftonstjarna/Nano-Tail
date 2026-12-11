@@ -1038,6 +1038,12 @@ pub struct Prefs {
     /// Reverses scroll wheel page-turn direction.
     #[serde(default)]
     pub wheel_turn_invert: bool,
+    /// Animate horizontal slide transitions between pages in paged mode.
+    #[serde(default = "default_true")]
+    pub page_transitions: bool,
+    /// Always show a chapter transition card between chapters in paged mode.
+    #[serde(default = "default_true")]
+    pub show_chapter_transition: bool,
     #[serde(default)]
     pub reader_bar_position: ReaderBarPosition,
     /// Custom reader toolbar width in logical pixels (`0` = automatic).
@@ -1311,6 +1317,8 @@ impl Default for Prefs {
             wheel_turn_pages: Default::default(),
             wheel_turn_sensitivity: 100,
             wheel_turn_invert: Default::default(),
+            page_transitions: true,
+            show_chapter_transition: true,
             reader_bar_position: Default::default(),
             reader_bar_width: 0,
             reader_bar_height: 0,

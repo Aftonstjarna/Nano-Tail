@@ -7,8 +7,8 @@ use crate::store::{Progress, Store, now_ms};
 use crate::{Source, drop_images, pill};
 use gpui::{
     Animation, AnimationExt, AnyElement, Bounds, ClickEvent, Context, DispatchPhase, Entity, EventEmitter,
-    FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollEvent, ScrollSource,
+    FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollEvent, ScrollSource,
     ScrollStrategy, SharedString, Size, StatefulInteractiveElement, Styled, StyledImage, TouchDragEvent, TouchPhase,
     UniformListScrollHandle, Window, canvas, div, img, list, point, prelude::FluentBuilder, px, relative, rgb,
     uniform_list,
@@ -29,7 +29,6 @@ const WHEEL_STEP: f32 = 80.;
 const ZOOM_MIN: f32 = 0.5;
 const ZOOM_MAX: f32 = 3.;
 const ZOOM_STEP: f32 = 0.25;
-const SWIPE_PAGE_GAP: f32 = 16.;
 pub const PAGE_GAPS: [(u32, &str); 4] = [(0, "None"), (8, "Small"), (16, "Medium"), (24, "Large")];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -45,11 +44,32 @@ struct PageSlot {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChapterTransitionEdge {
+    Prev,
+    Next,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PagedItem {
+    PrevTransition,
+    Page(PageSlot),
+    NextTransition,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PagedStep {
+    Stay,
+    Item(PagedItem),
+    OpenPrevChapter,
+    OpenNextChapter,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SlideTransition {
-    /// Companion slot shown alongside the current page during `turn_slide`
-    /// (outgoing slot on a committed turn, or peeking neighbor on spring-back).
-    companion: PageSlot,
-    /// Which side of the current slot the companion sits on: `1` = right, `-1` = left.
+    /// Companion item shown alongside the current item during `turn_slide`
+    /// (outgoing item on a committed turn, or peeking neighbor on spring-back).
+    companion: PagedItem,
+    /// Which side of the current item the companion sits on: `1` = right, `-1` = left.
     side: i8,
 }
 
@@ -145,6 +165,8 @@ pub struct Reader {
     _awake: Option<gpui::ActivityGuard>,
     /// Showing the second half of a split wide spread.
     split_second: bool,
+    /// Active inline chapter transition card in paged mode (`Prev` or `Next`).
+    chapter_transition: Option<ChapterTransitionEdge>,
     /// Last pixel-affecting filter applied to decoded pages.
     applied_filter: crate::store::ReaderFilter,
     /// Active slider id while dragging in reader settings.
@@ -248,6 +270,7 @@ impl Reader {
             zoom_anim: 0,
             _awake: None,
             split_second: false,
+            chapter_transition: None,
             applied_filter: prefs.reader_filter,
             slider_drag: Rc::new(Cell::new(None)),
             flash_armed: false,
@@ -446,10 +469,10 @@ impl Reader {
                     }
                     TouchPhase::Moved if self.swiping => {
                         self.swipe_x += f32::from(delta.x);
-                        let cur = PageSlot { page: self.page, split_second: self.split_second };
+                        let cur = self.current_item();
                         let max_drag = swipe_companion(self.swipe_x, self.forward())
-                            .and_then(|(_, d)| self.adjacent_slot(d, cx))
-                            .map(|comp| self.slot_stride(cur, comp, cx))
+                            .and_then(|(_, d)| self.adjacent_item(d, cx))
+                            .map(|comp| self.item_stride(cur, comp, cx))
                             .unwrap_or_else(|| (f32::from(self.viewport.width) * 0.4).max(140.));
                         self.swipe_x = self.swipe_x.clamp(-max_drag, max_drag);
                     }
@@ -499,7 +522,7 @@ impl Reader {
                 if let Some(dir) = wheel_discrete_dir(dx, dy, forward, wheel_invert)
                     && let Some(turn) = wheel_discrete_step(&mut self.wheel_accum, dir, wheel_sens)
                 {
-                    self.go_with_slide_from(turn, 0., window, cx);
+                    self.turn(turn, window, cx);
                 }
             } else {
                 if ev.touch_phase == TouchPhase::Started || self.wheel_at.elapsed() > Duration::from_millis(250) {
@@ -522,7 +545,7 @@ impl Reader {
                     self.wheel_accum = 0.;
                     self.wheel_gen += 1;
                 } else {
-                    let preview_max = (f32::from(self.viewport.width) * 0.25).clamp(80., 280.);
+                    let preview_max = (f32::from(self.viewport.width) * 0.35).clamp(120., 400.);
                     self.swipe_x = (-(self.wheel_accum / threshold) * preview_max * forward as f32).clamp(-preview_max, preview_max);
                     self.turn_slide = 0.;
                     self.turn_transition = None;
@@ -614,6 +637,7 @@ impl Reader {
         self.pages.clear();
         self.page = 0;
         self.split_second = false;
+        self.chapter_transition = None;
         self.stale.clear();
         self.inflight.clear();
         self.generation += 1;
@@ -1056,7 +1080,54 @@ impl Reader {
     }
 
     fn swipe_gap(&self) -> f32 {
-        (self.page_gap as f32).max(SWIPE_PAGE_GAP)
+        self.page_gap as f32
+    }
+
+    fn current_item(&self) -> PagedItem {
+        match self.chapter_transition {
+            Some(ChapterTransitionEdge::Prev) => PagedItem::PrevTransition,
+            Some(ChapterTransitionEdge::Next) => PagedItem::NextTransition,
+            None => PagedItem::Page(PageSlot { page: self.page, split_second: self.split_second }),
+        }
+    }
+
+    fn transition_target_and_gap(&self, edge: ChapterTransitionEdge, cx: &Context<Self>) -> (Option<usize>, usize) {
+        match edge {
+            ChapterTransitionEdge::Prev => {
+                let target = self.next_skippable(self.chapter, 1, cx);
+                let gap = target.map_or(0, |t| calculate_chapter_gap(self.chapter_number(self.chapter), self.chapter_number(t)));
+                (target, gap)
+            }
+            ChapterTransitionEdge::Next => {
+                let target = self.next_skippable(self.chapter, -1, cx);
+                let gap = target.map_or(0, |t| calculate_chapter_gap(self.chapter_number(t), self.chapter_number(self.chapter)));
+                (target, gap)
+            }
+        }
+    }
+
+    fn has_transition_card(&self, edge: ChapterTransitionEdge, cx: &Context<Self>) -> bool {
+        let always = self.store.read(cx).prefs().show_chapter_transition;
+        let (target, gap) = self.transition_target_and_gap(edge, cx);
+        should_show_transition_card(always, target.is_some(), gap)
+    }
+
+    fn adjacent_item(&self, delta: isize, cx: &Context<Self>) -> Option<PagedItem> {
+        if self.mode != Mode::Paged || self.pages.is_empty() || delta == 0 {
+            return None;
+        }
+        let next_in_chapter = if self.chapter_transition.is_none() { self.adjacent_slot(delta, cx) } else { None };
+        match step_paged_item(
+            self.current_item(),
+            PageSlot { page: self.page, split_second: self.split_second },
+            delta,
+            next_in_chapter,
+            self.has_transition_card(ChapterTransitionEdge::Prev, cx),
+            self.has_transition_card(ChapterTransitionEdge::Next, cx),
+        ) {
+            PagedStep::Item(item) => Some(item),
+            _ => None,
+        }
     }
 
     fn slot_width(&self, slot: PageSlot, zoom: f32, cx: &Context<Self>) -> Option<f32> {
@@ -1081,10 +1152,17 @@ impl Reader {
         }
     }
 
-    fn slot_stride(&self, a: PageSlot, b: PageSlot, cx: &Context<Self>) -> f32 {
+    fn item_width(&self, item: PagedItem, zoom: f32, cx: &Context<Self>) -> Option<f32> {
+        match item {
+            PagedItem::Page(slot) => self.slot_width(slot, zoom, cx),
+            PagedItem::PrevTransition | PagedItem::NextTransition => Some(f32::from(self.viewport.width).min(460.)),
+        }
+    }
+
+    fn item_stride(&self, a: PagedItem, b: PagedItem, cx: &Context<Self>) -> f32 {
         let vw = f32::from(self.viewport.width);
-        let wa = self.slot_width(a, self.zoom, cx);
-        let wb = self.slot_width(b, self.zoom, cx);
+        let wa = self.item_width(a, self.zoom, cx);
+        let wb = self.item_width(b, self.zoom, cx);
         let fallback = (vw * 0.6).max(1.);
         let wa = wa.or(wb).unwrap_or(fallback);
         let wb = wb.unwrap_or(wa);
@@ -1098,19 +1176,28 @@ impl Reader {
         self.turn_slide = self.swipe_x;
         self.turn_slide_at = Instant::now();
         self.turn_transition = swipe_companion(self.swipe_x, self.forward())
-            .and_then(|(side, delta)| self.adjacent_slot(delta, cx).map(|companion| SlideTransition { companion, side }));
+            .and_then(|(side, delta)| self.adjacent_item(delta, cx).map(|companion| SlideTransition { companion, side }));
     }
 
-    /// Turns page `delta` and smoothly slides from `drag_x` to center while keeping the outgoing page visible.
+    /// Turns page `delta` and slides horizontally when `page_transitions` is enabled.
+    fn turn(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == Mode::Paged && self.store.read(cx).prefs().page_transitions {
+            self.go_with_slide_from(delta, 0., window, cx);
+        } else {
+            self.go(delta, window, cx);
+        }
+    }
+
+    /// Turns page `delta` and smoothly slides from `drag_x` to center while keeping the outgoing item visible.
     fn go_with_slide_from(&mut self, delta: isize, drag_x: f32, window: &mut Window, cx: &mut Context<Self>) {
-        let before = PageSlot { page: self.page, split_second: self.split_second };
+        let before = self.current_item();
         let before_chapter = self.chapter;
-        let before_w = self.slot_width(before, self.zoom, cx);
+        let before_w = self.item_width(before, self.zoom, cx);
         self.go(delta, window, cx);
-        if self.chapter == before_chapter && (self.page, self.split_second) != (before.page, before.split_second) {
-            let after = PageSlot { page: self.page, split_second: self.split_second };
+        let after = self.current_item();
+        if self.chapter == before_chapter && after != before {
             let vw = f32::from(self.viewport.width);
-            let after_w = self.slot_width(after, self.zoom, cx);
+            let after_w = self.item_width(after, self.zoom, cx);
             let fallback = (vw * 0.6).max(1.);
             let wa = after_w.or(before_w).unwrap_or(fallback);
             let wb = before_w.unwrap_or(wa);
@@ -1131,6 +1218,62 @@ impl Reader {
     fn go(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
         self.turn_slide = 0.;
         self.turn_transition = None;
+        if self.pages.is_empty() || delta == 0 {
+            return;
+        }
+        if self.mode == Mode::Paged {
+            let cur_slot = PageSlot { page: self.page, split_second: self.split_second };
+            let next_in_chapter = if self.chapter_transition.is_none() { self.adjacent_slot(delta, cx) } else { None };
+            match step_paged_item(
+                self.current_item(),
+                cur_slot,
+                delta,
+                next_in_chapter,
+                self.has_transition_card(ChapterTransitionEdge::Prev, cx),
+                self.has_transition_card(ChapterTransitionEdge::Next, cx),
+            ) {
+                PagedStep::Item(PagedItem::PrevTransition) => {
+                    self.chapter_transition = Some(ChapterTransitionEdge::Prev);
+                    if self.next_skippable(self.chapter, 1, cx).is_none() {
+                        self.show_chrome(Duration::from_secs(5), cx);
+                    }
+                    cx.notify();
+                    return;
+                }
+                PagedStep::Item(PagedItem::NextTransition) => {
+                    self.chapter_transition = Some(ChapterTransitionEdge::Next);
+                    if self.next_skippable(self.chapter, -1, cx).is_none() {
+                        self.show_chrome(Duration::from_secs(5), cx);
+                    }
+                    cx.notify();
+                    return;
+                }
+                PagedStep::Item(PagedItem::Page(slot)) if self.chapter_transition.is_some() => {
+                    self.chapter_transition = None;
+                    self.page = slot.page;
+                    self.split_second = slot.split_second;
+                    self.sync(Some(window), cx);
+                    cx.notify();
+                    return;
+                }
+                PagedStep::OpenPrevChapter => {
+                    if let Some(n) = self.next_skippable(self.chapter, 1, cx) {
+                        self.chapter_transition = None;
+                        self.open_chapter(n, usize::MAX, cx);
+                    }
+                    return;
+                }
+                PagedStep::OpenNextChapter => {
+                    if let Some(n) = self.next_skippable(self.chapter, -1, cx) {
+                        self.chapter_transition = None;
+                        self.open_chapter(n, 0, cx);
+                    }
+                    return;
+                }
+                PagedStep::Stay => return,
+                PagedStep::Item(PagedItem::Page(_)) => {}
+            }
+        }
         if self.splits(self.page, cx) {
             if delta > 0 && !self.split_second {
                 self.split_second = true;
@@ -1192,6 +1335,7 @@ impl Reader {
         self.inflight.clear();
         self.generation += 1;
         self.split_second = false;
+        self.chapter_transition = None;
         self.sync(Some(window), cx);
     }
 
@@ -1208,6 +1352,7 @@ impl Reader {
             return;
         }
         self.double_page = double;
+        self.chapter_transition = None;
         self.swipe_x = 0.;
         self.swiping = false;
         self.turn_slide = 0.;
@@ -1260,6 +1405,7 @@ impl Reader {
     fn apply_mode_switch(&mut self, new_mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         self.release_all(Some(window), cx);
         self.mode = new_mode;
+        self.chapter_transition = None;
         self.stale.clear();
         self.inflight.clear();
         self.generation += 1;
@@ -1497,7 +1643,7 @@ impl Reader {
             f32::from(pos.x - bounds.origin.x) / f32::from(bounds.size.width)
         };
         let i = scrub_index(t, n);
-        if i == self.page {
+        if i == self.page && self.chapter_transition.is_none() {
             return;
         }
         self.scrub_tick += 1;
@@ -1505,6 +1651,7 @@ impl Reader {
             Mode::Paged => {
                 self.page = i;
                 self.split_second = false;
+                self.chapter_transition = None;
                 self.swipe_x = 0.;
                 self.swiping = false;
                 self.turn_slide = 0.;
@@ -2202,6 +2349,7 @@ impl Reader {
             prefs.flash_color,
         );
         let (split_wide, split_invert) = (prefs.split_wide_pages, prefs.split_wide_invert);
+        let (page_transitions, show_chapter_transition) = (prefs.page_transitions, prefs.show_chapter_transition);
         let crop_on = if paged { prefs.crop_borders_paged } else { prefs.crop_borders_vertical };
         let keep_on = !prefs.allow_screen_sleep;
         let scrubber_pos = prefs.scrubber_position;
@@ -2404,6 +2552,18 @@ impl Reader {
                             .collect();
                         toggles.push(group("Split order", order_chips));
                     }
+                    let transition_chips = [(false, "Off"), (true, "On")]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (on, label))| {
+                            chip(("dlg-page-trans", i).into(), label, page_transitions == on).on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.page_transitions = on));
+                                cx.notify();
+                            }))
+                        })
+                        .collect();
+                    toggles.push(group("Animate page transitions", transition_chips));
                 }
                 col = col.child(compact_grid(toggles));
                 if show_gap {
@@ -2842,11 +3002,23 @@ impl Reader {
                         }))
                     })
                     .collect();
+                let ch_transition_chips = [(false, "Off"), (true, "On")]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (on, label))| {
+                        chip(("dlg-ch-trans", i).into(), label, show_chapter_transition == on).on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_chapter_transition = on));
+                            cx.notify();
+                        }))
+                    })
+                    .collect();
                 col = col.child(compact_grid(vec![
                     group("Keep screen on", awake_chips),
                     group("Fullscreen on open", fullscreen_chips),
                     group("Show page number", page_num_chips),
                     group("E-ink flash", flash_chips),
+                    group("Chapter transitions", ch_transition_chips),
                 ]));
                 if show_page_number {
                     let page_num_pos_chips = [
@@ -3276,10 +3448,10 @@ impl Reader {
             (Mode::Paged, "d") => self.set_double_page(!self.double_page, window, cx),
             (Mode::Paged, "right") if ev.keystroke.modifiers.shift => self.step_single(self.forward(), window, cx),
             (Mode::Paged, "left") if ev.keystroke.modifiers.shift => self.step_single(-self.forward(), window, cx),
-            (Mode::Paged, "right") => self.go(self.forward(), window, cx),
-            (Mode::Paged, "left") => self.go(-self.forward(), window, cx),
-            (Mode::Paged, "space" | "pagedown" | "down") => self.go(1, window, cx),
-            (Mode::Paged, "pageup" | "up") => self.go(-1, window, cx),
+            (Mode::Paged, "right") => self.turn(self.forward(), window, cx),
+            (Mode::Paged, "left") => self.turn(-self.forward(), window, cx),
+            (Mode::Paged, "space" | "pagedown" | "down") => self.turn(1, window, cx),
+            (Mode::Paged, "pageup" | "up") => self.turn(-1, window, cx),
             (Mode::Vertical, "left") => self.prev_chapter(cx),
             (Mode::Vertical, "right") => self.next_chapter(cx),
             (Mode::Vertical, "down") => self.glide_by(KEY_STEP, cx),
@@ -3369,6 +3541,112 @@ impl Reader {
             eprintln!("demo done");
         })
         .detach();
+    }
+
+    fn render_chapter_transition_card(&self, edge: ChapterTransitionEdge, reader_bg: crate::store::ReaderBackground, cx: &Context<Self>) -> (AnyElement, f32, f32) {
+        let vw = f32::from(self.viewport.width);
+        let card_w = (vw - 32.).clamp(200., 460.);
+        let card_h = 260.;
+        let fg = reader_fg_color(reader_bg, crate::theme().on_surface);
+        let muted = reader_fg_color(reader_bg, crate::theme().on_surface_variant);
+        let cur = &self.chapters[self.chapter];
+        let (target_ix, gap) = self.transition_target_and_gap(edge, cx);
+        let target = target_ix.map(|i| &self.chapters[i]);
+
+        let chapter_block = |header: &'static str, ch: &Value| {
+            let name = ch["name"].as_str().unwrap_or("Chapter").to_string();
+            let scanlator = ch["scanlator"].as_str().unwrap_or_default().trim().to_string();
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(crate::u(4.))
+                .child(div().text_size(crate::u(15.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(fg)).child(header))
+                .child(div().text_size(crate::u(14.)).text_color(rgb(fg)).child(name))
+                .when(!scanlator.is_empty(), |d| d.child(div().text_size(crate::u(12.)).text_color(rgb(muted)).child(scanlator)))
+                .into_any_element()
+        };
+
+        let notice_card = |badge: &'static str, accent: u32, text: String| {
+            div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .px(crate::u(16.))
+                        .py(crate::u(12.))
+                        .rounded(crate::u(12.))
+                        .border_1()
+                        .border_color(rgb(crate::theme().outline))
+                        .bg(rgb(crate::theme().surface_container))
+                        .flex()
+                        .items_center()
+                        .gap(crate::u(12.))
+                        .child(
+                            div()
+                                .w(crate::u(20.))
+                                .h(crate::u(20.))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(rgb(accent))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(crate::u(12.))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(accent))
+                                .child(badge),
+                        )
+                        .child(div().text_size(crate::u(14.)).text_color(rgb(crate::theme().on_surface)).child(text)),
+                )
+                .into_any_element()
+        };
+
+        let gap_msg = if gap == 1 { "Missing 1 chapter".to_string() } else { format!("Missing {gap} chapters") };
+        let (top_el, bottom_el) = match edge {
+            ChapterTransitionEdge::Next => (
+                chapter_block("Finished:", cur),
+                match target {
+                    Some(t) => chapter_block("Next:", t),
+                    None => notice_card("i", crate::theme().primary, "There's no next chapter".to_string()),
+                },
+            ),
+            ChapterTransitionEdge::Prev => (
+                match target {
+                    Some(t) => chapter_block("Previous:", t),
+                    None => notice_card("i", crate::theme().primary, "There's no previous chapter".to_string()),
+                },
+                chapter_block("Current:", cur),
+            ),
+        };
+
+        let el = div()
+            .w(px(card_w))
+            .px(crate::u(24.))
+            .py(crate::u(20.))
+            .flex()
+            .flex_col()
+            .gap(crate::u(20.))
+            .child(top_el)
+            .when(target.is_some() && gap > 0, |d| d.child(notice_card("!", crate::theme().warning, gap_msg)))
+            .child(bottom_el)
+            .into_any_element();
+        (el, card_w, card_h)
+    }
+
+    fn render_paged_item(
+        &self,
+        item: PagedItem,
+        grayscale: bool,
+        reader_bg: crate::store::ReaderBackground,
+        cx: &mut Context<Self>,
+    ) -> Option<(AnyElement, f32, f32)> {
+        match item {
+            PagedItem::Page(slot) => self.render_paged_slot(slot, grayscale, cx),
+            PagedItem::PrevTransition => Some(self.render_chapter_transition_card(ChapterTransitionEdge::Prev, reader_bg, cx)),
+            PagedItem::NextTransition => Some(self.render_chapter_transition_card(ChapterTransitionEdge::Next, reader_bg, cx)),
+        }
     }
 
     fn render_paged_slot(&self, slot: PageSlot, grayscale: bool, cx: &mut Context<Self>) -> Option<(AnyElement, f32, f32)> {
@@ -3475,6 +3753,50 @@ fn turn_slide_from_drag(drag_x: f32, dir: isize, forward: isize, stride: f32) ->
         if rem * sign <= 0. { 0. } else { rem }
     } else {
         sign * stride
+    }
+}
+
+/// Counts integer chapters missing between `higher` and `lower` (matches Animetail's `calculateChapterGap`).
+fn calculate_chapter_gap(higher: f64, lower: f64) -> usize {
+    if higher < 0.0 || lower < 0.0 {
+        return 0;
+    }
+    (higher.floor() as i64 - lower.floor() as i64 - 1).max(0) as usize
+}
+
+fn should_show_transition_card(always: bool, has_target: bool, gap: usize) -> bool {
+    always || !has_target || gap > 0
+}
+
+fn step_paged_item(
+    current: PagedItem,
+    current_slot: PageSlot,
+    delta: isize,
+    next_in_chapter: Option<PageSlot>,
+    show_prev_card: bool,
+    show_next_card: bool,
+) -> PagedStep {
+    if delta == 0 {
+        return PagedStep::Stay;
+    }
+    match current {
+        PagedItem::Page(_) => {
+            if let Some(slot) = next_in_chapter {
+                PagedStep::Item(PagedItem::Page(slot))
+            } else if delta > 0 {
+                if show_next_card { PagedStep::Item(PagedItem::NextTransition) } else { PagedStep::OpenNextChapter }
+            } else if show_prev_card {
+                PagedStep::Item(PagedItem::PrevTransition)
+            } else {
+                PagedStep::OpenPrevChapter
+            }
+        }
+        PagedItem::NextTransition => {
+            if delta < 0 { PagedStep::Item(PagedItem::Page(current_slot)) } else { PagedStep::OpenNextChapter }
+        }
+        PagedItem::PrevTransition => {
+            if delta > 0 { PagedStep::Item(PagedItem::Page(current_slot)) } else { PagedStep::OpenPrevChapter }
+        }
     }
 }
 
@@ -3748,15 +4070,18 @@ impl Render for Reader {
             }
         }
 
-        let grayscale = self.store.read(cx).prefs().reader_filter.grayscale;
+        let (grayscale, reader_bg) = {
+            let p = self.store.read(cx).prefs();
+            (p.reader_filter.grayscale, p.reader_background)
+        };
         let body: AnyElement = match self.mode {
             Mode::Paged => {
-                let current_slot = PageSlot { page: self.page, split_second: self.split_second };
+                let current_item = self.current_item();
                 let x_off = self.swipe_x + self.turn_slide;
                 let companion_info = if self.zoom <= 1.01 && len > 0 {
                     if self.swipe_x.abs() >= 0.5 {
                         swipe_companion(self.swipe_x, self.forward())
-                            .and_then(|(side, delta)| self.adjacent_slot(delta, cx).map(|comp| (side, comp)))
+                            .and_then(|(side, delta)| self.adjacent_item(delta, cx).map(|comp| (side, comp)))
                     } else if self.turn_slide != 0. {
                         self.turn_transition.map(|t| (t.side, t.companion))
                     } else {
@@ -3767,8 +4092,8 @@ impl Render for Reader {
                 };
                 let vw = f32::from(self.viewport.width);
                 let vh = f32::from(self.viewport.height);
-                let current = self.render_paged_slot(current_slot, grayscale, cx);
-                let companion = companion_info.map(|(side, slot)| (side, self.render_paged_slot(slot, grayscale, cx)));
+                let current = if len == 0 { None } else { self.render_paged_item(current_item, grayscale, reader_bg, cx) };
+                let companion = companion_info.map(|(side, item)| (side, self.render_paged_item(item, grayscale, reader_bg, cx)));
                 match (current, companion) {
                     (Some((cur_el, cur_w, cur_h)), comp) => {
                         self.pan.x = clamp_pan(self.pan.x, cur_w, vw);
@@ -4000,13 +4325,13 @@ impl Render for Reader {
                                     this.chrome_gen += 1;
                                     cx.notify();
                                 }
-                                TapAction::Prev => this.go(-this.forward(), window, cx),
-                                TapAction::Next => this.go(this.forward(), window, cx),
+                                TapAction::Prev => this.turn(-this.forward(), window, cx),
+                                TapAction::Next => this.turn(this.forward(), window, cx),
                             }
                         } else {
                             match action {
-                                TapAction::Prev => this.go(-this.forward(), window, cx),
-                                TapAction::Next => this.go(this.forward(), window, cx),
+                                TapAction::Prev => this.turn(-this.forward(), window, cx),
+                                TapAction::Next => this.turn(this.forward(), window, cx),
                                 TapAction::Menu => this.toggle_chrome(cx),
                             }
                         }
@@ -4973,6 +5298,68 @@ mod tests {
             Some(PageSlot { page: 2, split_second: true })
         );
         assert_eq!(step_slot(4, false, 1, 6, true, false, true, None, None, false), None);
+    }
+
+    #[test]
+    fn chapter_gap_and_transition_card_visibility_match_animetail() {
+        use super::{calculate_chapter_gap, should_show_transition_card};
+
+        assert_eq!(calculate_chapter_gap(11.0, 10.0), 0);
+        assert_eq!(calculate_chapter_gap(13.0, 10.0), 2);
+        assert_eq!(calculate_chapter_gap(11.2, 10.5), 0);
+        assert_eq!(calculate_chapter_gap(-1.0, 10.0), 0);
+        assert_eq!(calculate_chapter_gap(10.0, -1.0), 0);
+
+        assert!(should_show_transition_card(true, true, 0));
+        assert!(should_show_transition_card(false, false, 0));
+        assert!(should_show_transition_card(false, true, 2));
+        assert!(!should_show_transition_card(false, true, 0));
+    }
+
+    #[test]
+    fn step_paged_item_handles_chapter_transition_cards_and_return() {
+        use super::{PageSlot, PagedItem, PagedStep, step_paged_item};
+
+        let last = PageSlot { page: 4, split_second: false };
+        let first = PageSlot { page: 0, split_second: false };
+
+        // Past last page stops on NextTransition when transition cards are shown, then steps back or opens next chapter.
+        assert_eq!(
+            step_paged_item(PagedItem::Page(last), last, 1, None, true, true),
+            PagedStep::Item(PagedItem::NextTransition)
+        );
+        assert_eq!(
+            step_paged_item(PagedItem::NextTransition, last, -1, None, true, true),
+            PagedStep::Item(PagedItem::Page(last))
+        );
+        assert_eq!(
+            step_paged_item(PagedItem::NextTransition, last, 1, None, true, true),
+            PagedStep::OpenNextChapter
+        );
+
+        // Before page 0 stops on PrevTransition when transition cards are shown, then steps back or opens prev chapter.
+        assert_eq!(
+            step_paged_item(PagedItem::Page(first), first, -1, None, true, true),
+            PagedStep::Item(PagedItem::PrevTransition)
+        );
+        assert_eq!(
+            step_paged_item(PagedItem::PrevTransition, first, 1, None, true, true),
+            PagedStep::Item(PagedItem::Page(first))
+        );
+        assert_eq!(
+            step_paged_item(PagedItem::PrevTransition, first, -1, None, true, true),
+            PagedStep::OpenPrevChapter
+        );
+
+        // Skipping transition cards when disabled and consecutive jumps straight to chapter open.
+        assert_eq!(
+            step_paged_item(PagedItem::Page(last), last, 1, None, false, false),
+            PagedStep::OpenNextChapter
+        );
+        assert_eq!(
+            step_paged_item(PagedItem::Page(first), first, -1, None, false, false),
+            PagedStep::OpenPrevChapter
+        );
     }
 
     #[test]

@@ -438,6 +438,8 @@ fn settings(d: &Data) -> Settings {
             ("wheel_turn_pages", flag(p.wheel_turn_pages)),
             ("wheel_turn_sensitivity", int(p.wheel_turn_sensitivity as i64)),
             ("wheel_turn_invert", flag(p.wheel_turn_invert)),
+            ("page_transitions", flag(p.page_transitions)),
+            ("show_chapter_transition", flag(p.show_chapter_transition)),
             ("reader_bar_position", text(match p.reader_bar_position {
                 crate::store::ReaderBarPosition::Bottom => "bottom",
                 crate::store::ReaderBarPosition::Top => "top",
@@ -751,6 +753,8 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.wheel_turn_pages = on("wheel_turn_pages", p.wheel_turn_pages);
     p.wheel_turn_sensitivity = num("wheel_turn_sensitivity", 100).clamp(25, 200) as u8;
     p.wheel_turn_invert = on("wheel_turn_invert", p.wheel_turn_invert);
+    p.page_transitions = on("page_transitions", p.page_transitions);
+    p.show_chapter_transition = on("show_chapter_transition", p.show_chapter_transition);
     p.reader_bar_position = match scalars.get("reader_bar_position") {
         Some(Sql::Text(v)) if v == "top" => crate::store::ReaderBarPosition::Top,
         Some(Sql::Text(v)) if v == "left" => crate::store::ReaderBarPosition::Left,
@@ -1568,6 +1572,8 @@ mod tests {
                 wheel_turn_pages: true,
                 wheel_turn_sensitivity: 150,
                 wheel_turn_invert: true,
+                page_transitions: false,
+                show_chapter_transition: false,
                 reader_bar_position: crate::store::ReaderBarPosition::Left,
                 reader_bar_width: 480,
                 reader_bar_height: 56,
@@ -1836,6 +1842,8 @@ mod tests {
         expected.prefs.wheel_turn_pages = false;
         expected.prefs.wheel_turn_sensitivity = 100;
         expected.prefs.wheel_turn_invert = false;
+        expected.prefs.page_transitions = true;
+        expected.prefs.show_chapter_transition = true;
         expected.prefs.reader_bar_position = crate::store::ReaderBarPosition::Bottom;
         expected.prefs.reader_bar_width = 0;
         expected.prefs.reader_bar_height = 0;
