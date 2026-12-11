@@ -544,6 +544,9 @@ fn settings(d: &Data) -> Settings {
             list(key, "", values);
         }
     }
+    if !d.pending_deleted_category_uids.is_empty() {
+        list("pending_deleted_category_uids", "", d.pending_deleted_category_uids.iter().map(|c| int(*c)).collect());
+    }
     if !p.nsfw_categories.is_empty() {
         list("nsfw_categories", "", p.nsfw_categories.iter().map(|c| int(*c)).collect());
     }
@@ -833,6 +836,11 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
             "incognito_extensions" => d.prefs.incognito_extensions.extend(word()),
             "untrusted_extensions" => d.prefs.untrusted_extensions.extend(word()),
             "deleted_categories" => d.deleted_categories.extend(word()),
+            "pending_deleted_category_uids" => {
+                if let Sql::Integer(c) = value {
+                    d.pending_deleted_category_uids.push(c);
+                }
+            }
             "nsfw_categories" => {
                 if let Sql::Integer(c) = value {
                     d.prefs.nsfw_categories.push(c);
@@ -1549,6 +1557,7 @@ mod tests {
             categories: vec![Category { name: "Reading".into(), order: 1, flags: 2, uid: 3, version: 4 }],
             categories_changed: true,
             deleted_categories: vec!["Old".into(), "Older".into()],
+            pending_deleted_category_uids: vec![9, 10],
             trackers: [(1, Login { access: "a".into(), refresh: "r".into(), expires: 16, user: "u".into(), user_id: 17, score_format: "POINT_100".into() })].into(),
         }
     }
@@ -1744,6 +1753,7 @@ mod tests {
         expected.prefs.flash_color = crate::store::FlashColor::Black;
         expected.prefs.long_tap_menu = true;
         expected.prefs.export_dir.clear();
+        expected.pending_deleted_category_uids.clear();
         for l in expected.trackers.values_mut() {
             l.score_format.clear();
         }

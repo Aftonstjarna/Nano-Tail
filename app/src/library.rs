@@ -1581,6 +1581,7 @@ impl Library {
                             this.category = None;
                         }
                         this.store.update(cx, |s, cx| s.remove_category(order, cx));
+                        crate::sync::run(this.store.clone(), cx);
                         this.relayout = true;
                         cx.notify();
                     })))
@@ -1691,6 +1692,7 @@ impl Library {
                 Some(order) => self.store.update(cx, |s, cx| s.rename_category(order, &name, cx)),
                 None => self.store.update(cx, |s, cx| s.add_category(&name, cx)),
             }
+            crate::sync::run(self.store.clone(), cx);
             self.relayout = true;
         }
         cx.notify();
