@@ -683,7 +683,22 @@ impl gpui::Render for Downloads {
             (n, f) => format!("{n} in queue · {f} failed"),
         };
         let button = |id: &'static str, label: &'static str| {
-            div().id(id).h(u(32.)).px(u(14.)).rounded(u(16.)).border_1().border_color(rgb(crate::theme().outline)).flex().items_center().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).cursor_pointer().hover(|s| s.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(crate::theme().on_surface))).child(label)
+            let touch = crate::density() == crate::store::Density::Touch;
+            let icon_only = touch && label.chars().count() == 1;
+            div()
+                .id(id)
+                .when(icon_only, |d| d.size(u(40.)).rounded_full().text_size(u(15.)))
+                .when(touch && !icon_only, |d| d.h(u(40.)).min_w(u(40.)).px(u(16.)).rounded_full().text_size(u(13.)))
+                .when(!touch, |d| d.h(u(32.)).px(u(14.)).rounded(u(16.)).text_size(u(13.)))
+                .border_1()
+                .border_color(rgb(crate::theme().outline))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(rgb(crate::theme().on_surface_variant))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(crate::theme().on_surface)))
+                .child(label)
         };
         let rows = self.queue.iter().enumerate().map(|(i, job)| {
             let url = job.url();

@@ -160,7 +160,7 @@ impl Render for Banner {
                 div()
                     .id("update-hide")
                     .ml(px(-6.))
-                    .size(u(30.))
+                    .size(u(if crate::density() == crate::store::Density::Touch { 36. } else { 30. }))
                     .flex()
                     .items_center()
                     .justify_center()

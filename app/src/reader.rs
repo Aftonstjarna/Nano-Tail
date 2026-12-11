@@ -4961,6 +4961,7 @@ impl Render for Reader {
         let show_gap_btn = show_gap && prefs.reader_bar_shows(crate::store::ReaderBarButton::PageGap);
         let show_zoom = prefs.reader_bar_shows(crate::store::ReaderBarButton::Zoom);
         let vert_w = bar_w_opt.unwrap_or(124.);
+        let touch = crate::density() == crate::store::Density::Touch;
         let btn_h = if vertical_bar {
             if let Some(h) = bar_h_opt {
                 let mut rows = 3usize;
@@ -4991,10 +4992,12 @@ impl Render for Reader {
             }
         } else if let Some(h) = bar_h_opt {
             if bar_w_opt.is_some() && h > 56. { 36. } else { (h - 10.).clamp(24., 64.) }
+        } else if touch {
+            40.
         } else {
             36.
         };
-        let btn_r = (btn_h * 0.5).min(18.);
+        let btn_r = (btn_h * 0.5).min(20.);
         let btn_px = if vertical_bar {
             if vert_w < 84. { 2. } else if vert_w < 110. { 4. } else { 10. }
         } else {
@@ -5019,14 +5022,17 @@ impl Render for Reader {
         };
         let actions_btn = div()
             .id("page-actions")
-            .h(crate::u(btn_h))
-            .px(crate::u(btn_px))
-            .rounded(crate::u(btn_r))
+            .when(!vertical_bar && touch, |d| d.size(crate::u(btn_h)).rounded_full().justify_center().text_size(crate::u(16.)))
+            .when(vertical_bar || !touch, |d| {
+                d.h(crate::u(btn_h))
+                    .px(crate::u(btn_px))
+                    .rounded(crate::u(btn_r))
+                    .when(vertical_bar, |d| d.justify_center())
+                    .text_size(crate::u(btn_text))
+            })
             .overflow_hidden()
             .flex()
             .items_center()
-            .when(vertical_bar, |d| d.justify_center())
-            .text_size(crate::u(btn_text))
             .cursor_pointer()
             .text_color(rgb(crate::theme().on_surface_variant))
             .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
@@ -5288,8 +5294,26 @@ impl Render for Reader {
                 if any_left {
                     bar = bar.child(sep());
                 }
+                let zoom_btn = |id: &'static str, glyph: &'static str| {
+                    if touch {
+                        div()
+                            .id(id)
+                            .size(crate::u(btn_h))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(crate::u(15.))
+                            .cursor_pointer()
+                            .text_color(rgb(crate::theme().on_surface_variant))
+                            .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
+                            .child(glyph)
+                    } else {
+                        mode_button(id, glyph, false)
+                    }
+                };
                 bar = bar
-                    .child(mode_button("zoom-out", "−", false).when(self.zoom <= self.min_zoom(cx), |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
+                    .child(zoom_btn("zoom-out", "−").when(self.zoom <= self.min_zoom(cx), |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
                         this.set_zoom(this.zoom - ZOOM_STEP, cx)
                     })))
@@ -5297,7 +5321,7 @@ impl Render for Reader {
                         cx.stop_propagation();
                         this.set_zoom(1., cx)
                     })))
-                    .child(mode_button("zoom-in", "+", false).when(self.zoom >= ZOOM_MAX, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
+                    .child(zoom_btn("zoom-in", "+").when(self.zoom >= ZOOM_MAX, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
                         this.set_zoom(this.zoom + ZOOM_STEP, cx)
                     })));

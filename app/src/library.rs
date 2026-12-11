@@ -725,7 +725,7 @@ pub(crate) fn shelf_arrow(
         .child(
             div()
                 .id(id)
-                .size(u(28.))
+                .size(u(if crate::density() == crate::store::Density::Touch { 38. } else { 28. }))
                 .rounded_full()
                 .flex()
                 .items_center()
@@ -1567,16 +1567,16 @@ impl Library {
             };
             tabs.push(self.category_tab(slot, label, count, tab_id, active_order, cx));
         }
+        let touch = crate::density() == crate::store::Density::Touch;
         let add = div()
             .id("cat-tab-add")
             .flex_none()
-            .h(u(44.))
-            .px(u(14.))
+            .when(touch, |d| d.size(u(40.)).mb(u(2.)).rounded_full().text_size(u(20.)))
+            .when(!touch, |d| d.h(u(44.)).px(u(14.)).text_size(u(18.)))
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .text_size(u(18.))
             .text_color(rgb(crate::theme().on_surface_variant))
             .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(crate::theme().on_surface)))
             .on_click(cx.listener(|this, _, window, cx| this.open_cat_edit(None, window, cx)))

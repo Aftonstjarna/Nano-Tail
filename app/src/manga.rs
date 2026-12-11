@@ -1022,13 +1022,13 @@ impl MangaView {
                             .when(!selecting, |d| d.children(self.download_badge(i, cx)))
                             .child(mono(div()).flex_none().w(u(DATE_W)).text_color(rgb(if read { crate::theme().on_surface_faint } else { crate::theme().on_surface_variant })).child(date))
                             .when(!selecting, |d| {
+                                let touch = crate::density() == crate::store::Density::Touch;
                                 d.child(
                                     div()
                                         .id(("more", i))
                                         .flex_none()
-                                        .w(u(24.))
-                                        .h(u(24.))
-                                        .rounded(u(6.))
+                                        .when(touch, |d| d.size(u(36.)).rounded_full())
+                                        .when(!touch, |d| d.w(u(24.)).h(u(24.)).rounded(u(6.)))
                                         .flex()
                                         .items_center()
                                         .justify_center()
@@ -1380,7 +1380,8 @@ impl MangaView {
                     .gap_3()
                     .child(mono(div()).flex_1().min_w_0().truncate().text_size(u(11.)).text_color(rgb(crate::theme().primary_text)).child(kicker))
                     .when(self.source.installed && !self.local, |d| {
-                        let icon = gpui::svg().path("icons/refresh.svg").size(u(15.)).text_color(rgb(crate::theme().on_surface_variant)).group_hover("refresh", |s| s.text_color(rgb(crate::theme().on_surface)));
+                        let touch = crate::density() == crate::store::Density::Touch;
+                        let icon = gpui::svg().path("icons/refresh.svg").size(u(if touch { 18. } else { 15. })).text_color(rgb(crate::theme().on_surface_variant)).group_hover("refresh", |s| s.text_color(rgb(crate::theme().on_surface)));
                         let icon = if updating {
                             icon.with_animation("refresh-spin", Animation::new(std::time::Duration::from_millis(900)).repeat(), |s, t| {
                                 s.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::TAU * t)))
@@ -1394,8 +1395,9 @@ impl MangaView {
                                 .id("refresh")
                                 .group("refresh")
                                 .flex_none()
-                                .size(u(30.))
-                                .rounded(u(15.))
+                                .size(u(if touch { 40. } else { 30. }))
+                                .when(touch, |d| d.rounded_full())
+                                .when(!touch, |d| d.rounded(u(15.)))
                                 .border_1()
                                 .border_color(rgb(crate::theme().outline))
                                 .flex()
@@ -1411,8 +1413,9 @@ impl MangaView {
                         div()
                             .id("close")
                             .flex_none()
-                            .size(u(30.))
-                            .rounded(u(15.))
+                            .size(u(if crate::density() == crate::store::Density::Touch { 40. } else { 30. }))
+                            .when(crate::density() == crate::store::Density::Touch, |d| d.rounded_full().text_size(u(16.)))
+                            .when(crate::density() != crate::store::Density::Touch, |d| d.rounded(u(15.)))
                             .border_1()
                             .border_color(rgb(crate::theme().outline))
                             .flex()

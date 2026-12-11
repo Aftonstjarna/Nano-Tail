@@ -773,23 +773,80 @@ pub fn chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: 
         .child(label.into())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SmallButtonMetrics {
+    height: f32,
+    fixed_width: Option<f32>,
+    min_width: Option<f32>,
+    pad_x: f32,
+    font_size: f32,
+    circular_radius: bool,
+}
+
+fn small_button_metrics(label: &str, density: crate::store::Density) -> SmallButtonMetrics {
+    if density == crate::store::Density::Classic {
+        return SmallButtonMetrics {
+            height: 30.,
+            fixed_width: None,
+            min_width: None,
+            pad_x: 14.,
+            font_size: 13.,
+            circular_radius: false,
+        };
+    }
+    let h = crate::chip_height();
+    let chars = label.chars().count();
+    match chars {
+        1 => SmallButtonMetrics {
+            height: h,
+            fixed_width: Some(h),
+            min_width: None,
+            pad_x: 0.,
+            font_size: 15.,
+            circular_radius: true,
+        },
+        2..=3 => SmallButtonMetrics {
+            height: h,
+            fixed_width: None,
+            min_width: Some(h),
+            pad_x: 8.,
+            font_size: 13.,
+            circular_radius: true,
+        },
+        _ => SmallButtonMetrics {
+            height: h,
+            fixed_width: None,
+            min_width: Some(h),
+            pad_x: 16.,
+            font_size: 13.,
+            circular_radius: true,
+        },
+    }
+}
+
 pub fn small_button(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>, primary: bool) -> gpui::Stateful<gpui::Div> {
+    let label: SharedString = label.into();
+    let m = small_button_metrics(label.as_ref(), crate::density());
     div()
         .id(id)
         .flex_none()
-        .h(u(30.))
-        .px(u(14.))
-        .rounded(u(15.))
+        .h(u(m.height))
+        .when_some(m.fixed_width, |d, w| d.w(u(w)))
+        .when_some(m.min_width, |d, w| d.min_w(u(w)))
+        .when(m.pad_x > 0., |d| d.px(u(m.pad_x)))
+        .when(m.circular_radius, |d| d.rounded_full())
+        .when(!m.circular_radius, |d| d.rounded(u(m.height * 0.5)))
         .flex()
         .items_center()
-        .text_size(u(13.))
+        .justify_center()
+        .text_size(u(m.font_size))
         .cursor_pointer()
         .border_1()
         .border_color(rgb(crate::theme().outline))
         .text_color(rgb(if primary { crate::theme().primary_text } else { crate::theme().on_surface_variant }))
         .font_weight(if primary { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
         .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
-        .child(label.into())
+        .child(label)
 }
 
 fn row_key(e: &Ext) -> String {
@@ -997,5 +1054,42 @@ impl Render for Catalog {
             .child(body)
             .children(self.settings.as_ref().map(|(v, _)| v.clone()))
             .children(self.local_drawer(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::small_button_metrics;
+    use crate::store::Density;
+
+    #[test]
+    fn small_button_metrics_uses_circles_in_touch_mode() {
+        let classic = small_button_metrics("↑", Density::Classic);
+        assert_eq!(classic.height, 30.);
+        assert_eq!(classic.fixed_width, None);
+        assert_eq!(classic.pad_x, 14.);
+        assert!(!classic.circular_radius);
+
+        let touch_glyph = small_button_metrics("↑", Density::Touch);
+        assert_eq!(touch_glyph.height, 40.);
+        assert_eq!(touch_glyph.fixed_width, Some(40.));
+        assert_eq!(touch_glyph.pad_x, 0.);
+        assert!(touch_glyph.circular_radius);
+
+        for short in ["On", "Off"] {
+            let m = small_button_metrics(short, Density::Touch);
+            assert_eq!(m.height, 40.);
+            assert_eq!(m.min_width, Some(40.));
+            assert_eq!(m.pad_x, 8.);
+            assert!(m.circular_radius);
+        }
+
+        for wide in ["", "Delete"] {
+            let m = small_button_metrics(wide, Density::Touch);
+            assert_eq!(m.height, 40.);
+            assert_eq!(m.min_width, Some(40.));
+            assert_eq!(m.pad_x, 16.);
+            assert!(m.circular_radius);
+        }
     }
 }

@@ -1116,7 +1116,7 @@ impl Root {
                 .child(
                     div()
                         .id("sync-toast-close")
-                        .size(u(28.))
+                        .size(u(if density() == crate::store::Density::Touch { 34. } else { 28. }))
                         .flex()
                         .items_center()
                         .justify_center()
