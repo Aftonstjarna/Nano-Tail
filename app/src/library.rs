@@ -3401,6 +3401,33 @@ impl Render for Library {
                 .right_0()
                 .child(self.toolbar_row(true, cx))
         });
+        let jump_top = show_jump_to_top(self.list.logical_scroll_top()).then(|| {
+            div()
+                .id("lib-scroll-top")
+                .occlude()
+                .absolute()
+                .bottom(u(24.))
+                .right(u(24.))
+                .size(u(44.))
+                .rounded_full()
+                .bg(rgb(crate::theme().surface_container_high))
+                .border_1()
+                .border_color(rgb(crate::theme().outline))
+                .shadow_lg()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)).border_color(rgb(crate::theme().primary)))
+                .tooltip(|_, cx| cx.new(|_| crate::Tip("Back to top".into())).into())
+                .child(gpui::svg().path("icons/arrow-up.svg").size(u(20.)).text_color(rgb(crate::theme().on_surface)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.list.scroll_to(gpui::ListOffset { item_ix: 0, offset_in_item: px(0.) });
+                    this.controls_sticky = false;
+                    cx.notify();
+                }))
+        });
         let this = cx.entity();
         div()
             .size_full()
@@ -3408,12 +3435,17 @@ impl Render for Library {
             .pb(u(24.))
             .child(list(self.list.clone(), move |ix, _window, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
             .children(sticky_bar)
+            .children(jump_top)
             .children(dialog)
     }
 }
 
 fn is_controls_sticky(top: gpui::ListOffset, controls_ix: usize) -> bool {
     top.item_ix > controls_ix || (top.item_ix == controls_ix && top.offset_in_item > px(0.))
+}
+
+fn show_jump_to_top(top: gpui::ListOffset) -> bool {
+    top.item_ix >= 2 || (top.item_ix == 1 && top.offset_in_item > px(80.))
 }
 
 #[cfg(test)]
@@ -3652,6 +3684,15 @@ mod tests {
         assert!(!super::is_controls_sticky(ListOffset { item_ix: 3, offset_in_item: px(0.) }, controls_ix));
         assert!(super::is_controls_sticky(ListOffset { item_ix: 3, offset_in_item: px(1.) }, controls_ix));
         assert!(super::is_controls_sticky(ListOffset { item_ix: 4, offset_in_item: px(0.) }, controls_ix));
+    }
+
+    #[test]
+    fn jump_to_top_appears_after_scrolling_down() {
+        use gpui::{ListOffset, px};
+        assert!(!super::show_jump_to_top(ListOffset { item_ix: 0, offset_in_item: px(0.) }));
+        assert!(!super::show_jump_to_top(ListOffset { item_ix: 1, offset_in_item: px(40.) }));
+        assert!(super::show_jump_to_top(ListOffset { item_ix: 1, offset_in_item: px(81.) }));
+        assert!(super::show_jump_to_top(ListOffset { item_ix: 2, offset_in_item: px(0.) }));
     }
 }
 
