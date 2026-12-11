@@ -29,12 +29,28 @@ const WHEEL_STEP: f32 = 80.;
 const ZOOM_MIN: f32 = 0.5;
 const ZOOM_MAX: f32 = 3.;
 const ZOOM_STEP: f32 = 0.25;
+const SWIPE_PAGE_GAP: f32 = 16.;
 pub const PAGE_GAPS: [(u32, &str); 4] = [(0, "None"), (8, "Small"), (16, "Medium"), (24, "Large")];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mode {
     Paged,
     Vertical,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PageSlot {
+    page: usize,
+    split_second: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SlideTransition {
+    /// Companion slot shown alongside the current page during `turn_slide`
+    /// (outgoing slot on a committed turn, or peeking neighbor on spring-back).
+    companion: PageSlot,
+    /// Which side of the current slot the companion sits on: `1` = right, `-1` = left.
+    side: i8,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -113,6 +129,7 @@ pub struct Reader {
     /// Remaining horizontal slide-in / spring-back offset after turning or cancelling a swipe.
     turn_slide: f32,
     turn_slide_at: Instant,
+    turn_transition: Option<SlideTransition>,
     /// Accumulated scroll delta and generation timer for smooth wheel/trackpad page turning.
     wheel_accum: f32,
     wheel_at: Instant,
@@ -221,6 +238,7 @@ impl Reader {
             swiping: false,
             turn_slide: 0.,
             turn_slide_at: Instant::now(),
+            turn_transition: None,
             wheel_accum: 0.,
             wheel_at: Instant::now(),
             wheel_gen: 0,
@@ -376,6 +394,7 @@ impl Reader {
         self.swipe_x = 0.;
         self.swiping = false;
         self.turn_slide = 0.;
+        self.turn_transition = None;
         self.wheel_accum = 0.;
         if self.mode == Mode::Vertical {
             self.strip.remeasure();
@@ -422,30 +441,32 @@ impl Reader {
                     TouchPhase::Started => {
                         self.swiping = true;
                         self.turn_slide = 0.;
+                        self.turn_transition = None;
                         self.swipe_x = f32::from(delta.x);
                     }
                     TouchPhase::Moved if self.swiping => {
                         self.swipe_x += f32::from(delta.x);
+                        let cur = PageSlot { page: self.page, split_second: self.split_second };
+                        let max_drag = swipe_companion(self.swipe_x, self.forward())
+                            .and_then(|(_, d)| self.adjacent_slot(d, cx))
+                            .map(|comp| self.slot_stride(cur, comp, cx))
+                            .unwrap_or_else(|| (f32::from(self.viewport.width) * 0.4).max(140.));
+                        self.swipe_x = self.swipe_x.clamp(-max_drag, max_drag);
                     }
                     TouchPhase::Ended if self.swiping => {
                         if let Some(dir) = swipe_delta(self.swipe_x, f32::from(self.viewport.width), self.forward()) {
+                            let drag_x = self.swipe_x;
                             self.swipe_x = 0.;
                             self.swiping = false;
-                            self.go_with_slide(dir, window, cx);
+                            self.go_with_slide_from(dir, drag_x, window, cx);
                         } else {
-                            if self.swipe_x.abs() >= 0.5 {
-                                self.turn_slide = self.swipe_x;
-                                self.turn_slide_at = Instant::now();
-                            }
+                            self.start_spring_back(cx);
                             self.swipe_x = 0.;
                             self.swiping = false;
                         }
                     }
                     TouchPhase::Cancelled => {
-                        if self.swipe_x.abs() >= 0.5 {
-                            self.turn_slide = self.swipe_x;
-                            self.turn_slide_at = Instant::now();
-                        }
+                        self.start_spring_back(cx);
                         self.swipe_x = 0.;
                         self.swiping = false;
                     }
@@ -478,7 +499,7 @@ impl Reader {
                 if let Some(dir) = wheel_discrete_dir(dx, dy, forward, wheel_invert)
                     && let Some(turn) = wheel_discrete_step(&mut self.wheel_accum, dir, wheel_sens)
                 {
-                    self.go_with_slide(turn, window, cx);
+                    self.go_with_slide_from(turn, 0., window, cx);
                 }
             } else {
                 if ev.touch_phase == TouchPhase::Started || self.wheel_at.elapsed() > Duration::from_millis(250) {
@@ -490,32 +511,28 @@ impl Reader {
                 let threshold = wheel_turn_threshold(f32::from(self.viewport.width), wheel_sens);
                 if self.wheel_accum.abs() >= threshold {
                     let dir = if self.wheel_accum > 0. { 1 } else { -1 };
+                    let drag_x = self.swipe_x;
                     self.wheel_accum = 0.;
                     self.swipe_x = 0.;
                     self.wheel_gen += 1;
-                    self.go_with_slide(dir, window, cx);
+                    self.go_with_slide_from(dir, drag_x, window, cx);
                 } else if matches!(ev.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-                    if self.swipe_x.abs() >= 0.5 {
-                        self.turn_slide = self.swipe_x;
-                        self.turn_slide_at = Instant::now();
-                    }
+                    self.start_spring_back(cx);
                     self.swipe_x = 0.;
                     self.wheel_accum = 0.;
                     self.wheel_gen += 1;
                 } else {
-                    let preview_max = (f32::from(self.viewport.width) * 0.15).clamp(48., 140.);
+                    let preview_max = (f32::from(self.viewport.width) * 0.25).clamp(80., 280.);
                     self.swipe_x = (-(self.wheel_accum / threshold) * preview_max * forward as f32).clamp(-preview_max, preview_max);
                     self.turn_slide = 0.;
+                    self.turn_transition = None;
                     self.wheel_gen += 1;
                     let generation = self.wheel_gen;
                     cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(Duration::from_millis(180)).await;
                         let _ = this.update(cx, |this, cx| {
                             if this.wheel_gen == generation && !this.swiping {
-                                if this.swipe_x.abs() >= 0.5 {
-                                    this.turn_slide = this.swipe_x;
-                                    this.turn_slide_at = Instant::now();
-                                }
+                                this.start_spring_back(cx);
                                 this.swipe_x = 0.;
                                 this.wheel_accum = 0.;
                                 cx.notify();
@@ -604,6 +621,7 @@ impl Reader {
         self.swipe_x = 0.;
         self.swiping = false;
         self.turn_slide = 0.;
+        self.turn_transition = None;
         self.wheel_accum = 0.;
         self.pinch_pos = None;
         self.strip.reset(0);
@@ -961,12 +979,17 @@ impl Reader {
         self.cache.read(cx).size_of(&self.key(i))
     }
 
-    /// Whether `self.page` is paired side by side with `self.page + 1`.
-    fn showing_pair(&self, cx: &Context<Self>) -> bool {
+    /// Whether `page` is paired side by side with `page + 1`.
+    fn showing_pair_at(&self, page: usize, cx: &Context<Self>) -> bool {
         self.mode == Mode::Paged
             && self.double_page
-            && self.page + 1 < self.pages.len()
-            && can_pair(self.page_size(self.page, cx), self.page_size(self.page + 1, cx))
+            && page + 1 < self.pages.len()
+            && can_pair(self.page_size(page, cx), self.page_size(page + 1, cx))
+    }
+
+    /// Whether `self.page` is paired side by side with `self.page + 1`.
+    fn showing_pair(&self, cx: &Context<Self>) -> bool {
+        self.showing_pair_at(self.page, cx)
     }
 
     fn last_visible(&self, cx: &Context<Self>) -> usize {
@@ -977,6 +1000,8 @@ impl Reader {
         if self.pages.is_empty() {
             return;
         }
+        self.turn_slide = 0.;
+        self.turn_transition = None;
         let next = self.page as isize + delta;
         if next < 0 {
             if let Some(n) = self.next_skippable(self.chapter, 1, cx) {
@@ -993,25 +1018,119 @@ impl Reader {
     }
 
     /// Whether page `i` would be shown as a split wide spread.
-    fn splits(&self, i: usize, cx: &Context<Self>) -> bool {
+    fn splits_at(&self, i: usize, cx: &Context<Self>) -> bool {
         self.mode == Mode::Paged
             && self.store.read(cx).prefs().split_wide_pages
             && self.page_size(i, cx).is_some_and(is_wide)
-            && !(self.double_page && i == self.page && self.showing_pair(cx))
+            && !(self.double_page && self.showing_pair_at(i, cx))
     }
 
-    /// Turns page `delta` and slides the incoming page in horizontally when it stays in the chapter.
-    fn go_with_slide(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let before = (self.chapter, self.page, self.split_second);
+    /// Whether page `i` would be shown as a split wide spread.
+    fn splits(&self, i: usize, cx: &Context<Self>) -> bool {
+        self.splits_at(i, cx)
+    }
+
+    /// Returns the in-chapter slot reached by turning `delta` (`+1` next, `-1` previous).
+    fn adjacent_slot(&self, delta: isize, cx: &Context<Self>) -> Option<PageSlot> {
+        let (prev_size, prev2_size, splits_prev) = if delta < 0 && self.page > 0 {
+            (
+                self.page_size(self.page - 1, cx),
+                self.page.checked_sub(2).and_then(|i| self.page_size(i, cx)),
+                self.splits_at(self.page - 1, cx),
+            )
+        } else {
+            (None, None, false)
+        };
+        step_slot(
+            self.page,
+            self.split_second,
+            delta,
+            self.pages.len(),
+            self.double_page,
+            self.splits_at(self.page, cx),
+            self.showing_pair(cx),
+            prev_size,
+            prev2_size,
+            splits_prev,
+        )
+    }
+
+    fn swipe_gap(&self) -> f32 {
+        (self.page_gap as f32).max(SWIPE_PAGE_GAP)
+    }
+
+    fn slot_width(&self, slot: PageSlot, zoom: f32, cx: &Context<Self>) -> Option<f32> {
+        if slot.page >= self.pages.len() {
+            return None;
+        }
+        if self.showing_pair_at(slot.page, cx) {
+            let first = self.page_size(slot.page, cx)?;
+            let second = self.page_size(slot.page + 1, cx)?;
+            let (left, right) = if self.rtl { (second, first) } else { (first, second) };
+            let gap = self.page_gap as f32;
+            let (lw, rw, _) = fit_pair(left, right, gap, self.viewport);
+            return Some((lw + rw + gap) * zoom);
+        }
+        let (w, h) = self.page_size(slot.page, cx)?;
+        let image_scale = self.store.read(cx).prefs().image_scale;
+        if self.splits_at(slot.page, cx) {
+            let half = (w / 2).max(1);
+            Some(scaled_page_width((half, h), self.viewport, image_scale, self.scale) * zoom)
+        } else {
+            Some(scaled_page_width((w, h), self.viewport, image_scale, self.scale) * zoom)
+        }
+    }
+
+    fn slot_stride(&self, a: PageSlot, b: PageSlot, cx: &Context<Self>) -> f32 {
+        let vw = f32::from(self.viewport.width);
+        let wa = self.slot_width(a, self.zoom, cx);
+        let wb = self.slot_width(b, self.zoom, cx);
+        let fallback = (vw * 0.6).max(1.);
+        let wa = wa.or(wb).unwrap_or(fallback);
+        let wb = wb.unwrap_or(wa);
+        transition_stride(vw, wa, wb, self.swipe_gap())
+    }
+
+    fn start_spring_back(&mut self, cx: &Context<Self>) {
+        if self.swipe_x.abs() < 0.5 {
+            return;
+        }
+        self.turn_slide = self.swipe_x;
+        self.turn_slide_at = Instant::now();
+        self.turn_transition = swipe_companion(self.swipe_x, self.forward())
+            .and_then(|(side, delta)| self.adjacent_slot(delta, cx).map(|companion| SlideTransition { companion, side }));
+    }
+
+    /// Turns page `delta` and smoothly slides from `drag_x` to center while keeping the outgoing page visible.
+    fn go_with_slide_from(&mut self, delta: isize, drag_x: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let before = PageSlot { page: self.page, split_second: self.split_second };
+        let before_chapter = self.chapter;
+        let before_w = self.slot_width(before, self.zoom, cx);
         self.go(delta, window, cx);
-        if self.chapter == before.0 && (self.page, self.split_second) != (before.1, before.2) {
-            self.turn_slide = turn_slide_offset(delta, self.forward(), f32::from(self.viewport.width));
-            self.turn_slide_at = Instant::now();
+        if self.chapter == before_chapter && (self.page, self.split_second) != (before.page, before.split_second) {
+            let after = PageSlot { page: self.page, split_second: self.split_second };
+            let vw = f32::from(self.viewport.width);
+            let after_w = self.slot_width(after, self.zoom, cx);
+            let fallback = (vw * 0.6).max(1.);
+            let wa = after_w.or(before_w).unwrap_or(fallback);
+            let wb = before_w.unwrap_or(wa);
+            let stride = transition_stride(vw, wa, wb, self.swipe_gap());
+            let rem = turn_slide_from_drag(drag_x, delta, self.forward(), stride);
+            if rem.abs() >= 0.5 {
+                self.turn_slide = rem;
+                self.turn_slide_at = Instant::now();
+                self.turn_transition = Some(SlideTransition { companion: before, side: turn_companion_side(delta, self.forward()) });
+            } else {
+                self.turn_slide = 0.;
+                self.turn_transition = None;
+            }
             cx.notify();
         }
     }
 
     fn go(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        self.turn_slide = 0.;
+        self.turn_transition = None;
         if self.splits(self.page, cx) {
             if delta > 0 && !self.split_second {
                 self.split_second = true;
@@ -1089,6 +1208,10 @@ impl Reader {
             return;
         }
         self.double_page = double;
+        self.swipe_x = 0.;
+        self.swiping = false;
+        self.turn_slide = 0.;
+        self.turn_transition = None;
         self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.double_page = double));
         self.sync(Some(window), cx);
         cx.notify();
@@ -1144,6 +1267,7 @@ impl Reader {
         self.swipe_x = 0.;
         self.swiping = false;
         self.turn_slide = 0.;
+        self.turn_transition = None;
         self.wheel_accum = 0.;
         self.pinch_pos = None;
         if !self.pages.is_empty() {
@@ -1381,7 +1505,10 @@ impl Reader {
             Mode::Paged => {
                 self.page = i;
                 self.split_second = false;
+                self.swipe_x = 0.;
+                self.swiping = false;
                 self.turn_slide = 0.;
+                self.turn_transition = None;
                 self.wheel_accum = 0.;
                 self.status = "Loading page…".into();
                 self.sync(Some(window), cx);
@@ -3243,6 +3370,60 @@ impl Reader {
         })
         .detach();
     }
+
+    fn render_paged_slot(&self, slot: PageSlot, grayscale: bool, cx: &mut Context<Self>) -> Option<(AnyElement, f32, f32)> {
+        if slot.page >= self.pages.len() {
+            return None;
+        }
+        let first = self.cache.update(cx, |c, _| c.get(&self.key(slot.page)));
+        let second = if first.is_some() && self.showing_pair_at(slot.page, cx) {
+            self.cache.update(cx, |c, _| c.get(&self.key(slot.page + 1)))
+        } else {
+            None
+        };
+        match (first, second) {
+            (Some(a), Some(b)) => {
+                let (left_pic, right_pic) = if self.rtl { (b, a) } else { (a, b) };
+                let base_gap = self.page_gap as f32;
+                let (lw, rw, h) = fit_pair(picture_size(&left_pic), picture_size(&right_pic), base_gap, self.viewport);
+                let (lw, rw, h, gap) = (lw * self.zoom, rw * self.zoom, h * self.zoom, base_gap * self.zoom);
+                let el = div()
+                    .flex()
+                    .items_center()
+                    .when(gap > 0., |d| d.gap(px(gap)))
+                    .child(picture_element(&left_pic, lw, grayscale))
+                    .child(picture_element(&right_pic, rw, grayscale))
+                    .into_any_element();
+                Some((el, lw + rw + gap, h))
+            }
+            (Some(picture), None) if self.splits_at(slot.page, cx) => {
+                let (w, h) = picture_size(&picture);
+                let half = (w / 2).max(1);
+                let image_scale = self.store.read(cx).prefs().image_scale;
+                let half_w = scaled_page_width((half, h), self.viewport, image_scale, self.scale) * self.zoom;
+                let height = half_w * h as f32 / half as f32;
+                let invert = self.store.read(cx).prefs().split_wide_invert;
+                let offset = if split_shows_left(slot.split_second, self.rtl, invert) { 0. } else { -half_w };
+                let el = div()
+                    .relative()
+                    .w(px(half_w))
+                    .h(px(height))
+                    .overflow_hidden()
+                    .child(div().absolute().top_0().left(px(offset)).child(picture_element(&picture, half_w * 2., grayscale)))
+                    .into_any_element();
+                Some((el, half_w, height))
+            }
+            (Some(picture), None) => {
+                let (w, h) = picture_size(&picture);
+                let image_scale = self.store.read(cx).prefs().image_scale;
+                let width = scaled_page_width((w, h), self.viewport, image_scale, self.scale) * self.zoom;
+                let height = width * h as f32 / w.max(1) as f32;
+                let el = picture_element(&picture, width, grayscale).into_any_element();
+                Some((el, width, height))
+            }
+            _ => None,
+        }
+    }
 }
 
 fn start_page(series: Option<&crate::store::Series>, url: &str, start: usize) -> usize {
@@ -3258,14 +3439,92 @@ fn slide_step(remaining: f32, dt: f32) -> f32 {
     remaining * (1. - (-dt.min(0.05) / 0.075).exp())
 }
 
-/// Initial horizontal slide-in offset after turning a page by `dir`.
-fn turn_slide_offset(dir: isize, forward: isize, viewport_width: f32) -> f32 {
-    if dir == 0 {
+/// Center-to-center horizontal distance between two adjacent paged slots so their edges stay `gap` px apart and a zero-offset companion sits off-screen.
+fn transition_stride(viewport_width: f32, cur_width: f32, other_width: f32, gap: f32) -> f32 {
+    let a = (viewport_width + cur_width) * 0.5;
+    let b = (viewport_width + other_width) * 0.5;
+    let c = (cur_width + other_width) * 0.5;
+    a.max(b).max(c) + gap.max(0.)
+}
+
+/// Returns `(side, delta)` for the neighbor exposed when dragging by `swipe_x` (`side`: `1` = right, `-1` = left).
+fn swipe_companion(swipe_x: f32, forward: isize) -> Option<(i8, isize)> {
+    if swipe_x.abs() < 0.5 {
+        return None;
+    }
+    if swipe_x < 0. {
+        Some((1, forward))
+    } else {
+        Some((-1, -forward))
+    }
+}
+
+/// Side (`1` = right, `-1` = left) where the outgoing page sits relative to the incoming page after turning `dir`.
+fn turn_companion_side(dir: isize, forward: isize) -> i8 {
+    -((dir * forward).signum() as i8)
+}
+
+/// Remaining horizontal slide offset for the incoming page when turning `dir` from an active drag `drag_x`.
+fn turn_slide_from_drag(drag_x: f32, dir: isize, forward: isize, stride: f32) -> f32 {
+    if dir == 0 || stride <= 0. {
         return 0.;
     }
-    let dist = (viewport_width * 0.28).clamp(140., 360.);
     let sign = (dir * forward).signum() as f32;
-    sign * dist
+    if drag_x * sign < 0. {
+        let rem = sign * stride + drag_x;
+        if rem * sign <= 0. { 0. } else { rem }
+    } else {
+        sign * stride
+    }
+}
+
+/// Computes the in-chapter destination slot when stepping by `delta` (`+1` next, `-1` previous), matching `Reader::go`.
+#[allow(clippy::too_many_arguments)]
+fn step_slot(
+    page: usize,
+    split_second: bool,
+    delta: isize,
+    len: usize,
+    double_page: bool,
+    splits_cur: bool,
+    showing_pair: bool,
+    prev_size: Option<(u32, u32)>,
+    prev2_size: Option<(u32, u32)>,
+    splits_prev: bool,
+) -> Option<PageSlot> {
+    if len == 0 || delta == 0 {
+        return None;
+    }
+    if splits_cur {
+        if delta > 0 && !split_second {
+            return Some(PageSlot { page, split_second: true });
+        }
+        if delta < 0 && split_second {
+            return Some(PageSlot { page, split_second: false });
+        }
+    }
+    if !double_page {
+        let next = page as isize + delta;
+        if next < 0 || next as usize >= len {
+            return None;
+        }
+        let p = next as usize;
+        return Some(PageSlot { page: p, split_second: delta < 0 && p + 1 == page && splits_prev });
+    }
+    if delta > 0 {
+        let step = if showing_pair { 2 } else { 1 };
+        let next = page + step;
+        if next >= len {
+            None
+        } else {
+            Some(PageSlot { page: next, split_second: false })
+        }
+    } else if page == 0 {
+        None
+    } else {
+        let p = double_step_back(page, prev_size, prev2_size);
+        Some(PageSlot { page: p, split_second: p + 1 == page && splits_prev })
+    }
 }
 
 /// Converts a discrete mouse wheel delta into a page-turn direction (`1` = next, `-1` = previous).
@@ -3439,9 +3698,12 @@ impl Render for Reader {
             self.turn_slide -= step;
             if self.turn_slide.abs() < 0.5 {
                 self.turn_slide = 0.;
+                self.turn_transition = None;
             } else {
                 window.request_animation_frame();
             }
+        } else if self.turn_transition.is_some() {
+            self.turn_transition = None;
         }
 
         // Pages decode to fit the window, so redo them once fullscreen has its size
@@ -3489,82 +3751,98 @@ impl Render for Reader {
         let grayscale = self.store.read(cx).prefs().reader_filter.grayscale;
         let body: AnyElement = match self.mode {
             Mode::Paged => {
-                let first = if len == 0 { None } else { self.cache.update(cx, |c, _| c.get(&self.key(self.page))) };
-                let second = if first.is_some() && self.showing_pair(cx) {
-                    self.cache.update(cx, |c, _| c.get(&self.key(self.page + 1)))
+                let current_slot = PageSlot { page: self.page, split_second: self.split_second };
+                let x_off = self.swipe_x + self.turn_slide;
+                let companion_info = if self.zoom <= 1.01 && len > 0 {
+                    if self.swipe_x.abs() >= 0.5 {
+                        swipe_companion(self.swipe_x, self.forward())
+                            .and_then(|(side, delta)| self.adjacent_slot(delta, cx).map(|comp| (side, comp)))
+                    } else if self.turn_slide != 0. {
+                        self.turn_transition.map(|t| (t.side, t.companion))
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 };
-                match (first, second) {
-                    (Some(a), Some(b)) => {
-                        let (left_pic, right_pic) = if self.rtl { (b, a) } else { (a, b) };
-                        let base_gap = self.page_gap as f32;
-                        let (lw, rw, h) = fit_pair(picture_size(&left_pic), picture_size(&right_pic), base_gap, self.viewport);
-                        let (lw, rw, h, gap) = (lw * self.zoom, rw * self.zoom, h * self.zoom, base_gap * self.zoom);
-                        self.pan.x = clamp_pan(self.pan.x, lw + rw + gap, f32::from(self.viewport.width));
-                        self.pan.y = clamp_pan(self.pan.y, h, f32::from(self.viewport.height));
-                        div()
-                            .size_full()
-                            .overflow_hidden()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
+                let vw = f32::from(self.viewport.width);
+                let vh = f32::from(self.viewport.height);
+                let current = self.render_paged_slot(current_slot, grayscale, cx);
+                let companion = companion_info.map(|(side, slot)| (side, self.render_paged_slot(slot, grayscale, cx)));
+                match (current, companion) {
+                    (Some((cur_el, cur_w, cur_h)), comp) => {
+                        self.pan.x = clamp_pan(self.pan.x, cur_w, vw);
+                        self.pan.y = clamp_pan(self.pan.y, cur_h, vh);
+                        let mut container = div().size_full().relative().overflow_hidden().child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(div().relative().flex_none().left(px(self.pan.x + x_off)).top(px(self.pan.y)).child(cur_el)),
+                        );
+                        if let Some((side, rendered)) = comp {
+                            let (comp_el, comp_w) = match rendered {
+                                Some((el, w, _)) => (el, w),
+                                None => (
+                                    div()
+                                        .w(px(cur_w))
+                                        .h(px(cur_h))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_color(rgb(crate::theme().on_surface_variant))
+                                        .child("Loading page…")
+                                        .into_any_element(),
+                                    cur_w,
+                                ),
+                            };
+                            let stride = transition_stride(vw, cur_w, comp_w, self.swipe_gap()) + self.pan.x.abs();
+                            container = container.child(
                                 div()
-                                    .relative()
-                                    .flex_none()
+                                    .absolute()
+                                    .inset_0()
                                     .flex()
                                     .items_center()
-                                    .when(gap > 0., |d| d.gap(px(gap)))
-                                    .left(px(self.pan.x + self.swipe_x + self.turn_slide))
-                                    .top(px(self.pan.y))
-                                    .child(picture_element(&left_pic, lw, grayscale))
-                                    .child(picture_element(&right_pic, rw, grayscale)),
-                            )
-                            .into_any_element()
+                                    .justify_center()
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .flex_none()
+                                            .left(px(self.pan.x + x_off + (side as f32) * stride))
+                                            .top(px(0.))
+                                            .child(comp_el),
+                                    ),
+                            );
+                        }
+                        container.into_any_element()
                     }
-                    (Some(picture), None) if self.splits(self.page, cx) => {
-                        let (w, h) = picture_size(&picture);
-                        let half = (w / 2).max(1);
-                        let image_scale = self.store.read(cx).prefs().image_scale;
-                        let half_w = scaled_page_width((half, h), self.viewport, image_scale, self.scale) * self.zoom;
-                        let height = half_w * h as f32 / half as f32;
-                        self.pan.x = clamp_pan(self.pan.x, half_w, f32::from(self.viewport.width));
-                        self.pan.y = clamp_pan(self.pan.y, height, f32::from(self.viewport.height));
-                        let invert = self.store.read(cx).prefs().split_wide_invert;
-                        let offset = if split_shows_left(self.split_second, self.rtl, invert) { 0. } else { -half_w };
+                    (None, Some((side, Some((comp_el, comp_w, _))))) => {
+                        let stride = transition_stride(vw, comp_w, comp_w, self.swipe_gap());
                         div()
                             .size_full()
+                            .relative()
                             .overflow_hidden()
-                            .flex()
-                            .items_center()
-                            .justify_center()
                             .child(
-                                div()
-                                    .relative()
-                                    .flex_none()
-                                    .w(px(half_w))
-                                    .h(px(height))
-                                    .overflow_hidden()
-                                    .left(px(self.pan.x + self.swipe_x + self.turn_slide))
-                                    .top(px(self.pan.y))
-                                    .child(div().absolute().top_0().left(px(offset)).child(picture_element(&picture, half_w * 2., grayscale))),
+                                div().absolute().inset_0().flex().items_center().justify_center().child(
+                                    div()
+                                        .relative()
+                                        .flex_none()
+                                        .left(px(x_off))
+                                        .text_color(rgb(crate::theme().on_surface_variant))
+                                        .child(self.status.clone()),
+                                ),
                             )
-                            .into_any_element()
-                    }
-                    (Some(picture), None) => {
-                        let (w, h) = picture_size(&picture);
-                        let image_scale = self.store.read(cx).prefs().image_scale;
-                        let width = scaled_page_width((w, h), self.viewport, image_scale, self.scale) * self.zoom;
-                        self.pan.x = clamp_pan(self.pan.x, width, f32::from(self.viewport.width));
-                        self.pan.y = clamp_pan(self.pan.y, width * h as f32 / w.max(1) as f32, f32::from(self.viewport.height));
-                        div()
-                            .size_full()
-                            .overflow_hidden()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(div().relative().flex_none().left(px(self.pan.x + self.swipe_x + self.turn_slide)).top(px(self.pan.y)).child(picture_element(&picture, width, grayscale)))
+                            .child(
+                                div().absolute().inset_0().flex().items_center().justify_center().child(
+                                    div()
+                                        .relative()
+                                        .flex_none()
+                                        .left(px(x_off + (side as f32) * stride))
+                                        .child(comp_el),
+                                ),
+                            )
                             .into_any_element()
                     }
                     _ => div()
@@ -4305,7 +4583,7 @@ mod tests {
 
     #[test]
     fn wheel_turn_direction_and_slide_match_reading_order() {
-        use super::{slide_step, turn_slide_offset, wheel_discrete_dir, wheel_precise_step};
+        use super::{slide_step, turn_companion_side, turn_slide_from_drag, wheel_discrete_dir, wheel_precise_step};
 
         // Vertical wheel: scroll down turns next, scroll up turns previous.
         assert_eq!(wheel_discrete_dir(0., -80., 1, false), Some(1));
@@ -4325,16 +4603,17 @@ mod tests {
         assert_eq!(wheel_precise_step(-20., 0., -1, false), -20.);
         assert_eq!(wheel_precise_step(-20., 0., -1, true), 20.);
 
-        // Slide direction and clamping: LTR forward comes from the right (+dist); RTL forward comes from left (-dist).
-        assert_eq!(turn_slide_offset(1, 1, 1000.), 280.);
-        assert_eq!(turn_slide_offset(-1, 1, 1000.), -280.);
-        assert_eq!(turn_slide_offset(1, -1, 1000.), -280.);
-        assert_eq!(turn_slide_offset(1, 1, 400.), 140.);
-        assert_eq!(turn_slide_offset(1, 1, 2000.), 360.);
-        assert_eq!(turn_slide_offset(0, 1, 1000.), 0.);
+        // Discrete turn slide starts at full stride; outgoing companion sits on the opposite side.
+        assert_eq!(turn_slide_from_drag(0., 1, 1, 1000.), 1000.);
+        assert_eq!(turn_slide_from_drag(0., -1, 1, 1000.), -1000.);
+        assert_eq!(turn_slide_from_drag(0., 1, -1, 1000.), -1000.);
+        assert_eq!(turn_slide_from_drag(0., 0, 1, 1000.), 0.);
+        assert_eq!(turn_companion_side(1, 1), -1);
+        assert_eq!(turn_companion_side(-1, 1), 1);
+        assert_eq!(turn_companion_side(1, -1), 1);
 
-        // Slide eases down smoothly within a second.
-        let (mut rem, mut frames) = (280.0f32, 0);
+        // Slide eases down cleanly within a second even across a full stride.
+        let (mut rem, mut frames) = (1200.0f32, 0);
         while rem.abs() >= 0.5 && frames < 60 {
             rem -= slide_step(rem, 1. / 60.);
             frames += 1;
@@ -4587,6 +4866,113 @@ mod tests {
         // RTL (forward = -1): swipe left turns backward (-1), swipe right turns forward (1)
         assert_eq!(super::swipe_delta(-125., 800., -1), Some(-1));
         assert_eq!(super::swipe_delta(125., 800., -1), Some(1));
+    }
+
+    #[test]
+    fn transition_stride_is_symmetric_offscreen_at_rest_and_non_overlapping() {
+        use super::transition_stride;
+
+        let cases = [
+            (1280., 600., 600., 16.),
+            (1280., 1280., 600., 16.),
+            (1280., 600., 1280., 24.),
+            (1000., 1600., 1600., 16.),
+        ];
+        for (vw, a, b, gap) in cases {
+            let s1 = transition_stride(vw, a, b, gap);
+            let s2 = transition_stride(vw, b, a, gap);
+            assert_eq!(s1, s2);
+            // Companion edge clears the viewport edge by at least `gap` at rest.
+            assert!(s1 - b * 0.5 >= vw * 0.5 + gap - 1e-3);
+            // Centered slots separated by `s1` never overlap and stay at least `gap` apart.
+            assert!(s1 - (a + b) * 0.5 >= gap - 1e-3);
+        }
+    }
+
+    #[test]
+    fn swipe_companion_and_drag_handoff_preserve_continuity() {
+        use super::{swipe_companion, turn_companion_side, turn_slide_from_drag};
+
+        // Tiny offsets do not pull in a neighbor yet.
+        assert_eq!(swipe_companion(0.2, 1), None);
+        assert_eq!(swipe_companion(-0.2, -1), None);
+
+        // LTR: dragging left previews right-hand next (+1); dragging right previews left-hand prev (-1).
+        assert_eq!(swipe_companion(-40., 1), Some((1, 1)));
+        assert_eq!(swipe_companion(40., 1), Some((-1, -1)));
+        // RTL: dragging right previews left-hand next (+1); dragging left previews right-hand prev (-1).
+        assert_eq!(swipe_companion(40., -1), Some((-1, 1)));
+        assert_eq!(swipe_companion(-40., -1), Some((1, -1)));
+
+        let stride = 976.;
+        // LTR forward drag (-200 px): incoming was at -200 + 976 = +776, outgoing stays at 776 - 976 = -200.
+        let rem_ltr = turn_slide_from_drag(-200., 1, 1, stride);
+        assert!((rem_ltr - 776.).abs() < 1e-3);
+        let side_ltr = turn_companion_side(1, 1) as f32;
+        assert!((rem_ltr + side_ltr * stride - (-200.)).abs() < 1e-3);
+
+        // RTL forward drag (+240 px): incoming was at +240 - 976 = -736, outgoing stays at -736 + 976 = +240.
+        let rem_rtl = turn_slide_from_drag(240., 1, -1, stride);
+        assert!((rem_rtl - (-736.)).abs() < 1e-3);
+        let side_rtl = turn_companion_side(1, -1) as f32;
+        assert!((rem_rtl + side_rtl * stride - 240.).abs() < 1e-3);
+
+        // Overshooting past a full stride snaps to 0 instead of bouncing past center.
+        assert_eq!(turn_slide_from_drag(-1100., 1, 1, stride), 0.);
+        assert_eq!(turn_slide_from_drag(1100., 1, -1, stride), 0.);
+    }
+
+    #[test]
+    fn step_slot_covers_single_double_split_and_boundaries() {
+        use super::{PageSlot, step_slot};
+
+        let portrait = Some((1000, 1500));
+        let wide = Some((2000, 1400));
+
+        // Single-page stepping and chapter boundaries.
+        assert_eq!(step_slot(0, false, -1, 5, false, false, false, None, None, false), None);
+        assert_eq!(step_slot(4, false, 1, 5, false, false, false, None, None, false), None);
+        assert_eq!(
+            step_slot(1, false, 1, 5, false, false, false, None, None, false),
+            Some(PageSlot { page: 2, split_second: false })
+        );
+        assert_eq!(
+            step_slot(2, false, -1, 5, false, false, false, portrait, None, true),
+            Some(PageSlot { page: 1, split_second: true })
+        );
+
+        // Split wide spread: first half -> second half -> next page, and back.
+        assert_eq!(
+            step_slot(2, false, 1, 5, false, true, false, None, None, false),
+            Some(PageSlot { page: 2, split_second: true })
+        );
+        assert_eq!(
+            step_slot(2, true, 1, 5, false, true, false, None, None, false),
+            Some(PageSlot { page: 3, split_second: false })
+        );
+        assert_eq!(
+            step_slot(2, true, -1, 5, false, true, false, None, None, false),
+            Some(PageSlot { page: 2, split_second: false })
+        );
+
+        // Double-page spreads: paired steps by 2, solo wide steps by 1, backward respects wide pages.
+        assert_eq!(
+            step_slot(0, false, 1, 6, true, false, true, None, None, false),
+            Some(PageSlot { page: 2, split_second: false })
+        );
+        assert_eq!(
+            step_slot(2, false, 1, 6, true, false, false, None, None, false),
+            Some(PageSlot { page: 3, split_second: false })
+        );
+        assert_eq!(
+            step_slot(4, false, -1, 6, true, false, false, portrait, portrait, false),
+            Some(PageSlot { page: 2, split_second: false })
+        );
+        assert_eq!(
+            step_slot(3, false, -1, 6, true, false, false, wide, portrait, true),
+            Some(PageSlot { page: 2, split_second: true })
+        );
+        assert_eq!(step_slot(4, false, 1, 6, true, false, true, None, None, false), None);
     }
 
     #[test]
