@@ -90,6 +90,7 @@ pub struct Reader {
     /// The page actions menu's anchor, while open.
     page_menu: Option<Point<Pixels>>,
     chapter_scroll: UniformListScrollHandle,
+    settings_scroll: gpui::ScrollHandle,
     settings_open: bool,
     settings_tab: SettingsTab,
     glide: f32,
@@ -202,6 +203,7 @@ impl Reader {
             chapter_menu: false,
             page_menu: None,
             chapter_scroll: UniformListScrollHandle::new(),
+            settings_scroll: gpui::ScrollHandle::new(),
             settings_open: false,
             settings_tab: SettingsTab::ReadingMode,
             glide: 0.,
@@ -3013,11 +3015,21 @@ impl Reader {
                     )
                     .child(
                         div()
-                            .id("reader-settings-body")
-                            .max_h(self.viewport.height * 0.68)
-                            .overflow_y_scroll()
-                            .pr(crate::u(4.))
-                            .child(body),
+                            .relative()
+                            .child(
+                                div()
+                                    .id("reader-settings-body")
+                                    .max_h(self.viewport.height * 0.68)
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.settings_scroll)
+                                    .pr(crate::u(16.))
+                                    .child(body),
+                            )
+                            .child(crate::scrollbar::vertical(
+                                "reader-settings-sb",
+                                crate::scrollbar::ScrollTarget::Handle(self.settings_scroll.clone()),
+                                px(0.),
+                            )),
                     ),
             )
             .into_any_element()
@@ -3080,7 +3092,17 @@ impl Reader {
                     .bg(rgb(crate::theme().surface_container_high))
                     .border_1()
                     .border_color(rgb(crate::theme().outline))
-                    .child(list),
+                    .child(
+                        div()
+                            .relative()
+                            .size_full()
+                            .child(div().size_full().pr(crate::u(14.)).child(list))
+                            .child(crate::scrollbar::vertical(
+                                "reader-chapters-sb",
+                                crate::scrollbar::ScrollTarget::Uniform(self.chapter_scroll.clone()),
+                                px(0.),
+                            )),
+                    ),
             )
             .into_any_element()
     }

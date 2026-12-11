@@ -202,19 +202,29 @@ impl Render for GlobalSearch {
         });
         let rows: Vec<AnyElement> = order.into_iter().map(|i| self.row(i, cx)).collect();
         div()
-            .id("global-search")
+            .relative()
             .size_full()
-            .overflow_y_scroll()
-            // Without this a sideways swipe over a row also moves the page up and down
-            .restrict_scroll_to_axis()
-            .track_scroll(&self.scroll)
-            .px(u(crate::page_pad()))
-            .pt(u(28.))
-            .pb(u(40.))
-            .child(div().flex().flex_wrap().items_end().gap_4().child(div().flex_1().min_w_0().child(heading("Search", note))).child(div().w(u(360.)).max_w_full().child(self.input.clone())))
-            .when(self.query.is_empty(), |d| {
-                d.child(div().pt(u(24.)).text_color(rgb(crate::theme().on_surface_variant)).child("Type a title and press Enter to search every source you browse at once."))
-            })
-            .children(rows)
+            .child(
+                div()
+                    .id("global-search")
+                    .size_full()
+                    .overflow_y_scroll()
+                    // Without this a sideways swipe over a row also moves the page up and down
+                    .restrict_scroll_to_axis()
+                    .track_scroll(&self.scroll)
+                    .px(u(crate::page_pad()))
+                    .pt(u(28.))
+                    .pb(u(40.))
+                    .child(div().flex().flex_wrap().items_end().gap_4().child(div().flex_1().min_w_0().child(heading("Search", note))).child(div().w(u(360.)).max_w_full().child(self.input.clone())))
+                    .when(self.query.is_empty(), |d| {
+                        d.child(div().pt(u(24.)).text_color(rgb(crate::theme().on_surface_variant)).child("Type a title and press Enter to search every source you browse at once."))
+                    })
+                    .children(rows),
+            )
+            .child(crate::scrollbar::vertical(
+                "global-search-sb",
+                crate::scrollbar::ScrollTarget::Handle(self.scroll.clone()),
+                gpui::px(0.),
+            ))
     }
 }

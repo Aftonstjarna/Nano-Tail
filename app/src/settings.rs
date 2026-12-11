@@ -72,6 +72,7 @@ pub struct Settings {
     bg_units_written: bool,
     bg_timer_enabled: Option<bool>,
     bg_service_note: String,
+    scroll: gpui::ScrollHandle,
 }
 
 impl Settings {
@@ -231,6 +232,7 @@ impl Settings {
             bg_units_written: crate::background::unit_files_exist(),
             bg_timer_enabled: crate::background::is_timer_enabled_native(),
             bg_service_note: String::new(),
+            scroll: gpui::ScrollHandle::new(),
         }
     }
 
@@ -4278,42 +4280,53 @@ impl Render for Settings {
             .child(tab_btn("settings-tab-advanced", "Advanced", SettingsTab::Advanced));
 
         div()
-            .id("settings")
+            .relative()
             .size_full()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .px(u(crate::page_pad()))
-            .pt(u(28.))
-            .pb(u(40.))
-            .child(div().w_full().flex().items_center().justify_between().gap_4().child(heading("Settings", "")).child(search_bar))
-            .child(tabs)
-            .when(show_appearance, |d| d.child(section("Appearance")).child(appearance))
-            .when(show_reading, |d| d.child(section("Reading")).children(visible_reading))
-            .when(show_fonts, |d| {
-                d.child(section("Fonts"))
-                    .child(div().w_full().border_t_1().border_color(rgb(crate::theme().outline_variant)).children(font_rows))
-                    .child(fonts_note)
-            })
-            .when(show_categories, |d| d.child(section("Categories")).child(categories))
-            .when(show_library_display, |d| d.child(section("Library display")).children(visible_library_display))
-            .when(show_downloads, |d| d.child(section("Downloads")).children(visible_downloads))
-            .when(show_library_updates, |d| d.child(section("Library updates")).children(visible_library_updates))
-            .when(show_nsfw, |d| d.child(section("NSFW")).child(nsfw_rows).child(nsfw_categories).child(nsfw_note))
-            .when(show_tracking, |d| d.child(section("Tracking")).child(tracking))
-            .when(show_sync, |d| d.child(section("Sync")).child(sync))
-            .when(show_backup, |d| d.child(section("Backup")).child(backup))
-            .when(show_privacy, |d| d.child(section("Privacy")).child(privacy_row))
-            .when(show_updates, |d| d.child(section("Updates")).child(updates))
-            .when(show_cloudflare, |d| d.child(section("Cloudflare")).child(cloudflare))
-            .when(show_network, |d| d.child(section("Network")).child(network))
-            .when(show_maintenance, |d| d.child(section("Maintenance")).child(maintenance))
-            .when(show_troubleshooting, |d| d.child(section("Troubleshooting")).child(troubleshooting))
-            .when(show_storage, |d| d.child(section("Storage")).child(storage).child(pages))
-            .when(show_memory, |d| d.child(section("Memory")).child(heap))
-            .when(searching && !any_shown, |d| {
-                d.child(div().pt(u(28.)).text_size(u(14.)).text_color(rgb(crate::theme().on_surface_variant)).child(format!("No settings match \"{query}\"")))
-            })
+            .child(
+                div()
+                    .id("settings")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .flex()
+                    .flex_col()
+                    .px(u(crate::page_pad()))
+                    .pt(u(28.))
+                    .pb(u(40.))
+                    .child(div().w_full().flex().items_center().justify_between().gap_4().child(heading("Settings", "")).child(search_bar))
+                    .child(tabs)
+                    .when(show_appearance, |d| d.child(section("Appearance")).child(appearance))
+                    .when(show_reading, |d| d.child(section("Reading")).children(visible_reading))
+                    .when(show_fonts, |d| {
+                        d.child(section("Fonts"))
+                            .child(div().w_full().border_t_1().border_color(rgb(crate::theme().outline_variant)).children(font_rows))
+                            .child(fonts_note)
+                    })
+                    .when(show_categories, |d| d.child(section("Categories")).child(categories))
+                    .when(show_library_display, |d| d.child(section("Library display")).children(visible_library_display))
+                    .when(show_downloads, |d| d.child(section("Downloads")).children(visible_downloads))
+                    .when(show_library_updates, |d| d.child(section("Library updates")).children(visible_library_updates))
+                    .when(show_nsfw, |d| d.child(section("NSFW")).child(nsfw_rows).child(nsfw_categories).child(nsfw_note))
+                    .when(show_tracking, |d| d.child(section("Tracking")).child(tracking))
+                    .when(show_sync, |d| d.child(section("Sync")).child(sync))
+                    .when(show_backup, |d| d.child(section("Backup")).child(backup))
+                    .when(show_privacy, |d| d.child(section("Privacy")).child(privacy_row))
+                    .when(show_updates, |d| d.child(section("Updates")).child(updates))
+                    .when(show_cloudflare, |d| d.child(section("Cloudflare")).child(cloudflare))
+                    .when(show_network, |d| d.child(section("Network")).child(network))
+                    .when(show_maintenance, |d| d.child(section("Maintenance")).child(maintenance))
+                    .when(show_troubleshooting, |d| d.child(section("Troubleshooting")).child(troubleshooting))
+                    .when(show_storage, |d| d.child(section("Storage")).child(storage).child(pages))
+                    .when(show_memory, |d| d.child(section("Memory")).child(heap))
+                    .when(searching && !any_shown, |d| {
+                        d.child(div().pt(u(28.)).text_size(u(14.)).text_color(rgb(crate::theme().on_surface_variant)).child(format!("No settings match \"{query}\"")))
+                    }),
+            )
+            .child(crate::scrollbar::vertical(
+                "settings-sb",
+                crate::scrollbar::ScrollTarget::Handle(self.scroll.clone()),
+                gpui::px(0.),
+            ))
     }
 }
 

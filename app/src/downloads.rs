@@ -717,35 +717,45 @@ impl gpui::Render for Downloads {
         });
         let empty = self.queue.is_empty();
         div()
-            .id("downloads")
+            .relative()
             .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .px(u(40.))
-            .pt(u(32.))
-            .pb(u(40.))
             .child(
                 div()
-                    .flex()
-                    .items_end()
-                    .gap_3()
-                    .child(div().flex_1().child(heading("Downloads", note)))
-                    .when(failed > 0, |d| d.child(button("retry", "Retry failed").on_click(cx.listener(|this, _, _, cx| this.retry(cx)))))
-                    .when(!empty, |d| d.child(button("pause", if self.paused { "Resume" } else { "Pause" }).on_click(cx.listener(|this, _, _, cx| {
-                        if this.paused { this.resume(cx) } else { this.pause(cx) }
-                    }))))
-                    .when(!empty, |d| d.child(button("cancel-all", "Cancel all").on_click(cx.listener(|this, _, _, cx| this.cancel_all(cx)))))
-                    .child(button("open-folder", "Open folder").on_click(|_, _, cx| {
-                        if let Some(dir) = dir() {
-                            let _ = std::fs::create_dir_all(&dir);
-                            cx.open_with_system(&dir);
-                        }
-                    })),
+                    .id("downloads")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .px(u(40.))
+                    .pt(u(32.))
+                    .pb(u(40.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_end()
+                            .gap_3()
+                            .child(div().flex_1().child(heading("Downloads", note)))
+                            .when(failed > 0, |d| d.child(button("retry", "Retry failed").on_click(cx.listener(|this, _, _, cx| this.retry(cx)))))
+                            .when(!empty, |d| d.child(button("pause", if self.paused { "Resume" } else { "Pause" }).on_click(cx.listener(|this, _, _, cx| {
+                                if this.paused { this.resume(cx) } else { this.pause(cx) }
+                            }))))
+                            .when(!empty, |d| d.child(button("cancel-all", "Cancel all").on_click(cx.listener(|this, _, _, cx| this.cancel_all(cx)))))
+                            .child(button("open-folder", "Open folder").on_click(|_, _, cx| {
+                                if let Some(dir) = dir() {
+                                    let _ = std::fs::create_dir_all(&dir);
+                                    cx.open_with_system(&dir);
+                                }
+                            })),
+                    )
+                    .child(div().pt(u(20.)).children(rows))
+                    .when(empty, |d| {
+                        d.child(div().pt(u(8.)).text_color(rgb(crate::theme().on_surface_variant)).child("Download chapters from a series' page: right-click a chapter, or use Download unread. They're kept in Mihon's folder layout."))
+                    }),
             )
-            .child(div().pt(u(20.)).children(rows))
-            .when(empty, |d| {
-                d.child(div().pt(u(8.)).text_color(rgb(crate::theme().on_surface_variant)).child("Download chapters from a series' page: right-click a chapter, or use Download unread. They're kept in Mihon's folder layout."))
-            })
+            .child(crate::scrollbar::vertical(
+                "downloads-sb",
+                crate::scrollbar::ScrollTarget::Handle(self.scroll.clone()),
+                gpui::px(0.),
+            ))
     }
 }
 

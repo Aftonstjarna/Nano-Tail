@@ -46,6 +46,8 @@ pub struct Catalog {
     icon_input: Entity<TextInput>,
     icons: Covers,
     list: ListState,
+    repos_scroll: gpui::ScrollHandle,
+    local_scroll: gpui::ScrollHandle,
     /// The list caches row heights, so re-measure after a zoom change.
     zoom_seen: f32,
     items: Vec<Item>,
@@ -110,6 +112,8 @@ impl Catalog {
             icons: Covers::default(),
             zoom_seen: 0.,
             list: ListState::new(0, ListAlignment::Top, u(600.)),
+            repos_scroll: gpui::ScrollHandle::new(),
+            local_scroll: gpui::ScrollHandle::new(),
             items: vec![],
             installed: vec![],
             available: vec![],
@@ -276,7 +280,28 @@ impl Catalog {
                             cx.notify();
                         }))),
                 )
-                .child(div().id("local-scroll").flex_1().min_h_0().overflow_y_scroll().px(u(24.)).pb(u(24.)).children(rows).when(one, |d| d.child(div().py(u(14.)).child(self.icon_input.clone()))))
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .child(
+                            div()
+                                .id("local-scroll")
+                                .size_full()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.local_scroll)
+                                .px(u(24.))
+                                .pb(u(24.))
+                                .children(rows)
+                                .when(one, |d| d.child(div().py(u(14.)).child(self.icon_input.clone()))),
+                        )
+                        .child(crate::scrollbar::vertical(
+                            "catalog-local-sb",
+                            crate::scrollbar::ScrollTarget::Handle(self.local_scroll.clone()),
+                            gpui::px(0.),
+                        )),
+                )
                 .child(
                     div()
                         .px(u(24.))
@@ -881,7 +906,24 @@ impl Render for Catalog {
         let on_repos = self.tabs.selected == 1;
 
         let body = if on_repos {
-            div().id("repos-scroll").flex_1().min_h_0().overflow_y_scroll().child(self.repos(cx)).into_any_element()
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    div()
+                        .id("repos-scroll")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.repos_scroll)
+                        .child(self.repos(cx)),
+                )
+                .child(crate::scrollbar::vertical(
+                    "catalog-repos-sb",
+                    crate::scrollbar::ScrollTarget::Handle(self.repos_scroll.clone()),
+                    gpui::px(0.),
+                ))
+                .into_any_element()
         } else {
             let content_chip = |id: &'static str, label: &'static str, mode: crate::store::ContentFilter| {
                 chip(id, label, content_filter == mode).on_click(cx.listener(move |this, _, _, cx| {
@@ -920,9 +962,15 @@ impl Render for Catalog {
                 )
                 .child(
                     div()
+                        .relative()
                         .flex_1()
                         .min_h_0()
-                        .child(list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full()),
+                        .child(list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
+                        .child(crate::scrollbar::vertical(
+                            "catalog-sb",
+                            crate::scrollbar::ScrollTarget::List(self.list.clone()),
+                            gpui::px(0.),
+                        )),
                 )
                 .into_any_element()
         };

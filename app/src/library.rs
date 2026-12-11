@@ -3407,7 +3407,7 @@ impl Render for Library {
                 .occlude()
                 .absolute()
                 .bottom(u(24.))
-                .right(u(24.))
+                .right(u(28.))
                 .size(u(44.))
                 .rounded_full()
                 .bg(rgb(crate::theme().surface_container_high))
@@ -3434,6 +3434,11 @@ impl Render for Library {
             .relative()
             .pb(u(24.))
             .child(list(self.list.clone(), move |ix, _window, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
+            .child(crate::scrollbar::vertical(
+                "lib-sb",
+                crate::scrollbar::ScrollTarget::List(self.list.clone()),
+                if self.controls_sticky { self.controls_h } else { px(0.) },
+            ))
             .children(sticky_bar)
             .children(jump_top)
             .children(dialog)

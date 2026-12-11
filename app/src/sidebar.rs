@@ -510,7 +510,29 @@ impl Root {
                         .flex()
                         .flex_col()
                         .when(!narrow, |d| d.child(label(if pinned > 0 { "PINNED" } else { "SOURCES" })))
-                        .child(div().id("side-sources").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(u(2.)).children(source_rows)),
+                        .child(
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_h_0()
+                                .child(
+                                    div()
+                                        .id("side-sources")
+                                        .size_full()
+                                        .overflow_y_scroll()
+                                        .track_scroll(&self.sources_scroll)
+                                        .when(!narrow, |d| d.pr(u(12.)))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(u(2.))
+                                        .children(source_rows),
+                                )
+                                .child(crate::scrollbar::vertical(
+                                    "side-sources-sb",
+                                    crate::scrollbar::ScrollTarget::Handle(self.sources_scroll.clone()),
+                                    gpui::px(0.),
+                                )),
+                        ),
                 )
             })
             .child(

@@ -31,6 +31,7 @@ mod reader;
 mod registry;
 mod rich;
 mod saved;
+mod scrollbar;
 mod segmented;
 mod settings;
 mod sidebar;
@@ -762,6 +763,7 @@ struct Root {
     /// The extension whose sidebar row was right-clicked, `(source_id, pkg, position)`.
     pin_menu: Option<(String, String, gpui::Point<gpui::Pixels>)>,
     side_moves: sidebar::Reflow,
+    sources_scroll: gpui::ScrollHandle,
     /// Extension icons shown in the sidebar.
     icons: covers::Covers,
     pub(crate) updates_count: usize,
@@ -886,7 +888,7 @@ impl Root {
             let (store, registry, cache) = (store.clone(), registry.clone(), cache.clone());
             cx.new(|cx| History::new(store, registry, cache, cx))
         });
-        Root { cache, store, host: host_for_root, registry, tab, library, browse, global, catalog, history, saved: None, settings, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, pin_menu: None, side_moves: Default::default(), icons: Default::default(), updates_count, focus, _subs: subs }
+        Root { cache, store, host: host_for_root, registry, tab, library, browse, global, catalog, history, saved: None, settings, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, pin_menu: None, side_moves: Default::default(), sources_scroll: gpui::ScrollHandle::new(), icons: Default::default(), updates_count, focus, _subs: subs }
     }
 
     /// Remembers which sources the repos flag as 18+, or as mixing 18+ in, so they can be hidden.
@@ -1096,7 +1098,7 @@ impl Root {
                 .occlude()
                 .absolute()
                 .bottom(u(bottom))
-                .right(u(24.))
+                .right(u(28.))
                 .h(u(40.))
                 .pl(u(14.))
                 .pr(u(6.))

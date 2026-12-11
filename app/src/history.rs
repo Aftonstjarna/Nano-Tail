@@ -189,22 +189,33 @@ impl Render for History {
                     .child("Nothing read yet.")
             }))
             .child(
-                uniform_list(
-                    "history",
-                    count.div_ceil(cols),
-                    cx.processor(move |this, range: Range<usize>, _window, cx| {
-                        let now = now_ms();
-                        range
-                            .map(|row| {
-                                let cards: Vec<AnyElement> =
-                                    (row * cols..((row + 1) * cols).min(this.rows.len())).map(|i| this.card(i, now, cx)).collect();
-                                div().flex().gap(u(crate::grid_gap())).px(u(crate::page_pad())).py(u(crate::grid_gap() / 2.)).children(cards)
-                            })
-                            .collect::<Vec<_>>()
-                    }),
-                )
-                .track_scroll(&self.grid)
-                .flex_1(),
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        uniform_list(
+                            "history",
+                            count.div_ceil(cols),
+                            cx.processor(move |this, range: Range<usize>, _window, cx| {
+                                let now = now_ms();
+                                range
+                                    .map(|row| {
+                                        let cards: Vec<AnyElement> =
+                                            (row * cols..((row + 1) * cols).min(this.rows.len())).map(|i| this.card(i, now, cx)).collect();
+                                        div().flex().gap(u(crate::grid_gap())).px(u(crate::page_pad())).py(u(crate::grid_gap() / 2.)).children(cards)
+                                    })
+                                    .collect::<Vec<_>>()
+                            }),
+                        )
+                        .track_scroll(&self.grid)
+                        .size_full(),
+                    )
+                    .child(crate::scrollbar::vertical(
+                        "history-sb",
+                        crate::scrollbar::ScrollTarget::Uniform(self.grid.clone()),
+                        gpui::px(0.),
+                    )),
             )
     }
 }

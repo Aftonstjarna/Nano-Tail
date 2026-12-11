@@ -61,6 +61,7 @@ pub struct Browse {
     filter_defaults: Vec<Value>,
     filter_inputs: HashMap<Path, Entity<TextInput>>,
     filters_open: bool,
+    filters_scroll: gpui::ScrollHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -104,6 +105,7 @@ impl Browse {
             filter_defaults: vec![],
             filter_inputs: HashMap::new(),
             filters_open: false,
+            filters_scroll: gpui::ScrollHandle::new(),
             _subs: subs,
         }
     }
@@ -385,7 +387,27 @@ impl Render for Browse {
                         cx.notify();
                     })),
                 ))
-                .child(div().id("filters-scroll").flex_1().min_h_0().overflow_y_scroll().px(u(24.)).pb(u(24.)).child(body))
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .child(
+                            div()
+                                .id("filters-scroll")
+                                .size_full()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.filters_scroll)
+                                .px(u(24.))
+                                .pb(u(24.))
+                                .child(body),
+                        )
+                        .child(crate::scrollbar::vertical(
+                            "browse-filters-sb",
+                            crate::scrollbar::ScrollTarget::Handle(self.filters_scroll.clone()),
+                            gpui::px(0.),
+                        )),
+                )
                 .child(
                     div()
                         .px(u(24.))
@@ -524,26 +546,37 @@ impl Render for Browse {
             } else if empty {
                 placeholder.into_any_element()
             } else {
-                uniform_list(
-                    "grid",
-                    rows,
-                    cx.processor(move |this, range: Range<usize>, window, cx| {
-                        if range.end + 2 >= rows {
-                            cx.defer_in(window, |this, _, cx| this.load_next_page(cx));
-                        }
-                        range
-                            .map(|row| {
-                                let start = row * cols;
-                                let end = (start + cols).min(this.mangas.len());
-                                let cards: Vec<_> = (start..end).map(|i| this.card(i, cx)).collect();
-                                div().flex().gap(u(crate::grid_gap())).px(u(crate::page_pad())).py(u(crate::grid_gap() / 2.)).children(cards)
-                            })
-                            .collect::<Vec<_>>()
-                    }),
-                )
-                .track_scroll(&self.grid)
-                .flex_1()
-                .into_any_element()
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        uniform_list(
+                            "grid",
+                            rows,
+                            cx.processor(move |this, range: Range<usize>, window, cx| {
+                                if range.end + 2 >= rows {
+                                    cx.defer_in(window, |this, _, cx| this.load_next_page(cx));
+                                }
+                                range
+                                    .map(|row| {
+                                        let start = row * cols;
+                                        let end = (start + cols).min(this.mangas.len());
+                                        let cards: Vec<_> = (start..end).map(|i| this.card(i, cx)).collect();
+                                        div().flex().gap(u(crate::grid_gap())).px(u(crate::page_pad())).py(u(crate::grid_gap() / 2.)).children(cards)
+                                    })
+                                    .collect::<Vec<_>>()
+                            }),
+                        )
+                        .track_scroll(&self.grid)
+                        .size_full(),
+                    )
+                    .child(crate::scrollbar::vertical(
+                        "browse-sb",
+                        crate::scrollbar::ScrollTarget::Uniform(self.grid.clone()),
+                        gpui::px(0.),
+                    ))
+                    .into_any_element()
             })
             .children(drawer)
     }

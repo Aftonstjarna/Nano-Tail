@@ -39,6 +39,7 @@ pub struct Migrate {
     picked: Option<(usize, usize)>,
     query: Entity<TextInput>,
     covers: Covers,
+    scroll: ScrollHandle,
     /// Where each source's row of results is scrolled to, and the arrow slide running on it
     shelves: Vec<ScrollHandle>,
     slides: HashMap<usize, Task<()>>,
@@ -65,7 +66,7 @@ impl Migrate {
         let old = registry.read(cx).source_or_saved(&from.source, &from.source_name);
         let downloaded = crate::downloads::downloaded(&old, from.title()).len();
         let subs = vec![cx.subscribe(&query, |this, _, _: &InputEvent, cx| this.search(cx))];
-        let mut this = Migrate { store, cache, from, old, downloaded, targets, picked: None, query, covers: Covers::default(), shelves: vec![], slides: Default::default(), status: "".into(), busy: false, generation: 0, _subs: subs };
+        let mut this = Migrate { store, cache, from, old, downloaded, targets, picked: None, query, covers: Covers::default(), scroll: ScrollHandle::new(), shelves: vec![], slides: Default::default(), status: "".into(), busy: false, generation: 0, _subs: subs };
         this.search(cx);
         this
     }
@@ -338,16 +339,27 @@ impl Render for Migrate {
             )
             .child(
                 div()
-                    .id("migrate-list")
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    // Without this a sideways swipe over a row also moves the page up and down
-                    .restrict_scroll_to_axis()
-                    .px(u(40.))
-                    .pt(u(8.))
-                    .when(self.targets.is_empty(), |d| d.child(div().pt(u(24.)).text_color(rgb(crate::theme().on_surface_variant)).child("No other sources installed. Add one in Extensions.")))
-                    .children(rows),
+                    .child(
+                        div()
+                            .id("migrate-list")
+                            .size_full()
+                            .overflow_y_scroll()
+                            // Without this a sideways swipe over a row also moves the page up and down
+                            .restrict_scroll_to_axis()
+                            .track_scroll(&self.scroll)
+                            .px(u(40.))
+                            .pt(u(8.))
+                            .when(self.targets.is_empty(), |d| d.child(div().pt(u(24.)).text_color(rgb(crate::theme().on_surface_variant)).child("No other sources installed. Add one in Extensions.")))
+                            .children(rows),
+                    )
+                    .child(crate::scrollbar::vertical(
+                        "migrate-sb",
+                        crate::scrollbar::ScrollTarget::Handle(self.scroll.clone()),
+                        gpui::px(0.),
+                    )),
             )
             .child(
                 div()

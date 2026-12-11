@@ -25,6 +25,7 @@ pub struct ExtSettings {
     shown: Vec<String>,
     prefs: Vec<Value>,
     status: SharedString,
+    scroll: gpui::ScrollHandle,
     texts: HashMap<String, Entity<TextInput>>,
     _subs: Vec<Subscription>,
 }
@@ -33,7 +34,7 @@ impl EventEmitter<Close> for ExtSettings {}
 
 impl ExtSettings {
     pub fn new(sources: Vec<Source>, shown: Vec<String>, pkg: String, store: Entity<Store>, registry: Entity<Registry>, cx: &mut Context<Self>) -> Self {
-        let mut this = ExtSettings { sources, picked: 0, store, registry, pkg, shown, prefs: vec![], status: "Loading…".into(), texts: HashMap::new(), _subs: vec![] };
+        let mut this = ExtSettings { sources, picked: 0, store, registry, pkg, shown, prefs: vec![], status: "Loading…".into(), scroll: gpui::ScrollHandle::new(), texts: HashMap::new(), _subs: vec![] };
         this.load(cx);
         this
     }
@@ -361,19 +362,30 @@ impl Render for ExtSettings {
             )
             .child(
                 div()
-                    .id("ext-settings-scroll")
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .px(u(24.))
-                    .pb(u(24.))
-                    .children(languages)
-                    .children(bulk)
-                    .children(in_browse)
-                    .child(source_enabled)
-                    .child(ext_controls)
-                    .when(!self.status.is_empty(), |d| d.child(div().py(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(self.status.clone())))
-                    .children(rows),
+                    .child(
+                        div()
+                            .id("ext-settings-scroll")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .px(u(24.))
+                            .pb(u(24.))
+                            .children(languages)
+                            .children(bulk)
+                            .children(in_browse)
+                            .child(source_enabled)
+                            .child(ext_controls)
+                            .when(!self.status.is_empty(), |d| d.child(div().py(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(self.status.clone())))
+                            .children(rows),
+                    )
+                    .child(crate::scrollbar::vertical(
+                        "ext-settings-sb",
+                        crate::scrollbar::ScrollTarget::Handle(self.scroll.clone()),
+                        gpui::px(0.),
+                    )),
             )
     }
 }

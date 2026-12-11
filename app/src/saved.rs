@@ -150,20 +150,31 @@ impl Render for Saved {
             .child(div().px(u(crate::page_pad())).pt(u(28.)).pb(u(12.)).child(heading("Downloaded", format!("{count} series · {chapters} chapters"))))
             .children((count == 0 && self.scanned).then(|| div().px(u(crate::page_pad())).pt(u(20.)).text_color(rgb(crate::theme().on_surface_variant)).child("Nothing downloaded yet. Right-click a chapter on a series' page to download it.")))
             .child(
-                uniform_list(
-                    "saved",
-                    count.div_ceil(cols),
-                    cx.processor(move |this, range: Range<usize>, _window, cx| {
-                        range
-                            .map(|row| {
-                                let cards: Vec<AnyElement> = (row * cols..((row + 1) * cols).min(this.shown.len())).map(|k| this.card(this.shown[k], cx)).collect();
-                                div().flex().gap(u(crate::grid_gap())).px(u(crate::page_pad())).py(u(crate::grid_gap() / 2.)).children(cards)
-                            })
-                            .collect::<Vec<_>>()
-                    }),
-                )
-                .track_scroll(&self.grid)
-                .flex_1(),
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        uniform_list(
+                            "saved",
+                            count.div_ceil(cols),
+                            cx.processor(move |this, range: Range<usize>, _window, cx| {
+                                range
+                                    .map(|row| {
+                                        let cards: Vec<AnyElement> = (row * cols..((row + 1) * cols).min(this.shown.len())).map(|k| this.card(this.shown[k], cx)).collect();
+                                        div().flex().gap(u(crate::grid_gap())).px(u(crate::page_pad())).py(u(crate::grid_gap() / 2.)).children(cards)
+                                    })
+                                    .collect::<Vec<_>>()
+                            }),
+                        )
+                        .track_scroll(&self.grid)
+                        .size_full(),
+                    )
+                    .child(crate::scrollbar::vertical(
+                        "saved-sb",
+                        crate::scrollbar::ScrollTarget::Uniform(self.grid.clone()),
+                        gpui::px(0.),
+                    )),
             )
     }
 }

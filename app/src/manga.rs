@@ -64,6 +64,7 @@ pub struct MangaView {
     rows: Vec<usize>,
     search: Entity<TextInput>,
     list: ListState,
+    info_scroll: ScrollHandle,
     /// The list caches row heights, so re-measure after a zoom change.
     zoom_seen: f32,
     items: Vec<Item>,
@@ -178,6 +179,7 @@ impl MangaView {
             search,
             zoom_seen: 0.,
             list: ListState::new(0, ListAlignment::Top, u(800.)),
+            info_scroll: ScrollHandle::new(),
             items: vec![],
             read: vec![],
             partial: vec![],
@@ -1759,26 +1761,43 @@ impl Render for MangaView {
                 .flex_row()
                 .child(
                     div()
-                        .id("manga-info-pane")
+                        .relative()
                         .flex_none()
                         .w(u(crate::series_panel_width()))
                         .max_w(gpui::relative(0.45))
                         .h_full()
-                        .overflow_y_scroll()
                         .border_r_1()
                         .border_color(rgb(crate::theme().outline_variant))
                         .bg(rgb(crate::theme().surface_container))
-                        .pb(u(24.))
-                        .child(hero)
-                        .child(bar),
+                        .child(
+                            div()
+                                .id("manga-info-pane")
+                                .size_full()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.info_scroll)
+                                .pb(u(24.))
+                                .child(hero)
+                                .child(bar),
+                        )
+                        .child(crate::scrollbar::vertical(
+                            "manga-info-sb",
+                            crate::scrollbar::ScrollTarget::Handle(self.info_scroll.clone()),
+                            px(0.),
+                        )),
                 )
                 .child(
                     div()
+                        .relative()
                         .flex_1()
                         .min_w_0()
                         .h_full()
                         .pb(u(24.))
-                        .child(list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full()),
+                        .child(list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
+                        .child(crate::scrollbar::vertical(
+                            "manga-chapters-sb",
+                            crate::scrollbar::ScrollTarget::List(self.list.clone()),
+                            px(0.),
+                        )),
                 )
                 .children(menu)
                 .children(tracking)
@@ -1790,6 +1809,11 @@ impl Render for MangaView {
                 .size_full()
                 .pb(u(24.))
                 .child(list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
+                .child(crate::scrollbar::vertical(
+                    "manga-chapters-sb",
+                    crate::scrollbar::ScrollTarget::List(self.list.clone()),
+                    px(0.),
+                ))
                 .children(menu)
                 .children(tracking)
                 .children(track_prompt)
