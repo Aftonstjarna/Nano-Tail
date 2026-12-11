@@ -339,18 +339,55 @@ impl Root {
         }
         let pin_menu = self.pin_menu.clone().map(|(id, pkg, at)| self.pin_menu(id, pkg, at, cx));
 
+        struct SyncButton {
+            icon: &'static str,
+            icon_color: u32,
+            border_color: u32,
+            text: String,
+            tip: String,
+            syncing: bool,
+            failed: bool,
+            hover_sync: bool,
+        }
         let sync = {
             let store = self.store.read(cx);
             let cfg = store.sync_config();
             let configured = !cfg.host.is_empty() && !cfg.key.is_empty() && cfg.options.can_sync();
             match &store.sync_status {
-                SyncStatus::Idle if configured => Some((crate::theme().outline, "Sync now".to_string(), "Click to sync now".to_string(), false)),
+                SyncStatus::Idle if configured => Some(SyncButton {
+                    icon: "icons/sync.svg",
+                    icon_color: if narrow { crate::theme().on_surface_variant } else { crate::theme().on_surface_faint },
+                    border_color: crate::theme().outline_variant,
+                    text: "Sync now".to_string(),
+                    tip: "Click to sync now".to_string(),
+                    syncing: false,
+                    failed: false,
+                    hover_sync: false,
+                }),
                 SyncStatus::Idle => None,
-                SyncStatus::Syncing => Some((crate::theme().warning, "Syncing…".to_string(), "Syncing…".to_string(), true)),
+                SyncStatus::Syncing => Some(SyncButton {
+                    icon: "icons/sync.svg",
+                    icon_color: crate::theme().warning,
+                    border_color: crate::theme().warning,
+                    text: "Syncing…".to_string(),
+                    tip: "Syncing…".to_string(),
+                    syncing: true,
+                    failed: false,
+                    hover_sync: false,
+                }),
                 SyncStatus::Done(ms) => {
                     let text = format!("Synced {}", store::ago(*ms, store::now_ms()));
                     let tip = format!("{text} · Click to sync now");
-                    Some((crate::theme().success, text, tip, false))
+                    Some(SyncButton {
+                        icon: "icons/sync-done.svg",
+                        icon_color: crate::theme().success,
+                        border_color: crate::theme().outline_variant,
+                        text,
+                        tip,
+                        syncing: false,
+                        failed: false,
+                        hover_sync: true,
+                    })
                 }
                 SyncStatus::Failed(err) => {
                     let tip = if err.trim().is_empty() {
@@ -358,7 +395,16 @@ impl Root {
                     } else {
                         format!("Sync failed: {err} · Click to retry")
                     };
-                    Some((crate::theme().primary, "Sync failed".to_string(), tip, false))
+                    Some(SyncButton {
+                        icon: "icons/sync-error.svg",
+                        icon_color: crate::theme().primary,
+                        border_color: crate::theme().primary,
+                        text: "Sync failed".to_string(),
+                        tip,
+                        syncing: false,
+                        failed: true,
+                        hover_sync: true,
+                    })
                 }
             }
         };
@@ -472,7 +518,7 @@ impl Root {
             )
             .child({
                 let incognito = self.store.read(cx).prefs().incognito;
-                div()
+                let incognito_btn = div()
                     .id("side-incognito")
                     .flex_none()
                     .h(u(if touch { 38. } else { 32. }))
@@ -528,42 +574,82 @@ impl Root {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.incognito = !p.incognito));
                         cx.notify();
-                    }))
-            })
-            .children(sync.map(|(color, text, tip, syncing)| {
-                div()
-                    .pt(u(8.))
-                    .border_t_1()
-                    .border_color(rgb(crate::theme().outline_variant))
-                    .child(
-                        div()
-                            .id("side-sync")
-                            .h(u(if touch { 36. } else { 28. }))
-                            .px(u(10.))
-                            .when(narrow, |d| d.justify_center().px_0())
-                            .rounded(u(7.))
-                            .flex()
-                            .items_center()
-                            .gap(u(8.))
-                            .font_family(crate::fonts::mono())
-                            .text_size(u(11.))
-                            .text_color(rgb(crate::theme().on_surface_faint))
-                            .when(!syncing, |d| {
-                                d.cursor_pointer()
-                                    .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(crate::theme().on_surface_variant)))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        crate::sync::run(this.store.clone(), cx);
-                                    }))
+                    }));
+
+                let sync_btn = sync.map(|s| {
+                    let icon = gpui::svg()
+                        .path(s.icon)
+                        .size(u(if narrow { 18. } else { 16. }))
+                        .flex_none()
+                        .text_color(rgb(s.icon_color));
+                    let icon = if s.syncing {
+                        icon.with_animation(
+                            "side-sync-spin",
+                            Animation::new(std::time::Duration::from_millis(900)).repeat(),
+                            |svg, t| svg.with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::TAU * t))),
+                        )
+                        .into_any_element()
+                    } else {
+                        icon.into_any_element()
+                    };
+                    let tip = s.tip;
+                    div()
+                        .id("side-sync")
+                        .group("side-sync")
+                        .flex_none()
+                        .h(u(if touch { 38. } else { 32. }))
+                        .px(u(10.))
+                        .when(narrow, |d| d.justify_center().px_0())
+                        .rounded(u(8.))
+                        .border_1()
+                        .border_color(rgb(s.border_color))
+                        .when(s.syncing, |d| d.bg(rgb(crate::theme().surface_container_high)))
+                        .flex()
+                        .items_center()
+                        .gap(u(8.))
+                        .when(!s.syncing, |d| {
+                            d.cursor_pointer()
+                                .hover(|st| st.bg(rgb(crate::theme().surface_container_highest)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    crate::sync::run(this.store.clone(), cx);
+                                }))
+                        })
+                        .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into())).into())
+                        .child(icon)
+                        .when(!narrow, |d| {
+                            d.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(u(12.5))
+                                    .font_weight(if s.syncing || s.failed { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                                    .text_color(rgb(if s.syncing || s.failed { crate::theme().on_surface } else { crate::theme().body }))
+                                    .child(s.text),
+                            )
+                            .when(s.hover_sync, |d| {
+                                d.child(
+                                    gpui::svg()
+                                        .path("icons/sync.svg")
+                                        .size(u(13.))
+                                        .flex_none()
+                                        .text_color(rgb(crate::theme().on_surface_variant))
+                                        .opacity(0.)
+                                        .group_hover("side-sync", |st| st.opacity(0.85)),
+                                )
                             })
-                            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into())).into())
-                            .child(div().flex_none().size(u(6.)).rounded(u(3.)).bg(rgb(color)))
-                            .when(!narrow, |d| {
-                                d.child(div().flex_1().min_w_0().truncate().child(text))
-                                    .when(!syncing, |d| d.child(gpui::svg().path("icons/refresh.svg").size(u(12.)).flex_none()))
-                            }),
-                    )
-            }))
+                        })
+                });
+
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap(u(8.))
+                    .child(incognito_btn)
+                    .children(sync_btn)
+            })
             .children(pin_menu)
             .with_animation(("sidebar", self.sidebar_moves), Animation::new(SLIDE).with_easing(gpui::ease_out_quint()), move |d, t| {
                 let w = from + (to - from) * t;

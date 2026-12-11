@@ -182,7 +182,7 @@ pub const SLIDE: std::time::Duration = std::time::Duration::from_millis(240);
 
 struct Assets;
 
-const ICONS: [(&str, &[u8]); 31] = [
+const ICONS: [(&str, &[u8]); 34] = [
     ("icons/nav-library.svg", include_bytes!("../assets/icons/nav-library.svg")),
     ("icons/nav-updates.svg", include_bytes!("../assets/icons/nav-updates.svg")),
     ("icons/nav-history.svg", include_bytes!("../assets/icons/nav-history.svg")),
@@ -191,6 +191,9 @@ const ICONS: [(&str, &[u8]); 31] = [
     ("icons/nav-extensions.svg", include_bytes!("../assets/icons/nav-extensions.svg")),
     ("icons/nav-settings.svg", include_bytes!("../assets/icons/nav-settings.svg")),
     ("icons/nav-incognito.svg", include_bytes!("../assets/icons/nav-incognito.svg")),
+    ("icons/sync.svg", include_bytes!("../assets/icons/sync.svg")),
+    ("icons/sync-done.svg", include_bytes!("../assets/icons/sync-done.svg")),
+    ("icons/sync-error.svg", include_bytes!("../assets/icons/sync-error.svg")),
     ("icons/tracker-anilist-color.svg", include_bytes!("../assets/icons/tracker-anilist-color.svg")),
     ("icons/tracker-kitsu-color.svg", include_bytes!("../assets/icons/tracker-kitsu-color.svg")),
     ("icons/tracker-mangabaka-color.png", include_bytes!("../assets/icons/tracker-mangabaka-color.png")),
