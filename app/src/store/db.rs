@@ -555,6 +555,9 @@ fn settings(d: &Data) -> Settings {
     if !d.pending_deleted_category_uids.is_empty() {
         list("pending_deleted_category_uids", "", d.pending_deleted_category_uids.iter().map(|c| int(*c)).collect());
     }
+    if !p.category_tab_order.is_empty() {
+        list("category_tab_order", "", p.category_tab_order.iter().map(|c| int(*c)).collect());
+    }
     if !p.nsfw_categories.is_empty() {
         list("nsfw_categories", "", p.nsfw_categories.iter().map(|c| int(*c)).collect());
     }
@@ -853,6 +856,11 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
             "pending_deleted_category_uids" => {
                 if let Sql::Integer(c) = value {
                     d.pending_deleted_category_uids.push(c);
+                }
+            }
+            "category_tab_order" => {
+                if let Sql::Integer(c) = value {
+                    d.prefs.category_tab_order.push(c);
                 }
             }
             "nsfw_categories" => {
@@ -1590,6 +1598,7 @@ mod tests {
                     (1, (crate::store::LibrarySort::LatestChapter, true)),
                     (2, (crate::store::LibrarySort::UnreadChapters, false)),
                 ].into(),
+                category_tab_order: vec![crate::store::DEFAULT_CATEGORY, 1, crate::store::ALL_CATEGORY, 2],
                 library_random_seed: 42,
                 library_filters: crate::store::LibraryFilters {
                     downloaded: crate::store::TriState::Include,
@@ -1783,6 +1792,7 @@ mod tests {
         expected.prefs.category_dial = false;
         expected.prefs.categorized_display = false;
         expected.prefs.category_sorts.clear();
+        expected.prefs.category_tab_order.clear();
         expected.prefs.density = crate::store::Density::Touch;
         expected.prefs.theme_mode = crate::store::ThemeMode::System;
         expected.prefs.app_theme.clear();

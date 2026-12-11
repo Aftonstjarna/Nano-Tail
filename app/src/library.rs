@@ -578,6 +578,7 @@ pub struct Library {
     relayout: bool,
     /// Categories, as tabs. `category` is the chosen one's order, `Some(DEFAULT_CATEGORY)` for Default, or `None` for All.
     shelves: Vec<crate::store::Category>,
+    tab_order: Vec<i64>,
     show_default: bool,
     category: Option<i64>,
     /// The category tab whose menu is open, and where it was clicked.
@@ -740,13 +741,9 @@ impl Library {
         let search = cx.new(|cx| crate::input::TextInput::new("Search library…", cx));
         let subs = vec![
             cx.subscribe(&dial, |this, _, p: &crate::dial::Picked, cx| {
-                this.category = if p.0 == 0 {
-                    None
-                } else if this.show_default && p.0 == 1 {
-                    Some(crate::store::DEFAULT_CATEGORY)
-                } else {
-                    let idx = p.0 - if this.show_default { 2 } else { 1 };
-                    this.shelves.get(idx).map(|c| c.order)
+                this.category = match this.tab_order.get(p.0).copied() {
+                    Some(crate::store::ALL_CATEGORY) | None => None,
+                    Some(order) => Some(order),
                 };
                 this.relayout = true;
                 cx.notify();
@@ -772,6 +769,7 @@ impl Library {
         let display_mode_seen = if list_override { LibraryDisplayMode::List } else { store.read(cx).prefs().library_display_mode };
         Library {
             shelves: vec![],
+            tab_order: vec![],
             show_default: true,
             category: None,
             cat_menu: None,
@@ -1562,14 +1560,18 @@ impl Library {
         let library = &self.series[..self.library_len.min(self.series.len())];
         let default_count = library.iter().filter(|s| s.categories.is_empty()).count();
         let counts: Vec<usize> = self.shelves.iter().map(|c| library.iter().filter(|s| s.categories.contains(&c.order)).count()).collect();
-        let mut tabs: Vec<gpui::Stateful<Div>> = Vec::with_capacity(self.shelves.len() + 2);
-        tabs.push(self.category_tab(0, "All".to_string(), self.library_len, None, cx));
-        if self.show_default {
-            tabs.push(self.category_tab(1, "Default".to_string(), default_count, Some(crate::store::DEFAULT_CATEGORY), cx));
-        }
-        let offset = if self.show_default { 2 } else { 1 };
-        for (i, shelf) in self.shelves.iter().enumerate() {
-            tabs.push(self.category_tab(i + offset, shelf.name.to_string(), counts[i], Some(shelf.order), cx));
+        let mut tabs: Vec<gpui::Stateful<Div>> = Vec::with_capacity(self.tab_order.len());
+        for (slot, &tab_id) in self.tab_order.iter().enumerate() {
+            let (label, count, active_order) = if tab_id == crate::store::ALL_CATEGORY {
+                ("All".to_string(), self.library_len, None)
+            } else if tab_id == crate::store::DEFAULT_CATEGORY {
+                ("Default".to_string(), default_count, Some(crate::store::DEFAULT_CATEGORY))
+            } else if let Some(idx) = self.shelves.iter().position(|c| c.order == tab_id) {
+                (self.shelves[idx].name.to_string(), counts[idx], Some(tab_id))
+            } else {
+                continue;
+            };
+            tabs.push(self.category_tab(slot, label, count, tab_id, active_order, cx));
         }
         let add = div()
             .id("cat-tab-add")
@@ -1636,9 +1638,9 @@ impl Library {
                         .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(crate::theme().on_surface)))
                         .child(label)
                 };
-                let pos = self.shelves.iter().position(|c| c.order == order);
-                let prev_order = pos.filter(|&p| p > 0).map(|p| self.shelves[p - 1].order);
-                let next_order = pos.and_then(|p| self.shelves.get(p + 1)).map(|c| c.order);
+                let pos = self.tab_order.iter().position(|&t| t == order);
+                let prev_order = pos.filter(|&p| p > 0).map(|p| self.tab_order[p - 1]);
+                let next_order = pos.and_then(|p| self.tab_order.get(p + 1)).copied();
                 let menu = div()
                     .id("cat-menu")
                     .occlude()
@@ -1655,17 +1657,19 @@ impl Library {
                     .when_some(next_order, |d, next| {
                         d.child(item("cat-move-right", "Move right").on_click(cx.listener(move |this, _, _, cx| this.reorder_shelf(order, next, cx))))
                     })
-                    .child(item("cat-rename", "Rename...").on_click(cx.listener(move |this, _, window, cx| this.open_cat_edit(Some(order), window, cx))))
-                    .child(item("cat-delete", "Delete").on_click(cx.listener(move |this, _, _, cx| {
-                        this.cat_menu = None;
-                        if this.category == Some(order) {
-                            this.category = None;
-                        }
-                        this.store.update(cx, |s, cx| s.remove_category(order, cx));
-                        crate::sync::run(this.store.clone(), cx);
-                        this.relayout = true;
-                        cx.notify();
-                    })))
+                    .when(order >= 0, |d| {
+                        d.child(item("cat-rename", "Rename...").on_click(cx.listener(move |this, _, window, cx| this.open_cat_edit(Some(order), window, cx))))
+                            .child(item("cat-delete", "Delete").on_click(cx.listener(move |this, _, _, cx| {
+                                this.cat_menu = None;
+                                if this.category == Some(order) {
+                                    this.category = None;
+                                }
+                                this.store.update(cx, |s, cx| s.remove_category(order, cx));
+                                crate::sync::run(this.store.clone(), cx);
+                                this.relayout = true;
+                                cx.notify();
+                            })))
+                    })
                     .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                         this.cat_menu = None;
                         cx.notify();
@@ -1675,25 +1679,26 @@ impl Library {
             .into_any_element()
     }
 
-    fn reorder_shelf(&mut self, from_order: i64, to_order: i64, cx: &mut Context<Self>) {
-        let remap = self.store.update(cx, |s, cx| s.reorder_category(from_order, to_order, cx));
-        if !remap.is_empty() {
-            if let Some(cur) = self.category
-                && let Some(&next) = remap.get(&cur)
-            {
-                self.category = Some(next);
-            }
-            self.cat_menu = None;
-            self.relayout = true;
-            crate::sync::run(self.store.clone(), cx);
-            cx.notify();
+    fn reorder_shelf(&mut self, from_tab: i64, to_tab: i64, cx: &mut Context<Self>) {
+        let (remap, sync_needed) = self.store.update(cx, |s, cx| s.reorder_category_tab(from_tab, to_tab, cx));
+        if let Some(cur) = self.category
+            && let Some(&next) = remap.get(&cur)
+        {
+            self.category = Some(next);
         }
+        self.cat_menu = None;
+        self.relayout = true;
+        if sync_needed {
+            crate::sync::run(self.store.clone(), cx);
+        }
+        cx.notify();
     }
 
-    fn category_tab(&self, slot: usize, label: String, count: usize, order: Option<i64>, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn category_tab(&self, slot: usize, label: String, count: usize, tab_id: i64, order: Option<i64>, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let on = self.category == order;
         let drag_label = label.clone();
-        let line: Vec<i64> = self.shelves.iter().map(|c| c.order).collect();
+        let line = self.tab_order.clone();
+        let here = tab_id;
         div()
             .id(("cat-tab", slot))
             .flex_none()
@@ -1727,28 +1732,25 @@ impl Library {
                     cx.notify();
                 }
             }))
-            .when_some(order.filter(|&o| o != crate::store::DEFAULT_CATEGORY), |d, order| {
-                let here = order;
-                d.on_drag(DraggedTab(order), move |_, _, _, cx| cx.new(|_| crate::Tip(drag_label.clone().into())))
-                    .drag_over::<DraggedTab>(move |d, from, _, _| {
-                        let at = |o: i64| line.iter().position(|&x| x == o);
-                        if from.0 == here {
-                            d
-                        } else if at(from.0) < at(here) {
-                            d.border_r_2().border_color(rgb(crate::theme().primary))
-                        } else {
-                            d.border_l_2().border_color(rgb(crate::theme().primary))
-                        }
-                    })
-                    .on_drop(cx.listener(move |this, from: &DraggedTab, _, cx| {
-                        this.reorder_shelf(from.0, order, cx);
-                    }))
-                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.cat_menu = Some((order, ev.position));
-                        cx.notify();
-                    }))
+            .on_drag(DraggedTab(tab_id), move |_, _, _, cx| cx.new(|_| crate::Tip(drag_label.clone().into())))
+            .drag_over::<DraggedTab>(move |d, from, _, _| {
+                let at = |o: i64| line.iter().position(|&x| x == o);
+                if from.0 == here {
+                    d
+                } else if at(from.0) < at(here) {
+                    d.border_r_2().border_color(rgb(crate::theme().primary))
+                } else {
+                    d.border_l_2().border_color(rgb(crate::theme().primary))
+                }
             })
+            .on_drop(cx.listener(move |this, from: &DraggedTab, _, cx| {
+                this.reorder_shelf(from.0, tab_id, cx);
+            }))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                this.cat_menu = Some((tab_id, ev.position));
+                cx.notify();
+            }))
     }
 
     fn open_cat_edit(&mut self, order: Option<i64>, window: &mut Window, cx: &mut Context<Self>) {
@@ -3063,6 +3065,15 @@ impl Render for Library {
 
             self.show_default = !store.hides_category(crate::store::DEFAULT_CATEGORY);
             self.shelves = store.categories().into_iter().filter(|c| !store.hides_category(c.order)).collect();
+            self.tab_order = store
+                .category_display_order()
+                .into_iter()
+                .filter(|&o| match o {
+                    crate::store::ALL_CATEGORY => true,
+                    crate::store::DEFAULT_CATEGORY => self.show_default,
+                    _ => self.shelves.iter().any(|c| c.order == o),
+                })
+                .collect();
             if self.category.is_some_and(|o| {
                 if o == crate::store::DEFAULT_CATEGORY {
                     !self.show_default
@@ -3127,16 +3138,18 @@ impl Render for Library {
         let view_key = (self.category, sort, asc, seed, filters, group, query.clone());
         if self.built_view.as_ref() != Some(&view_key) {
             self.move_menu = None;
-            let labels: Vec<String> = std::iter::once("All".to_string())
-                .chain(self.show_default.then(|| "Default".to_string()))
-                .chain(self.shelves.iter().map(|c| c.name.clone()))
-                .collect();
-            let offset = if self.show_default { 2 } else { 1 };
-            let at = match self.category {
-                None => 0,
-                Some(o) if o == crate::store::DEFAULT_CATEGORY => usize::from(self.show_default),
-                Some(o) => self.shelves.iter().position(|c| c.order == o).map_or(0, |p| p + offset),
+            let tab_name = |tab_id: i64| -> String {
+                if tab_id == crate::store::ALL_CATEGORY {
+                    "All".to_string()
+                } else if tab_id == crate::store::DEFAULT_CATEGORY {
+                    "Default".to_string()
+                } else {
+                    self.shelves.iter().find(|c| c.order == tab_id).map(|c| c.name.to_string()).unwrap_or_default()
+                }
             };
+            let labels: Vec<String> = self.tab_order.iter().copied().map(tab_name).collect();
+            let active_tab = self.category.unwrap_or(crate::store::ALL_CATEGORY);
+            let at = self.tab_order.iter().position(|&t| t == active_tab).unwrap_or(0);
             self.dial_labels = Some((labels, at));
             let mut shown: Vec<usize> = (0..self.library_len)
                 .filter(|&i| self.category.is_none_or(|o| crate::store::in_category(&self.series[i].categories, o)))

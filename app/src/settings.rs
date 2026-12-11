@@ -639,57 +639,70 @@ impl Render for Settings {
             .child(div().flex_none().flex().gap(u(6.)).children(caps))
             .child(clear_pages);
         let categories = self.store.read(cx).categories();
-        let cat_len = categories.len();
-        let default_category_row = div()
-            .py(u(10.))
-            .flex()
-            .items_center()
-            .gap_4()
-            .border_b_1()
-            .border_color(rgb(crate::theme().outline_variant))
-            .child(div().flex_1().min_w_0().truncate().child("Default"))
-            .child(div().flex_none().text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).child("Built-in"));
-        let category_rows = std::iter::once(default_category_row).chain((0..cat_len).map(|i| {
-            let c = &categories[i];
-            let order = c.order;
-            let prev = (i > 0).then(|| categories[i - 1].order);
-            let next = (i + 1 < cat_len).then(|| categories[i + 1].order);
-            div()
-                .py(u(10.))
-                .flex()
-                .items_center()
-                .gap_4()
-                .border_b_1()
-                .border_color(rgb(crate::theme().outline_variant))
-                .child(div().flex_1().min_w_0().truncate().child(c.name.clone()))
-                .child(
+        let tab_order = self.store.read(cx).category_display_order();
+        let tab_len = tab_order.len();
+        let category_rows = (0..tab_len)
+            .filter_map(|i| {
+                let tab_id = tab_order[i];
+                let (name, builtin) = if tab_id == crate::store::ALL_CATEGORY {
+                    ("All".to_string(), true)
+                } else if tab_id == crate::store::DEFAULT_CATEGORY {
+                    ("Default".to_string(), true)
+                } else {
+                    let found = categories.iter().find(|c| c.order == tab_id)?;
+                    (found.name.to_string(), false)
+                };
+                let id_key = match tab_id {
+                    crate::store::ALL_CATEGORY => usize::MAX - 1,
+                    crate::store::DEFAULT_CATEGORY => usize::MAX,
+                    o => o as usize,
+                };
+                let prev = (i > 0).then(|| tab_order[i - 1]);
+                let next = (i + 1 < tab_len).then(|| tab_order[i + 1]);
+                Some(
                     div()
-                        .flex_none()
+                        .py(u(10.))
                         .flex()
                         .items_center()
-                        .gap(u(6.))
-                        .when_some(prev, |d, target| {
-                            d.child(small_button(("up-category", order as usize), "↑", false).on_click(cx.listener(move |this, _, _, cx| {
-                                this.store.update(cx, |s, cx| {
-                                    s.reorder_category(order, target, cx);
-                                });
-                                crate::sync::run(this.store.clone(), cx);
-                            })))
+                        .gap_4()
+                        .border_b_1()
+                        .border_color(rgb(crate::theme().outline_variant))
+                        .child(div().flex_1().min_w_0().truncate().child(name))
+                        .when(builtin, |d| {
+                            d.child(div().flex_none().text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).child("Built-in"))
                         })
-                        .when_some(next, |d, target| {
-                            d.child(small_button(("down-category", order as usize), "↓", false).on_click(cx.listener(move |this, _, _, cx| {
-                                this.store.update(cx, |s, cx| {
-                                    s.reorder_category(order, target, cx);
-                                });
-                                crate::sync::run(this.store.clone(), cx);
-                            })))
-                        })
-                        .child(small_button(("delete-category", order as usize), "Delete", false).on_click(cx.listener(move |this, _, _, cx| {
-                            this.store.update(cx, |s, cx| s.remove_category(order, cx));
-                            crate::sync::run(this.store.clone(), cx);
-                        }))),
+                        .child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap(u(6.))
+                                .when_some(prev, |d, target| {
+                                    d.child(small_button(("up-category", id_key), "↑", false).on_click(cx.listener(move |this, _, _, cx| {
+                                        let sync_needed = this.store.update(cx, |s, cx| s.reorder_category_tab(tab_id, target, cx).1);
+                                        if sync_needed {
+                                            crate::sync::run(this.store.clone(), cx);
+                                        }
+                                    })))
+                                })
+                                .when_some(next, |d, target| {
+                                    d.child(small_button(("down-category", id_key), "↓", false).on_click(cx.listener(move |this, _, _, cx| {
+                                        let sync_needed = this.store.update(cx, |s, cx| s.reorder_category_tab(tab_id, target, cx).1);
+                                        if sync_needed {
+                                            crate::sync::run(this.store.clone(), cx);
+                                        }
+                                    })))
+                                })
+                                .when(!builtin, |d| {
+                                    d.child(small_button(("delete-category", id_key), "Delete", false).on_click(cx.listener(move |this, _, _, cx| {
+                                        this.store.update(cx, |s, cx| s.remove_category(tab_id, cx));
+                                        crate::sync::run(this.store.clone(), cx);
+                                    })))
+                                }),
+                        ),
                 )
-        }).collect::<Vec<_>>());
+            })
+            .collect::<Vec<_>>();
         let category_dial = self.store.read(cx).prefs().category_dial;
         let category_picker = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
             small_button(id, label, category_dial == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.category_dial = value)))

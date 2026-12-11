@@ -122,6 +122,8 @@ pub struct Category {
 /// Sentinel key for the built-in Default (uncategorized) category in local preferences
 /// (per-category sorts, update/download include/exclude, NSFW). Custom category orders are >= 0.
 pub const DEFAULT_CATEGORY: i64 = -1;
+/// Sentinel key for the built-in All tab in local display-order preferences.
+pub const ALL_CATEGORY: i64 = -2;
 
 /// Whether a series' category list belongs to `category` (`DEFAULT_CATEGORY` matches uncategorized series).
 pub fn in_category(series_categories: &[i64], category: i64) -> bool {
@@ -1120,6 +1122,10 @@ pub struct Prefs {
     /// A sort (type and ascending) per category, keyed by its `order`. Used only when `categorized_display` is on.
     #[serde(default)]
     pub category_sorts: std::collections::HashMap<i64, (LibrarySort, bool)>,
+    /// Local display order of library tabs (`ALL_CATEGORY`, `DEFAULT_CATEGORY`, and custom category
+    /// order slots). Empty uses `[All, Default, ...custom]`.
+    #[serde(default)]
+    pub category_tab_order: Vec<i64>,
     /// Seed for the Random sort, refreshed each time it's picked.
     #[serde(default)]
     pub library_random_seed: i64,
@@ -1288,6 +1294,7 @@ impl Default for Prefs {
             library_group: Default::default(),
             library_sort_asc: Default::default(),
             category_sorts: Default::default(),
+            category_tab_order: Default::default(),
             library_random_seed: Default::default(),
             library_filters: Default::default(),
             library_display_mode: Default::default(),
@@ -2117,13 +2124,102 @@ impl Store {
         remap
     }
 
-    pub fn reorder_category(&mut self, from_order: i64, to_order: i64, cx: &mut Context<Self>) -> std::collections::HashMap<i64, i64> {
-        let remap = self.reorder_category_orders(from_order, to_order);
-        if !remap.is_empty() {
+    pub fn category_display_order(&self) -> Vec<i64> {
+        let custom: Vec<i64> = self.categories().into_iter().map(|c| c.order).collect();
+        if self.data.prefs.category_tab_order.is_empty() {
+            let mut out = Vec::with_capacity(custom.len() + 2);
+            out.push(ALL_CATEGORY);
+            out.push(DEFAULT_CATEGORY);
+            out.extend(custom);
+            return out;
+        }
+        let mut custom_iter = custom.into_iter();
+        let mut out = Vec::with_capacity(self.data.prefs.category_tab_order.len() + 2);
+        let mut seen_all = false;
+        let mut seen_default = false;
+        for &entry in &self.data.prefs.category_tab_order {
+            if entry == ALL_CATEGORY {
+                if !seen_all {
+                    out.push(ALL_CATEGORY);
+                    seen_all = true;
+                }
+            } else if entry == DEFAULT_CATEGORY {
+                if !seen_default {
+                    out.push(DEFAULT_CATEGORY);
+                    seen_default = true;
+                }
+            } else if let Some(next_custom) = custom_iter.next() {
+                out.push(next_custom);
+            }
+        }
+        if !seen_all {
+            out.insert(0, ALL_CATEGORY);
+        }
+        if !seen_default {
+            let pos = out.iter().position(|&t| t == ALL_CATEGORY).map_or(0, |p| p + 1);
+            out.insert(pos, DEFAULT_CATEGORY);
+        }
+        out.extend(custom_iter);
+        out
+    }
+
+    /// Moves a tab (`ALL_CATEGORY`, `DEFAULT_CATEGORY`, or custom `order >= 0`) into the slot of
+    /// `to_tab`. Built-in tab moves stay local; relative custom category moves reorder server
+    /// orders via `reorder_category_orders` and flag `sync_needed`.
+    pub(crate) fn reorder_category_tab_orders(
+        &mut self,
+        from_tab: i64,
+        to_tab: i64,
+    ) -> (bool, std::collections::HashMap<i64, i64>, bool) {
+        let mut order = self.category_display_order();
+        let Some(from_pos) = order.iter().position(|&t| t == from_tab) else {
+            return (false, Default::default(), false);
+        };
+        let Some(to_pos) = order.iter().position(|&t| t == to_tab) else {
+            return (false, Default::default(), false);
+        };
+        if from_pos == to_pos {
+            return (false, Default::default(), false);
+        }
+        let before_custom: Vec<i64> = order.iter().copied().filter(|&t| t >= 0).collect();
+        let moved = order.remove(from_pos);
+        order.insert(to_pos, moved);
+        let after_custom: Vec<i64> = order.iter().copied().filter(|&t| t >= 0).collect();
+        let (remap, sync_needed) = if before_custom != after_custom {
+            let Some(new_custom_pos) = after_custom.iter().position(|&t| t == from_tab) else {
+                return (false, Default::default(), false);
+            };
+            let target_order = before_custom[new_custom_pos];
+            let remap = self.reorder_category_orders(from_tab, target_order);
+            let sync_needed = !remap.is_empty();
+            (remap, sync_needed)
+        } else {
+            (Default::default(), false)
+        };
+        let mut next_custom = self.categories().into_iter().map(|c| c.order);
+        for slot in &mut order {
+            if *slot >= 0
+                && let Some(canonical) = next_custom.next()
+            {
+                *slot = canonical;
+            }
+        }
+        self.data.prefs.category_tab_order = order;
+        (true, remap, sync_needed)
+    }
+
+    pub fn reorder_category_tab(
+        &mut self,
+        from_tab: i64,
+        to_tab: i64,
+        cx: &mut Context<Self>,
+    ) -> (std::collections::HashMap<i64, i64>, bool) {
+        let (changed, remap, sync_needed) = self.reorder_category_tab_orders(from_tab, to_tab);
+        if changed {
             self.save_soon(cx);
             cx.notify();
         }
-        remap
+        (remap, sync_needed)
     }
 
     pub(crate) fn categories_changed(&self) -> bool {
@@ -3566,6 +3662,9 @@ fn apply_category_order_changes(
         }
     }
     prefs.category_sorts = next_sorts;
+    if !removed.is_empty() && !prefs.category_tab_order.is_empty() {
+        prefs.category_tab_order.retain(|o| !removed.contains(o));
+    }
 }
 
 #[cfg(test)]
@@ -3599,6 +3698,58 @@ fn reordering_categories_remaps_series_and_prefs() {
     assert_eq!(store.data.prefs.category_sorts.get(&0), Some(&(LibrarySort::DateAdded, true)));
     assert_eq!(store.data.prefs.category_sorts.get(&DEFAULT_CATEGORY), Some(&(LibrarySort::Title, false)));
     assert!(store.categories_changed());
+}
+
+#[cfg(test)]
+#[test]
+fn reordering_builtin_all_and_default_tabs_keeps_sync_clean_and_survives_custom_sync() {
+    let mut store = Store::load(std::env::temp_dir().join("nano-no-such-tab-order.json"));
+    store.data.categories = vec![
+        Category { name: "Alpha".into(), order: 0, flags: 0, uid: 1, version: 1 },
+        Category { name: "Beta".into(), order: 1, flags: 0, uid: 2, version: 1 },
+        Category { name: "Gamma".into(), order: 2, flags: 0, uid: 3, version: 1 },
+    ];
+    let mut s_gamma = Series::new("s".into(), "S".into(), serde_json::json!({ "url": "/g" }));
+    s_gamma.categories = vec![2];
+    store.data.series = vec![s_gamma];
+    store.data.prefs.nsfw_categories = vec![2];
+
+    assert_eq!(store.category_display_order(), vec![ALL_CATEGORY, DEFAULT_CATEGORY, 0, 1, 2]);
+
+    // Moving All down past Default and Alpha is local-only and must not dirty sync.
+    let (changed, remap, sync_needed) = store.reorder_category_tab_orders(ALL_CATEGORY, 0);
+    assert!(changed);
+    assert!(remap.is_empty());
+    assert!(!sync_needed);
+    assert!(!store.categories_changed());
+    assert_eq!(store.category_display_order(), vec![DEFAULT_CATEGORY, 0, ALL_CATEGORY, 1, 2]);
+
+    // Moving Gamma ahead of Alpha dirties sync and updates custom orders while keeping All/Default slots.
+    let (changed2, remap2, sync_needed2) = store.reorder_category_tab_orders(2, 0);
+    assert!(changed2);
+    assert!(sync_needed2);
+    assert_eq!(remap2.get(&2), Some(&0));
+    assert!(store.categories_changed());
+    assert_eq!(store.data.series[0].categories, [0]);
+    assert_eq!(store.data.prefs.nsfw_categories, [0]);
+    assert_eq!(store.category_display_order(), vec![DEFAULT_CATEGORY, 0, 1, ALL_CATEGORY, 2]);
+    let ordered: Vec<(String, i64)> = store.categories().into_iter().map(|c| (c.name, c.order)).collect();
+    assert_eq!(ordered, vec![("Gamma".into(), 0), ("Alpha".into(), 1), ("Beta".into(), 2)]);
+
+    // Server sync reordering custom categories keeps All/Default in their chosen slots.
+    store.take_categories(
+        vec![
+            Category { name: "Beta".into(), order: 0, flags: 0, uid: 2, version: 3 },
+            Category { name: "Alpha".into(), order: 1, flags: 0, uid: 1, version: 3 },
+            Category { name: "Gamma".into(), order: 2, flags: 0, uid: 3, version: 3 },
+        ],
+        true,
+    );
+    assert_eq!(store.category_display_order(), vec![DEFAULT_CATEGORY, 0, 1, ALL_CATEGORY, 2]);
+
+    // Deleting a custom category removes its slot while preserving built-in tabs.
+    store.drop_category(1);
+    assert_eq!(store.category_display_order(), vec![DEFAULT_CATEGORY, 0, ALL_CATEGORY, 2]);
 }
 
 #[cfg(test)]
