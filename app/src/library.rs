@@ -180,6 +180,7 @@ enum Item {
     Heading,
     Shelf,
     UpdatesControls,
+    Tabs,
     Controls,
     Empty,
     NoMatch,
@@ -596,6 +597,8 @@ pub struct Library {
     group_closed: Option<std::time::Instant>,
     filters_open: bool,
     filters_closed: Option<std::time::Instant>,
+    controls_sticky: bool,
+    controls_h: Pixels,
     kept: usize,
     /// Library indexes after the filter and sort.
     shown: Vec<usize>,
@@ -808,6 +811,8 @@ impl Library {
             group_closed: None,
             filters_open: false,
             filters_closed: None,
+            controls_sticky: false,
+            controls_h: u(64.),
             kept: 0,
             shown: vec![],
             groups: vec![],
@@ -970,7 +975,12 @@ impl Library {
             }
             Some(Item::Shelf) => self.shelf(cx),
             Some(Item::UpdatesControls) => self.updates_controls(cx),
-            Some(Item::Controls) => self.controls(cx),
+            Some(Item::Tabs) => self.tabs(cx),
+            Some(Item::Controls) => if self.controls_sticky {
+                div().w_full().h(self.controls_h).into_any_element()
+            } else {
+                self.toolbar_row(false, cx)
+            },
             Some(Item::NoMatch) => {
                 let text = if self.updates_page && !self.drops.is_empty() {
                     "No unread chapters match this filter."
@@ -1534,29 +1544,7 @@ impl Library {
             .into_any_element()
     }
 
-    fn controls(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        if self.store.read(cx).prefs().category_dial {
-            if let Some((labels, at)) = self.dial_labels.take() {
-                self.dial.update(cx, |d, _| d.set(labels, at));
-            }
-            return div()
-                .w_full()
-                .px(u(crate::page_pad()))
-                .pt(u(36.))
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(u(10.))
-                .child(if self.shelves.is_empty() && !self.show_default {
-                    Self::section_title("EVERYTHING").into_any_element()
-                } else {
-                    self.dial.clone().into_any_element()
-                })
-                .child(self.search_box(cx))
-                .child(self.filters_menu(cx))
-                .child(self.right_controls(cx))
-                .into_any_element();
-        }
+    fn tabs(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let library = &self.series[..self.library_len.min(self.series.len())];
         let default_count = library.iter().filter(|s| s.categories.is_empty()).count();
         let counts: Vec<usize> = self.shelves.iter().map(|c| library.iter().filter(|s| s.categories.contains(&c.order)).count()).collect();
@@ -1591,9 +1579,6 @@ impl Library {
             .w_full()
             .px(u(crate::page_pad()))
             .pt(u(36.))
-            .flex()
-            .flex_col()
-            .gap(u(12.))
             .child(
                 div()
                     .w_full()
@@ -1613,17 +1598,6 @@ impl Library {
                             .children(tabs),
                     )
                     .child(add),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(u(10.))
-                    .child(self.search_box(cx))
-                    .child(self.filters_menu(cx))
-                    .child(self.right_controls(cx)),
             )
             .when_some(self.cat_menu, |d, (order, at)| {
                 let item = |id: &'static str, label: &'static str| {
@@ -1676,6 +1650,38 @@ impl Library {
                     }));
                 d.child(gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(u(8.)).child(menu)).with_priority(2))
             })
+            .into_any_element()
+    }
+
+    fn toolbar_row(&mut self, sticky: bool, cx: &mut Context<Self>) -> AnyElement {
+        let use_dial = self.store.read(cx).prefs().category_dial;
+        if use_dial && let Some((labels, at)) = self.dial_labels.take() {
+            self.dial.update(cx, |d, _| d.set(labels, at));
+        }
+        div()
+            .w_full()
+            .px(u(crate::page_pad()))
+            .py(u(12.))
+            .when(sticky, |d| {
+                d.bg(rgb(crate::theme().background))
+                    .border_b_1()
+                    .border_color(rgb(crate::theme().outline_variant))
+                    .occlude()
+            })
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(u(10.))
+            .when(use_dial, |d| {
+                d.child(if self.shelves.is_empty() && !self.show_default {
+                    Self::section_title("EVERYTHING").into_any_element()
+                } else {
+                    self.dial.clone().into_any_element()
+                })
+            })
+            .child(self.search_box(cx))
+            .child(self.filters_menu(cx))
+            .child(self.right_controls(cx))
             .into_any_element()
     }
 
@@ -3007,6 +3013,7 @@ impl Render for Library {
         }
         if self.zoom_seen != crate::zoom() {
             self.zoom_seen = crate::zoom();
+            self.controls_h = u(64.);
             self.list.remeasure();
         }
         let width = crate::content_width(window);
@@ -3270,6 +3277,9 @@ impl Render for Library {
             if self.library_len == 0 {
                 items.push(Item::Empty);
             } else {
+                if !self.store.read(cx).prefs().category_dial {
+                    items.push(Item::Tabs);
+                }
                 items.push(Item::Controls);
                 if self.shown.is_empty() {
                     items.push(Item::NoMatch);
@@ -3318,6 +3328,17 @@ impl Render for Library {
             }
         }
         self.items = items;
+        let controls_ix = self.items.iter().position(|i| matches!(i, Item::Controls));
+        let sticky = !self.updates_page
+            && controls_ix.is_some_and(|ix| is_controls_sticky(self.list.logical_scroll_top(), ix));
+        if !sticky
+            && let Some(ix) = controls_ix
+            && let Some(b) = self.list.bounds_for_item(ix)
+            && b.size.height > px(0.)
+        {
+            self.controls_h = b.size.height;
+        }
+        self.controls_sticky = sticky;
 
         let dialog = self.cat_edit.as_ref().map(|edit| {
             let adding = edit.order.is_none();
@@ -3371,14 +3392,28 @@ impl Render for Library {
                 )
                 .into_any_element()
         });
+        let sticky_bar = self.controls_sticky.then(|| {
+            div()
+                .id("lib-sticky-controls")
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .child(self.toolbar_row(true, cx))
+        });
         let this = cx.entity();
         div()
             .size_full()
             .relative()
             .pb(u(24.))
             .child(list(self.list.clone(), move |ix, _window, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
+            .children(sticky_bar)
             .children(dialog)
     }
+}
+
+fn is_controls_sticky(top: gpui::ListOffset, controls_ix: usize) -> bool {
+    top.item_ix > controls_ix || (top.item_ix == controls_ix && top.offset_in_item > px(0.))
 }
 
 #[cfg(test)]
@@ -3607,6 +3642,16 @@ mod tests {
         assert_eq!(serialized, r#""unread_chapters""#);
         let parsed: crate::store::LibrarySort = serde_json::from_str(&serialized).unwrap();
         assert_eq!(parsed, crate::store::LibrarySort::UnreadChapters);
+    }
+
+    #[test]
+    fn sticky_controls_activates_once_scrolled_past_controls_item() {
+        use gpui::{ListOffset, px};
+        let controls_ix = 3;
+        assert!(!super::is_controls_sticky(ListOffset { item_ix: 2, offset_in_item: px(12.) }, controls_ix));
+        assert!(!super::is_controls_sticky(ListOffset { item_ix: 3, offset_in_item: px(0.) }, controls_ix));
+        assert!(super::is_controls_sticky(ListOffset { item_ix: 3, offset_in_item: px(1.) }, controls_ix));
+        assert!(super::is_controls_sticky(ListOffset { item_ix: 4, offset_in_item: px(0.) }, controls_ix));
     }
 }
 
