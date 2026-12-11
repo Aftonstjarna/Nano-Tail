@@ -1664,9 +1664,9 @@ fn mono(d: gpui::Div) -> gpui::Div {
 
 impl Render for MangaView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.zoom_seen != crate::zoom() {
+        let zoom_changed = self.zoom_seen != crate::zoom();
+        if zoom_changed {
             self.zoom_seen = crate::zoom();
-            self.list.remeasure();
         }
         if self.built != Some(self.data_gen) {
             let prev_visible = self.visible.clone();
@@ -1705,10 +1705,15 @@ impl Render for MangaView {
         let old = self.list.item_count();
         if old == 0 || self.two_pane_seen != two_pane {
             self.two_pane_seen = two_pane;
-            self.list.reset(items.len());
-        } else if items.len() != old {
-            // Only the rows changed, so keep the scroll position.
-            self.list.splice(prefix..old, items.len() - prefix);
+            self.list.reset_with_uniform_height(items.len(), u(58.));
+        } else if zoom_changed || items.len() != old {
+            let top = self.list.logical_scroll_top();
+            self.list.reset_with_uniform_height(items.len(), u(58.));
+            if !items.is_empty() {
+                let clamped_ix = top.item_ix.min(items.len() - 1);
+                let offset = if clamped_ix == top.item_ix { top.offset_in_item } else { px(0.) };
+                self.list.scroll_to(gpui::ListOffset { item_ix: clamped_ix, offset_in_item: offset });
+            }
         }
         self.list.remeasure_items(0..prefix.min(items.len()));
         self.items = items;

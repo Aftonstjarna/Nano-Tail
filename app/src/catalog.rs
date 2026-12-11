@@ -899,7 +899,7 @@ impl Render for Catalog {
             items.extend((0..self.available.len().div_ceil(self.cols)).map(Item::Row));
         }
         if items.len() != self.list.item_count() {
-            self.list.reset(items.len());
+            self.list.reset_with_uniform_height(items.len(), u(82.));
         }
         self.items = items;
         let this = cx.entity();

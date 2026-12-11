@@ -138,7 +138,7 @@ pub fn vertical(id: &'static str, target: ScrollTarget, top_inset: Pixels) -> im
 
             let dragging = ACTIVE_DRAG.with(|a| a.get().is_some_and(|(cur, _)| cur == id));
             let hovered = hitbox.is_hovered(window);
-            let color = if dragging || hovered { active.opacity(0.85) } else { idle.opacity(0.55) };
+            let color = if dragging || hovered { active.opacity(0.9) } else { idle.opacity(0.68) };
             let mut quad = fill(
                 Bounds::new(point(bounds.right() - right_inset - thumb_w, px(thumb_top)), size(thumb_w, px(thumb_h))),
                 color,

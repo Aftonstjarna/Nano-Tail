@@ -281,18 +281,26 @@ impl Render for TextInput {
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                let cleared_anchor = this.anchor == Some(this.back);
+                let changed = this.dragging || cleared_anchor;
                 this.dragging = false;
-                if this.anchor == Some(this.back) {
+                if cleared_anchor {
                     this.anchor = None;
                 }
-                cx.notify();
+                if changed {
+                    cx.notify();
+                }
             }))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                let cleared_anchor = this.anchor == Some(this.back);
+                let changed = this.dragging || cleared_anchor;
                 this.dragging = false;
-                if this.anchor == Some(this.back) {
+                if cleared_anchor {
                     this.anchor = None;
                 }
-                cx.notify();
+                if changed {
+                    cx.notify();
+                }
             }))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.focus(window, cx)))
             .h(u(if self.compact { 30. } else { 40. }))

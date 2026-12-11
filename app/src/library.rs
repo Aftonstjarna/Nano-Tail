@@ -589,6 +589,7 @@ pub struct Library {
     /// Options for the dial, handed over when the controls are drawn.
     dial_labels: Option<(Vec<String>, usize)>,
     search: Entity<crate::input::TextInput>,
+    search_query: String,
     display_open: bool,
     display_closed: Option<std::time::Instant>,
     sort_open: bool,
@@ -751,9 +752,13 @@ impl Library {
                 this.relayout = true;
                 cx.notify();
             }),
-            cx.observe(&search, |this, _, cx| {
-                this.relayout = true;
-                cx.notify();
+            cx.observe(&search, |this, search, cx| {
+                let query = search.read(cx).text.trim().to_string();
+                if query != this.search_query {
+                    this.search_query = query;
+                    this.relayout = true;
+                    cx.notify();
+                }
             }),
             cx.observe(&store, |this, _, cx| {
                 this.data_gen += 1;
@@ -780,6 +785,7 @@ impl Library {
             dial,
             dial_labels: None,
             search,
+            search_query: String::new(),
             display_open: false,
             display_closed: None,
             updates_page: false,
@@ -3014,7 +3020,7 @@ impl Render for Library {
         if self.zoom_seen != crate::zoom() {
             self.zoom_seen = crate::zoom();
             self.controls_h = u(64.);
-            self.list.remeasure();
+            self.relayout = true;
         }
         let width = crate::content_width(window);
         let (was_width, was_cols) = (self.width, self.cols);
@@ -3302,29 +3308,29 @@ impl Render for Library {
                 }
             }
         }
+        let est_row_h = estimated_row_height(self.updates_page, mode, self.card_w);
+        let keep = items.iter().position(|i| matches!(i, Item::Controls | Item::UpdatesControls)).map_or(0, |c| c + 1);
+        let width_changed = was_width != width && was_width > 0.;
+        let old = self.list.item_count();
         if page_changed {
             self.page_seen = self.updates_page;
-            self.list.reset(items.len());
-        }
-        // Swap only what follows the controls, so changing them keeps your scroll position.
-        let old = self.list.item_count();
-        if self.relayout || items.len() != old {
             self.relayout = false;
-            let keep = items.iter().position(|i| matches!(i, Item::Controls | Item::UpdatesControls)).map_or(0, |c| c + 1);
-            let top = self.list.logical_scroll_top();
-            if keep == self.kept && keep <= old {
-                self.list.splice(keep..old, items.len() - keep);
-            } else {
-                self.list.reset(items.len());
-            }
             self.kept = keep;
-            // A new width reflows the rows, so go back to the row holding the same series
-            if was_width != width && was_width > 0. {
+            self.list.reset_with_uniform_height(items.len(), est_row_h);
+        } else if self.relayout || items.len() != old || width_changed {
+            self.relayout = false;
+            let top = self.list.logical_scroll_top();
+            let preserve_pos = keep == self.kept && keep <= old && !items.is_empty();
+            self.kept = keep;
+            self.list.reset_with_uniform_height(items.len(), est_row_h);
+            if preserve_pos {
                 let mut item_ix = top.item_ix;
-                if !self.updates_page && !as_list && !self.grouping && item_ix > keep {
+                if width_changed && !self.updates_page && !as_list && !self.grouping && item_ix > keep {
                     item_ix = keep + (item_ix - keep) * was_cols / self.cols;
                 }
-                self.list.scroll_to(gpui::ListOffset { item_ix, offset_in_item: top.offset_in_item });
+                let clamped_ix = item_ix.min(items.len() - 1);
+                let offset = if clamped_ix == top.item_ix { top.offset_in_item } else { px(0.) };
+                self.list.scroll_to(gpui::ListOffset { item_ix: clamped_ix, offset_in_item: offset });
             }
         }
         self.items = items;
@@ -3451,6 +3457,18 @@ fn is_controls_sticky(top: gpui::ListOffset, controls_ix: usize) -> bool {
 
 fn show_jump_to_top(top: gpui::ListOffset) -> bool {
     top.item_ix >= 2 || (top.item_ix == 1 && top.offset_in_item > px(80.))
+}
+
+fn estimated_row_height(updates_page: bool, mode: LibraryDisplayMode, card_w: f32) -> Pixels {
+    if updates_page {
+        u(116.)
+    } else {
+        match mode {
+            LibraryDisplayMode::List => u(73.),
+            LibraryDisplayMode::ComfortableGrid => u(card_w * CARD_H / CARD_W + 64.),
+            LibraryDisplayMode::CompactGrid | LibraryDisplayMode::CoverOnlyGrid => u(card_w * CARD_H / CARD_W + 24.),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3698,6 +3716,21 @@ mod tests {
         assert!(!super::show_jump_to_top(ListOffset { item_ix: 1, offset_in_item: px(40.) }));
         assert!(super::show_jump_to_top(ListOffset { item_ix: 1, offset_in_item: px(81.) }));
         assert!(super::show_jump_to_top(ListOffset { item_ix: 2, offset_in_item: px(0.) }));
+    }
+
+    #[test]
+    fn estimated_row_height_covers_updates_and_all_display_modes() {
+        use crate::store::LibraryDisplayMode;
+        let card_w = 168.;
+        let updates = f32::from(super::estimated_row_height(true, LibraryDisplayMode::ComfortableGrid, card_w));
+        let list = f32::from(super::estimated_row_height(false, LibraryDisplayMode::List, card_w));
+        let comf = f32::from(super::estimated_row_height(false, LibraryDisplayMode::ComfortableGrid, card_w));
+        let compact = f32::from(super::estimated_row_height(false, LibraryDisplayMode::CompactGrid, card_w));
+        let cover_only = f32::from(super::estimated_row_height(false, LibraryDisplayMode::CoverOnlyGrid, card_w));
+        assert!(updates > 0.);
+        assert!(list > 0.);
+        assert!(comf > compact);
+        assert_eq!(compact, cover_only);
     }
 }
 
