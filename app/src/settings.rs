@@ -2822,6 +2822,29 @@ impl Render for Settings {
                 })
             })),
         );
+        let page_num_pos = prefs.page_number_position;
+        let page_num_pos_row = setting_row(
+            "Page number position",
+            "Where the always-visible page counter appears while controls are hidden.",
+            div().flex_none().flex().flex_wrap().gap(u(6.)).children(
+                [
+                    (crate::store::PageNumberPosition::BottomLeft, "Bottom left"),
+                    (crate::store::PageNumberPosition::BottomCenter, "Bottom center"),
+                    (crate::store::PageNumberPosition::BottomRight, "Bottom right"),
+                    (crate::store::PageNumberPosition::TopLeft, "Top left"),
+                    (crate::store::PageNumberPosition::TopCenter, "Top center"),
+                    (crate::store::PageNumberPosition::TopRight, "Top right"),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(i, (pos, label))| {
+                    let store = self.store.clone();
+                    small_button(("page-num-pos", i), label, page_num_pos == pos).on_click(move |_, _, cx| {
+                        store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.page_number_position = pos))
+                    })
+                }),
+            ),
+        );
         let image_scale = prefs.image_scale;
         let image_scale_row = setting_row(
             "Image scale",
@@ -4086,6 +4109,9 @@ impl Render for Settings {
         reading_rows.push(("fullscreen window", fullscreen.into_any_element()));
         reading_rows.push(("reader background theme black gray white", bg_row.into_any_element()));
         reading_rows.push(("show page number counter hud", page_num_row.into_any_element()));
+        if show_page_num || searching {
+            reading_rows.push(("page number position counter hud corner top bottom left right center", page_num_pos_row.into_any_element()));
+        }
         reading_rows.push(("keep screen on awake dim lock sleep", awake_row.into_any_element()));
         reading_rows.push(("scroll wheel turns pages smooth paged", wheel_turn_row.into_any_element()));
         if wheel_turn || searching {

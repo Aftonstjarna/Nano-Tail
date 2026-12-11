@@ -504,6 +504,18 @@ pub enum ReaderBarPosition {
     Right,
 }
 
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum PageNumberPosition {
+    BottomLeft,
+    #[default]
+    BottomCenter,
+    BottomRight,
+    TopLeft,
+    TopCenter,
+    TopRight,
+}
+
 pub const READER_BAR_WIDTH_MIN: u16 = 65;
 pub const READER_BAR_WIDTH_MAX: u16 = 1200;
 pub const READER_BAR_WIDTH_AUTO_SLIDER: i32 = 60;
@@ -959,6 +971,8 @@ pub struct Prefs {
     #[serde(default)]
     pub show_page_number: bool,
     #[serde(default)]
+    pub page_number_position: PageNumberPosition,
+    #[serde(default)]
     pub image_scale: ImageScale,
     /// Horizontal margin on each side in vertical mode as a percentage (0..=25).
     #[serde(default)]
@@ -1271,6 +1285,7 @@ impl Default for Prefs {
             reader_filter: Default::default(),
             reader_background: Default::default(),
             show_page_number: Default::default(),
+            page_number_position: Default::default(),
             image_scale: Default::default(),
             webtoon_side_padding: Default::default(),
             vertical_reader: Default::default(),

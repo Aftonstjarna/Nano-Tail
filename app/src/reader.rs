@@ -2062,7 +2062,8 @@ impl Reader {
         let (wheel_turn, wheel_invert) = (prefs.wheel_turn_pages, prefs.wheel_turn_invert);
         let (skip_read, skip_dupe) = (prefs.skip_read, prefs.skip_dupe);
         let reader_fullscreen = prefs.reader_fullscreen;
-        let (reader_background, show_page_number) = (prefs.reader_background, prefs.show_page_number);
+        let (reader_background, show_page_number, page_number_pos) =
+            (prefs.reader_background, prefs.show_page_number, prefs.page_number_position);
         let (image_scale, zoom_start, side_padding) = (prefs.image_scale, prefs.zoom_start, prefs.webtoon_side_padding);
         let long_tap_menu = prefs.long_tap_menu;
         let (flash_on, flash_duration, flash_interval, flash_color) = (
@@ -2718,6 +2719,27 @@ impl Reader {
                     group("Show page number", page_num_chips),
                     group("E-ink flash", flash_chips),
                 ]));
+                if show_page_number {
+                    let page_num_pos_chips = [
+                        (crate::store::PageNumberPosition::BottomLeft, "Bottom left"),
+                        (crate::store::PageNumberPosition::BottomCenter, "Bottom center"),
+                        (crate::store::PageNumberPosition::BottomRight, "Bottom right"),
+                        (crate::store::PageNumberPosition::TopLeft, "Top left"),
+                        (crate::store::PageNumberPosition::TopCenter, "Top center"),
+                        (crate::store::PageNumberPosition::TopRight, "Top right"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (pos, label))| {
+                        chip(("dlg-page-num-pos", i).into(), label, page_number_pos == pos).on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.page_number_position = pos));
+                            cx.notify();
+                        }))
+                    })
+                    .collect();
+                    col = col.child(group("Page number position", page_num_pos_chips));
+                }
                 if flash_on {
                     let dur_chips = [(100u32, "100ms"), (250, "250ms"), (500, "500ms"), (750, "750ms"), (1000, "1000ms")]
                         .into_iter()
@@ -3604,10 +3626,10 @@ impl Render for Reader {
         .left_0()
         .size_full();
 
-        let (dim_rgba, tint_rgba, reader_bg, show_page_number) = {
+        let (dim_rgba, tint_rgba, reader_bg, show_page_number, page_number_pos) = {
             let p = self.store.read(cx).prefs();
             let (d, t) = filter_overlay_rgba(p.reader_filter);
-            (d, t, p.reader_background, p.show_page_number)
+            (d, t, p.reader_background, p.show_page_number, p.page_number_position)
         };
         let mut root = div()
             .id("reader")
@@ -3730,26 +3752,28 @@ impl Render for Reader {
         }
         if !self.chrome && !self.scrubbing && !self.chapter_menu && !self.settings_open && self.page_menu.is_none() {
             if show_page_number && len > 0 {
-                root = root.child(
-                    div()
-                        .absolute()
-                        .bottom(crate::u(12.))
-                        .left_0()
-                        .right_0()
-                        .flex()
-                        .justify_center()
-                        .child(
-                            div()
-                                .px(crate::u(10.))
-                                .py(crate::u(3.))
-                                .rounded(crate::u(10.))
-                                .bg(crate::with_alpha(0x000000, 0x99))
-                                .font_family(crate::fonts::mono())
-                                .text_size(crate::u(12.))
-                                .text_color(rgb(0xF0F0F0))
-                                .child(position),
-                        ),
-                );
+                let page_pill = div()
+                    .px(crate::u(10.))
+                    .py(crate::u(3.))
+                    .rounded(crate::u(10.))
+                    .bg(crate::with_alpha(0x000000, 0x99))
+                    .font_family(crate::fonts::mono())
+                    .text_size(crate::u(12.))
+                    .text_color(rgb(0xF0F0F0))
+                    .child(position);
+                let wrap = match page_number_pos {
+                    crate::store::PageNumberPosition::BottomLeft => div().absolute().bottom(crate::u(12.)).left(crate::u(16.)),
+                    crate::store::PageNumberPosition::BottomCenter => {
+                        div().absolute().bottom(crate::u(12.)).left_0().right_0().flex().justify_center()
+                    }
+                    crate::store::PageNumberPosition::BottomRight => div().absolute().bottom(crate::u(12.)).right(crate::u(16.)),
+                    crate::store::PageNumberPosition::TopLeft => div().absolute().top(crate::u(12.)).left(crate::u(16.)),
+                    crate::store::PageNumberPosition::TopCenter => {
+                        div().absolute().top(crate::u(12.)).left_0().right_0().flex().justify_center()
+                    }
+                    crate::store::PageNumberPosition::TopRight => div().absolute().top(crate::u(12.)).right(crate::u(16.)),
+                };
+                root = root.child(wrap.child(page_pill));
             }
             return root;
         }
