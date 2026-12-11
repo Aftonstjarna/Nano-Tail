@@ -518,25 +518,15 @@ pub enum PageNumberPosition {
 
 pub const READER_BAR_WIDTH_MIN: u16 = 65;
 pub const READER_BAR_WIDTH_MAX: u16 = 1200;
-pub const READER_BAR_WIDTH_AUTO_SLIDER: i32 = 60;
 pub const READER_BAR_HEIGHT_MIN: u16 = 36;
 pub const READER_BAR_HEIGHT_MAX: u16 = 900;
-pub const READER_BAR_HEIGHT_AUTO_SLIDER: i32 = 32;
 
 pub fn snap_reader_bar_width(v: i32) -> u16 {
-    if v <= 62 {
-        0
-    } else {
-        ((v + 2) / 5 * 5).clamp(READER_BAR_WIDTH_MIN as i32, READER_BAR_WIDTH_MAX as i32) as u16
-    }
+    ((v + 2) / 5 * 5).clamp(READER_BAR_WIDTH_MIN as i32, READER_BAR_WIDTH_MAX as i32) as u16
 }
 
 pub fn snap_reader_bar_height(v: i32) -> u16 {
-    if v <= 34 {
-        0
-    } else {
-        ((v + 2) / 4 * 4).clamp(READER_BAR_HEIGHT_MIN as i32, READER_BAR_HEIGHT_MAX as i32) as u16
-    }
+    ((v + 2) / 4 * 4).clamp(READER_BAR_HEIGHT_MIN as i32, READER_BAR_HEIGHT_MAX as i32) as u16
 }
 
 pub fn format_reader_bar_size(w: u16, h: u16) -> String {
@@ -4161,16 +4151,14 @@ fn drop_categories_by_name_removes_case_insensitively_and_cleans_series_and_pref
 #[cfg(test)]
 #[test]
 fn reader_bar_size_helpers_snap_clamp_and_format() {
-    assert_eq!(snap_reader_bar_width(60), 0);
-    assert_eq!(snap_reader_bar_width(62), 0);
-    assert_eq!(snap_reader_bar_width(63), 65);
+    assert_eq!(snap_reader_bar_width(60), READER_BAR_WIDTH_MIN);
+    assert_eq!(snap_reader_bar_width(65), 65);
     assert_eq!(snap_reader_bar_width(69), 70);
     assert_eq!(snap_reader_bar_width(481), 480);
     assert_eq!(snap_reader_bar_width(2000), READER_BAR_WIDTH_MAX);
 
-    assert_eq!(snap_reader_bar_height(32), 0);
-    assert_eq!(snap_reader_bar_height(34), 0);
-    assert_eq!(snap_reader_bar_height(35), 36);
+    assert_eq!(snap_reader_bar_height(32), READER_BAR_HEIGHT_MIN);
+    assert_eq!(snap_reader_bar_height(36), 36);
     assert_eq!(snap_reader_bar_height(55), 56);
     assert_eq!(snap_reader_bar_height(1500), READER_BAR_HEIGHT_MAX);
 

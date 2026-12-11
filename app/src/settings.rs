@@ -2614,8 +2614,8 @@ impl Render for Settings {
             .child(crate::slider::slider(
                 "set-bar-w",
                 "Width",
-                if bar_w == 0 { crate::store::READER_BAR_WIDTH_AUTO_SLIDER } else { bar_w as i32 },
-                crate::store::READER_BAR_WIDTH_AUTO_SLIDER,
+                if bar_w == 0 { crate::store::READER_BAR_WIDTH_MIN as i32 } else { bar_w as i32 },
+                crate::store::READER_BAR_WIDTH_MIN as i32,
                 crate::store::READER_BAR_WIDTH_MAX as i32,
                 false,
                 crate::theme().primary,
@@ -2633,8 +2633,8 @@ impl Render for Settings {
             .child(crate::slider::slider(
                 "set-bar-h",
                 "Height",
-                if bar_h == 0 { crate::store::READER_BAR_HEIGHT_AUTO_SLIDER } else { bar_h as i32 },
-                crate::store::READER_BAR_HEIGHT_AUTO_SLIDER,
+                if bar_h == 0 { crate::store::READER_BAR_HEIGHT_MIN as i32 } else { bar_h as i32 },
+                crate::store::READER_BAR_HEIGHT_MIN as i32,
                 crate::store::READER_BAR_HEIGHT_MAX as i32,
                 false,
                 crate::theme().primary,
