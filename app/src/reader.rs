@@ -1524,7 +1524,13 @@ impl Reader {
         });
         let bar = div().id("scrubber").on_hover(hover).flex().p(pad).rounded(crate::u(20.)).bg(crate::with_alpha(crate::theme().surface_container_high, 0xD0)).child(track);
         let outer = {
-            let (horiz_bottom, vert_side, _, _) = reader_bar_offsets(prefs.reader_bar_position, vertical, on_left);
+            let (horiz_bottom, vert_side, _, _, _) = reader_bar_offsets(
+                prefs.reader_bar_position,
+                vertical,
+                on_left,
+                prefs.reader_bar_width_px(),
+                prefs.reader_bar_height_px(),
+            );
             if vertical {
                 let b = bar.absolute().top(px(top_inset) - pad);
                 if on_left { b.left(crate::u(vert_side)) } else { b.right(crate::u(vert_side)) }
@@ -2070,7 +2076,7 @@ impl Reader {
         let keep_on = !prefs.allow_screen_sleep;
         let scrubber_pos = prefs.scrubber_position;
         let scrubber_height = prefs.scrubber_height();
-        let bar_pos = prefs.reader_bar_position;
+        let (bar_pos, bar_w, bar_h) = (prefs.reader_bar_position, prefs.reader_bar_width, prefs.reader_bar_height);
         let filter = prefs.reader_filter;
         let bar_buttons = [
             (crate::store::ReaderBarButton::Chapters, "Chapters", prefs.reader_bar_shows(crate::store::ReaderBarButton::Chapters)),
@@ -2573,6 +2579,73 @@ impl Reader {
                 })
                 .collect();
                 col = col.child(group("Bottom bar position", bar_pos_chips));
+                let size_summary = crate::store::format_reader_bar_size(bar_w, bar_h);
+                let size_header = div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_size(crate::u(12.)).text_color(rgb(crate::theme().on_surface_variant)).child("Bottom bar size"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(crate::u(8.))
+                            .child(div().font_family(crate::fonts::mono()).text_size(crate::u(12.)).text_color(rgb(crate::theme().on_surface_variant)).child(size_summary))
+                            .when(bar_w > 0 || bar_h > 0, |d| {
+                                d.child(chip("dlg-bar-size-reset".into(), "Auto", false).on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.store.update(cx, |s, cx| {
+                                        s.edit_prefs(cx, |p| {
+                                            p.reader_bar_width = 0;
+                                            p.reader_bar_height = 0;
+                                        })
+                                    });
+                                    cx.notify();
+                                })))
+                            }),
+                    );
+                let e_w = cx.entity().downgrade();
+                let w_slider = crate::slider::slider(
+                    "dlg-bar-w",
+                    "Width",
+                    if bar_w == 0 { crate::store::READER_BAR_WIDTH_AUTO_SLIDER } else { bar_w as i32 },
+                    crate::store::READER_BAR_WIDTH_AUTO_SLIDER,
+                    crate::store::READER_BAR_WIDTH_MAX as i32,
+                    false,
+                    crate::theme().primary,
+                    if bar_w == 0 { "Auto".into() } else { format!("{bar_w} px") },
+                    self.slider_drag.clone(),
+                    Rc::new(move |v, _, cx| {
+                        let snapped = crate::store::snap_reader_bar_width(v);
+                        let _ = e_w.update(cx, |this, cx| {
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_bar_width = snapped));
+                            cx.notify();
+                        });
+                    }),
+                    None,
+                );
+                let e_h = cx.entity().downgrade();
+                let h_slider = crate::slider::slider(
+                    "dlg-bar-h",
+                    "Height",
+                    if bar_h == 0 { crate::store::READER_BAR_HEIGHT_AUTO_SLIDER } else { bar_h as i32 },
+                    crate::store::READER_BAR_HEIGHT_AUTO_SLIDER,
+                    crate::store::READER_BAR_HEIGHT_MAX as i32,
+                    false,
+                    crate::theme().primary,
+                    if bar_h == 0 { "Auto".into() } else { format!("{bar_h} px") },
+                    self.slider_drag.clone(),
+                    Rc::new(move |v, _, cx| {
+                        let snapped = crate::store::snap_reader_bar_height(v);
+                        let _ = e_h.update(cx, |this, cx| {
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_bar_height = snapped));
+                            cx.notify();
+                        });
+                    }),
+                    None,
+                );
+                col = col.child(div().flex().flex_col().gap(crate::u(8.)).child(size_header).child(w_slider).child(h_slider));
                 col = col.child(group("Bottom bar", bar_chips));
                 let bg_chips = [
                     (crate::store::ReaderBackground::Theme, "Theme"),
@@ -3617,23 +3690,12 @@ impl Render for Reader {
                     })),
             );
         }
-        let bar_pos = self.store.read(cx).prefs().reader_bar_position;
+        let prefs = self.store.read(cx).prefs();
+        let bar_pos = prefs.reader_bar_position;
+        let bar_w_opt = prefs.reader_bar_width_px();
+        let bar_h_opt = prefs.reader_bar_height_px();
         let vertical_bar = matches!(bar_pos, crate::store::ReaderBarPosition::Left | crate::store::ReaderBarPosition::Right);
-        let mode_button = |id: &'static str, label: &'static str, on: bool| {
-            div()
-                .id(id)
-                .h(crate::u(36.))
-                .px(crate::u(if vertical_bar { 10. } else { 14. }))
-                .rounded(crate::u(18.))
-                .flex()
-                .items_center()
-                .when(vertical_bar, |d| d.justify_center())
-                .text_size(crate::u(13.))
-                .cursor_pointer()
-                .when(on, |d| d.bg(rgb(crate::theme().on_surface)).text_color(rgb(crate::theme().background)).font_weight(gpui::FontWeight::SEMIBOLD))
-                .when(!on, |d| d.text_color(rgb(crate::theme().on_surface_variant)).hover(|s| s.bg(rgb(crate::theme().surface_container_highest))))
-                .child(label)
-        };
+        let (_, _, info_left, keys_right, top_toast_offset) = reader_bar_offsets(bar_pos, false, false, bar_w_opt, bar_h_opt);
         if self.tap_editor.is_some() {
             return root.child(self.tap_zone_editor(cx));
         }
@@ -3641,7 +3703,7 @@ impl Render for Reader {
             root = root.child(self.tap_zone_overlay(cx));
         }
         if let Some(msg) = self.toast.clone() {
-            let toast_top = if bar_pos == crate::store::ReaderBarPosition::Top && self.chrome { 80. } else { 24. };
+            let toast_top = if self.chrome { top_toast_offset } else { 24. };
             root = root.child(
                 div()
                     .absolute()
@@ -3718,11 +3780,68 @@ impl Render for Reader {
         let show_layout = paged && prefs.reader_bar_shows(crate::store::ReaderBarButton::PageLayout);
         let show_gap_btn = show_gap && prefs.reader_bar_shows(crate::store::ReaderBarButton::PageGap);
         let show_zoom = prefs.reader_bar_shows(crate::store::ReaderBarButton::Zoom);
+        let vert_w = bar_w_opt.unwrap_or(124.);
+        let btn_h = if vertical_bar {
+            if let Some(h) = bar_h_opt {
+                let mut rows = 3usize;
+                if show_zoom {
+                    rows += 1;
+                }
+                if show_gap_btn {
+                    rows += 1;
+                }
+                if show_layout {
+                    rows += if self.double_page { 3 } else { 2 };
+                }
+                if show_mode {
+                    rows += 3;
+                }
+                if show_chapters {
+                    rows += 2;
+                }
+                let seps = (show_zoom as usize)
+                    + (show_gap_btn as usize)
+                    + (show_layout as usize)
+                    + (show_mode as usize)
+                    + (show_chapters as usize);
+                let avail = (h - 10. - (rows.saturating_sub(1) as f32) * 4. - (seps as f32) * 5.).max(22.);
+                (avail / rows as f32).clamp(22., 44.)
+            } else {
+                36.
+            }
+        } else if let Some(h) = bar_h_opt {
+            if bar_w_opt.is_some() && h > 56. { 36. } else { (h - 10.).clamp(24., 64.) }
+        } else {
+            36.
+        };
+        let btn_r = (btn_h * 0.5).min(18.);
+        let btn_px = if vertical_bar {
+            if vert_w < 110. { 4. } else { 10. }
+        } else {
+            14.
+        };
+        let mode_button = |id: &'static str, label: &'static str, on: bool| {
+            div()
+                .id(id)
+                .h(crate::u(btn_h))
+                .px(crate::u(btn_px))
+                .rounded(crate::u(btn_r))
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .when(vertical_bar, |d| d.justify_center())
+                .text_size(crate::u(13.))
+                .cursor_pointer()
+                .when(on, |d| d.bg(rgb(crate::theme().on_surface)).text_color(rgb(crate::theme().background)).font_weight(gpui::FontWeight::SEMIBOLD))
+                .when(!on, |d| d.text_color(rgb(crate::theme().on_surface_variant)).hover(|s| s.bg(rgb(crate::theme().surface_container_highest))))
+                .child(label)
+        };
         let actions_btn = div()
             .id("page-actions")
-            .h(crate::u(36.))
-            .px(crate::u(if vertical_bar { 10. } else { 14. }))
-            .rounded(crate::u(18.))
+            .h(crate::u(btn_h))
+            .px(crate::u(btn_px))
+            .rounded(crate::u(btn_r))
+            .overflow_hidden()
             .flex()
             .items_center()
             .when(vertical_bar, |d| d.justify_center())
@@ -3747,7 +3866,9 @@ impl Render for Reader {
             let mut bar = div()
                 .id("bar")
                 .on_hover(cx.listener(hover))
-                .w(crate::u(124.))
+                .w(crate::u(vert_w))
+                .when_some(bar_h_opt, |d, h| d.h(crate::u(h)).justify_between())
+                .overflow_hidden()
                 .flex()
                 .flex_col()
                 .items_stretch()
@@ -3891,6 +4012,8 @@ impl Render for Reader {
             let mut bar = div()
                 .id("bar")
                 .on_hover(cx.listener(hover))
+                .when_some(bar_w_opt, |d, w| d.w(crate::u(w)).flex_wrap().justify_center().overflow_hidden())
+                .when_some(bar_h_opt, |d, h| d.h(crate::u(h)).overflow_hidden())
                 .flex()
                 .items_center()
                 .gap_1()
@@ -4004,7 +4127,6 @@ impl Render for Reader {
             }
             bar.child(actions_btn).child(settings_btn).child(close_btn)
         };
-        let (_, _, info_left, keys_right) = reader_bar_offsets(bar_pos, false, false);
         let bar_wrap = match bar_pos {
             crate::store::ReaderBarPosition::Bottom => div()
                 .absolute()
@@ -4438,12 +4560,16 @@ mod tests {
 
         use super::reader_bar_offsets;
         use crate::store::ReaderBarPosition;
-        assert_eq!(reader_bar_offsets(ReaderBarPosition::Bottom, false, false), (84., 16., 28., 28.));
-        assert_eq!(reader_bar_offsets(ReaderBarPosition::Top, false, false), (24., 16., 28., 28.));
-        assert_eq!(reader_bar_offsets(ReaderBarPosition::Left, true, true), (24., 152., 152., 28.));
-        assert_eq!(reader_bar_offsets(ReaderBarPosition::Left, true, false), (24., 16., 152., 28.));
-        assert_eq!(reader_bar_offsets(ReaderBarPosition::Right, true, false), (24., 152., 28., 152.));
-        assert_eq!(reader_bar_offsets(ReaderBarPosition::Right, true, true), (24., 16., 28., 152.));
+        assert_eq!(reader_bar_offsets(ReaderBarPosition::Bottom, false, false, None, None), (84., 16., 28., 28., 24.));
+        assert_eq!(reader_bar_offsets(ReaderBarPosition::Bottom, false, false, None, Some(80.)), (118., 16., 28., 28., 24.));
+        assert_eq!(reader_bar_offsets(ReaderBarPosition::Top, false, false, None, None), (24., 16., 28., 28., 80.));
+        assert_eq!(reader_bar_offsets(ReaderBarPosition::Top, false, false, None, Some(70.)), (24., 16., 28., 28., 104.));
+        assert_eq!(reader_bar_offsets(ReaderBarPosition::Left, true, true, None, None), (24., 152., 152., 28., 24.));
+        assert_eq!(reader_bar_offsets(ReaderBarPosition::Left, true, true, Some(200.), None), (24., 228., 228., 28., 24.));
+        assert_eq!(reader_bar_offsets(ReaderBarPosition::Left, true, false, None, None), (24., 16., 152., 28., 24.));
+        assert_eq!(reader_bar_offsets(ReaderBarPosition::Right, true, false, None, None), (24., 152., 28., 152., 24.));
+        assert_eq!(reader_bar_offsets(ReaderBarPosition::Right, true, false, Some(180.), None), (24., 208., 28., 208., 24.));
+        assert_eq!(reader_bar_offsets(ReaderBarPosition::Right, true, true, None, None), (24., 16., 28., 152., 24.));
     }
 
     #[test]
@@ -5161,20 +5287,39 @@ fn scrubber_layout(pos: crate::store::ScrubberPosition, mode: Mode) -> (bool, bo
     }
 }
 
-/// Computes `(horiz_scrubber_bottom, vert_scrubber_side, info_left, keys_right)` so HUD elements stay clear of the toolbar.
-fn reader_bar_offsets(bar_pos: crate::store::ReaderBarPosition, scrubber_vertical: bool, scrubber_on_left: bool) -> (f32, f32, f32, f32) {
+/// Effective `(width, height)` footprint in logical pixels used to keep HUD overlays clear of the toolbar.
+fn effective_reader_bar_size(bar_pos: crate::store::ReaderBarPosition, bar_w: Option<f32>, bar_h: Option<f32>) -> (f32, f32) {
+    let vertical = matches!(bar_pos, crate::store::ReaderBarPosition::Left | crate::store::ReaderBarPosition::Right);
+    if vertical {
+        (bar_w.unwrap_or(124.), bar_h.unwrap_or(0.))
+    } else {
+        (bar_w.unwrap_or(0.), bar_h.unwrap_or(46.))
+    }
+}
+
+/// Computes `(horiz_scrubber_bottom, vert_scrubber_side, info_left, keys_right, toast_top)` so HUD elements stay clear of the toolbar.
+fn reader_bar_offsets(
+    bar_pos: crate::store::ReaderBarPosition,
+    scrubber_vertical: bool,
+    scrubber_on_left: bool,
+    bar_w: Option<f32>,
+    bar_h: Option<f32>,
+) -> (f32, f32, f32, f32, f32) {
     use crate::store::ReaderBarPosition;
-    let horiz_bottom = if bar_pos == ReaderBarPosition::Bottom { 84. } else { 24. };
+    let (eff_w, eff_h) = effective_reader_bar_size(bar_pos, bar_w, bar_h);
+    let horiz_bottom = if bar_pos == ReaderBarPosition::Bottom { 24. + eff_h + 14. } else { 24. };
+    let side_clearance = 16. + eff_w + 12.;
     let vert_side = if scrubber_vertical
         && ((bar_pos == ReaderBarPosition::Left && scrubber_on_left) || (bar_pos == ReaderBarPosition::Right && !scrubber_on_left))
     {
-        152.
+        side_clearance
     } else {
         16.
     };
-    let info_left = if bar_pos == ReaderBarPosition::Left { 152. } else { 28. };
-    let keys_right = if bar_pos == ReaderBarPosition::Right { 152. } else { 28. };
-    (horiz_bottom, vert_side, info_left, keys_right)
+    let info_left = if bar_pos == ReaderBarPosition::Left { side_clearance } else { 28. };
+    let keys_right = if bar_pos == ReaderBarPosition::Right { side_clearance } else { 28. };
+    let toast_top = if bar_pos == ReaderBarPosition::Top { 24. + eff_h + 10. } else { 24. };
+    (horiz_bottom, vert_side, info_left, keys_right, toast_top)
 }
 
 /// Pixel-affecting fields of `ReaderFilter`, used to avoid reloading decoded pages when only overlay layers change.

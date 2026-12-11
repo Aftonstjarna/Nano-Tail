@@ -2515,6 +2515,98 @@ impl Render for Settings {
                 .child(bar_pos_btn("bar-pos-left", "Left", crate::store::ReaderBarPosition::Left, self.store.clone()))
                 .child(bar_pos_btn("bar-pos-right", "Right", crate::store::ReaderBarPosition::Right, self.store.clone())),
         );
+        let (bar_w, bar_h) = (prefs.reader_bar_width, prefs.reader_bar_height);
+        let bar_size_row = div()
+            .w_full()
+            .py(u(12.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .flex_col()
+            .gap(u(8.))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(u(16.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(u(2.))
+                            .child(div().text_size(u(14.)).text_color(rgb(crate::theme().on_surface)).child("Bottom bar size"))
+                            .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
+                                "Set a custom width × height in pixels, or leave on Auto.",
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(u(8.))
+                            .child(
+                                div()
+                                    .font_family(crate::fonts::mono())
+                                    .text_size(u(12.))
+                                    .text_color(rgb(crate::theme().on_surface_variant))
+                                    .child(crate::store::format_reader_bar_size(bar_w, bar_h)),
+                            )
+                            .when(bar_w > 0 || bar_h > 0, |d| {
+                                let store = self.store.clone();
+                                d.child(small_button("bar-size-reset", "Auto", false).on_click(move |_, _, cx| {
+                                    store.update(cx, |s, cx| {
+                                        s.edit_prefs(cx, |p| {
+                                            p.reader_bar_width = 0;
+                                            p.reader_bar_height = 0;
+                                        })
+                                    })
+                                }))
+                            }),
+                    ),
+            )
+            .child(crate::slider::slider(
+                "set-bar-w",
+                "Width",
+                if bar_w == 0 { crate::store::READER_BAR_WIDTH_AUTO_SLIDER } else { bar_w as i32 },
+                crate::store::READER_BAR_WIDTH_AUTO_SLIDER,
+                crate::store::READER_BAR_WIDTH_MAX as i32,
+                false,
+                crate::theme().primary,
+                if bar_w == 0 { "Auto".into() } else { format!("{bar_w} px") },
+                self.slider_drag.clone(),
+                {
+                    let store = self.store.clone();
+                    Rc::new(move |v, _, cx| {
+                        let snapped = crate::store::snap_reader_bar_width(v);
+                        store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_bar_width = snapped));
+                    })
+                },
+                None,
+            ))
+            .child(crate::slider::slider(
+                "set-bar-h",
+                "Height",
+                if bar_h == 0 { crate::store::READER_BAR_HEIGHT_AUTO_SLIDER } else { bar_h as i32 },
+                crate::store::READER_BAR_HEIGHT_AUTO_SLIDER,
+                crate::store::READER_BAR_HEIGHT_MAX as i32,
+                false,
+                crate::theme().primary,
+                if bar_h == 0 { "Auto".into() } else { format!("{bar_h} px") },
+                self.slider_drag.clone(),
+                {
+                    let store = self.store.clone();
+                    Rc::new(move |v, _, cx| {
+                        let snapped = crate::store::snap_reader_bar_height(v);
+                        store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_bar_height = snapped));
+                    })
+                },
+                None,
+            ));
 
         let bar_buttons = [
             (crate::store::ReaderBarButton::Chapters, "Chapters", prefs.reader_bar_shows(crate::store::ReaderBarButton::Chapters)),
@@ -4007,6 +4099,7 @@ impl Render for Settings {
             reading_rows.push(("eink e-ink flash color black white", flash_color_row.into_any_element()));
         }
         reading_rows.push(("bottom bar position toolbar top left right side vertical", bar_pos_row.into_any_element()));
+        reading_rows.push(("bottom bar size width height dimensions toolbar px auto", bar_size_row.into_any_element()));
         reading_rows.push(("bottom bar controls toolbar chapters mode layout spacing zoom", bar_row.into_any_element()));
         reading_rows.push(("skip read duplicate chapters", skip_row.into_any_element()));
         reading_rows.push(("custom brightness dimming color filter", brightness_enable_row.into_any_element()));

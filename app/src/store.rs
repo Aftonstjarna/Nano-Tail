@@ -504,6 +504,38 @@ pub enum ReaderBarPosition {
     Right,
 }
 
+pub const READER_BAR_WIDTH_MIN: u16 = 80;
+pub const READER_BAR_WIDTH_MAX: u16 = 1200;
+pub const READER_BAR_WIDTH_AUTO_SLIDER: i32 = 72;
+pub const READER_BAR_HEIGHT_MIN: u16 = 36;
+pub const READER_BAR_HEIGHT_MAX: u16 = 900;
+pub const READER_BAR_HEIGHT_AUTO_SLIDER: i32 = 32;
+
+pub fn snap_reader_bar_width(v: i32) -> u16 {
+    if v <= 76 {
+        0
+    } else {
+        ((v + 2) / 4 * 4).clamp(READER_BAR_WIDTH_MIN as i32, READER_BAR_WIDTH_MAX as i32) as u16
+    }
+}
+
+pub fn snap_reader_bar_height(v: i32) -> u16 {
+    if v <= 34 {
+        0
+    } else {
+        ((v + 2) / 4 * 4).clamp(READER_BAR_HEIGHT_MIN as i32, READER_BAR_HEIGHT_MAX as i32) as u16
+    }
+}
+
+pub fn format_reader_bar_size(w: u16, h: u16) -> String {
+    match (w, h) {
+        (0, 0) => "Auto".into(),
+        (w, 0) => format!("{w} px × Auto"),
+        (0, h) => format!("Auto × {h} px"),
+        (w, h) => format!("{w} × {h} px"),
+    }
+}
+
 #[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
 pub enum TapZonePreset {
@@ -994,6 +1026,12 @@ pub struct Prefs {
     pub wheel_turn_invert: bool,
     #[serde(default)]
     pub reader_bar_position: ReaderBarPosition,
+    /// Custom reader toolbar width in logical pixels (`0` = automatic).
+    #[serde(default)]
+    pub reader_bar_width: u16,
+    /// Custom reader toolbar height in logical pixels (`0` = automatic).
+    #[serde(default)]
+    pub reader_bar_height: u16,
     #[serde(default)]
     pub reader_bar_hidden: Vec<ReaderBarButton>,
     #[serde(default)]
@@ -1259,6 +1297,8 @@ impl Default for Prefs {
             wheel_turn_sensitivity: 100,
             wheel_turn_invert: Default::default(),
             reader_bar_position: Default::default(),
+            reader_bar_width: 0,
+            reader_bar_height: 0,
             reader_bar_hidden: Default::default(),
             sidebar_collapsed: Default::default(),
             sidebar_icons: default_sidebar_icons(),
@@ -1371,6 +1411,14 @@ fn resolve_export_dir_with(configured: &str, home: Option<&Path>, default: PathB
 }
 
 impl Prefs {
+    pub fn reader_bar_width_px(&self) -> Option<f32> {
+        (self.reader_bar_width > 0).then(|| self.reader_bar_width.clamp(READER_BAR_WIDTH_MIN, READER_BAR_WIDTH_MAX) as f32)
+    }
+
+    pub fn reader_bar_height_px(&self) -> Option<f32> {
+        (self.reader_bar_height > 0).then(|| self.reader_bar_height.clamp(READER_BAR_HEIGHT_MIN, READER_BAR_HEIGHT_MAX) as f32)
+    }
+
     pub fn wheel_sensitivity(&self) -> u8 {
         if self.wheel_turn_sensitivity == 0 {
             100
@@ -3979,4 +4027,37 @@ fn drop_categories_by_name_removes_case_insensitively_and_cleans_series_and_pref
     assert_eq!(store.data.prefs.nsfw_categories, vec![3]);
     assert!(store.data.prefs.library_update_include.is_empty());
     assert_eq!(store.pending_deleted_category_names(), vec!["Keep Pending".to_string()]);
+}
+
+#[cfg(test)]
+#[test]
+fn reader_bar_size_helpers_snap_clamp_and_format() {
+    assert_eq!(snap_reader_bar_width(72), 0);
+    assert_eq!(snap_reader_bar_width(76), 0);
+    assert_eq!(snap_reader_bar_width(77), 80);
+    assert_eq!(snap_reader_bar_width(481), 480);
+    assert_eq!(snap_reader_bar_width(2000), READER_BAR_WIDTH_MAX);
+
+    assert_eq!(snap_reader_bar_height(32), 0);
+    assert_eq!(snap_reader_bar_height(34), 0);
+    assert_eq!(snap_reader_bar_height(35), 36);
+    assert_eq!(snap_reader_bar_height(55), 56);
+    assert_eq!(snap_reader_bar_height(1500), READER_BAR_HEIGHT_MAX);
+
+    assert_eq!(format_reader_bar_size(0, 0), "Auto");
+    assert_eq!(format_reader_bar_size(480, 0), "480 px × Auto");
+    assert_eq!(format_reader_bar_size(0, 56), "Auto × 56 px");
+    assert_eq!(format_reader_bar_size(480, 56), "480 × 56 px");
+
+    let mut p = Prefs::default();
+    assert_eq!(p.reader_bar_width_px(), None);
+    assert_eq!(p.reader_bar_height_px(), None);
+    p.reader_bar_width = 40;
+    p.reader_bar_height = 20;
+    assert_eq!(p.reader_bar_width_px(), Some(READER_BAR_WIDTH_MIN as f32));
+    assert_eq!(p.reader_bar_height_px(), Some(READER_BAR_HEIGHT_MIN as f32));
+    p.reader_bar_width = 520;
+    p.reader_bar_height = 64;
+    assert_eq!(p.reader_bar_width_px(), Some(520.0));
+    assert_eq!(p.reader_bar_height_px(), Some(64.0));
 }

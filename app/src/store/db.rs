@@ -436,6 +436,8 @@ fn settings(d: &Data) -> Settings {
                 crate::store::ReaderBarPosition::Left => "left",
                 crate::store::ReaderBarPosition::Right => "right",
             })),
+            ("reader_bar_width", int(p.reader_bar_width as i64)),
+            ("reader_bar_height", int(p.reader_bar_height as i64)),
             ("reader_bar_hidden", text(&p.reader_bar_hidden.iter().map(|b| match b {
                 crate::store::ReaderBarButton::Chapters => "chapters",
                 crate::store::ReaderBarButton::ReadingMode => "reading_mode",
@@ -739,6 +741,18 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
         Some(Sql::Text(v)) if v == "right" => crate::store::ReaderBarPosition::Right,
         Some(Sql::Text(_)) => crate::store::ReaderBarPosition::Bottom,
         _ => p.reader_bar_position,
+    };
+    let raw_bar_w = num("reader_bar_width", 0);
+    p.reader_bar_width = if raw_bar_w <= 0 {
+        0
+    } else {
+        raw_bar_w.clamp(crate::store::READER_BAR_WIDTH_MIN as i64, crate::store::READER_BAR_WIDTH_MAX as i64) as u16
+    };
+    let raw_bar_h = num("reader_bar_height", 0);
+    p.reader_bar_height = if raw_bar_h <= 0 {
+        0
+    } else {
+        raw_bar_h.clamp(crate::store::READER_BAR_HEIGHT_MIN as i64, crate::store::READER_BAR_HEIGHT_MAX as i64) as u16
     };
     if let Some(Sql::Text(v)) = scalars.get("reader_bar_hidden") {
         p.reader_bar_hidden = v
@@ -1538,6 +1552,8 @@ mod tests {
                 wheel_turn_sensitivity: 150,
                 wheel_turn_invert: true,
                 reader_bar_position: crate::store::ReaderBarPosition::Left,
+                reader_bar_width: 480,
+                reader_bar_height: 56,
                 reader_bar_hidden: vec![crate::store::ReaderBarButton::PageGap, crate::store::ReaderBarButton::Zoom],
                 sidebar_collapsed: true,
                 sidebar_icons: !crate::store::default_sidebar_icons(),
@@ -1804,6 +1820,8 @@ mod tests {
         expected.prefs.wheel_turn_sensitivity = 100;
         expected.prefs.wheel_turn_invert = false;
         expected.prefs.reader_bar_position = crate::store::ReaderBarPosition::Bottom;
+        expected.prefs.reader_bar_width = 0;
+        expected.prefs.reader_bar_height = 0;
         expected.prefs.reader_bar_hidden.clear();
         expected.prefs.sidebar_icons = crate::store::default_sidebar_icons();
         expected.prefs.window_maximized = false;
