@@ -3816,10 +3816,11 @@ impl Render for Reader {
         };
         let btn_r = (btn_h * 0.5).min(18.);
         let btn_px = if vertical_bar {
-            if vert_w < 110. { 4. } else { 10. }
+            if vert_w < 84. { 2. } else if vert_w < 110. { 4. } else { 10. }
         } else {
             14.
         };
+        let btn_text = if vertical_bar && vert_w < 84. { 11.5 } else { 13. };
         let mode_button = |id: &'static str, label: &'static str, on: bool| {
             div()
                 .id(id)
@@ -3830,7 +3831,7 @@ impl Render for Reader {
                 .flex()
                 .items_center()
                 .when(vertical_bar, |d| d.justify_center())
-                .text_size(crate::u(13.))
+                .text_size(crate::u(btn_text))
                 .cursor_pointer()
                 .when(on, |d| d.bg(rgb(crate::theme().on_surface)).text_color(rgb(crate::theme().background)).font_weight(gpui::FontWeight::SEMIBOLD))
                 .when(!on, |d| d.text_color(rgb(crate::theme().on_surface_variant)).hover(|s| s.bg(rgb(crate::theme().surface_container_highest))))
@@ -3845,7 +3846,7 @@ impl Render for Reader {
             .flex()
             .items_center()
             .when(vertical_bar, |d| d.justify_center())
-            .text_size(crate::u(13.))
+            .text_size(crate::u(btn_text))
             .cursor_pointer()
             .text_color(rgb(crate::theme().on_surface_variant))
             .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
@@ -3961,12 +3962,12 @@ impl Render for Reader {
             if show_mode {
                 bar = push_sep(bar, &mut started_controls);
                 bar = bar
-                    .child(mode_button("ltr", "Left to right", paged && !self.rtl).on_click(cx.listener(|this, _, window, cx| {
+                    .child(mode_button("ltr", if vert_w < 104. { "LTR" } else { "Left to right" }, paged && !self.rtl).on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.extend_chrome(cx);
                         this.set_direction(false, window, cx);
                     })))
-                    .child(mode_button("rtl", "Right to left", paged && self.rtl).on_click(cx.listener(|this, _, window, cx| {
+                    .child(mode_button("rtl", if vert_w < 104. { "RTL" } else { "Right to left" }, paged && self.rtl).on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.extend_chrome(cx);
                         this.set_direction(true, window, cx);
@@ -3992,12 +3993,12 @@ impl Render for Reader {
                         div()
                             .flex()
                             .gap_1()
-                            .child(mode_button("prev-ch", "‹", false).flex_1().px(crate::u(8.)).when(!has_prev, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
+                            .child(mode_button("prev-ch", "‹", false).flex_1().px(crate::u(4.)).when(!has_prev, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.extend_chrome(cx);
                                 this.prev_chapter(cx);
                             })))
-                            .child(mode_button("next-ch", "›", false).flex_1().px(crate::u(8.)).when(!has_next, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
+                            .child(mode_button("next-ch", "›", false).flex_1().px(crate::u(4.)).when(!has_next, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.extend_chrome(cx);
                                 if this.chapter > 0 {
