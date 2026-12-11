@@ -4314,13 +4314,13 @@ mod tests {
         use crate::store::{Prefs, SeriesReadingMode};
 
         let mut prefs = Prefs::default();
-        assert_eq!(resolve_reading_mode(SeriesReadingMode::Default, &prefs), (Mode::Paged, false));
-        assert_eq!(resolve_reading_mode(SeriesReadingMode::Rtl, &prefs), (Mode::Paged, true));
-        assert_eq!(resolve_reading_mode(SeriesReadingMode::Vertical, &prefs), (Mode::Vertical, false));
+        assert_eq!(resolve_reading_mode(SeriesReadingMode::Default, &prefs), (Mode::Paged, true));
+        assert_eq!(resolve_reading_mode(SeriesReadingMode::Ltr, &prefs), (Mode::Paged, false));
+        assert_eq!(resolve_reading_mode(SeriesReadingMode::Vertical, &prefs), (Mode::Vertical, true));
 
-        prefs.right_to_left = true;
+        prefs.right_to_left = false;
         prefs.vertical_reader = true;
-        assert_eq!(resolve_reading_mode(SeriesReadingMode::Default, &prefs), (Mode::Vertical, true));
+        assert_eq!(resolve_reading_mode(SeriesReadingMode::Default, &prefs), (Mode::Vertical, false));
         assert_eq!(resolve_reading_mode(SeriesReadingMode::Ltr, &prefs), (Mode::Paged, false));
         assert_eq!(resolve_reading_mode(SeriesReadingMode::Rtl, &prefs), (Mode::Paged, true));
     }

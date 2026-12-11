@@ -922,7 +922,7 @@ pub struct Prefs {
     #[serde(default)]
     pub vertical_reader: bool,
     /// Paged mode turns pages right to left, as most manga reads.
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub right_to_left: bool,
     /// Paged mode shows two pages side by side when neither is a wide spread.
     #[serde(default)]
@@ -1215,7 +1215,7 @@ impl Default for Prefs {
             image_scale: Default::default(),
             webtoon_side_padding: Default::default(),
             vertical_reader: Default::default(),
-            right_to_left: Default::default(),
+            right_to_left: true,
             double_page: Default::default(),
             page_gap: Default::default(),
             scrubber_position: Default::default(),
