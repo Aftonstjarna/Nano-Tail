@@ -897,21 +897,42 @@ fn reply_from(backup: &Msg, cursor: i64, full_requested: bool) -> Reply {
         .map(|c| crate::store::Category { name: c.str(CAT_NAME), order: c.int(CAT_ORDER), flags: c.int(CAT_FLAGS), uid: c.int(CAT_UID), version: c.int(CAT_VERSION) })
         .filter(|c| !c.name.is_empty())
         .collect();
-    let deleted_category_uids = backup
-        .all(B_DELETIONS)
-        .filter_map(Msg::parse)
-        .filter(|d| d.str(DEL_KIND) == "category")
-        .filter_map(|d| d.str(DEL_KEY).strip_prefix("uid:").and_then(|s| s.parse::<i64>().ok()))
-        .collect();
+    let mut deleted_category_uids = Vec::new();
+    let mut deleted_category_names = Vec::new();
+    for d in backup.all(B_DELETIONS).filter_map(Msg::parse) {
+        if d.str(DEL_KIND) != "category" {
+            continue;
+        }
+        let key = d.str(DEL_KEY);
+        if let Some(uid) = key.strip_prefix("uid:").and_then(|s| s.parse::<i64>().ok()) {
+            deleted_category_uids.push(uid);
+        } else if let Some(name) = key.strip_prefix("name:").filter(|s| !s.is_empty()) {
+            deleted_category_names.push(name.to_string());
+        }
+    }
     Reply {
         mangas,
         categories,
         deleted_category_uids,
+        deleted_category_names,
         sources,
         cursor,
         full_requested,
         empty_server: false,
     }
+}
+
+fn unmatched_deleted_category_keys(categories: &[crate::store::Category], deleted_uids: &[i64]) -> Vec<String> {
+    let mut keys = Vec::new();
+    for c in categories {
+        if c.uid != 0 && deleted_uids.contains(&c.uid) && !c.name.is_empty() {
+            let key = format!("name:{}", c.name);
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+    }
+    keys
 }
 
 fn decode(bytes: Vec<u8>, cursor: i64, full_requested: bool) -> Result<Reply, String> {
@@ -938,6 +959,7 @@ struct Reply {
     mangas: Vec<Msg>,
     categories: Vec<crate::store::Category>,
     deleted_category_uids: Vec<i64>,
+    deleted_category_names: Vec<String>,
     sources: HashMap<String, String>,
     cursor: i64,
     full_requested: bool,
@@ -991,6 +1013,7 @@ fn snapshot(cfg: &Config, cursor: i64) -> Result<Option<Reply>, String> {
                 mangas: vec![],
                 categories: vec![],
                 deleted_category_uids: vec![],
+                deleted_category_names: vec![],
                 sources: HashMap::new(),
                 cursor: 0,
                 full_requested: false,
@@ -1048,6 +1071,33 @@ fn merge(cfg: &Config, body: &Msg, full: bool, deleted_categories: &[i64], known
     let full_requested = header("X-Sync-Full-Requested").is_some_and(|v| v.eq_ignore_ascii_case("true"));
     let bytes = res.body_mut().with_config().limit(512 << 20).read_to_vec().map_err(|e| e.to_string())?;
     decode(bytes, cursor, full_requested)
+}
+
+fn post_category_deletions(cfg: &Config, keys: &[String]) -> Result<usize, String> {
+    if keys.is_empty() {
+        return Ok(0);
+    }
+    let items: Vec<Value> = keys
+        .iter()
+        .map(|k| json!({ "kind": "category", "key": k }))
+        .collect();
+    let payload = serde_json::to_vec(&json!({ "items": items })).map_err(|e| e.to_string())?;
+    let host = cfg.host.trim().trim_end_matches('/');
+    let res = ureq::post(format!("{host}/api/sync/v2/deletions"))
+        .header("X-API-Token", cfg.key.trim())
+        .header("X-Device-ID", &cfg.device_id)
+        .header("X-Device-Name", "Nano-Tail")
+        .header("X-App-Name", "Nano-Tail")
+        .header("X-App-Version", env!("CARGO_PKG_VERSION"))
+        .header("Content-Type", "application/json")
+        .send(&payload[..]);
+    let mut res = match res {
+        Err(ureq::Error::StatusCode(404)) => return Ok(0),
+        r => r.map_err(status_error)?,
+    };
+    let bytes = res.body_mut().with_config().limit(1 << 20).read_to_vec().map_err(|e| e.to_string())?;
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    Ok(body["applied"].as_u64().unwrap_or(0) as usize)
 }
 
 enum V1Get {
@@ -1127,8 +1177,8 @@ async fn v1_pass(store: &Entity<Store>, cfg: &mut Config, cx: &mut gpui::AsyncAp
     let V1Parsed::Got { bytes, tag, remote, reply } = parsed else { return Ok(0) };
     let taken = store.update(cx, |s, cx| s.apply_v1(&reply, opts, cx));
     cfg.v1_etag = tag.clone();
-    let (body, sent, cats_changed, deleted_uids, cat_gen) = store.read_with(cx, |s, _| s.v1_outgoing(&remote, opts));
-    if sent.is_empty() && !(opts.categories && (cats_changed || !deleted_uids.is_empty())) {
+    let (body, sent, cats_changed, deleted_uids, deleted_names, cat_gen) = store.read_with(cx, |s, _| s.v1_outgoing(&remote, opts));
+    if sent.is_empty() && !(opts.categories && (cats_changed || !deleted_uids.is_empty() || !deleted_names.is_empty())) {
         store.update(cx, |s, cx| s.set_v1_etag(tag, cx));
         return Ok(taken);
     }
@@ -1148,8 +1198,8 @@ async fn v1_pass(store: &Entity<Store>, cfg: &mut Config, cx: &mut gpui::AsyncAp
             cfg.v1_etag = new_tag.clone();
             store.update(cx, |s, cx| {
                 s.mark_synced_v1(sent, cx);
-                if opts.categories && (cats_changed || !deleted_uids.is_empty()) {
-                    s.ack_categories_synced(cat_gen, &deleted_uids);
+                if opts.categories && (cats_changed || !deleted_uids.is_empty() || !deleted_names.is_empty()) {
+                    s.ack_categories_synced(cat_gen, &deleted_uids, &deleted_names);
                 }
                 s.set_v1_etag(new_tag, cx);
             });
@@ -1206,10 +1256,26 @@ pub fn run(store: Entity<Store>, cx: &mut App) {
                 }
             }
             if store.read_with(cx, |s, _| s.sync_dirty(opts)) {
-                let (body, sent, deleted_uids, cat_gen) = store.read_with(cx, |s, _| s.sync_outgoing(false, opts));
+                let (body, sent, deleted_uids, deleted_names, cat_gen) = store.read_with(cx, |s, _| s.sync_outgoing(false, opts));
                 let sent_count = sent.len();
                 let deleted_count = deleted_uids.len();
-                let reply = cx
+                if opts.categories && !deleted_names.is_empty() {
+                    let keys: Vec<String> = deleted_names.iter().map(|n| format!("name:{n}")).collect();
+                    let sent_name_count = keys.len();
+                    let applied = cx
+                        .background_executor()
+                        .spawn({
+                            let cfg = cfg.clone();
+                            async move { post_category_deletions(&cfg, &keys) }
+                        })
+                        .await?;
+                    crate::logs::push(
+                        crate::logs::LogLevel::Info,
+                        "sync",
+                        format!("v2 name category deletions sent={sent_name_count} applied={applied}"),
+                    );
+                }
+                let mut reply = cx
                     .background_executor()
                     .spawn({
                         let (cfg, deleted_uids) = (cfg.clone(), deleted_uids.clone());
@@ -1217,12 +1283,33 @@ pub fn run(store: Entity<Store>, cx: &mut App) {
                         async move { merge(&cfg, &body, false, &deleted_uids, known_fields, opts.categories) }
                     })
                     .await?;
+                if opts.categories && !deleted_uids.is_empty() {
+                    let fallback_keys = unmatched_deleted_category_keys(&reply.categories, &deleted_uids);
+                    if !fallback_keys.is_empty() {
+                        let fallback_count = fallback_keys.len();
+                        let applied = cx
+                            .background_executor()
+                            .spawn({
+                                let cfg = cfg.clone();
+                                async move { post_category_deletions(&cfg, &fallback_keys) }
+                            })
+                            .await?;
+                        crate::logs::push(
+                            crate::logs::LogLevel::Info,
+                            "sync",
+                            format!("v2 fallback name category deletions sent={fallback_count} applied={applied}"),
+                        );
+                        if applied > 0 {
+                            reply.categories.retain(|cat| !(cat.uid != 0 && deleted_uids.contains(&cat.uid)));
+                        }
+                    }
+                }
                 let full_requested = reply.full_requested;
                 cfg.cursor = reply.cursor;
                 taken += store.update(cx, |s, cx| {
                     s.mark_synced(sent, cx);
                     if opts.categories {
-                        s.ack_categories_synced(cat_gen, &deleted_uids);
+                        s.ack_categories_synced(cat_gen, &deleted_uids, &deleted_names);
                     }
                     let prune = opts.categories && !reply.empty_server && !s.categories_changed();
                     let next_cursor = if full_requested { 0 } else { reply.cursor };
@@ -1237,7 +1324,7 @@ pub fn run(store: Entity<Store>, cx: &mut App) {
                     ),
                 );
                 if full_requested {
-                    let (full_body, full_sent, _, _) = store.read_with(cx, |s, _| s.sync_outgoing(true, opts));
+                    let (full_body, full_sent, _, _, _) = store.read_with(cx, |s, _| s.sync_outgoing(true, opts));
                     let full_reply = cx
                         .background_executor()
                         .spawn({
@@ -1481,8 +1568,11 @@ fn v1_merge_with(series: &[Series], remote: &Msg, now: i64, opts: SyncOptions) -
 }
 
 impl Store {
-    fn sync_dirty(&self, opts: SyncOptions) -> bool {
-        (opts.categories && (self.categories_changed() || !self.pending_deleted_category_uids().is_empty()))
+    pub(crate) fn sync_dirty(&self, opts: SyncOptions) -> bool {
+        (opts.categories
+            && (self.categories_changed()
+                || !self.pending_deleted_category_uids().is_empty()
+                || !self.pending_deleted_category_names().is_empty()))
             || (opts.library_entries && self.all_series().iter().any(|s| dirty(s, opts)))
     }
 
@@ -1490,7 +1580,7 @@ impl Store {
         self.dir().join("sync")
     }
 
-    fn sync_outgoing(&self, full: bool, opts: SyncOptions) -> (Msg, Vec<Sent>, Vec<i64>, u64) {
+    fn sync_outgoing(&self, full: bool, opts: SyncOptions) -> (Msg, Vec<Sent>, Vec<i64>, Vec<String>, u64) {
         let (now, dir) = (now_ms(), self.sync_dir());
         let mut body = Msg::default();
         let mut sent = vec![];
@@ -1526,27 +1616,31 @@ impl Store {
         let cat_gen = self.categories_gen();
         if opts.categories {
             let deleted_uids = if full { vec![] } else { self.pending_deleted_category_uids() };
+            let deleted_names = if full { vec![] } else { self.pending_deleted_category_names() };
             let cats_changed = self.categories_changed();
             // SyncYomi maps BackupManga.categories (orders) to category UIDs using the BackupCategories
             // present in the same upload, so send all live categories whenever any manga or category is pushed.
-            if !sent.is_empty() || cats_changed || !deleted_uids.is_empty() || full {
+            if !sent.is_empty() || cats_changed || !deleted_uids.is_empty() || !deleted_names.is_empty() || full {
                 let modified = if cats_changed { now / 1000 } else { 0 };
                 for c in self.categories() {
                     body.push(B_CATEGORIES, &category_msg(&c, modified));
                 }
             }
-            (body, sent, deleted_uids, cat_gen)
+            (body, sent, deleted_uids, deleted_names, cat_gen)
         } else {
-            (body, sent, vec![], cat_gen)
+            (body, sent, vec![], vec![], cat_gen)
         }
     }
 
     fn sync_dirty_v1(&self, opts: SyncOptions) -> bool {
-        (opts.categories && (self.categories_changed() || !self.pending_deleted_category_uids().is_empty()))
+        (opts.categories
+            && (self.categories_changed()
+                || !self.pending_deleted_category_uids().is_empty()
+                || !self.pending_deleted_category_names().is_empty()))
             || (opts.library_entries && self.all_series().iter().any(|s| dirty1(s, opts)))
     }
 
-    fn v1_outgoing(&self, remote: &Msg, opts: SyncOptions) -> (Msg, Vec<Sent>, bool, Vec<i64>, u64) {
+    fn v1_outgoing(&self, remote: &Msg, opts: SyncOptions) -> (Msg, Vec<Sent>, bool, Vec<i64>, Vec<String>, u64) {
         let (mut body, sent) = if opts.library_entries {
             v1_merge_with(self.all_series(), remote, now_ms(), opts)
         } else {
@@ -1554,15 +1648,16 @@ impl Store {
         };
         let cats_changed = opts.categories && self.categories_changed();
         let deleted_uids = if opts.categories { self.pending_deleted_category_uids() } else { vec![] };
+        let deleted_names = if opts.categories { self.pending_deleted_category_names() } else { vec![] };
         let cat_gen = self.categories_gen();
-        if opts.categories && (cats_changed || !sent.is_empty()) {
+        if opts.categories && (cats_changed || !sent.is_empty() || !deleted_uids.is_empty() || !deleted_names.is_empty()) {
             body = body.without(&[B_CATEGORIES]);
             let modified = if cats_changed { now_ms() / 1000 } else { 0 };
             for c in self.categories() {
                 body.push(B_CATEGORIES, &category_msg(&c, modified));
             }
         }
-        (body, sent, cats_changed, deleted_uids, cat_gen)
+        (body, sent, cats_changed, deleted_uids, deleted_names, cat_gen)
     }
 
     fn mark_synced_v1(&mut self, sent: Vec<Sent>, cx: &mut gpui::Context<Self>) {
@@ -1620,6 +1715,9 @@ impl Store {
             }
             if !reply.deleted_category_uids.is_empty() {
                 self.drop_categories_by_uid(&reply.deleted_category_uids);
+            }
+            if !reply.deleted_category_names.is_empty() {
+                self.drop_categories_by_name(&reply.deleted_category_names);
             }
         }
         let mut taken = 0;
@@ -2166,10 +2264,27 @@ mod tests {
         let mut del = Msg::default();
         del.set_str(DEL_KIND, "category");
         del.set_str(DEL_KEY, "uid:999");
+        let mut del_name = Msg::default();
+        del_name.set_str(DEL_KIND, "category");
+        del_name.set_str(DEL_KEY, "name:To-Read Ongoing");
         let mut backup = Msg::default();
         backup.push(B_DELETIONS, &del);
+        backup.push(B_DELETIONS, &del_name);
         let parsed = reply_from(&backup, 5, false);
         assert_eq!(parsed.deleted_category_uids, vec![999]);
+        assert_eq!(parsed.deleted_category_names, vec!["To-Read Ongoing".to_string()]);
+    }
+
+    #[test]
+    fn unmatched_deleted_category_keys_returns_only_still_present_deleted_uids() {
+        let categories = vec![
+            crate::store::Category { name: "Keeping Up".into(), order: 0, flags: 4, uid: 100, version: 14 },
+            crate::store::Category { name: "To-Read Ongoing".into(), order: 6, flags: 28, uid: 11399073268519161, version: 0 },
+            crate::store::Category { name: "To-Read Ongoing".into(), order: 7, flags: 28, uid: 11399073268519161, version: 0 },
+        ];
+        // UID 999 was already removed by the server; 11399073268519161 came back live under a name: key.
+        let keys = unmatched_deleted_category_keys(&categories, &[999, 11399073268519161]);
+        assert_eq!(keys, vec!["name:To-Read Ongoing".to_string()]);
     }
 
     #[test]
@@ -2189,9 +2304,10 @@ mod tests {
 
         assert!(!store.categories_changed());
         assert!(store.sync_dirty(SyncOptions::default()));
-        let (body, sent, deleted_uids, _) = store.sync_outgoing(false, SyncOptions::default());
+        let (body, sent, deleted_uids, deleted_names, _) = store.sync_outgoing(false, SyncOptions::default());
         assert_eq!(sent.len(), 1);
         assert!(deleted_uids.is_empty());
+        assert!(deleted_names.is_empty());
         let sent_cats: Vec<Msg> = body.all(B_CATEGORIES).filter_map(Msg::parse).collect();
         assert_eq!(sent_cats.len(), 2, "must include live categories so server maps order ints to UIDs");
         assert_eq!(sent_cats[0].int(CAT_MODIFIED), 0);
@@ -2200,14 +2316,15 @@ mod tests {
         assert!(!store.reorder_category_orders(1, 0).is_empty());
         store.drop_category(1);
         let cat_gen = store.categories_gen();
-        let (body2, _, deleted2, gen2) = store.sync_outgoing(false, SyncOptions::default());
+        let (body2, _, deleted2, names2, gen2) = store.sync_outgoing(false, SyncOptions::default());
         assert_eq!(gen2, cat_gen);
         assert_eq!(deleted2, vec![101]);
+        assert!(names2.is_empty());
         let cats2: Vec<Msg> = body2.all(B_CATEGORIES).filter_map(Msg::parse).collect();
         assert_eq!(cats2.len(), 1);
         assert_eq!((cats2[0].str(CAT_NAME), cats2[0].int(CAT_ORDER), cats2[0].int(CAT_VERSION)), ("Done".into(), 0, 2));
         assert!(cats2[0].int(CAT_MODIFIED) > 0);
-        store.ack_categories_synced(gen2, &deleted2);
+        store.ack_categories_synced(gen2, &deleted2, &names2);
         assert!(store.pending_deleted_category_uids().is_empty());
         assert!(!store.categories_changed());
     }
@@ -2245,7 +2362,7 @@ mod tests {
         s2.categories = vec![0];
         store.push_series_for_test(s2);
 
-        let (body, sent, deleted_uids, _) = store.sync_outgoing(false, no_cats);
+        let (body, sent, deleted_uids, _, _) = store.sync_outgoing(false, no_cats);
         assert_eq!(sent.len(), 1);
         assert!(deleted_uids.is_empty());
         assert_eq!(body.all(B_CATEGORIES).count(), 0);
@@ -2263,7 +2380,7 @@ mod tests {
         assert_eq!(list[0].categories, vec![3]);
 
         // Re-enabling categories still sees local category edits as dirty.
-        let (re_body, _, re_del, _) = store.sync_outgoing(false, SyncOptions::default());
+        let (re_body, _, re_del, _, _) = store.sync_outgoing(false, SyncOptions::default());
         assert_eq!(re_del, vec![101]);
         assert!(re_body.all(B_MANGA).count() >= 1);
     }
@@ -2362,10 +2479,18 @@ mod tests {
         store.drop_category(0);
         assert!(store.sync_dirty(cats_only), "category deletions still dirty when categories is enabled");
 
-        let (body, sent, deleted_uids, _) = store.sync_outgoing(false, cats_only);
+        let (body, sent, deleted_uids, deleted_names, _) = store.sync_outgoing(false, cats_only);
         assert!(sent.is_empty());
         assert_eq!(body.all(B_MANGA).count(), 0);
         assert_eq!(deleted_uids, vec![101]);
+        assert!(deleted_names.is_empty());
+
+        // Deleting a uid=0 category exposes its exact name in deleted_names and keeps sync_dirty true.
+        store.take_categories(vec![crate::store::Category { name: "To-Read Ongoing".into(), order: 1, flags: 0, uid: 0, version: 0 }], false);
+        store.drop_category(1);
+        assert!(store.sync_dirty(cats_only));
+        let (_, _, _, zero_names, _) = store.sync_outgoing(false, cats_only);
+        assert_eq!(zero_names, vec!["To-Read Ongoing".to_string()]);
 
         let none = SyncOptions { library_entries: false, categories: false, ..SyncOptions::default() };
         assert!(!none.can_sync());

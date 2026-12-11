@@ -2063,9 +2063,8 @@ impl Store {
                     self.data.pending_deleted_category_uids.push(c.uid);
                 }
             } else {
-                let lower = c.name.to_lowercase();
-                if !self.data.deleted_categories.contains(&lower) {
-                    self.data.deleted_categories.push(lower);
+                if !self.data.deleted_categories.iter().any(|n| n.eq_ignore_ascii_case(&c.name)) {
+                    self.data.deleted_categories.push(c.name.clone());
                 }
             }
         }
@@ -2135,12 +2134,18 @@ impl Store {
         self.data.pending_deleted_category_uids.clone()
     }
 
-    pub(crate) fn ack_categories_synced(&mut self, cat_gen: u64, deleted_uids: &[i64]) {
+    pub(crate) fn pending_deleted_category_names(&self) -> Vec<String> {
+        self.data.deleted_categories.clone()
+    }
+
+    pub(crate) fn ack_categories_synced(&mut self, cat_gen: u64, deleted_uids: &[i64], deleted_names: &[String]) {
         if !deleted_uids.is_empty() {
             self.data.pending_deleted_category_uids.retain(|u| !deleted_uids.contains(u));
         }
-        if self.data.pending_deleted_category_uids.is_empty() {
-            self.data.deleted_categories.clear();
+        if !deleted_names.is_empty() {
+            self.data
+                .deleted_categories
+                .retain(|n| !deleted_names.iter().any(|ack| ack.eq_ignore_ascii_case(n)));
         }
         if self.categories_gen == cat_gen {
             self.data.categories_changed = false;
@@ -2168,6 +2173,28 @@ impl Store {
             .map(|c| c.order)
             .collect();
         self.data.categories.retain(|c| c.uid == 0 || !uids.contains(&c.uid));
+        if !removed.is_empty() {
+            apply_category_order_changes(&mut self.data.series, &mut self.data.prefs, &Default::default(), &removed);
+        }
+    }
+
+    pub(crate) fn drop_categories_by_name(&mut self, names: &[String]) {
+        if names.is_empty() {
+            return;
+        }
+        self.data
+            .deleted_categories
+            .retain(|n| !names.iter().any(|drop_name| drop_name.eq_ignore_ascii_case(n)));
+        let removed: std::collections::HashSet<i64> = self
+            .data
+            .categories
+            .iter()
+            .filter(|c| names.iter().any(|drop_name| drop_name.eq_ignore_ascii_case(&c.name)))
+            .map(|c| c.order)
+            .collect();
+        self.data
+            .categories
+            .retain(|c| !names.iter().any(|drop_name| drop_name.eq_ignore_ascii_case(&c.name)));
         if !removed.is_empty() {
             apply_category_order_changes(&mut self.data.series, &mut self.data.prefs, &Default::default(), &removed);
         }
@@ -2208,7 +2235,7 @@ fn dedup_category_orders(categories: &mut [Category]) -> bool {
             .into_iter()
             .filter(|c| {
                 !(c.uid != 0 && self.data.pending_deleted_category_uids.contains(&c.uid))
-                    && !(c.uid == 0 && self.data.deleted_categories.contains(&c.name.to_lowercase()))
+                    && !(c.uid == 0 && self.data.deleted_categories.iter().any(|n| n.eq_ignore_ascii_case(&c.name)))
             })
             .collect();
         Self::dedup_category_orders(&mut filtered);
@@ -3667,4 +3694,51 @@ fn store_load_repairs_duplicate_category_orders_without_moving_winning_series() 
     let reloaded_pairs: Vec<(String, i64)> = reloaded_cats.into_iter().map(|c| (c.name, c.order)).collect();
     assert_eq!(reloaded_pairs, ordered);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(test)]
+#[test]
+fn drop_category_zero_uid_preserves_case_and_partial_ack_keeps_concurrent_deletes() {
+    let mut store = Store::load(std::env::temp_dir().join("nano-no-such-zero-uid-del.json"));
+    store.data.categories = vec![
+        Category { name: "To-Read Ongoing".into(), order: 0, flags: 0, uid: 0, version: 0 },
+        Category { name: "Reading".into(), order: 1, flags: 0, uid: 101, version: 1 },
+    ];
+    store.drop_category(0);
+    assert_eq!(store.pending_deleted_category_names(), vec!["To-Read Ongoing".to_string()]);
+    assert!(store.sync_dirty(crate::sync::SyncOptions::default()));
+
+    let gen1 = store.categories_gen();
+    let acked_names = store.pending_deleted_category_names();
+    // Simulate a second uid=0 category deleted concurrently before ack returns.
+    store.data.categories.push(Category { name: "On Hold".into(), order: 2, flags: 0, uid: 0, version: 0 });
+    store.drop_category(2);
+    store.ack_categories_synced(gen1, &[], &acked_names);
+
+    assert_eq!(store.pending_deleted_category_names(), vec!["On Hold".to_string()]);
+    assert!(store.categories_changed());
+}
+
+#[cfg(test)]
+#[test]
+fn drop_categories_by_name_removes_case_insensitively_and_cleans_series_and_prefs() {
+    let mut store = Store::load(std::env::temp_dir().join("nano-no-such-drop-by-name.json"));
+    store.data.categories = vec![
+        Category { name: "To-Read Ongoing".into(), order: 2, flags: 0, uid: 0, version: 0 },
+        Category { name: "FM".into(), order: 3, flags: 0, uid: 200, version: 1 },
+    ];
+    store.data.deleted_categories = vec!["To-Read Ongoing".into(), "Keep Pending".into()];
+    let mut s = Series::new("s".into(), "S".into(), serde_json::json!({ "url": "/a" }));
+    s.categories = vec![2, 3];
+    store.data.series = vec![s];
+    store.data.prefs.nsfw_categories = vec![2, 3];
+    store.data.prefs.library_update_include = vec![2];
+
+    store.drop_categories_by_name(&["to-read ongoing".into()]);
+
+    assert_eq!(store.categories().into_iter().map(|c| c.name).collect::<Vec<_>>(), vec!["FM".to_string()]);
+    assert_eq!(store.data.series[0].categories, vec![3]);
+    assert_eq!(store.data.prefs.nsfw_categories, vec![3]);
+    assert!(store.data.prefs.library_update_include.is_empty());
+    assert_eq!(store.pending_deleted_category_names(), vec!["Keep Pending".to_string()]);
 }
