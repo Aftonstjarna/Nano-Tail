@@ -495,6 +495,16 @@ pub enum ScrubberPosition {
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum ReaderBarPosition {
+    #[default]
+    Bottom,
+    Top,
+    Left,
+    Right,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
 pub enum TapZonePreset {
     #[default]
@@ -983,6 +993,8 @@ pub struct Prefs {
     #[serde(default)]
     pub wheel_turn_invert: bool,
     #[serde(default)]
+    pub reader_bar_position: ReaderBarPosition,
+    #[serde(default)]
     pub reader_bar_hidden: Vec<ReaderBarButton>,
     #[serde(default)]
     pub sidebar_collapsed: bool,
@@ -1246,6 +1258,7 @@ impl Default for Prefs {
             wheel_turn_pages: Default::default(),
             wheel_turn_sensitivity: 100,
             wheel_turn_invert: Default::default(),
+            reader_bar_position: Default::default(),
             reader_bar_hidden: Default::default(),
             sidebar_collapsed: Default::default(),
             sidebar_icons: default_sidebar_icons(),

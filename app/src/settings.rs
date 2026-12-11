@@ -2499,6 +2499,23 @@ impl Render for Settings {
                 "Higher turns pages with less scroll; lower requires more notches or trackpad distance.",
             ));
 
+        let bar_pos = prefs.reader_bar_position;
+        let bar_pos_btn = |id: &'static str, label: &'static str, value: crate::store::ReaderBarPosition, store: Entity<Store>| {
+            small_button(id, label, bar_pos == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_bar_position = value)))
+        };
+        let bar_pos_row = setting_row(
+            "Bottom bar position",
+            "Where the reader toolbar appears. Side positions stack it vertically with Close at the top.",
+            div()
+                .flex_none()
+                .flex()
+                .gap(u(6.))
+                .child(bar_pos_btn("bar-pos-bottom", "Bottom", crate::store::ReaderBarPosition::Bottom, self.store.clone()))
+                .child(bar_pos_btn("bar-pos-top", "Top", crate::store::ReaderBarPosition::Top, self.store.clone()))
+                .child(bar_pos_btn("bar-pos-left", "Left", crate::store::ReaderBarPosition::Left, self.store.clone()))
+                .child(bar_pos_btn("bar-pos-right", "Right", crate::store::ReaderBarPosition::Right, self.store.clone())),
+        );
+
         let bar_buttons = [
             (crate::store::ReaderBarButton::Chapters, "Chapters", prefs.reader_bar_shows(crate::store::ReaderBarButton::Chapters)),
             (crate::store::ReaderBarButton::ReadingMode, "Reading mode", prefs.reader_bar_shows(crate::store::ReaderBarButton::ReadingMode)),
@@ -3989,6 +4006,7 @@ impl Render for Settings {
             reading_rows.push(("eink e-ink flash interval turns", flash_interval_row.into_any_element()));
             reading_rows.push(("eink e-ink flash color black white", flash_color_row.into_any_element()));
         }
+        reading_rows.push(("bottom bar position toolbar top left right side vertical", bar_pos_row.into_any_element()));
         reading_rows.push(("bottom bar controls toolbar chapters mode layout spacing zoom", bar_row.into_any_element()));
         reading_rows.push(("skip read duplicate chapters", skip_row.into_any_element()));
         reading_rows.push(("custom brightness dimming color filter", brightness_enable_row.into_any_element()));

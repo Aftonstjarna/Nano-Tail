@@ -430,6 +430,12 @@ fn settings(d: &Data) -> Settings {
             ("wheel_turn_pages", flag(p.wheel_turn_pages)),
             ("wheel_turn_sensitivity", int(p.wheel_turn_sensitivity as i64)),
             ("wheel_turn_invert", flag(p.wheel_turn_invert)),
+            ("reader_bar_position", text(match p.reader_bar_position {
+                crate::store::ReaderBarPosition::Bottom => "bottom",
+                crate::store::ReaderBarPosition::Top => "top",
+                crate::store::ReaderBarPosition::Left => "left",
+                crate::store::ReaderBarPosition::Right => "right",
+            })),
             ("reader_bar_hidden", text(&p.reader_bar_hidden.iter().map(|b| match b {
                 crate::store::ReaderBarButton::Chapters => "chapters",
                 crate::store::ReaderBarButton::ReadingMode => "reading_mode",
@@ -727,6 +733,13 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.wheel_turn_pages = on("wheel_turn_pages", p.wheel_turn_pages);
     p.wheel_turn_sensitivity = num("wheel_turn_sensitivity", 100).clamp(25, 200) as u8;
     p.wheel_turn_invert = on("wheel_turn_invert", p.wheel_turn_invert);
+    p.reader_bar_position = match scalars.get("reader_bar_position") {
+        Some(Sql::Text(v)) if v == "top" => crate::store::ReaderBarPosition::Top,
+        Some(Sql::Text(v)) if v == "left" => crate::store::ReaderBarPosition::Left,
+        Some(Sql::Text(v)) if v == "right" => crate::store::ReaderBarPosition::Right,
+        Some(Sql::Text(_)) => crate::store::ReaderBarPosition::Bottom,
+        _ => p.reader_bar_position,
+    };
     if let Some(Sql::Text(v)) = scalars.get("reader_bar_hidden") {
         p.reader_bar_hidden = v
             .split(',')
@@ -1524,6 +1537,7 @@ mod tests {
                 wheel_turn_pages: true,
                 wheel_turn_sensitivity: 150,
                 wheel_turn_invert: true,
+                reader_bar_position: crate::store::ReaderBarPosition::Left,
                 reader_bar_hidden: vec![crate::store::ReaderBarButton::PageGap, crate::store::ReaderBarButton::Zoom],
                 sidebar_collapsed: true,
                 sidebar_icons: !crate::store::default_sidebar_icons(),
@@ -1789,6 +1803,7 @@ mod tests {
         expected.prefs.wheel_turn_pages = false;
         expected.prefs.wheel_turn_sensitivity = 100;
         expected.prefs.wheel_turn_invert = false;
+        expected.prefs.reader_bar_position = crate::store::ReaderBarPosition::Bottom;
         expected.prefs.reader_bar_hidden.clear();
         expected.prefs.sidebar_icons = crate::store::default_sidebar_icons();
         expected.prefs.window_maximized = false;

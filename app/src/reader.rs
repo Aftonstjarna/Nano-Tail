@@ -1523,11 +1523,14 @@ impl Reader {
             }
         });
         let bar = div().id("scrubber").on_hover(hover).flex().p(pad).rounded(crate::u(20.)).bg(crate::with_alpha(crate::theme().surface_container_high, 0xD0)).child(track);
-        let outer = if vertical {
-            let b = bar.absolute().top(px(top_inset) - pad);
-            if on_left { b.left(crate::u(16.)) } else { b.right(crate::u(16.)) }
-        } else {
-            div().id("scrubber-wrap").absolute().bottom(crate::u(84.)).left_0().right_0().flex().justify_center().child(bar)
+        let outer = {
+            let (horiz_bottom, vert_side, _, _) = reader_bar_offsets(prefs.reader_bar_position, vertical, on_left);
+            if vertical {
+                let b = bar.absolute().top(px(top_inset) - pad);
+                if on_left { b.left(crate::u(vert_side)) } else { b.right(crate::u(vert_side)) }
+            } else {
+                div().id("scrubber-wrap").absolute().bottom(crate::u(horiz_bottom)).left_0().right_0().flex().justify_center().child(bar)
+            }
         };
         outer
             .with_animation(
@@ -2067,6 +2070,7 @@ impl Reader {
         let keep_on = !prefs.allow_screen_sleep;
         let scrubber_pos = prefs.scrubber_position;
         let scrubber_height = prefs.scrubber_height();
+        let bar_pos = prefs.reader_bar_position;
         let filter = prefs.reader_filter;
         let bar_buttons = [
             (crate::store::ReaderBarButton::Chapters, "Chapters", prefs.reader_bar_shows(crate::store::ReaderBarButton::Chapters)),
@@ -2552,6 +2556,23 @@ impl Reader {
                         }))
                     })
                     .collect();
+                let bar_pos_chips = [
+                    (crate::store::ReaderBarPosition::Bottom, "Bottom"),
+                    (crate::store::ReaderBarPosition::Top, "Top"),
+                    (crate::store::ReaderBarPosition::Left, "Left"),
+                    (crate::store::ReaderBarPosition::Right, "Right"),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(i, (pos, label))| {
+                    chip(("dlg-bar-pos", i).into(), label, bar_pos == pos).on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_bar_position = pos));
+                        cx.notify();
+                    }))
+                })
+                .collect();
+                col = col.child(group("Bottom bar position", bar_pos_chips));
                 col = col.child(group("Bottom bar", bar_chips));
                 let bg_chips = [
                     (crate::store::ReaderBackground::Theme, "Theme"),
@@ -3596,14 +3617,17 @@ impl Render for Reader {
                     })),
             );
         }
+        let bar_pos = self.store.read(cx).prefs().reader_bar_position;
+        let vertical_bar = matches!(bar_pos, crate::store::ReaderBarPosition::Left | crate::store::ReaderBarPosition::Right);
         let mode_button = |id: &'static str, label: &'static str, on: bool| {
             div()
                 .id(id)
                 .h(crate::u(36.))
-                .px(crate::u(14.))
+                .px(crate::u(if vertical_bar { 10. } else { 14. }))
                 .rounded(crate::u(18.))
                 .flex()
                 .items_center()
+                .when(vertical_bar, |d| d.justify_center())
                 .text_size(crate::u(13.))
                 .cursor_pointer()
                 .when(on, |d| d.bg(rgb(crate::theme().on_surface)).text_color(rgb(crate::theme().background)).font_weight(gpui::FontWeight::SEMIBOLD))
@@ -3617,10 +3641,11 @@ impl Render for Reader {
             root = root.child(self.tap_zone_overlay(cx));
         }
         if let Some(msg) = self.toast.clone() {
+            let toast_top = if bar_pos == crate::store::ReaderBarPosition::Top && self.chrome { 80. } else { 24. };
             root = root.child(
                 div()
                     .absolute()
-                    .top(crate::u(24.))
+                    .top(crate::u(toast_top))
                     .left_0()
                     .right_0()
                     .flex()
@@ -3693,165 +3718,354 @@ impl Render for Reader {
         let show_layout = paged && prefs.reader_bar_shows(crate::store::ReaderBarButton::PageLayout);
         let show_gap_btn = show_gap && prefs.reader_bar_shows(crate::store::ReaderBarButton::PageGap);
         let show_zoom = prefs.reader_bar_shows(crate::store::ReaderBarButton::Zoom);
-        let sep = || div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(crate::theme().outline));
-        let mut bar = div()
-            .id("bar")
-            .on_hover(cx.listener(hover))
+        let actions_btn = div()
+            .id("page-actions")
+            .h(crate::u(36.))
+            .px(crate::u(if vertical_bar { 10. } else { 14. }))
+            .rounded(crate::u(18.))
             .flex()
             .items_center()
-            .gap_1()
-            .p_1()
-            .rounded(crate::u(24.))
-            .bg(rgb(crate::theme().surface_container_high))
-            .border_1()
-            .border_color(rgb(crate::theme().outline));
-        let mut any_left = false;
-        if show_chapters {
-            bar = bar
-                .child(mode_button("prev-ch", "‹", false).when(!has_prev, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
+            .when(vertical_bar, |d| d.justify_center())
+            .text_size(crate::u(13.))
+            .cursor_pointer()
+            .text_color(rgb(crate::theme().on_surface_variant))
+            .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
+            .child("⋮")
+            .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.page_menu = Some(ev.position());
+                cx.notify();
+            }));
+        let settings_btn = mode_button("settings", "Settings", self.settings_open).on_click(cx.listener(|this, _, _, cx| {
+            cx.stop_propagation();
+            this.toggle_settings(cx)
+        }));
+        let close_btn = mode_button("close", "Close", false).on_click(cx.listener(|_, _, _, cx| cx.emit(ReaderEvent::Close)));
+
+        let bar = if vertical_bar {
+            let hsep = || div().h(px(1.)).w_full().my(crate::u(2.)).bg(rgb(crate::theme().outline));
+            let mut bar = div()
+                .id("bar")
+                .on_hover(cx.listener(hover))
+                .w(crate::u(124.))
+                .flex()
+                .flex_col()
+                .items_stretch()
+                .gap_1()
+                .p_1()
+                .rounded(crate::u(22.))
+                .bg(rgb(crate::theme().surface_container_high))
+                .border_1()
+                .border_color(rgb(crate::theme().outline))
+                .child(close_btn)
+                .child(settings_btn)
+                .child(actions_btn);
+            let mut started_controls = false;
+            let push_sep = |bar: gpui::Stateful<gpui::Div>, started: &mut bool| {
+                if *started {
+                    bar.child(hsep())
+                } else {
+                    *started = true;
+                    bar.child(hsep())
+                }
+            };
+            if show_zoom {
+                bar = push_sep(bar, &mut started_controls);
+                bar = bar.child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .child(
+                            mode_button("zoom-out", "−", false)
+                                .flex_1()
+                                .px(crate::u(4.))
+                                .when(self.zoom <= ZOOM_MIN, |d| d.opacity(0.3))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.set_zoom(this.zoom - ZOOM_STEP, cx)
+                                })),
+                        )
+                        .child(
+                            mode_button("zoom-reset", "", false)
+                                .flex_1()
+                                .px(crate::u(4.))
+                                .child(format!("{:.0}%", self.zoom * 100.))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.set_zoom(1., cx)
+                                })),
+                        )
+                        .child(
+                            mode_button("zoom-in", "+", false)
+                                .flex_1()
+                                .px(crate::u(4.))
+                                .when(self.zoom >= ZOOM_MAX, |d| d.opacity(0.3))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.set_zoom(this.zoom + ZOOM_STEP, cx)
+                                })),
+                        ),
+                );
+            }
+            if show_gap_btn {
+                if !started_controls || !show_layout {
+                    bar = push_sep(bar, &mut started_controls);
+                }
+                bar = bar.child(mode_button("page-gap", "", self.page_gap > 0).child(gap_label).on_click(cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
-                    this.extend_chrome(cx);
-                    this.prev_chapter(cx);
-                })))
-                .child(mode_button("chapters", "Chapters", self.chapter_menu).on_click(cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.toggle_chapter_menu(cx)
-                })))
-                .child(mode_button("next-ch", "›", false).when(!has_next, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.extend_chrome(cx);
-                    if this.chapter > 0 {
-                        this.next_chapter(cx)
-                    }
+                    this.cycle_page_gap(cx)
                 })));
-            any_left = true;
-        }
-        if show_mode {
-            if any_left {
-                bar = bar.child(sep());
             }
-            bar = bar
-                .child(mode_button("ltr", "Left to right", paged && !self.rtl).on_click(cx.listener(|this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.extend_chrome(cx);
-                    this.set_direction(false, window, cx);
-                })))
-                .child(mode_button("rtl", "Right to left", paged && self.rtl).on_click(cx.listener(|this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.extend_chrome(cx);
-                    this.set_direction(true, window, cx);
-                })))
-                .child(mode_button("vertical", "Vertical", !paged).on_click(cx.listener(
-                    |this, _, window, cx| {
+            if show_layout {
+                bar = push_sep(bar, &mut started_controls);
+                bar = bar
+                    .child(mode_button("single", "Single", !self.double_page).on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.extend_chrome(cx);
-                        if this.mode != Mode::Vertical {
-                            this.toggle_mode(window, cx)
-                        }
-                    },
-                )));
-            any_left = true;
-        }
-        if show_layout {
-            if any_left {
-                bar = bar.child(sep());
-            }
-            bar = bar
-                .child(mode_button("single", "Single", !self.double_page).on_click(cx.listener(|this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.extend_chrome(cx);
-                    this.set_double_page(false, window, cx)
-                })))
-                .child(mode_button("double", "Double", self.double_page).on_click(cx.listener(|this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.extend_chrome(cx);
-                    this.set_double_page(true, window, cx)
-                })))
-                .when(self.double_page, |d| {
-                    d.child(mode_button("shift-page", "Shift", false).on_click(cx.listener(|this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.extend_chrome(cx);
-                        this.step_single(1, window, cx)
+                        this.set_double_page(false, window, cx)
                     })))
-                });
-            any_left = true;
-        }
-        if show_gap_btn {
-            if any_left && (!paged || !show_layout) {
-                bar = bar.child(sep());
+                    .child(mode_button("double", "Double", self.double_page).on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.extend_chrome(cx);
+                        this.set_double_page(true, window, cx)
+                    })))
+                    .when(self.double_page, |d| {
+                        d.child(mode_button("shift-page", "Shift", false).on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.extend_chrome(cx);
+                            this.step_single(1, window, cx)
+                        })))
+                    });
             }
-            bar = bar.child(mode_button("page-gap", "", self.page_gap > 0).child(gap_label).on_click(cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
-                this.cycle_page_gap(cx)
-            })));
-            any_left = true;
-        }
-        if show_zoom {
+            if show_mode {
+                bar = push_sep(bar, &mut started_controls);
+                bar = bar
+                    .child(mode_button("ltr", "Left to right", paged && !self.rtl).on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.extend_chrome(cx);
+                        this.set_direction(false, window, cx);
+                    })))
+                    .child(mode_button("rtl", "Right to left", paged && self.rtl).on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.extend_chrome(cx);
+                        this.set_direction(true, window, cx);
+                    })))
+                    .child(mode_button("vertical", "Vertical", !paged).on_click(cx.listener(
+                        |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.extend_chrome(cx);
+                            if this.mode != Mode::Vertical {
+                                this.toggle_mode(window, cx)
+                            }
+                        },
+                    )));
+            }
+            if show_chapters {
+                bar = push_sep(bar, &mut started_controls);
+                bar = bar
+                    .child(mode_button("chapters", "Chapters", self.chapter_menu).on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_chapter_menu(cx)
+                    })))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .child(mode_button("prev-ch", "‹", false).flex_1().px(crate::u(8.)).when(!has_prev, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.extend_chrome(cx);
+                                this.prev_chapter(cx);
+                            })))
+                            .child(mode_button("next-ch", "›", false).flex_1().px(crate::u(8.)).when(!has_next, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.extend_chrome(cx);
+                                if this.chapter > 0 {
+                                    this.next_chapter(cx)
+                                }
+                            }))),
+                    );
+            }
+            bar
+        } else {
+            let sep = || div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(crate::theme().outline));
+            let mut bar = div()
+                .id("bar")
+                .on_hover(cx.listener(hover))
+                .flex()
+                .items_center()
+                .gap_1()
+                .p_1()
+                .rounded(crate::u(24.))
+                .bg(rgb(crate::theme().surface_container_high))
+                .border_1()
+                .border_color(rgb(crate::theme().outline));
+            let mut any_left = false;
+            if show_chapters {
+                bar = bar
+                    .child(mode_button("prev-ch", "‹", false).when(!has_prev, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.extend_chrome(cx);
+                        this.prev_chapter(cx);
+                    })))
+                    .child(mode_button("chapters", "Chapters", self.chapter_menu).on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_chapter_menu(cx)
+                    })))
+                    .child(mode_button("next-ch", "›", false).when(!has_next, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.extend_chrome(cx);
+                        if this.chapter > 0 {
+                            this.next_chapter(cx)
+                        }
+                    })));
+                any_left = true;
+            }
+            if show_mode {
+                if any_left {
+                    bar = bar.child(sep());
+                }
+                bar = bar
+                    .child(mode_button("ltr", "Left to right", paged && !self.rtl).on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.extend_chrome(cx);
+                        this.set_direction(false, window, cx);
+                    })))
+                    .child(mode_button("rtl", "Right to left", paged && self.rtl).on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.extend_chrome(cx);
+                        this.set_direction(true, window, cx);
+                    })))
+                    .child(mode_button("vertical", "Vertical", !paged).on_click(cx.listener(
+                        |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.extend_chrome(cx);
+                            if this.mode != Mode::Vertical {
+                                this.toggle_mode(window, cx)
+                            }
+                        },
+                    )));
+                any_left = true;
+            }
+            if show_layout {
+                if any_left {
+                    bar = bar.child(sep());
+                }
+                bar = bar
+                    .child(mode_button("single", "Single", !self.double_page).on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.extend_chrome(cx);
+                        this.set_double_page(false, window, cx)
+                    })))
+                    .child(mode_button("double", "Double", self.double_page).on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.extend_chrome(cx);
+                        this.set_double_page(true, window, cx)
+                    })))
+                    .when(self.double_page, |d| {
+                        d.child(mode_button("shift-page", "Shift", false).on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.extend_chrome(cx);
+                            this.step_single(1, window, cx)
+                        })))
+                    });
+                any_left = true;
+            }
+            if show_gap_btn {
+                if any_left && (!paged || !show_layout) {
+                    bar = bar.child(sep());
+                }
+                bar = bar.child(mode_button("page-gap", "", self.page_gap > 0).child(gap_label).on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.cycle_page_gap(cx)
+                })));
+                any_left = true;
+            }
+            if show_zoom {
+                if any_left {
+                    bar = bar.child(sep());
+                }
+                bar = bar
+                    .child(mode_button("zoom-out", "−", false).when(self.zoom <= ZOOM_MIN, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.set_zoom(this.zoom - ZOOM_STEP, cx)
+                    })))
+                    .child(mode_button("zoom-reset", "", false).child(format!("{:.0}%", self.zoom * 100.)).on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.set_zoom(1., cx)
+                    })))
+                    .child(mode_button("zoom-in", "+", false).when(self.zoom >= ZOOM_MAX, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.set_zoom(this.zoom + ZOOM_STEP, cx)
+                    })));
+                any_left = true;
+            }
             if any_left {
                 bar = bar.child(sep());
             }
-            bar = bar
-                .child(mode_button("zoom-out", "−", false).when(self.zoom <= ZOOM_MIN, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.set_zoom(this.zoom - ZOOM_STEP, cx)
-                })))
-                .child(mode_button("zoom-reset", "", false).child(format!("{:.0}%", self.zoom * 100.)).on_click(cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.set_zoom(1., cx)
-                })))
-                .child(mode_button("zoom-in", "+", false).when(self.zoom >= ZOOM_MAX, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.set_zoom(this.zoom + ZOOM_STEP, cx)
-                })));
-            any_left = true;
-        }
-        if any_left {
-            bar = bar.child(sep());
-        }
-        bar = bar
-            .child(
-                div()
-                    .id("page-actions")
-                    .h(crate::u(36.))
-                    .px(crate::u(14.))
-                    .rounded(crate::u(18.))
-                    .flex()
-                    .items_center()
-                    .text_size(crate::u(13.))
-                    .cursor_pointer()
-                    .text_color(rgb(crate::theme().on_surface_variant))
-                    .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
-                    .child("⋮")
-                    .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.page_menu = Some(ev.position());
-                        cx.notify();
-                    })),
-            )
-            .child(mode_button("settings", "Settings", self.settings_open).on_click(cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
-                this.toggle_settings(cx)
-            })))
-            .child(mode_button("close", "Close", false).on_click(cx.listener(|_, _, _, cx| cx.emit(ReaderEvent::Close))));
-        root.child(corner("info").on_hover(cx.listener(hover)).left(crate::u(28.)).max_w(crate::u(320.)).child(div().text_color(rgb(crate::theme().on_surface)).child(position)).child(div().truncate().child(chapter)))
+            bar.child(actions_btn).child(settings_btn).child(close_btn)
+        };
+        let (_, _, info_left, keys_right) = reader_bar_offsets(bar_pos, false, false);
+        let bar_wrap = match bar_pos {
+            crate::store::ReaderBarPosition::Bottom => div()
+                .absolute()
+                .bottom(crate::u(24.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(bar)
+                .with_animation(
+                    ("reader-bar-in", self.chrome_anim),
+                    Animation::new(Duration::from_millis(200)).with_easing(gpui::ease_out_quint()),
+                    |d, t| d.bottom(crate::u(24. * t)).opacity(t),
+                ),
+            crate::store::ReaderBarPosition::Top => div()
+                .absolute()
+                .top(crate::u(24.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(bar)
+                .with_animation(
+                    ("reader-bar-in", self.chrome_anim),
+                    Animation::new(Duration::from_millis(200)).with_easing(gpui::ease_out_quint()),
+                    |d, t| d.top(crate::u(24. * t)).opacity(t),
+                ),
+            crate::store::ReaderBarPosition::Left => div()
+                .absolute()
+                .left(crate::u(16.))
+                .top_0()
+                .bottom_0()
+                .py(crate::u(16.))
+                .flex()
+                .items_center()
+                .child(bar)
+                .with_animation(
+                    ("reader-bar-in", self.chrome_anim),
+                    Animation::new(Duration::from_millis(200)).with_easing(gpui::ease_out_quint()),
+                    |d, t| d.left(crate::u(16. * t)).opacity(t),
+                ),
+            crate::store::ReaderBarPosition::Right => div()
+                .absolute()
+                .right(crate::u(16.))
+                .top_0()
+                .bottom_0()
+                .py(crate::u(16.))
+                .flex()
+                .items_center()
+                .child(bar)
+                .with_animation(
+                    ("reader-bar-in", self.chrome_anim),
+                    Animation::new(Duration::from_millis(200)).with_easing(gpui::ease_out_quint()),
+                    |d, t| d.right(crate::u(16. * t)).opacity(t),
+                ),
+        };
+        root.child(corner("info").on_hover(cx.listener(hover)).left(crate::u(info_left)).max_w(crate::u(320.)).child(div().text_color(rgb(crate::theme().on_surface)).child(position)).child(div().truncate().child(chapter)))
             .when(crate::density() == crate::store::Density::Classic, |r| {
-                r.child(corner("keys").on_hover(cx.listener(hover)).right(crate::u(28.)).child(keys))
+                r.child(corner("keys").on_hover(cx.listener(hover)).right(crate::u(keys_right)).child(keys))
             })
-            .child(
-                div()
-                    .absolute()
-                    .bottom(crate::u(24.))
-                    .left_0()
-                    .right_0()
-                    .flex()
-                    .justify_center()
-                    .child(bar)
-                    .with_animation(
-                        ("reader-bar-in", self.chrome_anim),
-                        Animation::new(Duration::from_millis(200)).with_easing(gpui::ease_out_quint()),
-                        |d, t| d.bottom(crate::u(24. * t)).opacity(t),
-                    ),
-            )
+            .child(bar_wrap)
     }
 }
 
@@ -4221,6 +4435,15 @@ mod tests {
         assert_eq!(p.scrubber_height(), 100);
         p.scrubber_height_pct = 65;
         assert_eq!(p.scrubber_height(), 65);
+
+        use super::reader_bar_offsets;
+        use crate::store::ReaderBarPosition;
+        assert_eq!(reader_bar_offsets(ReaderBarPosition::Bottom, false, false), (84., 16., 28., 28.));
+        assert_eq!(reader_bar_offsets(ReaderBarPosition::Top, false, false), (24., 16., 28., 28.));
+        assert_eq!(reader_bar_offsets(ReaderBarPosition::Left, true, true), (24., 152., 152., 28.));
+        assert_eq!(reader_bar_offsets(ReaderBarPosition::Left, true, false), (24., 16., 152., 28.));
+        assert_eq!(reader_bar_offsets(ReaderBarPosition::Right, true, false), (24., 152., 28., 152.));
+        assert_eq!(reader_bar_offsets(ReaderBarPosition::Right, true, true), (24., 16., 28., 152.));
     }
 
     #[test]
@@ -4936,6 +5159,22 @@ fn scrubber_layout(pos: crate::store::ScrubberPosition, mode: Mode) -> (bool, bo
         crate::store::ScrubberPosition::Left => (true, true),
         crate::store::ScrubberPosition::Right => (true, false),
     }
+}
+
+/// Computes `(horiz_scrubber_bottom, vert_scrubber_side, info_left, keys_right)` so HUD elements stay clear of the toolbar.
+fn reader_bar_offsets(bar_pos: crate::store::ReaderBarPosition, scrubber_vertical: bool, scrubber_on_left: bool) -> (f32, f32, f32, f32) {
+    use crate::store::ReaderBarPosition;
+    let horiz_bottom = if bar_pos == ReaderBarPosition::Bottom { 84. } else { 24. };
+    let vert_side = if scrubber_vertical
+        && ((bar_pos == ReaderBarPosition::Left && scrubber_on_left) || (bar_pos == ReaderBarPosition::Right && !scrubber_on_left))
+    {
+        152.
+    } else {
+        16.
+    };
+    let info_left = if bar_pos == ReaderBarPosition::Left { 152. } else { 28. };
+    let keys_right = if bar_pos == ReaderBarPosition::Right { 152. } else { 28. };
+    (horiz_bottom, vert_side, info_left, keys_right)
 }
 
 /// Pixel-affecting fields of `ReaderFilter`, used to avoid reloading decoded pages when only overlay layers change.
