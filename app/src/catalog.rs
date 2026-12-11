@@ -476,16 +476,44 @@ impl Catalog {
         self.registry.update(cx, |r, cx| r.uninstall(&e.pkg, cx));
     }
 
-    /// Installed extensions whose repo lists a newer version.
-    fn updates(&self, cx: &Context<Self>) -> Vec<Ext> {
+    /// Installed extensions whose repo lists a newer version, split into runnable and in-flight.
+    fn update_candidates(&self, cx: &Context<Self>) -> (Vec<Ext>, usize) {
         let registry = self.registry.read(cx);
-        self.installed.iter().filter(|e| !e.key.is_empty() && registry.versions.get(&e.pkg).is_some_and(|v| *v != e.version)).cloned().collect()
+        let mut seen = std::collections::HashSet::new();
+        let (mut todo, mut running) = (vec![], 0);
+        for e in &self.installed {
+            let have = registry.versions.get(&e.pkg).map_or(e.version.as_str(), |v| v.as_str());
+            if registry.untrusted.contains(&e.pkg) || !e.is_update_over(have) || !seen.insert(e.pkg.as_str()) {
+                continue;
+            }
+            if registry.busy.contains(&e.pkg) {
+                running += 1;
+            } else {
+                todo.push(e.clone());
+            }
+        }
+        (todo, running)
     }
 
-    fn update_all(&mut self, cx: &mut Context<Self>) {
-        let updates = self.updates(cx);
-        for e in updates {
-            self.registry.update(cx, |r, cx| r.install(e, cx));
+    fn update_all_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (todo, running) = self.update_candidates(cx);
+        if !todo.is_empty() {
+            Some(
+                small_button("update-all", format!("Update all ({})", todo.len()), true)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let (todo, _) = this.update_candidates(cx);
+                        this.registry.update(cx, |r, cx| {
+                            for e in todo {
+                                r.install(e, cx);
+                            }
+                        });
+                    }))
+                    .into_any_element(),
+            )
+        } else if running > 0 {
+            Some(small_button("update-all", "Updating…", false).opacity(0.6).into_any_element())
+        } else {
+            None
         }
     }
 
@@ -531,7 +559,7 @@ impl Catalog {
         // Drop the stack trace the host adds.
         let error = registry.errors.get(&e.pkg).map(|err| format!("Couldn't load: {}", err.lines().next().unwrap_or(err)));
         let have = registry.versions.get(&e.pkg).cloned().unwrap_or_else(|| e.version.clone());
-        let update = (!untrusted && !e.key.is_empty() && have != e.version).then(|| {
+        let update = (!untrusted && e.is_update_over(&have)).then(|| {
             let id = SharedString::from(format!("up-{}", row_key(&e)));
             if registry.busy.contains(&e.pkg) {
                 small_button(id, "Updating…", false).opacity(0.6)
@@ -705,35 +733,41 @@ impl Catalog {
                     Section::Installed => ("INSTALLED", self.installed.len(), self.installed_open),
                     Section::Available => ("AVAILABLE", self.available.len(), self.available_open),
                 };
-                let mut header = div()
-                    .id(name)
+                let button = matches!(section, Section::Installed).then(|| self.update_all_button(cx)).flatten();
+                div()
+                    .w_full()
                     .px(u(crate::page_pad()))
                     .pt(u(24.))
                     .pb(u(10.))
                     .flex()
                     .items_center()
-                    .gap(u(6.))
-                    .cursor_pointer()
                     .child(
-                        gpui::svg()
-                            .path("icons/chevron.svg")
-                            .flex_none()
-                            .size(u(14.))
-                            .text_color(rgb(crate::theme().on_surface_faint))
-                            .when(!open, |d| d.with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2)))),
+                        div()
+                            .id(name)
+                            .h(u(crate::chip_height()))
+                            .flex()
+                            .items_center()
+                            .gap(u(6.))
+                            .cursor_pointer()
+                            .child(
+                                gpui::svg()
+                                    .path("icons/chevron.svg")
+                                    .flex_none()
+                                    .size(u(14.))
+                                    .text_color(rgb(crate::theme().on_surface_faint))
+                                    .when(!open, |d| d.with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2)))),
+                            )
+                            .child(div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(crate::theme().on_surface_faint)).child(format!("{name} · {count}")))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                match section {
+                                    Section::Installed => this.installed_open = !this.installed_open,
+                                    Section::Available => this.available_open = !this.available_open,
+                                }
+                                cx.notify();
+                            })),
                     )
-                    .child(div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(crate::theme().on_surface_faint)).child(format!("{name} · {count}")));
-                if section == Section::Installed && !self.updates(cx).is_empty() {
-                    header = header.child(div().flex_1()).child(small_button("update-all", "Update all", true).on_click(cx.listener(|this, _, _, cx| this.update_all(cx))));
-                }
-                header
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        match section {
-                            Section::Installed => this.installed_open = !this.installed_open,
-                            Section::Available => this.available_open = !this.available_open,
-                        }
-                        cx.notify();
-                    }))
+                    .child(div().flex_1())
+                    .children(button)
                     .into_any_element()
             }
             Some(Item::Installed(i)) => self.installed_row(i, cx),

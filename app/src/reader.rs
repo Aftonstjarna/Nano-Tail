@@ -186,6 +186,10 @@ pub struct Reader {
     webtoon_samples: HashMap<usize, (u32, u32)>,
     auto_scroll: bool,
     auto_scroll_gen: u64,
+    /// Shown under the chapter name when opening it in the browser failed. Cleared on the next chapter.
+    notice: Option<SharedString>,
+    /// Where the bottom toolbar's right edge was last drawn, so key hints can wrap beside it.
+    bar_right: Rc<Cell<f32>>,
 }
 
 impl EventEmitter<ReaderEvent> for Reader {}
@@ -303,6 +307,8 @@ impl Reader {
             webtoon_samples: HashMap::new(),
             auto_scroll: false,
             auto_scroll_gen: 0,
+            notice: None,
+            bar_right: Rc::default(),
         };
         if this.store.read(cx).prefs().reader_fullscreen && !window.is_fullscreen() {
             window.toggle_fullscreen();
@@ -742,6 +748,7 @@ impl Reader {
 
     /// `usize::MAX` opens the chapter at its last page.
     fn open_chapter(&mut self, index: usize, start: usize, cx: &mut Context<Self>) {
+        self.notice = None;
         self.release_all(None, cx);
         self.chapter = index;
         self.pages.clear();
@@ -808,6 +815,35 @@ impl Reader {
                     }
                     Err(e) => this.status = e.into(),
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Opens this chapter's page on the source's site, for its comments. The extension builds the link.
+    fn open_in_browser(&mut self, cx: &mut Context<Self>) {
+        // A removed extension can't build the link, and a downloaded-only chapter may have no url to build it from.
+        let chapter = self.chapters.get(self.chapter).filter(|c| c["url"].as_str().is_some_and(|u| !u.is_empty())).cloned();
+        let Some(chapter) = chapter.filter(|_| self.source.installed && self.source.id != crate::local::ID) else {
+            self.notice = Some("No link for this chapter".into());
+            self.show_chrome(Duration::from_secs(5), cx);
+            cx.notify();
+            return;
+        };
+        let source = self.source.clone();
+        cx.spawn(async move |this, cx| {
+            let result = source.call(cx, "chapterUrl", json!({ "chapter": chapter })).await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(v) if v.as_str().is_some_and(|u| u.starts_with("http")) => {
+                        this.notice = None;
+                        return cx.open_url(v.as_str().unwrap_or_default());
+                    }
+                    Ok(_) => this.notice = Some("No link for this chapter".into()),
+                    Err(e) => this.notice = Some(format!("Couldn't open in browser: {e}").into()),
+                }
+                this.show_chrome(Duration::from_secs(5), cx);
                 cx.notify();
             });
         })
@@ -1058,6 +1094,12 @@ impl Reader {
             .child(item("export-page", "Export page").on_click(cx.listener(|this, _, _, cx| this.export_page(false, cx))))
             .when(has_spread, |d| {
                 d.child(item("export-spread", "Export spread").on_click(cx.listener(|this, _, _, cx| this.export_page(true, cx))))
+            })
+            .when(self.source.installed && self.source.id != crate::local::ID, |d| {
+                d.child(item("open-browser", "Open in browser").on_click(cx.listener(|this, _, _, cx| {
+                    this.page_menu = None;
+                    this.open_in_browser(cx);
+                })))
             })
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.page_menu = None;
@@ -3901,6 +3943,7 @@ impl Reader {
             (_, "g") if self.mode == Mode::Vertical || self.double_page => self.cycle_page_gap(cx),
             (_, "a") => self.set_auto_scroll(!self.auto_scroll, window, cx),
             (_, "f") => window.toggle_fullscreen(),
+            (_, "b") => self.open_in_browser(cx),
             (Mode::Paged, "d") => self.set_double_page(!self.double_page, window, cx),
             (Mode::Paged, "right") if ev.keystroke.modifiers.shift => self.step_single(self.forward(), window, cx),
             (Mode::Paged, "left") if ev.keystroke.modifiers.shift => self.step_single(-self.forward(), window, cx),
@@ -4766,9 +4809,9 @@ impl Render for Reader {
         let last_shown = self.last_visible(cx);
         let position = format_page_position(self.page, last_shown, len);
         let keys = match self.mode {
-            Mode::Paged if self.double_page => "← → turn · + − zoom · D double · G gap · A auto · V mode · S settings · F fullscreen · esc close",
-            Mode::Paged => "← → turn · + − zoom · D double · A auto · V mode · S settings · F fullscreen · esc close",
-            Mode::Vertical => "↑ ↓ scroll · ← → chapter · + − zoom · G gap · A auto · V mode · S settings · F fullscreen · esc close",
+            Mode::Paged if self.double_page => "← → turn · + − zoom · D double · G gap · A auto · V mode · S settings · F fullscreen · B browser · esc close",
+            Mode::Paged => "← → turn · + − zoom · D double · A auto · V mode · S settings · F fullscreen · B browser · esc close",
+            Mode::Vertical => "↑ ↓ scroll · ← → chapter · + − zoom · G gap · A auto · V mode · S settings · F fullscreen · B browser · esc close",
         };
         let entity = cx.entity().downgrade();
         let wheel = canvas(|_, _, _| (), move |bounds, _, window, _| {
@@ -5198,6 +5241,25 @@ impl Render for Reader {
             let sep = || div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(crate::theme().outline));
             let mut bar = div()
                 .id("bar")
+                .when(bar_pos == crate::store::ReaderBarPosition::Bottom, |d| {
+                    let bar_right = self.bar_right.clone();
+                    d.relative().child(
+                        canvas(
+                            move |b, window, _| {
+                                let right = f32::from(b.origin.x + b.size.width);
+                                if bar_right.replace(right) != right {
+                                    // The hints were laid out for the old width. A refresh while drawing is ignored, so ask for the next frame.
+                                    window.on_next_frame(|window, _| window.refresh());
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                    )
+                })
                 .on_hover(cx.listener(hover))
                 .when_some(bar_w_opt, |d, w| d.w(crate::u(w)).flex_wrap().justify_center().overflow_hidden())
                 .when_some(bar_h_opt, |d, h| d.h(crate::u(h)).overflow_hidden())
@@ -5388,10 +5450,46 @@ impl Render for Reader {
                     |d, t| d.right(crate::u(16. * t)).opacity(t),
                 ),
         };
+        if bar_pos != crate::store::ReaderBarPosition::Bottom {
+            self.bar_right.set(0.);
+        }
+        let keys_room = if bar_pos == crate::store::ReaderBarPosition::Bottom {
+            let bar_right = self.bar_right.get();
+            let room = window.viewport_size().width - crate::u(keys_right) - crate::u(16.) - px(bar_right);
+            (bar_right == 0. || room >= crate::u(90.)).then_some(if bar_right == 0. { crate::u(480.) } else { room })
+        } else {
+            None
+        };
         let root = root
-            .child(corner("info").on_hover(cx.listener(hover)).left(crate::u(info_left)).max_w(crate::u(320.)).child(div().text_color(rgb(crate::theme().on_surface)).child(position)).child(div().truncate().child(chapter)))
+            .child(
+                corner("info")
+                    .on_hover(cx.listener(hover))
+                    .left(crate::u(info_left))
+                    .max_w(crate::u(320.))
+                    .child(div().text_color(rgb(crate::theme().on_surface)).child(position))
+                    .child(div().truncate().child(chapter))
+                    .children(self.notice.clone().map(|n| div().text_color(rgb(crate::theme().primary_text)).child(n))),
+            )
             .when(crate::density() == crate::store::Density::Classic, |r| {
-                r.child(corner("keys").on_hover(cx.listener(hover)).right(crate::u(keys_right)).child(keys))
+                if let Some(room) = keys_room {
+                    // Each hint keeps its dot, so a wrapped line still reads as a list of separate keys.
+                    let parts: Vec<&str> = keys.split(" · ").collect();
+                    let last = parts.len().saturating_sub(1);
+                    let hints = parts.into_iter().enumerate().map(move |(i, k)| div().flex_none().child(if i < last { format!("{k} ·") } else { k.to_string() }));
+                    r.child(
+                        corner("keys")
+                            .on_hover(cx.listener(hover))
+                            .right(crate::u(keys_right))
+                            .max_w(room)
+                            .flex_row()
+                            .flex_wrap()
+                            .justify_end()
+                            .gap_x(crate::u(6.))
+                            .children(hints),
+                    )
+                } else {
+                    r.child(corner("keys").on_hover(cx.listener(hover)).right(crate::u(keys_right)).child(keys))
+                }
             })
             .child(bar_wrap);
         let root = if self.settings_open {

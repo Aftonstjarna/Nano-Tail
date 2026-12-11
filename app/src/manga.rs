@@ -260,15 +260,17 @@ impl MangaView {
 
     /// Saves details, chapters and the filter to the series' record. `force` creates the record.
     fn save(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut crate::store::Series)) {
-        let (source, manga, chapters, hidden, chosen) =
-            (self.source.clone(), self.manga.clone(), self.chapters.clone(), self.hidden.clone(), self.chosen);
+        let (source, manga, chapters, hidden, chosen, local) =
+            (self.source.clone(), self.manga.clone(), self.chapters.clone(), self.hidden.clone(), self.chosen, self.local);
         self.store.update(cx, |store, cx| {
             if store.get(&source.id, manga["url"].as_str().unwrap_or_default()).is_some() {
                 store.update(&source.id, &source.name, &manga, cx, |s| {
                     s.manga = manga.clone();
-                    s.chapters = chapters;
-                    s.hidden_scanlators = hidden;
-                    s.scanlators_chosen = chosen;
+                    if !local || s.chapters.is_empty() {
+                        s.chapters = chapters;
+                        s.hidden_scanlators = hidden;
+                        s.scanlators_chosen = chosen;
+                    }
                     f(s);
                 });
             }
@@ -308,6 +310,26 @@ impl MangaView {
 
     fn title(&self) -> String {
         self.manga["title"].as_str().unwrap_or_default().to_string()
+    }
+
+    /// Opens the series' page on the source's site in the default browser. The extension builds the link.
+    fn open_in_browser(&mut self, cx: &mut Context<Self>) {
+        let (source, manga) = (self.source.clone(), self.manga.clone());
+        cx.spawn(async move |this, cx| {
+            let result = source.call(cx, "mangaUrl", json!({ "manga": manga })).await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(v) if v.as_str().is_some_and(|u| u.starts_with("http")) => cx.open_url(v.as_str().unwrap_or_default()),
+                Ok(_) => {
+                    this.status = "The source didn't give a link for this series".into();
+                    cx.notify();
+                }
+                Err(e) => {
+                    this.status = e.into();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn refresh_downloaded(&mut self, cx: &mut Context<Self>) {
@@ -1524,7 +1546,10 @@ impl MangaView {
                                         .on_click(cx.listener(|this, _, _, cx| this.open_tracking(cx))),
                                 )
                             })
-                            .when(installed && has_saved, |d| d.child(pill("migrate", "Migrate", false).on_click(cx.listener(|_, _, _, cx| cx.emit(MangaEvent::Migrate))))),
+                            .when(installed && has_saved, |d| d.child(pill("migrate", "Migrate", false).on_click(cx.listener(|_, _, _, cx| cx.emit(MangaEvent::Migrate)))))
+                            .when(self.source.installed && !self.local, |d| {
+                                d.child(pill("browser", "Open in browser", false).on_click(cx.listener(|this, _, _, cx| this.open_in_browser(cx))))
+                            }),
             )
             .child(self.tracker_links(cx))
             .when(!self.desc_blocks.is_empty(), |d| {
