@@ -2924,6 +2924,7 @@ impl Reader {
         };
         div()
             .id("reader-settings-scrim")
+            .occlude()
             .absolute()
             .top_0()
             .left_0()
@@ -3752,15 +3753,8 @@ impl Render for Reader {
             }
             return root;
         }
-        let root = if self.settings_open {
-            root.child(self.settings_dialog(cx))
-        } else if self.chapter_menu {
-            root.child(self.chapter_list(cx))
-        } else {
-            root.when(len > 1, |r| r.child(self.scrubber(cx)))
-        };
-        let root = if let Some(at) = self.page_menu {
-            root.child(self.page_actions_menu(at, cx))
+        let root = if !self.settings_open && !self.chapter_menu && len > 1 {
+            root.child(self.scrubber(cx))
         } else {
             root
         };
@@ -4184,11 +4178,24 @@ impl Render for Reader {
                     |d, t| d.right(crate::u(16. * t)).opacity(t),
                 ),
         };
-        root.child(corner("info").on_hover(cx.listener(hover)).left(crate::u(info_left)).max_w(crate::u(320.)).child(div().text_color(rgb(crate::theme().on_surface)).child(position)).child(div().truncate().child(chapter)))
+        let root = root
+            .child(corner("info").on_hover(cx.listener(hover)).left(crate::u(info_left)).max_w(crate::u(320.)).child(div().text_color(rgb(crate::theme().on_surface)).child(position)).child(div().truncate().child(chapter)))
             .when(crate::density() == crate::store::Density::Classic, |r| {
                 r.child(corner("keys").on_hover(cx.listener(hover)).right(crate::u(keys_right)).child(keys))
             })
-            .child(bar_wrap)
+            .child(bar_wrap);
+        let root = if self.settings_open {
+            root.child(self.settings_dialog(cx))
+        } else if self.chapter_menu {
+            root.child(self.chapter_list(cx))
+        } else {
+            root
+        };
+        if let Some(at) = self.page_menu {
+            root.child(self.page_actions_menu(at, cx))
+        } else {
+            root
+        }
     }
 }
 
