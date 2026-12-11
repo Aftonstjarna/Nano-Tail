@@ -3785,7 +3785,7 @@ impl Render for Reader {
             if let Some(h) = bar_h_opt {
                 let mut rows = 3usize;
                 if show_zoom {
-                    rows += 1;
+                    rows += 2;
                 }
                 if show_gap_btn {
                     rows += 1;
@@ -3892,41 +3892,41 @@ impl Render for Reader {
             };
             if show_zoom {
                 bar = push_sep(bar, &mut started_controls);
-                bar = bar.child(
-                    div()
-                        .flex()
-                        .gap_1()
-                        .child(
-                            mode_button("zoom-out", "−", false)
-                                .flex_1()
-                                .px(crate::u(4.))
-                                .when(self.zoom <= ZOOM_MIN, |d| d.opacity(0.3))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.set_zoom(this.zoom - ZOOM_STEP, cx)
-                                })),
-                        )
-                        .child(
-                            mode_button("zoom-reset", "", false)
-                                .flex_1()
-                                .px(crate::u(4.))
-                                .child(format!("{:.0}%", self.zoom * 100.))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.set_zoom(1., cx)
-                                })),
-                        )
-                        .child(
-                            mode_button("zoom-in", "+", false)
-                                .flex_1()
-                                .px(crate::u(4.))
-                                .when(self.zoom >= ZOOM_MAX, |d| d.opacity(0.3))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.set_zoom(this.zoom + ZOOM_STEP, cx)
-                                })),
-                        ),
-                );
+                bar = bar
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .child(
+                                mode_button("zoom-out", "−", false)
+                                    .flex_1()
+                                    .px(crate::u(4.))
+                                    .when(self.zoom <= ZOOM_MIN, |d| d.opacity(0.3))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.set_zoom(this.zoom - ZOOM_STEP, cx)
+                                    })),
+                            )
+                            .child(
+                                mode_button("zoom-in", "+", false)
+                                    .flex_1()
+                                    .px(crate::u(4.))
+                                    .when(self.zoom >= ZOOM_MAX, |d| d.opacity(0.3))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.set_zoom(this.zoom + ZOOM_STEP, cx)
+                                    })),
+                            ),
+                    )
+                    .child(
+                        mode_button("zoom-reset", "", false)
+                            .px(crate::u(4.))
+                            .child(format!("{:.0}%", self.zoom * 100.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.set_zoom(1., cx)
+                            })),
+                    );
             }
             if show_gap_btn {
                 if !started_controls || !show_layout {
