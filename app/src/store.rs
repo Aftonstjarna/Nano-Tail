@@ -1510,6 +1510,20 @@ struct Data {
     trackers: std::collections::BTreeMap<i64, crate::track::Login>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SyncToastKind {
+    Syncing,
+    Done,
+    Error,
+}
+
+#[derive(Clone)]
+pub struct SyncToast {
+    pub id: u64,
+    pub kind: SyncToastKind,
+    pub text: String,
+}
+
 #[derive(Clone)]
 pub enum SyncStatus {
     Idle,
@@ -1530,6 +1544,8 @@ pub struct Store {
     dirty: bool,
     pub sync_status: SyncStatus,
     pub sync_run: u64,
+    pub sync_toast: Option<SyncToast>,
+    sync_toast_seq: u64,
     /// A sync was asked for while one was running
     sync_again: bool,
     /// Monotonic counter incremented on local category mutations so in-flight syncs don't clear newer changes.
@@ -1675,6 +1691,8 @@ impl Store {
             sync_caps: None,
             sync_status: SyncStatus::Idle,
             sync_run: 0,
+            sync_toast: None,
+            sync_toast_seq: 0,
             track_error: None,
             update: None,
             update_note: "",
@@ -1977,6 +1995,32 @@ impl Store {
     pub fn set_sync_stage(&mut self, stage: &'static str, cx: &mut Context<Self>) {
         if matches!(self.sync_status, SyncStatus::Syncing(_)) {
             self.sync_status = SyncStatus::Syncing(stage);
+            if let Some(toast) = &mut self.sync_toast
+                && toast.kind == SyncToastKind::Syncing
+            {
+                toast.text = stage.to_string();
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn show_sync_toast(&mut self, kind: SyncToastKind, text: impl Into<String>, cx: &mut Context<Self>) -> u64 {
+        self.sync_toast_seq = self.sync_toast_seq.wrapping_add(1);
+        let id = self.sync_toast_seq;
+        self.sync_toast = Some(SyncToast { id, kind, text: text.into() });
+        cx.notify();
+        id
+    }
+
+    pub fn clear_sync_toast_if(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.sync_toast.as_ref().is_some_and(|t| t.id == id) {
+            self.sync_toast = None;
+            cx.notify();
+        }
+    }
+
+    pub fn dismiss_sync_toast(&mut self, cx: &mut Context<Self>) {
+        if self.sync_toast.take().is_some() {
             cx.notify();
         }
     }

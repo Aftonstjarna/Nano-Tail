@@ -470,7 +470,7 @@ impl Settings {
     fn sync_now(&mut self, cx: &mut Context<Self>) {
         let (host, key) = (self.sync_host.read(cx).text.clone(), self.sync_key.read(cx).text.clone());
         self.store.update(cx, |s, cx| s.set_sync_account(&host, &key, cx));
-        crate::sync::run(self.store.clone(), cx);
+        crate::sync::run_manual(self.store.clone(), cx);
     }
 
     fn apply_network_config(&mut self, cx: &mut Context<Self>) {

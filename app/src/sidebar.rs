@@ -618,7 +618,7 @@ impl Root {
                                 .hover(|st| st.bg(rgb(crate::theme().surface_container_highest)))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
-                                    crate::sync::run(this.store.clone(), cx);
+                                    crate::sync::run_manual(this.store.clone(), cx);
                                     cx.notify();
                                 }))
                         })

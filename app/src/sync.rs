@@ -1149,8 +1149,76 @@ fn v1_put(cfg: &Config, body: &Msg, etag: &str) -> Result<Option<String>, String
     }
 }
 
+fn sync_event_payload(cfg: &Config, event: &str, message: &str) -> Vec<u8> {
+    let truncated: String = message.trim().chars().take(400).collect();
+    serde_json::to_vec(&json!({
+        "event": event,
+        "device_id": cfg.device_id,
+        "device_name": "Nano-Tail",
+        "message": truncated,
+    }))
+    .unwrap_or_default()
+}
+
+/// Reports sync lifecycle events so SyncYomi closes its active-sync banner promptly.
+fn post_sync_event(cfg: &Config, event: &str, message: &str) {
+    let host = cfg.host.trim().trim_end_matches('/');
+    let key = cfg.key.trim();
+    if host.is_empty() || key.is_empty() {
+        return;
+    }
+    let payload = sync_event_payload(cfg, event, message);
+    let agent = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .timeout_global(Some(std::time::Duration::from_secs(10)))
+            .build(),
+    );
+    let res = agent
+        .post(&format!("{host}/api/sync/event"))
+        .header("X-API-Token", key)
+        .header("X-Device-ID", &cfg.device_id)
+        .header("X-Device-Name", "Nano-Tail")
+        .header("X-App-Name", "Nano-Tail")
+        .header("X-App-Version", env!("CARGO_PKG_VERSION"))
+        .header("Content-Type", "application/json")
+        .send(&payload[..]);
+    if let Err(e) = res {
+        crate::logs::push(
+            crate::logs::LogLevel::Debug,
+            "sync",
+            format!("event {event} post skipped: {e}"),
+        );
+    }
+}
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+struct SyncSummary {
+    pulled: usize,
+    uploaded: usize,
+    deleted_cats: usize,
+}
+
+fn format_sync_summary(s: &SyncSummary) -> String {
+    let mut parts = Vec::new();
+    if s.pulled > 0 {
+        parts.push(format!("{} updated", s.pulled));
+    }
+    if s.uploaded > 0 {
+        parts.push(format!("{} uploaded", s.uploaded));
+    }
+    if s.deleted_cats > 0 {
+        let noun = if s.deleted_cats == 1 { "category" } else { "categories" };
+        parts.push(format!("{} {noun} removed", s.deleted_cats));
+    }
+    if parts.is_empty() {
+        "Synced · Already up to date".to_string()
+    } else {
+        format!("Synced · {}", parts.join(", "))
+    }
+}
+
 /// Fallback sync for legacy pre-1.3 servers without `/api/sync/v2`.
-async fn v1_pass(store: &Entity<Store>, cfg: &mut Config, cx: &mut gpui::AsyncApp) -> Result<usize, String> {
+async fn v1_pass(store: &Entity<Store>, cfg: &mut Config, cx: &mut gpui::AsyncApp) -> Result<SyncSummary, String> {
     let opts = cfg.options;
     let fetch = store.read_with(cx, |s, _| s.sync_dirty_v1(opts) || !s.sync_dir().join("v1").exists());
     // With changes to send or no copy of the file yet, fetch the file itself.
@@ -1176,13 +1244,14 @@ async fn v1_pass(store: &Entity<Store>, cfg: &mut Config, cx: &mut gpui::AsyncAp
             })
             .await?
     };
-    let V1Parsed::Got { bytes, tag, remote, reply } = parsed else { return Ok(0) };
+    let V1Parsed::Got { bytes, tag, remote, reply } = parsed else { return Ok(SyncSummary::default()) };
     let taken = store.update(cx, |s, cx| s.apply_v1(&reply, opts, cx));
     cfg.v1_etag = tag.clone();
     let (body, sent, cats_changed, deleted_uids, deleted_names, cat_gen) = store.read_with(cx, |s, _| s.v1_outgoing(&remote, opts));
+    let sent_count = sent.len();
     if sent.is_empty() && !(opts.categories && (cats_changed || !deleted_uids.is_empty() || !deleted_names.is_empty())) {
         store.update(cx, |s, cx| s.set_v1_etag(tag, cx));
-        return Ok(taken);
+        return Ok(SyncSummary { pulled: taken, uploaded: 0, deleted_cats: 0 });
     }
     // The file is replaced whole, so keep the last one we saw.
     let kept = store.read_with(cx, |s, _| s.sync_dir().join("v1-before-upload.bin"));
@@ -1196,8 +1265,14 @@ async fn v1_pass(store: &Entity<Store>, cfg: &mut Config, cx: &mut gpui::AsyncAp
             v1_put(&c, &body, &tag)
         })
         .await?;
+    let mut uploaded = 0;
+    let mut deleted_cats = 0;
     match put {
         Some(new_tag) => {
+            uploaded = sent_count;
+            if opts.categories {
+                deleted_cats = deleted_uids.len() + deleted_names.len();
+            }
             cfg.v1_etag = new_tag.clone();
             store.update(cx, |s, cx| {
                 s.mark_synced_v1(sent, cx);
@@ -1210,19 +1285,39 @@ async fn v1_pass(store: &Entity<Store>, cfg: &mut Config, cx: &mut gpui::AsyncAp
         // Another device wrote first, so start over from its file next time.
         None => store.update(cx, |s, cx| s.set_v1_etag(String::new(), cx)),
     }
-    Ok(taken)
+    Ok(SyncSummary { pulled: taken, uploaded, deleted_cats })
 }
 
 /// Syncs with SyncYomi v2 when available, falling back to v1 only when the server lacks v2.
 pub fn run(store: Entity<Store>, cx: &mut App) {
+    run_inner(store, false, cx);
+}
+
+/// Starts a user-initiated sync and keeps a floating toast visible through completion.
+pub fn run_manual(store: Entity<Store>, cx: &mut App) {
+    run_inner(store, true, cx);
+}
+
+fn run_inner(store: Entity<Store>, manual: bool, cx: &mut App) {
     let Some(cfg) = store.update(cx, |s, cx| s.start_sync(cx)) else { return };
+    if manual {
+        store.update(cx, |s, cx| {
+            s.show_sync_toast(crate::store::SyncToastKind::Syncing, "Syncing…", cx);
+        });
+    }
     cx.spawn(async move |cx| {
         let started = std::time::Instant::now();
         // Yield once so GPUI renders the Syncing state before synchronous diffing starts.
         cx.background_executor().timer(std::time::Duration::from_millis(20)).await;
+        cx.background_executor()
+            .spawn({
+                let cfg = cfg.clone();
+                async move { post_sync_event(&cfg, "SYNC_STARTED", "") }
+            })
+            .await;
         let mut cfg = cfg;
         let opts = cfg.options;
-        let result: Result<usize, String> = async {
+        let result: Result<SyncSummary, String> = async {
             let caps = match store.read_with(cx, |s, _| s.cached_sync_caps(&cfg.host, &cfg.key)) {
                 Some(c) => c,
                 None => {
@@ -1245,21 +1340,21 @@ pub fn run(store: Entity<Store>, cx: &mut App) {
                 crate::logs::push(crate::logs::LogLevel::Info, "sync", "using legacy v1 sync protocol");
                 return v1_pass(&store, &mut cfg, cx).await;
             }
-            let mut taken = 0;
+            let mut summary = SyncSummary::default();
             let dirty = store.read_with(cx, |s, _| s.sync_dirty(opts));
             if cfg.cursor == 0 || !dirty {
                 store.update(cx, |s, cx| s.set_sync_stage("Pulling…", cx));
                 let (c, prev_cursor) = (cfg.clone(), cfg.cursor);
                 if let Some(reply) = cx.background_executor().spawn(async move { snapshot(&c, prev_cursor) }).await? {
                     cfg.cursor = reply.cursor;
-                    taken = store.update(cx, |s, cx| {
+                    summary.pulled += store.update(cx, |s, cx| {
                         let prune = opts.categories && !reply.empty_server && prev_cursor > 0 && !s.categories_changed();
                         s.apply_sync(&reply, reply.cursor, prune, opts, cx)
                     });
                     crate::logs::push(
                         crate::logs::LogLevel::Info,
                         "sync",
-                        format!("v2 snapshot cursor={} applied={taken} empty={}", reply.cursor, reply.empty_server),
+                        format!("v2 snapshot cursor={} applied={} empty={}", reply.cursor, summary.pulled, reply.empty_server),
                     );
                 }
             }
@@ -1268,6 +1363,7 @@ pub fn run(store: Entity<Store>, cx: &mut App) {
                 let (body, sent, deleted_uids, deleted_names, cat_gen) = store.read_with(cx, |s, _| s.sync_outgoing(false, opts));
                 let sent_count = sent.len();
                 let deleted_count = deleted_uids.len();
+                let mut applied_names = 0;
                 if opts.categories && !deleted_names.is_empty() {
                     let keys: Vec<String> = deleted_names.iter().map(|n| format!("name:{n}")).collect();
                     let sent_name_count = keys.len();
@@ -1278,6 +1374,7 @@ pub fn run(store: Entity<Store>, cx: &mut App) {
                             async move { post_category_deletions(&cfg, &keys) }
                         })
                         .await?;
+                    applied_names = applied;
                     crate::logs::push(
                         crate::logs::LogLevel::Info,
                         "sync",
@@ -1315,7 +1412,9 @@ pub fn run(store: Entity<Store>, cx: &mut App) {
                 }
                 let full_requested = reply.full_requested;
                 cfg.cursor = reply.cursor;
-                taken += store.update(cx, |s, cx| {
+                summary.uploaded += sent_count;
+                summary.deleted_cats += deleted_count + applied_names;
+                summary.pulled += store.update(cx, |s, cx| {
                     s.mark_synced(sent, cx);
                     if opts.categories {
                         s.ack_categories_synced(cat_gen, &deleted_uids, &deleted_names);
@@ -1335,6 +1434,7 @@ pub fn run(store: Entity<Store>, cx: &mut App) {
                 if full_requested {
                     store.update(cx, |s, cx| s.set_sync_stage("Uploading…", cx));
                     let (full_body, full_sent, _, _, _) = store.read_with(cx, |s, _| s.sync_outgoing(true, opts));
+                    let full_sent_count = full_sent.len();
                     let full_reply = cx
                         .background_executor()
                         .spawn({
@@ -1343,7 +1443,8 @@ pub fn run(store: Entity<Store>, cx: &mut App) {
                             async move { merge(&cfg, &full_body, true, &[], known_fields, opts.categories) }
                         })
                         .await?;
-                    taken += store.update(cx, |s, cx| {
+                    summary.uploaded += full_sent_count;
+                    summary.pulled += store.update(cx, |s, cx| {
                         s.mark_synced(full_sent, cx);
                         let prune = opts.categories && !full_reply.empty_server && !s.categories_changed();
                         s.apply_sync(&full_reply, full_reply.cursor, prune, opts, cx)
@@ -1355,11 +1456,29 @@ pub fn run(store: Entity<Store>, cx: &mut App) {
                     );
                 }
             }
-            Ok(taken)
+            Ok(summary)
         }
         .await;
-        if let Err(ref e) = result {
-            crate::logs::push(crate::logs::LogLevel::Warn, "sync", format!("sync failed: {e}"));
+        match &result {
+            Ok(summary) => {
+                let msg = format_sync_summary(summary);
+                cx.background_executor()
+                    .spawn({
+                        let cfg = cfg.clone();
+                        async move { post_sync_event(&cfg, "SYNC_SUCCESS", &msg) }
+                    })
+                    .await;
+            }
+            Err(e) => {
+                crate::logs::push(crate::logs::LogLevel::Warn, "sync", format!("sync failed: {e}"));
+                let msg = e.clone();
+                cx.background_executor()
+                    .spawn({
+                        let cfg = cfg.clone();
+                        async move { post_sync_event(&cfg, "SYNC_FAILED", &msg) }
+                    })
+                    .await;
+            }
         }
         let min_visible = std::time::Duration::from_millis(650);
         if let Some(rem) = min_visible.checked_sub(started.elapsed())
@@ -1367,7 +1486,48 @@ pub fn run(store: Entity<Store>, cx: &mut App) {
         {
             cx.background_executor().timer(rem).await;
         }
-        if store.update(cx, |s, cx| s.finish_sync(result, cx)) {
+        let finish_arg = result.as_ref().map(|s| s.pulled).map_err(Clone::clone);
+        let again = store.update(cx, |s, cx| {
+            match &result {
+                Ok(summary) if manual || summary.pulled > 0 || summary.uploaded > 0 || summary.deleted_cats > 0 => {
+                    let toast_id = s.show_sync_toast(
+                        crate::store::SyncToastKind::Done,
+                        format_sync_summary(summary),
+                        cx,
+                    );
+                    let store_for_clear = store.clone();
+                    cx.spawn(async move |_, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(3500)).await;
+                        let _ = cx.update(|cx| {
+                            store_for_clear.update(cx, |s, cx| s.clear_sync_toast_if(toast_id, cx));
+                        });
+                    })
+                    .detach();
+                }
+                Ok(_) => {
+                    if s.sync_toast.as_ref().is_some_and(|t| t.kind == crate::store::SyncToastKind::Syncing) {
+                        s.dismiss_sync_toast(cx);
+                    }
+                }
+                Err(err) => {
+                    let toast_id = s.show_sync_toast(
+                        crate::store::SyncToastKind::Error,
+                        format!("Sync failed · {err}"),
+                        cx,
+                    );
+                    let store_for_clear = store.clone();
+                    cx.spawn(async move |_, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(6000)).await;
+                        let _ = cx.update(|cx| {
+                            store_for_clear.update(cx, |s, cx| s.clear_sync_toast_if(toast_id, cx));
+                        });
+                    })
+                    .detach();
+                }
+            }
+            s.finish_sync(finish_arg, cx)
+        });
+        if again {
             cx.update(|cx| run(store, cx));
         }
     })
@@ -2542,5 +2702,30 @@ mod tests {
         assert_eq!(ch_urls, vec!["/c0"]);
         let h_urls: Vec<String> = mine.all(M_HISTORY).filter_map(Msg::parse).map(|h| h.str(H_URL)).collect();
         assert_eq!(h_urls, vec!["/c0"]);
+    }
+
+    #[test]
+    fn sync_summary_and_event_payload_format_cleanly() {
+        assert_eq!(
+            format_sync_summary(&SyncSummary::default()),
+            "Synced · Already up to date"
+        );
+        assert_eq!(
+            format_sync_summary(&SyncSummary { pulled: 3, uploaded: 2, deleted_cats: 1 }),
+            "Synced · 3 updated, 2 uploaded, 1 category removed"
+        );
+        assert_eq!(
+            format_sync_summary(&SyncSummary { pulled: 0, uploaded: 1, deleted_cats: 2 }),
+            "Synced · 1 uploaded, 2 categories removed"
+        );
+
+        let mut cfg = Config::default();
+        cfg.device_id = "nano-test".into();
+        let bytes = sync_event_payload(&cfg, "SYNC_SUCCESS", "  done syncing  ");
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["event"], "SYNC_SUCCESS");
+        assert_eq!(body["device_id"], "nano-test");
+        assert_eq!(body["device_name"], "Nano-Tail");
+        assert_eq!(body["message"], "done syncing");
     }
 }

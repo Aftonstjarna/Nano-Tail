@@ -1065,6 +1065,73 @@ impl Root {
         cx.notify();
     }
 
+    fn sync_toast(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let s = self.store.read(cx);
+        let toast = s.sync_toast.clone()?;
+        let sync_run = s.sync_run;
+        let check_open = self.check.as_ref().is_some_and(|c| c.read(cx).is_open());
+        let banner_visible = !check_open && crate::update::pending(s).is_some();
+        let bottom = if banner_visible { 24. + 52. } else { 24. };
+        let (icon_path, icon_color, border_color) = match toast.kind {
+            crate::store::SyncToastKind::Syncing => ("icons/sync.svg", crate::theme().warning, crate::theme().warning),
+            crate::store::SyncToastKind::Done => ("icons/sync-done.svg", crate::theme().success, crate::theme().outline),
+            crate::store::SyncToastKind::Error => ("icons/sync-error.svg", crate::theme().primary, crate::theme().primary),
+        };
+        let icon = gpui::svg().path(icon_path).size(u(15.)).flex_none().text_color(rgb(icon_color));
+        let icon = if toast.kind == crate::store::SyncToastKind::Syncing {
+            icon.with_animation(
+                ("toast-sync-spin", sync_run),
+                Animation::new(std::time::Duration::from_millis(900)).repeat(),
+                |svg, t| svg.with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::TAU * t))),
+            )
+            .into_any_element()
+        } else {
+            icon.into_any_element()
+        };
+        let store = self.store.clone();
+        Some(
+            div()
+                .id("sync-toast")
+                .occlude()
+                .absolute()
+                .bottom(u(bottom))
+                .right(u(24.))
+                .h(u(40.))
+                .pl(u(14.))
+                .pr(u(6.))
+                .gap(u(10.))
+                .flex()
+                .items_center()
+                .rounded(u(20.))
+                .bg(rgb(crate::theme().surface_container_high))
+                .border_1()
+                .border_color(rgb(border_color))
+                .text_size(u(13.))
+                .text_color(rgb(crate::theme().on_surface))
+                .child(icon)
+                .child(div().max_w(u(360.)).truncate().child(toast.text))
+                .child(
+                    div()
+                        .id("sync-toast-close")
+                        .size(u(28.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .text_size(u(16.))
+                        .text_color(rgb(crate::theme().on_surface_faint))
+                        .cursor_pointer()
+                        .hover(|st| st.text_color(rgb(crate::theme().on_surface)))
+                        .child("×")
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            store.update(cx, |s, cx| s.dismiss_sync_toast(cx));
+                        }),
+                )
+                .into_any_element(),
+        )
+    }
+
 }
 
 impl Render for Root {
@@ -1167,6 +1234,7 @@ impl Root {
             .children(self.palette(cx))
             .children(self.check.clone())
             .children(self.check.as_ref().is_none_or(|c| !c.read(cx).is_open()).then(|| self.banner.clone()))
+            .children(self.sync_toast(cx))
     }
 }
 

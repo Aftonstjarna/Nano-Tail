@@ -111,7 +111,7 @@ impl Root {
                 self.browse.update(cx, |b, cx| b.select(&id, cx));
             }
             Go::Tab(tab) => self.show(tab, window, cx),
-            Go::Sync => sync::run(self.store.clone(), cx),
+            Go::Sync => sync::run_manual(self.store.clone(), cx),
             Go::SearchAll(query) => {
                 self.show(Tab::Search, window, cx);
                 self.global.update(cx, |g, cx| g.search(query, cx));
