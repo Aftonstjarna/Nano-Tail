@@ -151,7 +151,7 @@ pub async fn load_cover(source: &Source, cx: &mut gpui::AsyncApp, url: &str) -> 
             return Ok(picture);
         }
     }
-    let downloaded = source.call(cx, "download", json!({ "url": url })).await.and_then(|v| {
+    let downloaded = source.call_no_challenge(cx, "download", json!({ "url": url })).await.and_then(|v| {
         v.as_str().map(PathBuf::from).ok_or_else(|| "no file from host".to_string())
     });
     let path = match (downloaded, &cached) {

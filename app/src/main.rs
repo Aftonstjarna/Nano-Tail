@@ -434,6 +434,14 @@ impl Source {
         params["source"] = self.id.clone().into();
         call(&self.host, cx, op, params).await
     }
+
+    pub async fn call_no_challenge(&self, cx: &mut AsyncApp, op: &str, mut params: Value) -> Result<Value, String> {
+        if self.id == crate::local::ID {
+            return crate::local::handle(op, params);
+        }
+        params["source"] = self.id.clone().into();
+        call_no_challenge(&self.host, cx, op, params).await
+    }
 }
 
 /// One Cloudflare solve at a time. Requests that hit the same check wait and reuse its cookie.
@@ -443,6 +451,11 @@ static SOLVING: async_lock::Mutex<()> = async_lock::Mutex::new(());
 /// Calls the host, and on a Cloudflare check solves it (with the user's solver if one is set) and retries once.
 pub async fn call(host: &Arc<Host>, cx: &mut AsyncApp, op: &str, params: Value) -> Result<Value, String> {
     call_raw(host, cx, op, params).await.map_err(|e| readable(&e))
+}
+
+/// Calls the host without invoking FlareSolverr or opening an interactive challenge window.
+pub async fn call_no_challenge(host: &Arc<Host>, cx: &mut AsyncApp, op: &str, params: Value) -> Result<Value, String> {
+    call_host_with_retry(host, cx, op, &params).await.map_err(|e| readable(&e.to_string()))
 }
 
 /// Shown when a site wants a sign-in or its own check. Browse offers to open the site on this text.
@@ -533,7 +546,7 @@ async fn call_raw(host: &Arc<Host>, cx: &mut AsyncApp, op: &str, params: Value) 
     }
 }
 
-async fn call_raw_inner(host: &Arc<Host>, cx: &mut AsyncApp, op: &str, params: Value) -> Result<Value, String> {
+async fn call_host_with_retry(host: &Arc<Host>, cx: &mut AsyncApp, op: &str, params: &Value) -> Result<Value, HostError> {
     let mut first = host.call(op, params.clone()).await;
     // Opening a series while the Library checks it would ask twice at once, which extensions refuse. Wait instead.
     for _ in 0..60 {
@@ -545,6 +558,11 @@ async fn call_raw_inner(host: &Arc<Host>, cx: &mut AsyncApp, op: &str, params: V
             _ => break,
         }
     }
+    first
+}
+
+async fn call_raw_inner(host: &Arc<Host>, cx: &mut AsyncApp, op: &str, params: Value) -> Result<Value, String> {
+    let first = call_host_with_retry(host, cx, op, &params).await;
     match first {
         Err(HostError::Challenge { .. }) => {
             let _solving = SOLVING.lock().await;

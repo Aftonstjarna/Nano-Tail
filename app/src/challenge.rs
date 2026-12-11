@@ -16,7 +16,9 @@ use std::time::Duration;
 const PAGE_PASSED_JS: &str = r#"(() => {
   const challenge = /just a moment|attention required|un instant/i.test(document.title || '')
     || !!document.querySelector('#challenge-form, #challenge-running, #challenge-stage, #cf-challenge-running, [name="cf-turnstile-response"]');
-  return document.readyState === 'complete' && !challenge && !!document.body && document.body.innerText.trim().length > 0;
+  const hasContent = !!document.body && (document.body.innerText.trim().length > 0
+    || Array.from(document.images).some((img) => img.complete && img.naturalWidth > 0));
+  return document.readyState === 'complete' && !challenge && hasContent;
 })()"#;
 
 const TIMEOUT: Duration = Duration::from_secs(120);
