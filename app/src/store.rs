@@ -1896,9 +1896,30 @@ impl Store {
         self.save_soon(cx);
     }
 
+    /// Updates which data types SyncYomi syncs, resetting cursor/ETag if anything is re-enabled
+    /// so the next sync reconciles missed changes cleanly.
+    pub fn set_sync_options(&mut self, f: impl FnOnce(&mut crate::sync::SyncOptions), cx: &mut Context<Self>) {
+        let before = self.data.sync.options;
+        f(&mut self.data.sync.options);
+        let after = self.data.sync.options;
+        if before == after {
+            return;
+        }
+        let re_enabled = (!before.library_entries && after.library_entries)
+            || (!before.categories && after.categories)
+            || (!before.sync_chapters() && after.sync_chapters())
+            || (!before.sync_tracking() && after.sync_tracking())
+            || (!before.sync_history() && after.sync_history());
+        if re_enabled {
+            self.data.sync.cursor = 0;
+            self.data.sync.v1_etag.clear();
+        }
+        self.save_soon(cx);
+    }
+
     pub fn start_sync(&mut self, cx: &mut Context<Self>) -> Option<crate::sync::Config> {
         let c = &mut self.data.sync;
-        if c.host.is_empty() || c.key.is_empty() {
+        if c.host.is_empty() || c.key.is_empty() || !c.options.can_sync() {
             return None;
         }
         if matches!(self.sync_status, SyncStatus::Syncing) {

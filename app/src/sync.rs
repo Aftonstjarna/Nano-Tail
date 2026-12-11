@@ -9,6 +9,46 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct SyncOptions {
+    pub library_entries: bool,
+    pub categories: bool,
+    pub chapters: bool,
+    pub tracking: bool,
+    pub history: bool,
+}
+
+impl Default for SyncOptions {
+    fn default() -> Self {
+        Self {
+            library_entries: true,
+            categories: true,
+            chapters: true,
+            tracking: true,
+            history: true,
+        }
+    }
+}
+
+impl SyncOptions {
+    pub fn sync_chapters(self) -> bool {
+        self.library_entries && self.chapters
+    }
+
+    pub fn sync_tracking(self) -> bool {
+        self.library_entries && self.tracking
+    }
+
+    pub fn sync_history(self) -> bool {
+        self.library_entries && self.history
+    }
+
+    pub fn can_sync(self) -> bool {
+        self.library_entries || self.categories
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
 pub struct Config {
@@ -17,6 +57,7 @@ pub struct Config {
     pub device_id: String,
     pub cursor: i64,
     pub v1_etag: String,
+    pub options: SyncOptions,
 }
 
 /// Nano's view of a series as last synced.
@@ -50,6 +91,38 @@ impl Snapshot {
             tracks: s.tracks.clone(),
         }
     }
+
+    fn merge_enabled(&self, prev: Option<&Snapshot>, opts: SyncOptions) -> Self {
+        let base = prev.cloned().unwrap_or_default();
+        let progress = match (opts.sync_chapters(), opts.sync_history()) {
+            (true, true) => self.progress.clone(),
+            (true, false) => self.progress.as_ref().map(|(u, pg, _)| {
+                let prev_at = base.progress.as_ref().map_or(0, |old| old.2);
+                (u.clone(), *pg, prev_at)
+            }),
+            (false, true) => self.progress.as_ref().map(|(u, _, at)| {
+                let prev_page = base.progress.as_ref().filter(|old| old.0 == *u).map_or(0, |old| old.1);
+                (u.clone(), prev_page, *at)
+            }),
+            (false, false) => base.progress,
+        };
+        Snapshot {
+            in_library: if opts.library_entries { self.in_library } else { base.in_library },
+            progress,
+            marks: if opts.sync_chapters() { self.marks.clone() } else { base.marks },
+            bookmarks: if opts.sync_chapters() { self.bookmarks.clone() } else { base.bookmarks },
+            categories: if opts.categories { self.categories.clone() } else { base.categories },
+            tracks: if opts.sync_tracking() { self.tracks.clone() } else { base.tracks },
+        }
+    }
+}
+
+fn progress_page_key(p: &Option<(String, usize, i64)>) -> Option<(&str, usize)> {
+    p.as_ref().map(|(u, pg, _)| (u.as_str(), *pg))
+}
+
+fn progress_hist_key(p: &Option<(String, usize, i64)>) -> Option<(&str, i64)> {
+    p.as_ref().map(|(u, _, at)| (u.as_str(), *at))
 }
 
 /// Changed here since the last sync.
@@ -62,20 +135,39 @@ pub fn unsent_v1(s: &Series) -> bool {
     s.sync1.as_ref().is_some_and(|m| m.sent != Snapshot::of(s))
 }
 
-fn dirty(s: &Series) -> bool {
-    dirty_in(s, &s.sync)
+fn dirty(s: &Series, opts: SyncOptions) -> bool {
+    dirty_in(s, &s.sync, opts)
 }
 
-fn dirty1(s: &Series) -> bool {
-    dirty_in(s, &s.sync1)
+fn dirty1(s: &Series, opts: SyncOptions) -> bool {
+    dirty_in(s, &s.sync1, opts)
 }
 
-fn dirty_in(s: &Series, meta: &Option<Meta>) -> bool {
-    !s.url().is_empty()
-        && match meta {
-            Some(m) => m.sent != Snapshot::of(s),
-            None => s.in_library || s.progress.is_some() || !s.marks.is_empty() || !s.bookmarks.is_empty() || !s.tracks.is_empty(),
+fn dirty_in(s: &Series, meta: &Option<Meta>, opts: SyncOptions) -> bool {
+    if s.url().is_empty() || !opts.library_entries {
+        return false;
+    }
+    match meta {
+        Some(m) => {
+            let old = &m.sent;
+            let now = Snapshot::of(s);
+            old.in_library != now.in_library
+                || (opts.categories && old.categories != now.categories)
+                || (opts.sync_tracking() && old.tracks != now.tracks)
+                || (opts.sync_chapters()
+                    && (old.marks != now.marks
+                        || old.bookmarks != now.bookmarks
+                        || progress_page_key(&old.progress) != progress_page_key(&now.progress)))
+                || (opts.sync_history()
+                    && progress_hist_key(&old.progress) != progress_hist_key(&now.progress))
         }
+        None => {
+            s.in_library
+                || (opts.sync_history() && s.progress.is_some())
+                || (opts.sync_chapters() && (s.progress.is_some() || !s.marks.is_empty() || !s.bookmarks.is_empty()))
+                || (opts.sync_tracking() && !s.tracks.is_empty())
+        }
+    }
 }
 
 // Protobuf wire format, keeping unknown fields.
@@ -336,9 +428,15 @@ struct Raw {
 impl Raw {
     /// A delta may only carry some of the chapters.
     fn update(&mut self, m: &Msg) {
+        self.update_with(m, true);
+    }
+
+    fn update_with(&mut self, m: &Msg, chapters: bool) {
         self.manga = m.without(&[M_CHAPTERS, M_HISTORY]);
-        for c in m.all(M_CHAPTERS).filter_map(Msg::parse) {
-            self.chapters.insert(c.str(C_URL), c);
+        if chapters {
+            for c in m.all(M_CHAPTERS).filter_map(Msg::parse) {
+                self.chapters.insert(c.str(C_URL), c);
+            }
         }
     }
 
@@ -399,12 +497,22 @@ fn new_chapter(c: &Value, order: usize) -> Msg {
 }
 
 /// The series to send, and the server's copy as it will be after.
+#[cfg(test)]
 fn outgoing(s: &Series, raw: Option<Raw>, now: i64) -> (Msg, Raw) {
-    outgoing_since(s, s.sync.as_ref().map(|m| &m.sent), raw, now)
+    outgoing_with(s, raw, now, SyncOptions::default())
+}
+
+fn outgoing_with(s: &Series, raw: Option<Raw>, now: i64, opts: SyncOptions) -> (Msg, Raw) {
+    outgoing_since_with(s, s.sync.as_ref().map(|m| &m.sent), raw, now, opts)
 }
 
 /// `old` is what the server file last had.
+#[cfg(test)]
 fn outgoing_since(s: &Series, old: Option<&Snapshot>, raw: Option<Raw>, now: i64) -> (Msg, Raw) {
+    outgoing_since_with(s, old, raw, now, SyncOptions::default())
+}
+
+fn outgoing_since_with(s: &Series, old: Option<&Snapshot>, raw: Option<Raw>, now: i64, opts: SyncOptions) -> (Msg, Raw) {
     let secs = now / 1000;
     let mut raw = raw.unwrap_or_else(|| Raw { manga: new_manga(s), chapters: HashMap::new() });
     if old.is_none_or(|o| o.in_library != s.in_library) {
@@ -416,7 +524,7 @@ fn outgoing_since(s: &Series, old: Option<&Snapshot>, raw: Option<Raw>, now: i64
         m.set_int(M_VERSION, m.int(M_VERSION) + 1);
         m.set_int(M_MODIFIED, secs);
     }
-    if old.is_none_or(|o| o.categories != s.categories) {
+    if opts.categories && old.is_none_or(|o| o.categories != s.categories) {
         let m = &mut raw.manga;
         *m = m.without(&[M_CATEGORIES]);
         for o in &s.categories {
@@ -425,64 +533,68 @@ fn outgoing_since(s: &Series, old: Option<&Snapshot>, raw: Option<Raw>, now: i64
         m.set_int(M_VERSION, m.int(M_VERSION) + 1);
         m.set_int(M_MODIFIED, secs);
     }
-    if old.map_or(!s.tracks.is_empty(), |o| o.tracks != s.tracks) {
+    if opts.sync_tracking() && old.map_or(!s.tracks.is_empty(), |o| o.tracks != s.tracks) {
         let m = &mut raw.manga;
         put_tracks(m, &s.tracks);
         m.set_int(M_VERSION, m.int(M_VERSION) + 1);
         m.set_int(M_MODIFIED, secs);
     }
     let mut out = raw.manga.clone();
-    // Same fields as Mihon's backup: read (4), bookmark (5) and last page read (6), each with a version bump.
-    let visible = s.visible();
-    let read = s.read_flags(&visible);
     let p = s.progress.as_ref();
-    let reading = p.and_then(|p| visible.iter().position(|c| c["url"] == p.chapter_url.as_str()));
-    let cur_progress = s.progress.as_ref().map(|p| (p.chapter_url.as_str(), p.page, p.at));
-    let progress_moved = old.is_none_or(|o| o.progress.as_ref().map(|p| (p.0.as_str(), p.1, p.2)) != cur_progress);
-    let mut chapter_order: HashMap<&str, usize> = HashMap::with_capacity(s.chapters.len());
-    for (idx, ch) in s.chapters.iter().enumerate() {
-        if let Some(u) = ch["url"].as_str() {
-            chapter_order.entry(u).or_insert(idx);
+    if opts.sync_chapters() {
+        // Same fields as Mihon's backup: read (4), bookmark (5) and last page read (6), each with a version bump.
+        let visible = s.visible();
+        let read = s.read_flags(&visible);
+        let reading = p.and_then(|p| visible.iter().position(|c| c["url"] == p.chapter_url.as_str()));
+        let cur_page = s.progress.as_ref().map(|p| (p.chapter_url.as_str(), p.page));
+        let chapter_progress_moved = old.is_none_or(|o| o.progress.as_ref().map(|p| (p.0.as_str(), p.1)) != cur_page);
+        let mut chapter_order: HashMap<&str, usize> = HashMap::with_capacity(s.chapters.len());
+        for (idx, ch) in s.chapters.iter().enumerate() {
+            if let Some(u) = ch["url"].as_str() {
+                chapter_order.entry(u).or_insert(idx);
+            }
+        }
+        for (i, c) in visible.iter().enumerate() {
+            let url = c["url"].as_str().unwrap_or("");
+            let current = chapter_progress_moved && Some(i) == reading;
+            let have = raw.chapters.get(url);
+            let (was_read, page, was_marked) = have.map_or((false, 0, false), |m| {
+                (
+                    m.bool(C_READ).unwrap_or(false),
+                    m.int(C_PAGE),
+                    m.bool(C_BOOKMARK).unwrap_or(false),
+                )
+            });
+            // Only an explicit unread here clears a read from the phone.
+            let unread_here = s.marks.get(url) == Some(&false) || (!read[i] && old.is_some_and(|o| o.marks.get(url) == Some(&true)));
+            let send_read = (read[i] && !was_read) || (unread_here && was_read);
+            let bookmarked = s.bookmarks.contains(url);
+            let page_now = p.map_or(0, |p| p.page as i64);
+            // Always send the current chapter once, so history has a chapter to point at.
+            let send_page = current && (page != page_now || have.is_none());
+            if !send_read && bookmarked == was_marked && !send_page {
+                continue;
+            }
+            let order = chapter_order.get(url).copied().unwrap_or(i);
+            let mut ch = have.cloned().unwrap_or_else(|| new_chapter(c, order));
+            if send_read {
+                ch.set_int(C_READ, read[i] as i64);
+            }
+            if bookmarked != was_marked {
+                ch.set_int(C_BOOKMARK, bookmarked as i64);
+            }
+            if send_page {
+                ch.set_int(C_PAGE, page_now);
+            }
+            ch.set_int(C_VERSION, ch.int(C_VERSION) + 1);
+            ch.set_int(C_MODIFIED, secs);
+            out.push(M_CHAPTERS, &ch);
+            raw.chapters.insert(url.to_string(), ch);
         }
     }
-    for (i, c) in visible.iter().enumerate() {
-        let url = c["url"].as_str().unwrap_or("");
-        let current = progress_moved && Some(i) == reading;
-        let have = raw.chapters.get(url);
-        let (was_read, page, was_marked) = have.map_or((false, 0, false), |m| {
-            (
-                m.bool(C_READ).unwrap_or(false),
-                m.int(C_PAGE),
-                m.bool(C_BOOKMARK).unwrap_or(false),
-            )
-        });
-        // Only an explicit unread here clears a read from the phone.
-        let unread_here = s.marks.get(url) == Some(&false) || (!read[i] && old.is_some_and(|o| o.marks.get(url) == Some(&true)));
-        let send_read = (read[i] && !was_read) || (unread_here && was_read);
-        let bookmarked = s.bookmarks.contains(url);
-        let page_now = p.map_or(0, |p| p.page as i64);
-        // Always send the current chapter once, so history has a chapter to point at.
-        let send_page = current && (page != page_now || have.is_none());
-        if !send_read && bookmarked == was_marked && !send_page {
-            continue;
-        }
-        let order = chapter_order.get(url).copied().unwrap_or(i);
-        let mut ch = have.cloned().unwrap_or_else(|| new_chapter(c, order));
-        if send_read {
-            ch.set_int(C_READ, read[i] as i64);
-        }
-        if bookmarked != was_marked {
-            ch.set_int(C_BOOKMARK, bookmarked as i64);
-        }
-        if send_page {
-            ch.set_int(C_PAGE, page_now);
-        }
-        ch.set_int(C_VERSION, ch.int(C_VERSION) + 1);
-        ch.set_int(C_MODIFIED, secs);
-        out.push(M_CHAPTERS, &ch);
-        raw.chapters.insert(url.to_string(), ch);
-    }
-    if let Some(p) = p.filter(|_| progress_moved) {
+    let cur_hist = p.map(|p| (p.chapter_url.as_str(), p.at));
+    let hist_moved = old.is_none_or(|o| o.progress.as_ref().map(|p| (p.0.as_str(), p.2)) != cur_hist);
+    if opts.sync_history() && let Some(p) = p.filter(|_| hist_moved) {
         let mut h = Msg::default();
         h.set_str(H_URL, &p.chapter_url);
         h.set_int(H_READ_AT, p.at);
@@ -551,7 +663,7 @@ fn incoming(
     source_names: &HashMap<String, String>,
     history: bool,
 ) -> Option<(usize, Raw)> {
-    incoming_from(series, m, raw, source_names, history, false)
+    incoming_from(series, m, raw, source_names, history, false, SyncOptions::default())
 }
 
 /// `v1` skips categories and trackers, which only the new protocol carries.
@@ -562,6 +674,7 @@ fn incoming_from(
     source_names: &HashMap<String, String>,
     history: bool,
     v1: bool,
+    opts: SyncOptions,
 ) -> Option<(usize, Raw)> {
     let source = (m.int(M_SOURCE) as u64).to_string();
     let url = m.str(M_URL);
@@ -594,9 +707,13 @@ fn incoming_from(
     let s = &mut series[ix];
     let synced = if v1 { s.sync1.is_some() } else { s.sync.is_some() };
     let had = |field| -> HashSet<String> { raw.chapters.iter().filter(|(_, c)| synced && c.bool(field) == Some(true)).map(|(url, _)| url.clone()).collect() };
-    let (had_read, had_bookmark) = (had(C_READ), had(C_BOOKMARK));
-    raw.update(m);
-    if s.chapters.is_empty() {
+    let (had_read, had_bookmark) = if opts.sync_chapters() {
+        (had(C_READ), had(C_BOOKMARK))
+    } else {
+        (HashSet::new(), HashSet::new())
+    };
+    raw.update_with(m, opts.sync_chapters());
+    if opts.sync_chapters() && s.chapters.is_empty() {
         let mut list: Vec<&Msg> = raw.chapters.values().collect();
         list.sort_by_key(|c| c.int(C_ORDER));
         s.chapters = Arc::new(
@@ -609,74 +726,96 @@ fn incoming_from(
     if favorite && s.added_at == 0 {
         s.added_at = m.int(M_ADDED);
     }
-    let last = m
-        .all(M_HISTORY)
-        .filter_map(Msg::parse)
-        .max_by_key(|h| h.int(H_READ_AT));
-    let server = last.map(|h| {
-        let url = h.str(H_URL);
-        let ch = raw.chapters.get(&url);
-        let page = ch.map_or(0, |c| c.int(C_PAGE).max(0) as usize);
-        let name = ch.map(|c| c.str(C_NAME)).unwrap_or_default();
-        let pages = s.chapter_progress.get(&url).map_or(0, |p| p.pages);
-        Progress {
-            chapter_url: url,
-            chapter_name: name,
-            page,
-            pages,
-            at: h.int(H_READ_AT),
-        }
-    });
-    // Mihon leaves false fields out, so a missing flag only clears one the server had set.
-    let visible = s.visible();
-    let derived = s.read_flags(&visible);
-    let mut read_by_url: HashMap<&str, bool> = HashMap::with_capacity(visible.len());
-    for (i, v) in visible.iter().enumerate() {
-        if let Some(u) = v["url"].as_str() {
-            read_by_url.entry(u).or_insert(derived[i]);
-        }
-    }
-    for c in m.all(M_CHAPTERS).filter_map(Msg::parse) {
-        let url = c.str(C_URL);
-        let (read, bookmark) = (c.bool(C_READ), c.bool(C_BOOKMARK));
-        if bookmark == Some(true) {
-            s.bookmarks.insert(url.clone());
-        } else if bookmark == Some(false) || had_bookmark.contains(&url) {
-            s.bookmarks.remove(&url);
-        }
-        let read_here = read_by_url.get(url.as_str()).copied();
-        match read {
-            Some(true) if read_here != Some(true) => {
-                s.marks.insert(url.clone(), true);
-                s.chapter_progress.remove(&url);
+    let server = if opts.sync_history() {
+        let last = m
+            .all(M_HISTORY)
+            .filter_map(Msg::parse)
+            .max_by_key(|h| h.int(H_READ_AT));
+        last.map(|h| {
+            let url = h.str(H_URL);
+            let msg_ch = m.all(M_CHAPTERS).filter_map(Msg::parse).find(|c| c.str(C_URL) == url);
+            let ch = msg_ch.as_ref().or_else(|| raw.chapters.get(&url));
+            let page = ch.map_or(0, |c| c.int(C_PAGE).max(0) as usize);
+            let name = ch.map(|c| c.str(C_NAME)).unwrap_or_default();
+            let pages = s.chapter_progress.get(&url).map_or(0, |p| p.pages);
+            Progress {
+                chapter_url: url,
+                chapter_name: name,
+                page,
+                pages,
+                at: h.int(H_READ_AT),
             }
-            None | Some(false) if read.is_some() || had_read.contains(&url) => {
-                let before_marks = s.marks.get(&url).copied();
-                if before_marks == Some(true) || (read_here == Some(true) && before_marks.is_none()) {
-                    s.marks.remove(&url);
-                    let after = s.read_flags(&visible);
-                    let still_read = visible.iter().enumerate().any(|(vi, v)| v["url"].as_str() == Some(url.as_str()) && after[vi]);
-                    if still_read {
-                        s.marks.insert(url.clone(), false);
-                    }
+        })
+    } else {
+        None
+    };
+    if opts.sync_chapters() {
+        // Mihon leaves false fields out, so a missing flag only clears one the server had set.
+        let visible = s.visible();
+        let derived = s.read_flags(&visible);
+        let mut read_by_url: HashMap<&str, bool> = HashMap::with_capacity(visible.len());
+        for (i, v) in visible.iter().enumerate() {
+            if let Some(u) = v["url"].as_str() {
+                read_by_url.entry(u).or_insert(derived[i]);
+            }
+        }
+        for c in m.all(M_CHAPTERS).filter_map(Msg::parse) {
+            let url = c.str(C_URL);
+            let (read, bookmark) = (c.bool(C_READ), c.bool(C_BOOKMARK));
+            if bookmark == Some(true) {
+                s.bookmarks.insert(url.clone());
+            } else if bookmark == Some(false) || had_bookmark.contains(&url) {
+                s.bookmarks.remove(&url);
+            }
+            let read_here = read_by_url.get(url.as_str()).copied();
+            match read {
+                Some(true) if read_here != Some(true) => {
+                    s.marks.insert(url.clone(), true);
                     s.chapter_progress.remove(&url);
                 }
+                None | Some(false) if read.is_some() || had_read.contains(&url) => {
+                    let before_marks = s.marks.get(&url).copied();
+                    if before_marks == Some(true) || (read_here == Some(true) && before_marks.is_none()) {
+                        s.marks.remove(&url);
+                        let after = s.read_flags(&visible);
+                        let still_read = visible.iter().enumerate().any(|(vi, v)| v["url"].as_str() == Some(url.as_str()) && after[vi]);
+                        if still_read {
+                            s.marks.insert(url.clone(), false);
+                        }
+                        s.chapter_progress.remove(&url);
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
     if !v1 {
-        s.categories = m.ints(M_CATEGORIES);
-        s.tracks = m.all(M_TRACKING).filter_map(Msg::parse).map(|e| track_of(&e)).filter(|t| crate::track::TRACKERS.contains(&t.tracker) && t.media_id != 0).collect();
+        if opts.categories {
+            s.categories = m.ints(M_CATEGORIES);
+        }
+        if opts.sync_tracking() {
+            s.tracks = m.all(M_TRACKING).filter_map(Msg::parse).map(|e| track_of(&e)).filter(|t| crate::track::TRACKERS.contains(&t.tracker) && t.media_id != 0).collect();
+        }
     }
     let meta = if v1 { &mut s.sync1 } else { &mut s.sync }.get_or_insert_with(Meta::default);
     meta.sent.in_library = favorite;
-    meta.sent.categories = s.categories.clone();
-    meta.sent.tracks = s.tracks.clone();
-    meta.sent.marks = s.marks.clone();
-    meta.sent.bookmarks = s.bookmarks.clone();
-    if let Some(p) = server {
-        meta.sent.progress = Some((p.chapter_url.clone(), p.page, p.at));
+    if opts.categories {
+        meta.sent.categories = s.categories.clone();
+    }
+    if opts.sync_tracking() {
+        meta.sent.tracks = s.tracks.clone();
+    }
+    if opts.sync_chapters() {
+        meta.sent.marks = s.marks.clone();
+        meta.sent.bookmarks = s.bookmarks.clone();
+    }
+    if opts.sync_history() && let Some(p) = server {
+        let recorded_page = if opts.sync_chapters() {
+            p.page
+        } else {
+            meta.sent.progress.as_ref().filter(|old| old.0 == p.chapter_url).map_or(0, |old| old.1)
+        };
+        meta.sent.progress = Some((p.chapter_url.clone(), recorded_page, p.at));
         if p.at > s.history_cleared_at && s.progress.as_ref().is_none_or(|l| p.at >= l.at) {
             s.set_progress(p);
         }
@@ -685,18 +824,25 @@ fn incoming_from(
 }
 
 /// Takes a series from a sync reply, keeping whatever was changed here since the last sync
-fn merge_series(series: &mut Vec<Series>, m: &Msg, raw: Option<Raw>, source_names: &HashMap<String, String>, v1: bool) -> Option<(usize, Raw)> {
+fn merge_series(
+    series: &mut Vec<Series>,
+    m: &Msg,
+    raw: Option<Raw>,
+    source_names: &HashMap<String, String>,
+    v1: bool,
+    opts: SyncOptions,
+) -> Option<(usize, Raw)> {
     let (source, url) = ((m.int(M_SOURCE) as u64).to_string(), m.str(M_URL));
     let before = series.iter().find(|s| s.source == source && s.url() == url).cloned();
-    let (ix, raw) = incoming_from(series, m, raw, source_names, false, v1)?;
+    let (ix, raw) = incoming_from(series, m, raw, source_names, false, v1, opts)?;
     if let Some(before) = before {
-        keep_local(&mut series[ix], &before, v1);
+        keep_local(&mut series[ix], &before, v1, opts);
     }
     Some((ix, raw))
 }
 
 /// Puts local changes back over the server's, and leaves them marked as unsent
-fn keep_local(s: &mut Series, before: &Series, v1: bool) {
+fn keep_local(s: &mut Series, before: &Series, v1: bool, opts: SyncOptions) {
     let last = if v1 { &before.sync1 } else { &before.sync };
     let now = if v1 { &mut s.sync1 } else { &mut s.sync };
     let (Some(last), Some(now)) = (last.as_ref().map(|m| &m.sent), now.as_mut().map(|m| &mut m.sent)) else { return };
@@ -704,31 +850,33 @@ fn keep_local(s: &mut Series, before: &Series, v1: bool) {
         s.in_library = before.in_library;
         now.in_library = last.in_library;
     }
-    if before.categories != last.categories {
+    if opts.categories && before.categories != last.categories {
         s.categories = before.categories.clone();
         now.categories = last.categories.clone();
     }
-    if before.tracks != last.tracks {
+    if opts.sync_tracking() && before.tracks != last.tracks {
         s.tracks = before.tracks.clone();
         now.tracks = last.tracks.clone();
     }
-    for url in before.marks.keys().chain(last.marks.keys()) {
-        if before.marks.get(url) != last.marks.get(url) {
-            put(&mut s.marks, url, before.marks.get(url).copied());
-            put(&mut now.marks, url, last.marks.get(url).copied());
-            match before.chapter_progress.get(url) {
-                Some(p) => s.chapter_progress.insert(url.clone(), *p),
-                None => s.chapter_progress.remove(url),
-            };
+    if opts.sync_chapters() {
+        for url in before.marks.keys().chain(last.marks.keys()) {
+            if before.marks.get(url) != last.marks.get(url) {
+                put(&mut s.marks, url, before.marks.get(url).copied());
+                put(&mut now.marks, url, last.marks.get(url).copied());
+                match before.chapter_progress.get(url) {
+                    Some(p) => s.chapter_progress.insert(url.clone(), *p),
+                    None => s.chapter_progress.remove(url),
+                };
+            }
         }
-    }
-    for url in before.bookmarks.symmetric_difference(&last.bookmarks) {
-        if before.bookmarks.contains(url) {
-            s.bookmarks.insert(url.clone());
-            now.bookmarks.remove(url);
-        } else {
-            s.bookmarks.remove(url);
-            now.bookmarks.insert(url.clone());
+        for url in before.bookmarks.symmetric_difference(&last.bookmarks) {
+            if before.bookmarks.contains(url) {
+                s.bookmarks.insert(url.clone());
+                now.bookmarks.remove(url);
+            } else {
+                s.bookmarks.remove(url);
+                now.bookmarks.insert(url.clone());
+            }
         }
     }
 }
@@ -872,7 +1020,7 @@ fn snapshot(cfg: &Config, cursor: i64) -> Result<Option<Reply>, String> {
     decode(bytes, cursor, false).map(Some)
 }
 
-fn merge(cfg: &Config, body: &Msg, full: bool, deleted_categories: &[i64], known_fields: bool) -> Result<Reply, String> {
+fn merge(cfg: &Config, body: &Msg, full: bool, deleted_categories: &[i64], known_fields: bool, sync_categories: bool) -> Result<Reply, String> {
     let gz = gzip(&body.encode())?;
     let host = cfg.host.trim().trim_end_matches('/');
     let mut req = ureq::post(format!("{host}/api/sync/v2/merge"))
@@ -890,8 +1038,9 @@ fn merge(cfg: &Config, body: &Msg, full: bool, deleted_categories: &[i64], known
         req = req.header("X-Sync-Deleted-Categories", joined.join(","));
     }
     if known_fields {
-        // Claim source(1), url(2), categories(17), modified(106), version(109) so empty categories clear stored ones.
-        req = req.header("X-Sync-Known-Fields", "manga=1,2,17,106,109");
+        // Claim categories(17) only when syncing categories, so excluding them won't clear server ones.
+        let claimed = if sync_categories { "manga=1,2,17,106,109" } else { "manga=1,2,106,109" };
+        req = req.header("X-Sync-Known-Fields", claimed);
     }
     let mut res = req.send(&gz[..]).map_err(status_error)?;
     let header = |k: &str| res.headers().get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
@@ -952,7 +1101,8 @@ fn v1_put(cfg: &Config, body: &Msg, etag: &str) -> Result<Option<String>, String
 
 /// Fallback sync for legacy pre-1.3 servers without `/api/sync/v2`.
 async fn v1_pass(store: &Entity<Store>, cfg: &mut Config, cx: &mut gpui::AsyncApp) -> Result<usize, String> {
-    let fetch = store.read_with(cx, |s, _| s.sync_dirty_v1() || !s.sync_dir().join("v1").exists());
+    let opts = cfg.options;
+    let fetch = store.read_with(cx, |s, _| s.sync_dirty_v1(opts) || !s.sync_dir().join("v1").exists());
     // With changes to send or no copy of the file yet, fetch the file itself.
     let etag = if fetch { String::new() } else { cfg.v1_etag.clone() };
     let c = cfg.clone();
@@ -975,10 +1125,10 @@ async fn v1_pass(store: &Entity<Store>, cfg: &mut Config, cx: &mut gpui::AsyncAp
         })
         .await?;
     let V1Parsed::Got { bytes, tag, remote, reply } = parsed else { return Ok(0) };
-    let taken = store.update(cx, |s, cx| s.apply_v1(&reply, cx));
+    let taken = store.update(cx, |s, cx| s.apply_v1(&reply, opts, cx));
     cfg.v1_etag = tag.clone();
-    let (body, sent, cats_changed, deleted_uids, cat_gen) = store.read_with(cx, |s, _| s.v1_outgoing(&remote));
-    if sent.is_empty() && !cats_changed && deleted_uids.is_empty() {
+    let (body, sent, cats_changed, deleted_uids, cat_gen) = store.read_with(cx, |s, _| s.v1_outgoing(&remote, opts));
+    if sent.is_empty() && !(opts.categories && (cats_changed || !deleted_uids.is_empty())) {
         store.update(cx, |s, cx| s.set_v1_etag(tag, cx));
         return Ok(taken);
     }
@@ -998,7 +1148,7 @@ async fn v1_pass(store: &Entity<Store>, cfg: &mut Config, cx: &mut gpui::AsyncAp
             cfg.v1_etag = new_tag.clone();
             store.update(cx, |s, cx| {
                 s.mark_synced_v1(sent, cx);
-                if cats_changed || !deleted_uids.is_empty() {
+                if opts.categories && (cats_changed || !deleted_uids.is_empty()) {
                     s.ack_categories_synced(cat_gen, &deleted_uids);
                 }
                 s.set_v1_etag(new_tag, cx);
@@ -1015,6 +1165,7 @@ pub fn run(store: Entity<Store>, cx: &mut App) {
     let Some(cfg) = store.update(cx, |s, cx| s.start_sync(cx)) else { return };
     cx.spawn(async move |cx| {
         let mut cfg = cfg;
+        let opts = cfg.options;
         let result: Result<usize, String> = async {
             let caps = match store.read_with(cx, |s, _| s.cached_sync_caps(&cfg.host, &cfg.key)) {
                 Some(c) => c,
@@ -1038,14 +1189,14 @@ pub fn run(store: Entity<Store>, cx: &mut App) {
                 return v1_pass(&store, &mut cfg, cx).await;
             }
             let mut taken = 0;
-            let dirty = store.read_with(cx, |s, _| s.sync_dirty());
+            let dirty = store.read_with(cx, |s, _| s.sync_dirty(opts));
             if cfg.cursor == 0 || !dirty {
                 let (c, prev_cursor) = (cfg.clone(), cfg.cursor);
                 if let Some(reply) = cx.background_executor().spawn(async move { snapshot(&c, prev_cursor) }).await? {
                     cfg.cursor = reply.cursor;
                     taken = store.update(cx, |s, cx| {
-                        let prune = !reply.empty_server && prev_cursor > 0 && !s.categories_changed();
-                        s.apply_sync(&reply, reply.cursor, prune, cx)
+                        let prune = opts.categories && !reply.empty_server && prev_cursor > 0 && !s.categories_changed();
+                        s.apply_sync(&reply, reply.cursor, prune, opts, cx)
                     });
                     crate::logs::push(
                         crate::logs::LogLevel::Info,
@@ -1054,8 +1205,8 @@ pub fn run(store: Entity<Store>, cx: &mut App) {
                     );
                 }
             }
-            if store.read_with(cx, |s, _| s.sync_dirty()) {
-                let (body, sent, deleted_uids, cat_gen) = store.read_with(cx, |s, _| s.sync_outgoing(false));
+            if store.read_with(cx, |s, _| s.sync_dirty(opts)) {
+                let (body, sent, deleted_uids, cat_gen) = store.read_with(cx, |s, _| s.sync_outgoing(false, opts));
                 let sent_count = sent.len();
                 let deleted_count = deleted_uids.len();
                 let reply = cx
@@ -1063,17 +1214,19 @@ pub fn run(store: Entity<Store>, cx: &mut App) {
                     .spawn({
                         let (cfg, deleted_uids) = (cfg.clone(), deleted_uids.clone());
                         let known_fields = caps.known_fields;
-                        async move { merge(&cfg, &body, false, &deleted_uids, known_fields) }
+                        async move { merge(&cfg, &body, false, &deleted_uids, known_fields, opts.categories) }
                     })
                     .await?;
                 let full_requested = reply.full_requested;
                 cfg.cursor = reply.cursor;
                 taken += store.update(cx, |s, cx| {
                     s.mark_synced(sent, cx);
-                    s.ack_categories_synced(cat_gen, &deleted_uids);
-                    let prune = !reply.empty_server && !s.categories_changed();
+                    if opts.categories {
+                        s.ack_categories_synced(cat_gen, &deleted_uids);
+                    }
+                    let prune = opts.categories && !reply.empty_server && !s.categories_changed();
                     let next_cursor = if full_requested { 0 } else { reply.cursor };
-                    s.apply_sync(&reply, next_cursor, prune, cx)
+                    s.apply_sync(&reply, next_cursor, prune, opts, cx)
                 });
                 crate::logs::push(
                     crate::logs::LogLevel::Info,
@@ -1084,19 +1237,19 @@ pub fn run(store: Entity<Store>, cx: &mut App) {
                     ),
                 );
                 if full_requested {
-                    let (full_body, full_sent, _, _) = store.read_with(cx, |s, _| s.sync_outgoing(true));
+                    let (full_body, full_sent, _, _) = store.read_with(cx, |s, _| s.sync_outgoing(true, opts));
                     let full_reply = cx
                         .background_executor()
                         .spawn({
                             let cfg = cfg.clone();
                             let known_fields = caps.known_fields;
-                            async move { merge(&cfg, &full_body, true, &[], known_fields) }
+                            async move { merge(&cfg, &full_body, true, &[], known_fields, opts.categories) }
                         })
                         .await?;
                     taken += store.update(cx, |s, cx| {
                         s.mark_synced(full_sent, cx);
-                        let prune = !full_reply.empty_server && !s.categories_changed();
-                        s.apply_sync(&full_reply, full_reply.cursor, prune, cx)
+                        let prune = opts.categories && !full_reply.empty_server && !s.categories_changed();
+                        s.apply_sync(&full_reply, full_reply.cursor, prune, opts, cx)
                     });
                     crate::logs::push(
                         crate::logs::LogLevel::Info,
@@ -1269,11 +1422,16 @@ pub struct Sent {
 }
 
 /// The old file with our changes laid into it.
+#[cfg(test)]
 fn v1_merge(series: &[Series], remote: &Msg, now: i64) -> (Msg, Vec<Sent>) {
+    v1_merge_with(series, remote, now, SyncOptions::default())
+}
+
+fn v1_merge_with(series: &[Series], remote: &Msg, now: i64, opts: SyncOptions) -> (Msg, Vec<Sent>) {
     let mut body = remote.clone();
     let mut sent = vec![];
     let mut sources: HashMap<String, String> = HashMap::new();
-    for s in series.iter().filter(|s| dirty1(s)) {
+    for s in series.iter().filter(|s| dirty1(s, opts)) {
         let at = body.0.iter().position(|(n, v)| {
             matches!((n, v), (&B_MANGA, Val::Bytes(b)) if Msg::parse(b).is_some_and(|m| (m.int(M_SOURCE) as u64).to_string() == s.source && m.str(M_URL) == s.url()))
         });
@@ -1286,7 +1444,8 @@ fn v1_merge(series: &[Series], remote: &Msg, now: i64) -> (Msg, Vec<Sent>) {
             raw.update(m);
             raw
         });
-        let (out, raw) = outgoing_since(s, s.sync1.as_ref().map(|m| &m.sent), raw, now);
+        let old = s.sync1.as_ref().map(|m| &m.sent);
+        let (out, raw) = outgoing_since_with(s, old, raw, now, opts);
         // Their chapters and history stay, ours replace or join them.
         let mut full = raw.manga.clone();
         let mut seen = std::collections::HashSet::new();
@@ -1313,7 +1472,7 @@ fn v1_merge(series: &[Series], remote: &Msg, now: i64) -> (Msg, Vec<Sent>) {
             None => body.push(B_MANGA, &full),
         }
         sources.insert(s.source.clone(), s.source_name.clone());
-        sent.push(Sent { source: s.source.clone(), url: s.url().to_string(), snapshot: Snapshot::of(s), raw });
+        sent.push(Sent { source: s.source.clone(), url: s.url().to_string(), snapshot: Snapshot::of(s).merge_enabled(old, opts), raw });
     }
     let known: std::collections::HashSet<String> = remote.all(B_SOURCES).filter_map(Msg::parse).map(|m| (m.int(2) as u64).to_string()).collect();
     sources.retain(|id, _| !known.contains(id));
@@ -1322,57 +1481,81 @@ fn v1_merge(series: &[Series], remote: &Msg, now: i64) -> (Msg, Vec<Sent>) {
 }
 
 impl Store {
-    fn sync_dirty(&self) -> bool {
-        self.categories_changed() || !self.pending_deleted_category_uids().is_empty() || self.all_series().iter().any(dirty)
+    fn sync_dirty(&self, opts: SyncOptions) -> bool {
+        (opts.categories && (self.categories_changed() || !self.pending_deleted_category_uids().is_empty()))
+            || (opts.library_entries && self.all_series().iter().any(|s| dirty(s, opts)))
     }
 
     fn sync_dir(&self) -> PathBuf {
         self.dir().join("sync")
     }
 
-    fn sync_outgoing(&self, full: bool) -> (Msg, Vec<Sent>, Vec<i64>, u64) {
+    fn sync_outgoing(&self, full: bool, opts: SyncOptions) -> (Msg, Vec<Sent>, Vec<i64>, u64) {
         let (now, dir) = (now_ms(), self.sync_dir());
         let mut body = Msg::default();
         let mut sent = vec![];
-        let mut sources: HashMap<String, String> = HashMap::new();
-        for s in self.all_series().iter().filter(|s| {
-            if full {
-                !s.url().is_empty() && (s.in_library || s.progress.is_some() || dirty(s))
-            } else {
-                dirty(s)
+        if opts.library_entries {
+            let mut sources: HashMap<String, String> = HashMap::new();
+            for s in self.all_series().iter().filter(|s| {
+                if full {
+                    !s.url().is_empty() && (s.in_library || s.progress.is_some() || dirty(s, opts))
+                } else {
+                    dirty(s, opts)
+                }
+            }) {
+                let raw = s.sync.as_ref().and_then(|_| Raw::load(&dir, &s.source, s.url()));
+                let old = s.sync.as_ref().map(|x| &x.sent);
+                let (mut m, raw) = outgoing_with(s, raw, now, opts);
+                if !opts.categories {
+                    m = m.without(&[M_CATEGORIES]);
+                }
+                if !opts.sync_tracking() {
+                    m = m.without(&[M_TRACKING]);
+                }
+                body.push(B_MANGA, &m);
+                sources.insert(s.source.clone(), s.source_name.clone());
+                sent.push(Sent {
+                    source: s.source.clone(),
+                    url: s.url().to_string(),
+                    snapshot: Snapshot::of(s).merge_enabled(old, opts),
+                    raw,
+                });
             }
-        }) {
-            let raw = s.sync.as_ref().and_then(|_| Raw::load(&dir, &s.source, s.url()));
-            let (m, raw) = outgoing(s, raw, now);
-            body.push(B_MANGA, &m);
-            sources.insert(s.source.clone(), s.source_name.clone());
-            sent.push(Sent { source: s.source.clone(), url: s.url().to_string(), snapshot: Snapshot::of(s), raw });
+            put_sources(&mut body, sources);
         }
-        put_sources(&mut body, sources);
-        let deleted_uids = if full { vec![] } else { self.pending_deleted_category_uids() };
         let cat_gen = self.categories_gen();
-        let cats_changed = self.categories_changed();
-        // SyncYomi maps BackupManga.categories (orders) to category UIDs using the BackupCategories
-        // present in the same upload, so send all live categories whenever any manga or category is pushed.
-        if !sent.is_empty() || cats_changed || !deleted_uids.is_empty() || full {
-            let modified = if cats_changed { now / 1000 } else { 0 };
-            for c in self.categories() {
-                body.push(B_CATEGORIES, &category_msg(&c, modified));
+        if opts.categories {
+            let deleted_uids = if full { vec![] } else { self.pending_deleted_category_uids() };
+            let cats_changed = self.categories_changed();
+            // SyncYomi maps BackupManga.categories (orders) to category UIDs using the BackupCategories
+            // present in the same upload, so send all live categories whenever any manga or category is pushed.
+            if !sent.is_empty() || cats_changed || !deleted_uids.is_empty() || full {
+                let modified = if cats_changed { now / 1000 } else { 0 };
+                for c in self.categories() {
+                    body.push(B_CATEGORIES, &category_msg(&c, modified));
+                }
             }
+            (body, sent, deleted_uids, cat_gen)
+        } else {
+            (body, sent, vec![], cat_gen)
         }
-        (body, sent, deleted_uids, cat_gen)
     }
 
-    fn sync_dirty_v1(&self) -> bool {
-        self.categories_changed() || !self.pending_deleted_category_uids().is_empty() || self.all_series().iter().any(dirty1)
+    fn sync_dirty_v1(&self, opts: SyncOptions) -> bool {
+        (opts.categories && (self.categories_changed() || !self.pending_deleted_category_uids().is_empty()))
+            || (opts.library_entries && self.all_series().iter().any(|s| dirty1(s, opts)))
     }
 
-    fn v1_outgoing(&self, remote: &Msg) -> (Msg, Vec<Sent>, bool, Vec<i64>, u64) {
-        let (mut body, sent) = v1_merge(self.all_series(), remote, now_ms());
-        let cats_changed = self.categories_changed();
-        let deleted_uids = self.pending_deleted_category_uids();
+    fn v1_outgoing(&self, remote: &Msg, opts: SyncOptions) -> (Msg, Vec<Sent>, bool, Vec<i64>, u64) {
+        let (mut body, sent) = if opts.library_entries {
+            v1_merge_with(self.all_series(), remote, now_ms(), opts)
+        } else {
+            (remote.clone(), vec![])
+        };
+        let cats_changed = opts.categories && self.categories_changed();
+        let deleted_uids = if opts.categories { self.pending_deleted_category_uids() } else { vec![] };
         let cat_gen = self.categories_gen();
-        if cats_changed || !sent.is_empty() {
+        if opts.categories && (cats_changed || !sent.is_empty()) {
             body = body.without(&[B_CATEGORIES]);
             let modified = if cats_changed { now_ms() / 1000 } else { 0 };
             for c in self.categories() {
@@ -1396,21 +1579,23 @@ impl Store {
         });
     }
 
-    fn apply_v1(&mut self, reply: &Reply, cx: &mut gpui::Context<Self>) -> usize {
-        if !reply.categories.is_empty() {
+    fn apply_v1(&mut self, reply: &Reply, opts: SyncOptions, cx: &mut gpui::Context<Self>) -> usize {
+        if opts.categories && !reply.categories.is_empty() {
             self.take_categories(reply.categories.clone(), false);
         }
-        let dir = self.sync_dir().join("v1");
         let mut taken = 0;
-        self.edit_series(cx, |series| {
-            for m in &reply.mangas {
-                let (source, url) = ((m.int(M_SOURCE) as u64).to_string(), m.str(M_URL));
-                if let Some((_, raw)) = merge_series(series, m, Raw::load(&dir, &source, &url), &reply.sources, true) {
-                    raw.save(&dir, &source, &url);
-                    taken += 1;
+        if opts.library_entries {
+            let dir = self.sync_dir().join("v1");
+            self.edit_series(cx, |series| {
+                for m in &reply.mangas {
+                    let (source, url) = ((m.int(M_SOURCE) as u64).to_string(), m.str(M_URL));
+                    if let Some((_, raw)) = merge_series(series, m, Raw::load(&dir, &source, &url), &reply.sources, true, opts) {
+                        raw.save(&dir, &source, &url);
+                        taken += 1;
+                    }
                 }
-            }
-        });
+            });
+        }
         taken
     }
 
@@ -1428,26 +1613,30 @@ impl Store {
         });
     }
 
-    fn apply_sync(&mut self, reply: &Reply, cursor: i64, prune_categories: bool, cx: &mut gpui::Context<Self>) -> usize {
-        if !reply.categories.is_empty() || prune_categories {
-            self.take_categories(reply.categories.clone(), prune_categories);
-        }
-        if !reply.deleted_category_uids.is_empty() {
-            self.drop_categories_by_uid(&reply.deleted_category_uids);
-        }
-        let dir = self.sync_dir();
-        let mut taken = 0;
-        self.edit_series(cx, |series| {
-            for m in &reply.mangas {
-                let (source, url) = ((m.int(M_SOURCE) as u64).to_string(), m.str(M_URL));
-                let known = series.iter().any(|s| s.source == source && s.url() == url);
-                let raw = if known { Raw::load(&dir, &source, &url) } else { None };
-                if let Some((_, raw)) = merge_series(series, m, raw, &reply.sources, false) {
-                    raw.save(&dir, &source, &url);
-                    taken += 1;
-                }
+    fn apply_sync(&mut self, reply: &Reply, cursor: i64, prune_categories: bool, opts: SyncOptions, cx: &mut gpui::Context<Self>) -> usize {
+        if opts.categories {
+            if !reply.categories.is_empty() || prune_categories {
+                self.take_categories(reply.categories.clone(), prune_categories);
             }
-        });
+            if !reply.deleted_category_uids.is_empty() {
+                self.drop_categories_by_uid(&reply.deleted_category_uids);
+            }
+        }
+        let mut taken = 0;
+        if opts.library_entries {
+            let dir = self.sync_dir();
+            self.edit_series(cx, |series| {
+                for m in &reply.mangas {
+                    let (source, url) = ((m.int(M_SOURCE) as u64).to_string(), m.str(M_URL));
+                    let known = series.iter().any(|s| s.source == source && s.url() == url);
+                    let raw = if known { Raw::load(&dir, &source, &url) } else { None };
+                    if let Some((_, raw)) = merge_series(series, m, raw, &reply.sources, false, opts) {
+                        raw.save(&dir, &source, &url);
+                        taken += 1;
+                    }
+                }
+            });
+        }
         self.set_sync_cursor(cursor, cx);
         taken
     }
@@ -1473,7 +1662,7 @@ mod tests {
         s.sync = Some(Meta { sent: Snapshot::of(&s) });
         assert!(s.kept(), "dropping it here would let the old file add it back");
         let mut list = vec![s];
-        merge_series(&mut list, &file, None, &HashMap::new(), true).unwrap();
+        merge_series(&mut list, &file, None, &HashMap::new(), true, SyncOptions::default()).unwrap();
         assert!(!list[0].in_library && unsent_v1(&list[0]));
     }
 
@@ -1494,7 +1683,7 @@ mod tests {
             reply.push(M_CHAPTERS, &c);
         }
         let mut list = vec![s];
-        let (_, raw) = merge_series(&mut list, &reply, Some(raw), &HashMap::new(), false).unwrap();
+        let (_, raw) = merge_series(&mut list, &reply, Some(raw), &HashMap::new(), false, SyncOptions::default()).unwrap();
         assert!(list[0].bookmarks.contains("/c3") && !list[0].bookmarks.contains("/c0"));
         assert_eq!(list[0].marks.get("/c1"), Some(&true));
         let (out, _) = outgoing(&list[0], Some(raw), 2000);
@@ -1545,13 +1734,13 @@ mod tests {
         let s = &mut list[0];
         assert!(s.in_library);
         assert_eq!(s.progress.as_ref().map(|p| (p.chapter_url.as_str(), p.page)), Some(("/c1", 3)));
-        assert!(!dirty(s), "nothing changed here");
+        assert!(!dirty(s, SyncOptions::default()), "nothing changed here");
 
         // Read on into /c2 here.
         s.chapters = series().chapters;
         s.mark(&["/c1".into()], true);
         s.progress = Some(Progress { chapter_url: "/c2".into(), chapter_name: "Ch.2".into(), page: 1, pages: 10, at: 4000 });
-        assert!(dirty(s));
+        assert!(dirty(s, SyncOptions::default()));
         let (out, _) = outgoing(s, Some(raw), 5000);
         assert_eq!(out.int(M_VERSION), 9, "the series itself didn't change");
         assert!(out.all(18).next().is_some(), "tracker kept");
@@ -1664,7 +1853,7 @@ mod tests {
         let s = &mut list[0];
         assert_eq!(s.tracks.len(), 1, "only the trackers Nano handles");
         assert_eq!((s.tracks[0].media_id, s.tracks[0].last_read), (2, 4.));
-        assert!(!dirty(s));
+        assert!(!dirty(s, SyncOptions::default()));
 
         s.tracks[0].last_read = 6.;
         s.tracks.push(Track { tracker: 2, media_id: 30, status: 5, ..Track::default() });
@@ -1724,9 +1913,9 @@ mod tests {
         let (_, raw) = incoming(&mut list, &m, None, &HashMap::new(), false).unwrap();
         let s = &mut list[0];
         assert_eq!(s.categories, [2, 5, 7]);
-        assert!(!dirty(s));
+        assert!(!dirty(s, SyncOptions::default()));
         s.categories = vec![3];
-        assert!(dirty(s));
+        assert!(dirty(s, SyncOptions::default()));
         let (out, _) = outgoing(s, Some(raw), 1000);
         assert_eq!(out.ints(M_CATEGORIES), [3]);
         assert!(out.0.iter().all(|(k, v)| *k != M_CATEGORIES || matches!(v, Val::Varint(_))), "Mihon's unpacked form");
@@ -1820,13 +2009,13 @@ mod tests {
         remote.0.push((105, Val::Bytes(vec![1, 2, 3])));
 
         let mut list = vec![];
-        incoming_from(&mut list, &phone, None, &HashMap::new(), false, true).unwrap();
+        incoming_from(&mut list, &phone, None, &HashMap::new(), false, true, SyncOptions::default()).unwrap();
         let s = &mut list[0];
-        assert!(!dirty1(s), "just came from there");
+        assert!(!dirty1(s, SyncOptions::default()), "just came from there");
         s.chapters = series().chapters;
         s.mark(&["/c1".into()], true);
         s.progress = Some(Progress { chapter_url: "/c2".into(), chapter_name: "Ch.2".into(), page: 1, pages: 10, at: 4000 });
-        assert!(dirty1(s));
+        assert!(dirty1(s, SyncOptions::default()));
 
         let (body, sent) = v1_merge(&list, &remote, 5000);
         assert_eq!(sent.len(), 1);
@@ -1898,9 +2087,9 @@ mod tests {
     fn unread_on_another_device_arrives_as_a_missing_flag() {
         for v1 in [false, true] {
             let mut list = vec![series()];
-            let (_, raw) = incoming_from(&mut list, &one_chapter(true, true), None, &HashMap::new(), false, v1).unwrap();
+            let (_, raw) = incoming_from(&mut list, &one_chapter(true, true), None, &HashMap::new(), false, v1, SyncOptions::default()).unwrap();
             assert_eq!(list[0].marks.get("/c1"), Some(&true));
-            incoming_from(&mut list, &one_chapter(false, false), Some(raw), &HashMap::new(), false, v1).unwrap();
+            incoming_from(&mut list, &one_chapter(false, false), Some(raw), &HashMap::new(), false, v1, SyncOptions::default()).unwrap();
             assert_eq!(list[0].marks.get("/c1"), None);
             assert!(!list[0].bookmarks.contains("/c1"));
         }
@@ -1946,9 +2135,9 @@ mod tests {
         assert!(!crate::store::in_category(&list_zero[0].categories, crate::store::DEFAULT_CATEGORY));
         assert!(crate::store::in_category(&list_zero[0].categories, 0));
 
-        assert!(!dirty(&list_zero[0]));
+        assert!(!dirty(&list_zero[0], SyncOptions::default()));
         list_zero[0].categories.clear();
-        assert!(dirty(&list_zero[0]));
+        assert!(dirty(&list_zero[0], SyncOptions::default()));
         let (out, _) = outgoing(&list_zero[0], Some(raw_zero), 1000);
         assert!(out.ints(M_CATEGORIES).is_empty());
     }
@@ -1999,8 +2188,8 @@ mod tests {
         store.push_series_for_test(s);
 
         assert!(!store.categories_changed());
-        assert!(store.sync_dirty());
-        let (body, sent, deleted_uids, _) = store.sync_outgoing(false);
+        assert!(store.sync_dirty(SyncOptions::default()));
+        let (body, sent, deleted_uids, _) = store.sync_outgoing(false, SyncOptions::default());
         assert_eq!(sent.len(), 1);
         assert!(deleted_uids.is_empty());
         let sent_cats: Vec<Msg> = body.all(B_CATEGORIES).filter_map(Msg::parse).collect();
@@ -2011,7 +2200,7 @@ mod tests {
         assert!(!store.reorder_category_orders(1, 0).is_empty());
         store.drop_category(1);
         let cat_gen = store.categories_gen();
-        let (body2, _, deleted2, gen2) = store.sync_outgoing(false);
+        let (body2, _, deleted2, gen2) = store.sync_outgoing(false, SyncOptions::default());
         assert_eq!(gen2, cat_gen);
         assert_eq!(deleted2, vec![101]);
         let cats2: Vec<Msg> = body2.all(B_CATEGORIES).filter_map(Msg::parse).collect();
@@ -2021,5 +2210,196 @@ mod tests {
         store.ack_categories_synced(gen2, &deleted2);
         assert!(store.pending_deleted_category_uids().is_empty());
         assert!(!store.categories_changed());
+    }
+
+    #[test]
+    fn legacy_config_defaults_all_sync_options_enabled() {
+        let cfg: Config = serde_json::from_str(r#"{"host":"http://h","key":"k","cursor":4}"#).unwrap();
+        assert_eq!(cfg.options, SyncOptions::default());
+        assert!(cfg.options.can_sync());
+        assert!(cfg.options.sync_chapters());
+        assert!(cfg.options.sync_tracking());
+        assert!(cfg.options.sync_history());
+    }
+
+    #[test]
+    fn excluding_categories_skips_category_upload_and_incoming_changes() {
+        let mut store = Store::load(std::env::temp_dir().join("nano-no-such-sync-excl-cats.json"));
+        let cats = vec![crate::store::Category { name: "Reading".into(), order: 0, flags: 0, uid: 101, version: 1 }];
+        store.take_categories(cats, false);
+        let mut s = series();
+        s.in_library = true;
+        s.categories = vec![0];
+        s.sync = Some(Meta { sent: Snapshot::of(&s) });
+        s.categories = vec![];
+        store.push_series_for_test(s);
+        store.drop_category(0);
+
+        let no_cats = SyncOptions { categories: false, ..SyncOptions::default() };
+        assert!(!store.sync_dirty(no_cats), "only categories and series categories changed");
+
+        // Even when another series change causes an upload, M_CATEGORIES, B_CATEGORIES, and deleted_uids stay excluded.
+        let mut s2 = series();
+        s2.manga = json!({ "url": "/m2", "title": "M2" });
+        s2.in_library = true;
+        s2.categories = vec![0];
+        store.push_series_for_test(s2);
+
+        let (body, sent, deleted_uids, _) = store.sync_outgoing(false, no_cats);
+        assert_eq!(sent.len(), 1);
+        assert!(deleted_uids.is_empty());
+        assert_eq!(body.all(B_CATEGORIES).count(), 0);
+        let uploaded_m = body.all(B_MANGA).filter_map(Msg::parse).next().unwrap();
+        assert!(uploaded_m.ints(M_CATEGORIES).is_empty(), "M_CATEGORIES must be stripped when categories excluded");
+        // Snapshot for excluded categories still reflects prior state (empty), so re-enabling uploads s2's category.
+        assert!(sent[0].snapshot.categories.is_empty());
+
+        // Incoming categories and M_CATEGORIES must not overwrite local state when excluded.
+        let mut srv_m = new_manga(&series());
+        srv_m.0.push((M_CATEGORIES, Val::Varint(9)));
+        let mut list = vec![series()];
+        list[0].categories = vec![3];
+        incoming_from(&mut list, &srv_m, None, &HashMap::new(), false, false, no_cats).unwrap();
+        assert_eq!(list[0].categories, vec![3]);
+
+        // Re-enabling categories still sees local category edits as dirty.
+        let (re_body, _, re_del, _) = store.sync_outgoing(false, SyncOptions::default());
+        assert_eq!(re_del, vec![101]);
+        assert!(re_body.all(B_MANGA).count() >= 1);
+    }
+
+    #[test]
+    fn excluding_chapters_tracking_or_history_is_bidirectional_and_resumes_cleanly() {
+        // 1) Chapters off, History on: page progress & marks/bookmarks stay local and unoverwritten; history still syncs.
+        let ch_off = SyncOptions { chapters: false, ..SyncOptions::default() };
+        let mut s = series();
+        s.in_library = true;
+        s.progress = Some(Progress { chapter_url: "/c1".into(), chapter_name: "Ch.1".into(), page: 2, pages: 10, at: 100 });
+        s.sync = Some(Meta { sent: Snapshot::of(&s) });
+
+        // Local mark & bookmark alone should not dirty sync when chapters=false.
+        s.mark(&["/c0".into()], true);
+        s.bookmarks.insert("/c0".into());
+        assert!(!dirty(&s, ch_off));
+
+        // Advancing history updates M_HISTORY without emitting M_CHAPTERS.
+        s.progress = Some(Progress { chapter_url: "/c1".into(), chapter_name: "Ch.1".into(), page: 7, pages: 10, at: 500 });
+        assert!(dirty(&s, ch_off));
+        let (out, _) = outgoing_since_with(&s, s.sync.as_ref().map(|m| &m.sent), None, 600_000, ch_off);
+        assert_eq!(out.all(M_CHAPTERS).count(), 0);
+        assert_eq!(out.all(M_HISTORY).count(), 1);
+        let merged_snap = Snapshot::of(&s).merge_enabled(s.sync.as_ref().map(|m| &m.sent), ch_off);
+        assert_eq!(merged_snap.progress, Some(("/c1".into(), 2, 500)));
+        s.sync = Some(Meta { sent: merged_snap });
+        assert!(!dirty(&s, ch_off), "history-only sync must not loop dirty");
+        assert!(dirty(&s, SyncOptions::default()), "re-enabling chapters detects marks, bookmarks, and page 2->7");
+
+        // Incoming chapters/tracking/history respect their respective exclusion flags.
+        let mut srv_c = Msg::default();
+        srv_c.set_str(C_URL, "/c2");
+        srv_c.set_int(C_READ, 1);
+        srv_c.set_int(C_BOOKMARK, 1);
+        let mut srv_t = Msg::default();
+        srv_t.set_int(T_SYNC_ID, 1);
+        srv_t.set_int(T_MEDIA_ID, 42);
+        let mut srv_h = Msg::default();
+        srv_h.set_str(H_URL, "/c2");
+        srv_h.set_int(H_READ_AT, 999);
+        let mut srv_m = new_manga(&series());
+        srv_m.push(M_CHAPTERS, &srv_c);
+        srv_m.push(M_TRACKING, &srv_t);
+        srv_m.push(M_HISTORY, &srv_h);
+
+        let mut list = vec![series()];
+        list[0].in_library = true;
+        incoming_from(&mut list, &srv_m, None, &HashMap::new(), false, false, ch_off).unwrap();
+        assert_ne!(list[0].marks.get("/c2"), Some(&true));
+        assert!(!list[0].bookmarks.contains("/c2"));
+        assert_eq!(list[0].tracks.len(), 1);
+        assert_eq!(list[0].progress.as_ref().map(|p| p.chapter_url.as_str()), Some("/c2"));
+
+        let tr_off = SyncOptions { tracking: false, history: false, ..SyncOptions::default() };
+        let mut list2 = vec![series()];
+        list2[0].in_library = true;
+        incoming_from(&mut list2, &srv_m, None, &HashMap::new(), false, false, tr_off).unwrap();
+        assert_eq!(list2[0].marks.get("/c2"), Some(&true));
+        assert!(list2[0].tracks.is_empty());
+        assert!(list2[0].progress.is_none());
+
+        // Chapters on, History off: page updates push C_PAGE without M_HISTORY and do not loop dirty.
+        let hist_off = SyncOptions { history: false, ..SyncOptions::default() };
+        let mut s_hist = series();
+        s_hist.in_library = true;
+        s_hist.progress = Some(Progress { chapter_url: "/c1".into(), chapter_name: "Ch.1".into(), page: 2, pages: 10, at: 100 });
+        s_hist.sync = Some(Meta { sent: Snapshot::of(&s_hist) });
+        s_hist.progress = Some(Progress { chapter_url: "/c1".into(), chapter_name: "Ch.1".into(), page: 6, pages: 10, at: 200 });
+        assert!(dirty(&s_hist, hist_off));
+        let (out_h, _) = outgoing_since_with(&s_hist, s_hist.sync.as_ref().map(|m| &m.sent), None, 300_000, hist_off);
+        assert_eq!(out_h.all(M_HISTORY).count(), 0);
+        assert_eq!(out_h.all(M_CHAPTERS).filter_map(Msg::parse).find(|c| c.str(C_URL) == "/c1").map(|c| c.int(C_PAGE)), Some(6));
+        let snap_h = Snapshot::of(&s_hist).merge_enabled(s_hist.sync.as_ref().map(|m| &m.sent), hist_off);
+        assert_eq!(snap_h.progress, Some(("/c1".into(), 6, 100)));
+        s_hist.sync = Some(Meta { sent: snap_h });
+        assert!(!dirty(&s_hist, hist_off));
+        assert!(dirty(&s_hist, SyncOptions::default()), "re-enabling history sends at 200");
+    }
+
+    #[test]
+    fn excluding_library_entries_disables_manga_sync_while_keeping_categories() {
+        let mut store = Store::load(std::env::temp_dir().join("nano-no-such-sync-excl-lib.json"));
+        let mut s = series();
+        s.in_library = true;
+        store.push_series_for_test(s);
+
+        let cats_only = SyncOptions { library_entries: false, ..SyncOptions::default() };
+        assert!(cats_only.can_sync());
+        assert!(!cats_only.sync_chapters());
+        assert!(!cats_only.sync_tracking());
+        assert!(!cats_only.sync_history());
+        assert!(!store.sync_dirty(cats_only), "library changes alone do not dirty when library_entries is off");
+
+        store.take_categories(vec![crate::store::Category { name: "Reading".into(), order: 0, flags: 0, uid: 101, version: 1 }], false);
+        store.drop_category(0);
+        assert!(store.sync_dirty(cats_only), "category deletions still dirty when categories is enabled");
+
+        let (body, sent, deleted_uids, _) = store.sync_outgoing(false, cats_only);
+        assert!(sent.is_empty());
+        assert_eq!(body.all(B_MANGA).count(), 0);
+        assert_eq!(deleted_uids, vec![101]);
+
+        let none = SyncOptions { library_entries: false, categories: false, ..SyncOptions::default() };
+        assert!(!none.can_sync());
+        assert!(!store.sync_dirty(none));
+    }
+
+    #[test]
+    fn v1_merge_preserves_remote_data_for_excluded_types() {
+        let mut c0 = Msg::default();
+        c0.set_str(C_URL, "/c0");
+        c0.set_int(C_READ, 1);
+        let mut h = Msg::default();
+        h.set_str(H_URL, "/c0");
+        h.set_int(H_READ_AT, 1000);
+        let mut phone = new_manga(&series());
+        phone.push(M_CHAPTERS, &c0);
+        phone.push(M_HISTORY, &h);
+        let mut remote = Msg::default();
+        remote.push(B_MANGA, &phone);
+
+        let opts = SyncOptions { chapters: false, history: false, ..SyncOptions::default() };
+        let mut s = series();
+        s.in_library = true;
+        s.sync1 = Some(Meta { sent: Snapshot::of(&s) });
+        s.mark(&["/c1".into()], true);
+        s.progress = Some(Progress { chapter_url: "/c2".into(), chapter_name: "Ch.2".into(), page: 3, pages: 9, at: 5000 });
+        assert!(!dirty1(&s, opts));
+
+        let (merged, sent) = v1_merge_with(&[s], &remote, 6000, opts);
+        assert!(sent.is_empty());
+        let mine = merged.all(B_MANGA).filter_map(Msg::parse).next().unwrap();
+        let ch_urls: Vec<String> = mine.all(M_CHAPTERS).filter_map(Msg::parse).map(|c| c.str(C_URL)).collect();
+        assert_eq!(ch_urls, vec!["/c0"]);
+        let h_urls: Vec<String> = mine.all(M_HISTORY).filter_map(Msg::parse).map(|h| h.str(H_URL)).collect();
+        assert_eq!(h_urls, vec!["/c0"]);
     }
 }

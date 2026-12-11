@@ -2892,11 +2892,40 @@ impl Render for Settings {
             )
             .child(div().flex_none().flex().gap(u(6.)).children(heap_chips));
 
+        let sync_opts = self.store.read(cx).sync_config().options;
         let (sync_label, sync_failed) = match &self.store.read(cx).sync_status {
-            SyncStatus::Idle => (if self.store.read(cx).sync_config().key.is_empty() { "Not set up".to_string() } else { "Not synced yet".into() }, false),
+            SyncStatus::Idle => (
+                if self.store.read(cx).sync_config().key.is_empty() {
+                    "Not set up".to_string()
+                } else if !sync_opts.can_sync() {
+                    "Nothing selected to sync".into()
+                } else {
+                    "Not synced yet".into()
+                },
+                false,
+            ),
             SyncStatus::Syncing => ("Syncing…".into(), false),
             SyncStatus::Done(at) => (format!("Synced {}", crate::store::ago(*at, crate::store::now_ms())), false),
             SyncStatus::Failed(e) => (e.clone(), true),
+        };
+        let sync_toggle = |id: &'static str, title: &'static str, note: &'static str, on: bool, locked: bool, nested: bool, flip: fn(&mut crate::sync::SyncOptions), store: Entity<Store>| {
+            let row = checkbox(id, title, note, on, locked, nested);
+            if locked {
+                row
+            } else {
+                row.on_click(move |_, _, cx| store.update(cx, |s, cx| s.set_sync_options(flip, cx)))
+            }
+        };
+        let sync_parts: [(&'static str, &'static str, &'static str, bool, fn(&mut crate::sync::SyncOptions)); 3] = [
+            ("sync-opt-chapters", "Chapters", "Read marks, bookmarks and page progress", sync_opts.sync_chapters(), |o| o.chapters = !o.chapters),
+            ("sync-opt-tracking", "Tracking", "Linked tracker entries", sync_opts.sync_tracking(), |o| o.tracking = !o.tracking),
+            ("sync-opt-history", "History", "Last read timestamps and Continue reading", sync_opts.sync_history(), |o| o.history = !o.history),
+        ];
+        let sync_btn = small_button("sync-now", "Sync now", true);
+        let sync_btn = if sync_opts.can_sync() {
+            sync_btn.on_click(cx.listener(|this, _, _, cx| this.sync_now(cx)))
+        } else {
+            sync_btn.opacity(0.45).cursor_default()
         };
         let sync = div()
             .w_full()
@@ -2942,7 +2971,38 @@ impl Render for Settings {
                     .gap(u(10.))
                     .child(div().flex_1().min_w_0().child(self.sync_host.clone()))
                     .child(div().w(u(300.)).child(self.sync_key.clone()))
-                    .child(small_button("sync-now", "Sync now", true).on_click(cx.listener(|this, _, _, cx| this.sync_now(cx)))),
+                    .child(sync_btn),
+            )
+            .child(
+                div()
+                    .mt(u(4.))
+                    .pt(u(12.))
+                    .border_t_1()
+                    .border_color(rgb(crate::theme().outline_variant))
+                    .flex()
+                    .flex_col()
+                    .child(div().text_size(u(14.)).font_weight(FontWeight::SEMIBOLD).child("What to sync"))
+                    .child(
+                        div()
+                            .pt(u(2.))
+                            .pb(u(6.))
+                            .text_size(u(13.))
+                            .text_color(rgb(crate::theme().on_surface_variant))
+                            .child("Unchecked items are excluded from both uploads and remote updates."),
+                    )
+                    .child(sync_toggle("sync-opt-library", "Library entries", "Series in your library", sync_opts.library_entries, false, false, |o| o.library_entries = !o.library_entries, self.store.clone()))
+                    .child(
+                        div()
+                            .ml(u(9.))
+                            .mb(u(4.))
+                            .pl(u(20.))
+                            .border_l_1()
+                            .border_color(rgb(crate::theme().outline_variant))
+                            .flex()
+                            .flex_col()
+                            .children(sync_parts.map(|(id, title, note, on, flip)| sync_toggle(id, title, note, on, !sync_opts.library_entries, true, flip, self.store.clone()))),
+                    )
+                    .child(sync_toggle("sync-opt-categories", "Categories", "Category list and series assignments", sync_opts.categories, false, false, |o| o.categories = !o.categories, self.store.clone())),
             );
 
         let backup = div()
@@ -3167,7 +3227,11 @@ impl Render for Settings {
         let show_categories = show(SettingsTab::Library, "Categories", "category tabs organize library picker dial tabs shelves categorized display sort");
         let show_nsfw = show(SettingsTab::Library, "NSFW", "nsfw adult mature hide filter content warning safe mixed 18+");
         let show_tracking = show(SettingsTab::Services, "Tracking", "tracker anilist mal mangabaka mangaupdates shiksha login update read mark read ask always never smart sync refresh add");
-        let show_sync = show(SettingsTab::Services, "Sync", "sync server host key device");
+        let show_sync = show(
+            SettingsTab::Services,
+            "Sync",
+            "sync syncyomi server host key device exclude exclusion include options library categories chapters tracking history",
+        );
         let show_backup = show(SettingsTab::Services, "Backup", "backup restore export import mihon tachiyomi");
         let incognito = self.store.read(cx).prefs().incognito;
         let incognito_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {

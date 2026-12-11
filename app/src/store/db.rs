@@ -491,6 +491,11 @@ fn settings(d: &Data) -> Settings {
             ("sync.device_id", text(&s.device_id)),
             ("sync.cursor", int(s.cursor)),
             ("sync.v1_etag", text(&s.v1_etag)),
+            ("sync.options.library_entries", flag(s.options.library_entries)),
+            ("sync.options.categories", flag(s.options.categories)),
+            ("sync.options.chapters", flag(s.options.chapters)),
+            ("sync.options.tracking", flag(s.options.tracking)),
+            ("sync.options.history", flag(s.options.history)),
             ("library_sort", text(sort_name(p.library_sort))),
             ("library_group", text(group_name(p.library_group))),
             ("library_sort_asc", flag(p.library_sort_asc)),
@@ -796,6 +801,11 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     d.sync.device_id = txt("sync.device_id", &d.sync.device_id);
     d.sync.cursor = num("sync.cursor", d.sync.cursor);
     d.sync.v1_etag = txt("sync.v1_etag", &d.sync.v1_etag);
+    d.sync.options.library_entries = on("sync.options.library_entries", d.sync.options.library_entries);
+    d.sync.options.categories = on("sync.options.categories", d.sync.options.categories);
+    d.sync.options.chapters = on("sync.options.chapters", d.sync.options.chapters);
+    d.sync.options.tracking = on("sync.options.tracking", d.sync.options.tracking);
+    d.sync.options.history = on("sync.options.history", d.sync.options.history);
     p.library_sort = sort_from(&txt("library_sort", "last_read"));
     p.library_group = group_from(&txt("library_group", "default"));
     p.library_sort_asc = on("library_sort_asc", p.library_sort_asc);
@@ -1374,7 +1384,7 @@ mod tests {
     /// Every struct is spelled out with no `..Default::default()`, so adding a field to any of them stops this compiling until it is given a value here.
     /// Every value differs from its default, so the round trip fails for a field this file doesn't save.
     fn full() -> Data {
-        use crate::{downloads::Format, extensions::Repo, store::{Nsfw, Prefs}, sync::{Config, Meta, Snapshot}, track::Login};
+        use crate::{downloads::Format, extensions::Repo, store::{Nsfw, Prefs}, sync::{Config, Meta, Snapshot, SyncOptions}, track::Login};
         let track = |n: i64| Track { tracker: n, library_id: n + 1, media_id: n + 2, url: format!("/t{n}"), title: format!("T{n}"), last_read: 1.5, total: n + 3, score: 7.5, status: n + 4, started: n + 5, finished: n + 6, private: true };
         let snapshot = |n: i64| Snapshot {
             in_library: true,
@@ -1552,7 +1562,20 @@ mod tests {
                     language: true,
                 },
             },
-            sync: Config { host: "http://sync".into(), key: "k".into(), device_id: "d".into(), cursor: 15, v1_etag: "e".into() },
+            sync: Config {
+                host: "http://sync".into(),
+                key: "k".into(),
+                device_id: "d".into(),
+                cursor: 15,
+                v1_etag: "e".into(),
+                options: SyncOptions {
+                    library_entries: false,
+                    categories: false,
+                    chapters: false,
+                    tracking: false,
+                    history: false,
+                },
+            },
             repos: vec![Repo { url: "https://r.example/index.json".into(), name: "R".into(), key: "ab".repeat(32) }],
             categories: vec![Category { name: "Reading".into(), order: 1, flags: 2, uid: 3, version: 4 }],
             categories_changed: true,
@@ -1753,6 +1776,7 @@ mod tests {
         expected.prefs.flash_color = crate::store::FlashColor::Black;
         expected.prefs.long_tap_menu = true;
         expected.prefs.export_dir.clear();
+        expected.sync.options = Default::default();
         expected.pending_deleted_category_uids.clear();
         for l in expected.trackers.values_mut() {
             l.score_format.clear();
