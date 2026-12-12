@@ -156,6 +156,8 @@ pub struct Reader {
     wheel_gen: u64,
     /// Last midpoint during a two-finger pinch gesture, for simultaneous panning
     pinch_pos: Option<Point<Pixels>>,
+    /// Last cursor position while dragging with the middle mouse button to pan.
+    middle_pan_pos: Option<Point<Pixels>>,
     tap_hint: bool,
     /// The custom tap zone rectangles being edited, while the editor is open.
     tap_editor: Option<TapEditor>,
@@ -288,6 +290,7 @@ impl Reader {
             wheel_at: Instant::now(),
             wheel_gen: 0,
             pinch_pos: None,
+            middle_pan_pos: None,
             tap_hint,
             tap_editor: None,
             zoom_anim: 0,
@@ -702,6 +705,15 @@ impl Reader {
             self.glide_at = Instant::now();
         }
         self.glide += dy;
+        cx.notify();
+    }
+
+    fn pan_by(&mut self, dx: f32, dy: f32, cx: &mut Context<Self>) {
+        let (pan, strip_scroll) = pan_delta(self.mode, self.pan, dx, dy);
+        self.pan = pan;
+        if strip_scroll != 0. {
+            self.strip.scroll_by(px(strip_scroll));
+        }
         cx.notify();
     }
 
@@ -4477,6 +4489,15 @@ fn clamp_pan(pan: f32, content: f32, view: f32) -> f32 {
     pan.clamp(-room, room)
 }
 
+/// Applies a pointer drag delta `(dx, dy)` to the current pan state.
+/// In vertical mode, vertical drag scrolls the strip (`-dy`) so content follows the cursor.
+fn pan_delta(mode: Mode, pan: Point<f32>, dx: f32, dy: f32) -> (Point<f32>, f32) {
+    match mode {
+        Mode::Paged => (point(pan.x + dx, pan.y + dy), 0.),
+        Mode::Vertical => (point(pan.x + dx, pan.y), -dy),
+    }
+}
+
 fn zoom_pan(pan: Point<f32>, focal: Point<f32>, ratio: f32) -> Point<f32> {
     point(pan.x * ratio + focal.x * (1. - ratio), pan.y * ratio + focal.y * (1. - ratio))
 }
@@ -4889,6 +4910,50 @@ impl Render for Reader {
                     let _ = e.update(cx, |r, cx| r.on_wheel(ev, window, cx));
                 }
             });
+            let e = entity.clone();
+            window.on_mouse_event(move |ev: &MouseDownEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture
+                    && ev.button == MouseButton::Middle
+                    && bounds.contains(&ev.position)
+                    && e.read_with(cx, |r, _| !r.chapter_menu && !r.settings_open && r.tap_editor.is_none() && r.page_menu.is_none() && !r.scrubbing)
+                        .unwrap_or(false)
+                {
+                    cx.stop_propagation();
+                    let _ = e.update(cx, |r, cx| {
+                        r.middle_pan_pos = Some(ev.position);
+                        r.glide = 0.;
+                        cx.notify();
+                    });
+                }
+            });
+            let e = entity.clone();
+            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    let _ = e.update(cx, |r, cx| {
+                        let Some(prev) = r.middle_pan_pos else { return };
+                        if ev.pressed_button != Some(MouseButton::Middle) || r.chapter_menu || r.settings_open || r.tap_editor.is_some() || r.page_menu.is_some() {
+                            r.middle_pan_pos = None;
+                            cx.notify();
+                            return;
+                        }
+                        cx.stop_propagation();
+                        let (dx, dy) = (f32::from(ev.position.x - prev.x), f32::from(ev.position.y - prev.y));
+                        r.middle_pan_pos = Some(ev.position);
+                        r.pan_by(dx, dy, cx);
+                    });
+                }
+            });
+            let e = entity.clone();
+            window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture && ev.button == MouseButton::Middle {
+                    let _ = e.update(cx, |r, cx| {
+                        if r.middle_pan_pos.take().is_some() {
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    });
+                }
+            });
         })
         .absolute()
         .top_0()
@@ -4903,6 +4968,7 @@ impl Render for Reader {
         let auto_bg = self.page_bg.get(&self.page).copied();
         let mut root = div()
             .id("reader")
+            .when(self.middle_pan_pos.is_some(), |d| d.cursor(gpui::CursorStyle::ClosedHand))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             // The app's zoom shortcuts stop here while reading, so only the page changes size
@@ -4917,11 +4983,7 @@ impl Render for Reader {
                     if let Some(prev) = this.pinch_pos {
                         let dx = f32::from(ev.position.x - prev.x);
                         let dy = f32::from(ev.position.y - prev.y);
-                        this.pan.x += dx;
-                        match this.mode {
-                            Mode::Paged => this.pan.y += dy,
-                            Mode::Vertical => this.strip.scroll_by(px(-dy)),
-                        }
+                        this.pan_by(dx, dy, cx);
                     }
                     this.pinch_pos = Some(ev.position);
                     this.set_zoom_at(this.zoom * (1. + ev.delta), ev.position, window, cx);
@@ -5602,6 +5664,24 @@ mod tests {
         assert_eq!(super::clamp_pan(500., 1600., 1000.), 300.);
         assert_eq!(super::clamp_pan(-1e9, 1600., 1000.), -300.);
         assert_eq!(super::clamp_pan(100., 1600., 1000.), 100.);
+    }
+
+    #[test]
+    fn middle_mouse_pan_delta_handles_paged_and_vertical_modes() {
+        use super::{Mode, pan_delta};
+        use gpui::point;
+
+        let (paged_pan, paged_scroll) = pan_delta(Mode::Paged, point(10., -20.), 15., 35.);
+        assert_eq!(paged_pan, point(25., 15.));
+        assert_eq!(paged_scroll, 0.);
+
+        let (vert_pan, vert_scroll) = pan_delta(Mode::Vertical, point(10., -20.), 15., 35.);
+        assert_eq!(vert_pan, point(25., -20.));
+        assert_eq!(vert_scroll, -35.);
+
+        let (vert_pan_up, vert_scroll_up) = pan_delta(Mode::Vertical, point(0., 0.), -8., -40.);
+        assert_eq!(vert_pan_up, point(-8., 0.));
+        assert_eq!(vert_scroll_up, 40.);
     }
 
     #[test]
