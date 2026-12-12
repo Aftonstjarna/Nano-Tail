@@ -4,19 +4,37 @@
 use crate::catalog::{chip, small_button};
 use crate::input::{InputEvent, TextInput};
 use crate::registry::Registry;
-use crate::store::Store;
+use crate::store::{SourceRating, Store};
 use crate::{Source, u};
 use gpui::{
     AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, rgb,
 };
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub struct Close;
 
+pub(crate) fn source_picker_labels<'a>(items: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<String> {
+    let entries: Vec<(&str, &str)> = items.into_iter().collect();
+    let distinct_langs = entries.iter().map(|(_, lang)| *lang).collect::<HashSet<_>>().len();
+    let distinct_names = entries.iter().map(|(name, _)| *name).collect::<HashSet<_>>().len();
+    entries
+        .into_iter()
+        .map(|(name, lang)| {
+            if distinct_langs <= 1 {
+                name.to_string()
+            } else if distinct_names <= 1 {
+                lang.to_string()
+            } else {
+                format!("{name} ({lang})")
+            }
+        })
+        .collect()
+}
+
 pub struct ExtSettings {
-    /// One per language the extension offers. Each keeps its own settings.
+    /// One per language or split source instance offered. Each keeps its own settings.
     sources: Vec<Source>,
     picked: usize,
     store: Entity<Store>,
@@ -33,8 +51,19 @@ pub struct ExtSettings {
 impl EventEmitter<Close> for ExtSettings {}
 
 impl ExtSettings {
-    pub fn new(sources: Vec<Source>, shown: Vec<String>, pkg: String, store: Entity<Store>, registry: Entity<Registry>, cx: &mut Context<Self>) -> Self {
-        let mut this = ExtSettings { sources, picked: 0, store, registry, pkg, shown, prefs: vec![], status: "Loading…".into(), scroll: gpui::ScrollHandle::new(), texts: HashMap::new(), _subs: vec![] };
+    pub fn new(
+        sources: Vec<Source>,
+        shown: Vec<String>,
+        pkg: String,
+        store: Entity<Store>,
+        registry: Entity<Registry>,
+        initial_source_id: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let picked = initial_source_id
+            .and_then(|id| sources.iter().position(|s| s.id == id))
+            .unwrap_or(0);
+        let mut this = ExtSettings { sources, picked, store, registry, pkg, shown, prefs: vec![], status: "Loading…".into(), scroll: gpui::ScrollHandle::new(), texts: HashMap::new(), _subs: vec![] };
         this.load(cx);
         this
     }
@@ -197,13 +226,16 @@ impl Render for ExtSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let prefs = self.prefs.clone();
         let rows: Vec<AnyElement> = prefs.iter().enumerate().map(|(i, p)| self.row(i, p, cx)).collect();
-        let name = self.sources.first().map(|s| s.name.clone()).unwrap_or_default();
+        let name = self.source().name;
+        let multi_langs = self.sources.iter().map(|s| s.lang.as_str()).collect::<HashSet<_>>().len() > 1;
+        let picker_labels = source_picker_labels(self.sources.iter().map(|s| (s.name.as_str(), s.lang.as_str())));
         let languages = (self.sources.len() > 1).then(|| {
-            div().flex().flex_wrap().gap(u(6.)).pb(u(8.)).children(self.sources.iter().enumerate().map(|(i, s)| {
-                chip(SharedString::from(format!("ext-lang-{i}")), s.lang.clone(), i == self.picked).on_click(cx.listener(move |this, _, _, cx| {
+            div().flex().flex_wrap().gap(u(6.)).pb(u(8.)).children(picker_labels.into_iter().enumerate().map(|(i, label)| {
+                chip(SharedString::from(format!("ext-lang-{i}")), label, i == self.picked).on_click(cx.listener(move |this, _, _, cx| {
                     if this.picked != i {
                         this.picked = i;
                         this.prefs.clear();
+                        this.texts.clear();
                         this.status = "Loading…".into();
                         this.load(cx);
                         cx.notify();
@@ -211,7 +243,7 @@ impl Render for ExtSettings {
                 }))
             }))
         });
-        let in_browse = (self.sources.len() > 1).then(|| {
+        let in_browse = multi_langs.then(|| {
             let lang = self.source().lang;
             let on = self.shown.contains(&lang);
             div()
@@ -236,7 +268,7 @@ impl Render for ExtSettings {
                     }
                 })))
         });
-        let bulk = (self.sources.len() > 1).then(|| {
+        let bulk = multi_langs.then(|| {
             div()
                 .flex()
                 .flex_wrap()
@@ -257,10 +289,32 @@ impl Render for ExtSettings {
                 })))
         });
         let cur_id = self.source().id;
-        let (src_enabled, incognito) = {
+        let (src_enabled, cur_rating, incognito) = {
             let p = self.store.read(cx).prefs();
-            (!p.disabled_sources.contains(&cur_id), p.incognito_extensions.contains(&self.pkg))
+            (!p.disabled_sources.contains(&cur_id), p.effective_source_rating(&cur_id), p.incognito_extensions.contains(&self.pkg))
         };
+        let rating_btn = |id: &'static str, label: &'static str, rating: SourceRating| {
+            let sid = cur_id.clone();
+            small_button(id, label, cur_rating == rating).on_click(cx.listener(move |this, _, _, cx| {
+                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.set_source_rating(&sid, rating)));
+                cx.notify();
+            }))
+        };
+        let content_rating = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .pb(u(8.))
+            .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Content rating"))
+            .child(
+                div()
+                    .flex()
+                    .gap(u(6.))
+                    .child(rating_btn("ext-rate-normal", "Normal", SourceRating::Normal))
+                    .child(rating_btn("ext-rate-mixed", "Mixed", SourceRating::Mixed))
+                    .child(rating_btn("ext-rate-nsfw", "18+", SourceRating::Nsfw)),
+            );
         let key_fp = self.registry.read(cx).keys.get(&self.pkg).map(|k| {
             let start = &k[..k.len().min(8)];
             let end = &k[k.len().saturating_sub(8)..];
@@ -377,6 +431,7 @@ impl Render for ExtSettings {
                             .children(bulk)
                             .children(in_browse)
                             .child(source_enabled)
+                            .child(content_rating)
                             .child(ext_controls)
                             .when(!self.status.is_empty(), |d| d.child(div().py(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(self.status.clone())))
                             .children(rows),
@@ -387,5 +442,26 @@ impl Render for ExtSettings {
                         gpui::px(0.),
                     )),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::source_picker_labels;
+
+    #[test]
+    fn picker_labels_distinguish_split_instances_and_languages() {
+        assert_eq!(
+            source_picker_labels([("Komga", "all"), ("Komga (2)", "all"), ("Komga (3)", "all")]),
+            vec!["Komga", "Komga (2)", "Komga (3)"]
+        );
+        assert_eq!(
+            source_picker_labels([("MangaDex", "en"), ("MangaDex", "ja")]),
+            vec!["en", "ja"]
+        );
+        assert_eq!(
+            source_picker_labels([("Site A", "en"), ("Site B", "ja")]),
+            vec!["Site A (en)", "Site B (ja)"]
+        );
     }
 }

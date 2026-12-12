@@ -302,6 +302,23 @@ fn content_filter_from(s: &str) -> crate::store::ContentFilter {
     }
 }
 
+fn source_rating_name(v: crate::store::SourceRating) -> &'static str {
+    match v {
+        crate::store::SourceRating::Normal => "normal",
+        crate::store::SourceRating::Mixed => "mixed",
+        crate::store::SourceRating::Nsfw => "nsfw",
+    }
+}
+
+fn source_rating_from(s: &str) -> Option<crate::store::SourceRating> {
+    match s {
+        "normal" => Some(crate::store::SourceRating::Normal),
+        "mixed" => Some(crate::store::SourceRating::Mixed),
+        "nsfw" => Some(crate::store::SourceRating::Nsfw),
+        _ => None,
+    }
+}
+
 fn zoom_start_name(v: crate::store::ZoomStartPosition) -> &'static str {
     match v {
         crate::store::ZoomStartPosition::Automatic => "automatic",
@@ -631,6 +648,9 @@ fn settings(d: &Data) -> Settings {
     // A sort per category, one `category_sort` item row per category.
     for (order, (sort, asc)) in &p.category_sorts {
         out.items.push(("category_sort", order.to_string(), 0, text(&format!("{}:{}", sort_name(*sort), asc))));
+    }
+    for (source_id, rating) in &p.source_ratings {
+        out.items.push(("source_rating", source_id.clone(), 0, text(source_rating_name(*rating))));
     }
     out.fonts = p.fonts.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     out.items.sort_by(|a, b| (a.0, &a.1, a.2).cmp(&(b.0, &b.1, b.2)));
@@ -1015,6 +1035,11 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
                     && let Ok(order) = sub.parse::<i64>()
                 {
                     d.prefs.category_sorts.insert(order, (sort, asc));
+                }
+            }
+            "source_rating" => {
+                if let Some(rating) = word().as_deref().and_then(source_rating_from) {
+                    d.prefs.source_ratings.insert(sub, rating);
                 }
             }
             _ => {}
@@ -1747,6 +1772,7 @@ mod tests {
                 nsfw: Nsfw { all: true, mixed: true, library: true, updates: true, history: true, downloaded: true, sources: true, extensions: true },
                 nsfw_sources: vec!["5".into(), "6".into()],
                 mixed_sources: vec!["7".into()],
+                source_ratings: [("komga-2".into(), crate::store::SourceRating::Mixed), ("komga-3".into(), crate::store::SourceRating::Nsfw)].into(),
                 nsfw_categories: vec![2, 1],
                 library_sort: crate::store::LibrarySort::DateAdded,
                 library_group: crate::store::LibraryGroup::Tag,
@@ -2016,6 +2042,7 @@ mod tests {
         expected.prefs.export_dir.clear();
         expected.prefs.library_source_buttons = false;
         expected.prefs.hide_continue_reading = false;
+        expected.prefs.source_ratings.clear();
         expected.sync.options = Default::default();
         expected.pending_deleted_category_uids.clear();
         for l in expected.trackers.values_mut() {

@@ -1232,6 +1232,15 @@ impl DohProvider {
 
 #[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
+pub enum SourceRating {
+    #[default]
+    Normal,
+    Mixed,
+    Nsfw,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
 pub enum ContentFilter {
     Safe,
     #[default]
@@ -1622,6 +1631,9 @@ pub struct Prefs {
     /// Same, for sources in extensions that mix 18+ content in with the rest.
     #[serde(default)]
     pub mixed_sources: Vec<String>,
+    /// User-chosen per-source content rating overrides (`source_id -> rating`), taking precedence over repo flags.
+    #[serde(default)]
+    pub source_ratings: std::collections::HashMap<String, SourceRating>,
     /// Categories marked NSFW, by their `order`.
     #[serde(default)]
     pub nsfw_categories: Vec<i64>,
@@ -1832,6 +1844,7 @@ impl Default for Prefs {
             nsfw: Default::default(),
             nsfw_sources: Default::default(),
             mixed_sources: Default::default(),
+            source_ratings: Default::default(),
             nsfw_categories: Default::default(),
             library_sort: Default::default(),
             library_group: Default::default(),
@@ -1946,6 +1959,23 @@ impl Prefs {
         } else {
             self.disabled_sources.retain(|s| s != id);
         }
+    }
+
+    pub fn effective_source_rating(&self, source: &str) -> SourceRating {
+        if let Some(&rating) = self.source_ratings.get(source) {
+            return rating;
+        }
+        if self.nsfw_sources.iter().any(|s| s == source) {
+            SourceRating::Nsfw
+        } else if self.mixed_sources.iter().any(|s| s == source) {
+            SourceRating::Mixed
+        } else {
+            SourceRating::Normal
+        }
+    }
+
+    pub fn set_source_rating(&mut self, source: &str, rating: SourceRating) {
+        self.source_ratings.insert(source.to_string(), rating);
     }
 
     pub fn toggle_repo_disabled(&mut self, url: &str) {
@@ -2278,8 +2308,9 @@ impl Store {
     /// Whether series from this source stay out of `area`.
     pub fn hides(&self, area: Area, source: &str) -> bool {
         let p = &self.data.prefs;
-        let is_nsfw = p.nsfw_sources.iter().any(|s| s == source);
-        let is_mixed = p.mixed_sources.iter().any(|s| s == source);
+        let rating = p.effective_source_rating(source);
+        let is_nsfw = rating == SourceRating::Nsfw;
+        let is_mixed = rating == SourceRating::Mixed;
         let by_nsfw = p.nsfw.get(area) && (is_nsfw || (p.nsfw.mixed && is_mixed));
         let by_content = p.content_filter_installed
             && matches!(area, Area::Sources | Area::Extensions)
@@ -4653,4 +4684,33 @@ fn custom_url_validation_and_default_labels() {
 
     assert_eq!(default_link_label("https://www.anilist.co/manga/1"), "anilist.co");
     assert_eq!(default_link_label("http://localhost:8080/series"), "localhost");
+}
+
+#[cfg(test)]
+#[test]
+fn per_source_ratings_override_repo_flags_and_drive_hiding() {
+    let mut store = Store::load(std::env::temp_dir().join(format!("nano-src-rating-{}.json", std::process::id())));
+    store.data.prefs.nsfw_sources = vec!["k1".into()];
+    store.data.prefs.mixed_sources = vec!["k2".into()];
+    assert_eq!(store.data.prefs.effective_source_rating("k1"), SourceRating::Nsfw);
+    assert_eq!(store.data.prefs.effective_source_rating("k2"), SourceRating::Mixed);
+    assert_eq!(store.data.prefs.effective_source_rating("k3"), SourceRating::Normal);
+
+    // Explicitly marking a split Komga source as Mixed or 18+ (or overriding back to Normal).
+    store.data.prefs.set_source_rating("k1", SourceRating::Normal);
+    store.data.prefs.set_source_rating("k2", SourceRating::Nsfw);
+    store.data.prefs.set_source_rating("k3", SourceRating::Mixed);
+    assert_eq!(store.data.prefs.effective_source_rating("k1"), SourceRating::Normal);
+    assert_eq!(store.data.prefs.effective_source_rating("k2"), SourceRating::Nsfw);
+    assert_eq!(store.data.prefs.effective_source_rating("k3"), SourceRating::Mixed);
+
+    store.data.prefs.nsfw.library = true;
+    store.data.prefs.nsfw.mixed = true;
+    assert!(!store.hides(Area::Library, "k1"));
+    assert!(store.hides(Area::Library, "k2"));
+    assert!(store.hides(Area::Library, "k3"));
+
+    store.data.prefs.nsfw.mixed = false;
+    assert!(store.hides(Area::Library, "k2"));
+    assert!(!store.hides(Area::Library, "k3"));
 }

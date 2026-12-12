@@ -97,6 +97,7 @@ pub struct Sources {
     search: Entity<TextInput>,
     scroll: ScrollHandle,
     icons: Covers,
+    settings: Option<(Entity<crate::ext_settings::ExtSettings>, Subscription)>,
     _subs: Vec<Subscription>,
 }
 
@@ -116,8 +117,37 @@ impl Sources {
             search,
             scroll: ScrollHandle::new(),
             icons: Covers::default(),
+            settings: None,
             _subs: subs,
         }
+    }
+
+    fn open_settings(&mut self, pkg: &str, source_id: &str, cx: &mut Context<Self>) {
+        let registry = self.registry.read(cx);
+        let enabled = registry.enabled_languages(pkg, self.store.read(cx));
+        let mut infos: Vec<_> = registry.sources.iter().filter(|s| s.pkg == pkg).cloned().collect();
+        infos.sort_by_key(|s| (!enabled.contains(&s.lang), s.lang.clone(), s.name.clone()));
+        let sources: Vec<_> = infos.iter().filter_map(|s| registry.source(&s.id)).collect();
+        if sources.is_empty() {
+            return;
+        }
+        let view = cx.new(|cx| {
+            crate::ext_settings::ExtSettings::new(
+                sources,
+                enabled,
+                pkg.to_string(),
+                self.store.clone(),
+                self.registry.clone(),
+                Some(source_id),
+                cx,
+            )
+        });
+        let sub = cx.subscribe(&view, |this, _, _: &crate::ext_settings::Close, cx| {
+            this.settings = None;
+            cx.notify();
+        });
+        self.settings = Some((view, sub));
+        cx.notify();
     }
 
     fn source_icon(&self, name: &str, image: Option<Arc<gpui::RenderImage>>, size: f32) -> AnyElement {
@@ -168,6 +198,11 @@ impl Sources {
         } else {
             s.lang.to_uppercase()
         };
+        let rating_tag = match self.store.read(cx).prefs().effective_source_rating(&id) {
+            crate::store::SourceRating::Normal => "",
+            crate::store::SourceRating::Mixed => "MIXED",
+            crate::store::SourceRating::Nsfw => "18+",
+        };
         let touch = crate::density() == crate::store::Density::Touch;
         let pin_btn_h = if touch { 40. } else { 30. };
 
@@ -211,6 +246,21 @@ impl Sources {
                                 .text_size(u(10.5))
                                 .text_color(rgb(crate::theme().on_surface_variant))
                                 .child(lang_tag),
+                        )
+                    })
+                    .when(!rating_tag.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .px(u(6.))
+                                .py(u(1.))
+                                .rounded(u(4.))
+                                .border_1()
+                                .border_color(rgb(crate::theme().outline))
+                                .font_family(crate::fonts::mono())
+                                .text_size(u(10.5))
+                                .text_color(rgb(crate::theme().primary_text))
+                                .child(rating_tag),
                         )
                     }),
             );
@@ -293,6 +343,11 @@ impl Sources {
                         this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.toggle_pin(&pkg_pin)));
                     })),
             );
+            let (pkg_set, id_set) = (pkg.clone(), id.clone());
+            actions = actions.child(small_button(SharedString::from(format!("src-settings-{id}")), "Settings", false).on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.open_settings(&pkg_set, &id_set, cx);
+            })));
             let id_disable = id.clone();
             actions = actions.child(small_button(SharedString::from(format!("src-disable-{id}")), "Disable", false).on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
@@ -306,8 +361,13 @@ impl Sources {
     fn disabled_row(&mut self, s: &SourceInfo, icon_url: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
         let image = self.icons.get(&self.cache, Some(Fetch::Icon), icon_url, |this: &mut Sources| &mut this.icons, cx);
         let icon = self.source_icon(&s.name, image, 32.);
-        let id = s.id.clone();
+        let (id, pkg) = (s.id.clone(), s.pkg.clone());
         let lang_tag = if s.lang.is_empty() { String::new() } else { s.lang.to_uppercase() };
+        let rating_tag = match self.store.read(cx).prefs().effective_source_rating(&id) {
+            crate::store::SourceRating::Normal => "",
+            crate::store::SourceRating::Mixed => "MIXED",
+            crate::store::SourceRating::Nsfw => "18+",
+        };
 
         div()
             .id(SharedString::from(format!("source-disabled-{}", s.id)))
@@ -345,8 +405,29 @@ impl Sources {
                                 .text_color(rgb(crate::theme().on_surface_variant))
                                 .child(lang_tag),
                         )
+                    })
+                    .when(!rating_tag.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .px(u(6.))
+                                .py(u(1.))
+                                .rounded(u(4.))
+                                .border_1()
+                                .border_color(rgb(crate::theme().outline))
+                                .font_family(crate::fonts::mono())
+                                .text_size(u(10.5))
+                                .text_color(rgb(crate::theme().primary_text))
+                                .child(rating_tag),
+                        )
                     }),
             )
+            .child({
+                let id_set = id.clone();
+                small_button(SharedString::from(format!("src-disabled-settings-{id}")), "Settings", false).on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_settings(&pkg, &id_set, cx);
+                }))
+            })
             .child(small_button(SharedString::from(format!("src-enable-{id}")), "Enable", true).on_click(cx.listener(move |this, _, _, cx| {
                 this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.set_source_disabled(&id, false)));
             })))
@@ -525,6 +606,7 @@ impl Render for Sources {
                         gpui::px(0.),
                     )),
             )
+            .children(self.settings.as_ref().map(|(v, _)| v.clone()))
     }
 }
 

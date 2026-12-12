@@ -429,14 +429,14 @@ impl Catalog {
         let registry = self.registry.read(cx);
         let enabled = registry.enabled_languages(pkg, self.store.read(cx));
         let mut infos: Vec<_> = registry.sources.iter().filter(|s| s.pkg == pkg && site.is_none_or(|n| extensions::site_of(&s.name) == n)).cloned().collect();
-        infos.sort_by_key(|s| (!enabled.contains(&s.lang), s.lang.clone()));
+        infos.sort_by_key(|s| (!enabled.contains(&s.lang), s.lang.clone(), s.name.clone()));
         let sources: Vec<_> = infos.iter().filter_map(|s| registry.source(&s.id)).collect();
         if sources.is_empty() {
             return;
         }
         let (store, registry) = (self.store.clone(), self.registry.clone());
         let (pkg, shown) = (pkg.to_string(), enabled);
-        let view = cx.new(|cx| crate::ext_settings::ExtSettings::new(sources, shown, pkg, store, registry, cx));
+        let view = cx.new(|cx| crate::ext_settings::ExtSettings::new(sources, shown, pkg, store, registry, None, cx));
         let sub = cx.subscribe(&view, |this, _, _: &crate::ext_settings::Close, cx| {
             this.settings = None;
             cx.notify();
