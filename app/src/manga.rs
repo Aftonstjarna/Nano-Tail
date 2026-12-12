@@ -48,7 +48,7 @@ pub struct MangaView {
     chapters: Arc<Vec<Value>>,
     /// Shown from downloads alone, so only downloaded chapters list.
     local: bool,
-    /// Hidden scanlators. Until the user picks, only the main group shows.
+    /// Hidden scanlators (all groups show until the user picks filters).
     hidden: Vec<String>,
     chosen: bool,
     tags_open: bool,

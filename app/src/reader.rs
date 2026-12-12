@@ -923,7 +923,7 @@ impl Reader {
             if prefs.skip_filtered
                 && series.is_some_and(|s| {
                     let group = crate::store::scanlator(&self.chapters[i]);
-                    s.hidden_scanlators.iter().any(|h| h == group)
+                    s.hidden().iter().any(|h| h == group)
                 })
             {
                 return true;

@@ -43,7 +43,7 @@ pub struct Series {
     /// Hidden scanlators (or languages, on multi-language sources).
     #[serde(default)]
     pub hidden_scanlators: Vec<String>,
-    /// Until the user picks, only the main scanlator shows.
+    /// Whether the user has customized scanlator filters (otherwise all scanlators show).
     #[serde(default)]
     pub scanlators_chosen: bool,
     #[serde(default)]
@@ -825,12 +825,9 @@ pub fn scanlator_counts(chapters: &[Value]) -> Vec<(String, usize)> {
     groups
 }
 
-/// Before the user picks, show the group of the chapter being read, or else the biggest group.
-pub fn default_hidden(chapters: &[Value], reading_url: Option<&str>) -> Vec<String> {
-    let groups = scanlator_counts(chapters);
-    let reading = reading_url.and_then(|u| chapters.iter().find(|c| c["url"] == u)).map(scanlator);
-    let Some(keep) = reading.or(groups.first().map(|(g, _)| g.as_str())) else { return vec![] };
-    groups.iter().filter(|(g, _)| g != keep).map(|(g, _)| g.clone()).collect()
+/// Show all scanlators by default (matching Animetail/Mihon) until the user filters them.
+pub fn default_hidden(_chapters: &[Value], _reading_url: Option<&str>) -> Vec<String> {
+    vec![]
 }
 
 pub fn visible_chapters(chapters: &[Value], hidden: &[String]) -> Vec<Value> {
@@ -3704,18 +3701,21 @@ mod tests {
     }
 
     #[test]
-    fn default_filter_keeps_the_main_or_current_group() {
+    fn default_filter_shows_all_scanlators_until_chosen() {
         let ch = |url: &str, g: &str| json!({ "url": url, "scanlator": g });
-        let chapters = vec![ch("/1", "A"), ch("/2", "B"), ch("/3", "B"), ch("/4", "")];
-        assert_eq!(
-            default_hidden(&chapters, None),
-            vec!["A".to_string(), "Unknown".to_string()]
-        );
-        assert_eq!(
-            default_hidden(&chapters, Some("/1")),
-            vec!["B".to_string(), "Unknown".to_string()]
-        );
+        let chapters = vec![ch("/1", "Unknown"), ch("/2", "Official"), ch("/3", "Official"), ch("/4", "")];
+        assert!(default_hidden(&chapters, None).is_empty());
+        assert!(default_hidden(&chapters, Some("/2")).is_empty());
         assert!(default_hidden(&[], None).is_empty());
+
+        let mut s = Series::new("src".into(), "S".into(), json!({ "url": "/m" }));
+        s.chapters = Arc::new(chapters);
+        s.hidden_scanlators = vec!["Unknown".into()];
+        s.scanlators_chosen = false;
+        assert!(s.hidden().is_empty(), "legacy unchosen hidden_scanlators should not hide newer scanlators");
+
+        s.scanlators_chosen = true;
+        assert_eq!(s.hidden(), vec!["Unknown".to_string()]);
     }
 
     #[test]
