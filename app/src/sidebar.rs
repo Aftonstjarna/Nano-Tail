@@ -271,9 +271,9 @@ impl Root {
                     .flex()
                     .items_center()
                     .gap(u(8.))
-                    .when(!narrow, |d| d.pl(u(6.)).pr(u(4.)).min_w_0())
-                    .child(gpui::img("icons/logo.png").size(u(24.)).flex_none())
-                    .when(!narrow, |d| d.child(div().font_family(crate::fonts::display()).font_weight(FontWeight::BLACK).text_size(u(20.)).whitespace_nowrap().child("NANO-TAIL"))),
+                    .when(!narrow, |d| d.pl(u(8.)).pr(u(4.)).min_w_0())
+                    .child(gpui::img("icons/logo.png").size(u(22.)).flex_none())
+                    .when(!narrow, |d| d.child(div().font_family(crate::fonts::display()).font_weight(FontWeight::BLACK).text_size(u(24.)).whitespace_nowrap().child("NANO-TAIL"))),
             )
             .child(
                 div()
