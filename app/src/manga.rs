@@ -1054,7 +1054,7 @@ impl MangaView {
     fn item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         match self.items.get(ix).copied() {
             Some(Item::Hero) => self.hero(cx),
-            Some(Item::Bar) => self.bar(cx),
+            Some(Item::Bar) => self.bar(false, cx),
             Some(Item::Header) => div()
                 .w_full()
                 .px(u(crate::panel_pad()))
@@ -1209,7 +1209,7 @@ impl MangaView {
         }
     }
 
-    fn bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn bar(&mut self, single_row: bool, cx: &mut Context<Self>) -> AnyElement {
         if self.selecting {
             let n = self.selected.len();
             let small = crate::catalog::small_button;
@@ -1289,8 +1289,16 @@ impl MangaView {
             }
             buttons.push(small("sel-done", "Done", true).on_click(cx.listener(|this, _, _, cx| this.end_selection(cx))).into_any_element());
             return div()
+                .flex_none()
                 .w_full()
                 .px(u(crate::panel_pad()))
+                .when(single_row, |d| {
+                    d.pt(u(14.))
+                        .pb(u(12.))
+                        .border_b_1()
+                        .border_color(rgb(crate::theme().outline_variant))
+                        .bg(rgb(crate::theme().background))
+                })
                 .child(
                     div()
                         .w_full()
@@ -1318,6 +1326,7 @@ impl MangaView {
         }));
         let sort = div()
             .id("sort-chapters")
+            .flex_none()
             .h(u(40.))
             .px(u(16.))
             .rounded(u(20.))
@@ -1325,6 +1334,7 @@ impl MangaView {
             .border_color(rgb(crate::theme().outline))
             .flex()
             .items_center()
+            .whitespace_nowrap()
             .text_size(u(13.))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(crate::theme().surface_container_high)))
@@ -1333,19 +1343,52 @@ impl MangaView {
                 this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.chapters_oldest_first = !oldest_first));
                 this.list.remeasure();
             }));
-        div()
-            .w_full()
-            .px(u(crate::panel_pad()))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(div().w_full().flex().items_end().gap_4().child(div().flex_1().min_w_0().child(heading("Chapters", note))).child(div().flex().items_end().gap(u(8.)).children(download).child(sort).child(select)))
-                    .child(div().w_full().flex().items_center().gap(u(8.)).child(div().flex_1().min_w_0().child(self.search.clone())).children(picker)),
-            )
-            .into_any_element()
+        if single_row {
+            div()
+                .flex_none()
+                .w_full()
+                .px(u(crate::panel_pad()))
+                .pt(u(18.))
+                .pb(u(12.))
+                .border_b_1()
+                .border_color(rgb(crate::theme().outline_variant))
+                .bg(rgb(crate::theme().background))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(u(10.))
+                        .child(div().flex_none().child(heading("Chapters", note)))
+                        .child(div().flex_1().min_w(u(120.)).child(self.search.clone()))
+                        .child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap(u(8.))
+                                .children(picker)
+                                .children(download)
+                                .child(sort)
+                                .child(select),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .w_full()
+                .px(u(crate::panel_pad()))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(div().w_full().flex().items_end().gap_4().child(div().flex_1().min_w_0().child(heading("Chapters", note))).child(div().flex().items_end().gap(u(8.)).children(download).child(sort).child(select)))
+                        .child(div().w_full().flex().items_center().gap(u(8.)).child(div().flex_1().min_w_0().child(self.search.clone())).children(picker)),
+                )
+                .into_any_element()
+        }
     }
 
     fn scanlator_menu(&mut self, groups: &[(String, usize)], cx: &mut Context<Self>) -> AnyElement {
@@ -1358,8 +1401,9 @@ impl MangaView {
         };
         let button = div()
             .id("scanlators")
+            .flex_none()
             .h(u(40.))
-            .max_w(u(280.))
+            .max_w(u(200.))
             .px(u(16.))
             .rounded(u(20.))
             .border_1()
@@ -1926,7 +1970,7 @@ impl Render for MangaView {
         });
         if two_pane {
             let hero = self.hero(cx);
-            let bar = self.bar(cx);
+            let bar = self.bar(true, cx);
             let this = cx.entity();
             div()
                 .relative()
@@ -1950,8 +1994,7 @@ impl Render for MangaView {
                                 .overflow_y_scroll()
                                 .track_scroll(&self.info_scroll)
                                 .pb(u(24.))
-                                .child(hero)
-                                .child(bar),
+                                .child(hero),
                         )
                         .child(crate::scrollbar::vertical(
                             "manga-info-sb",
@@ -1965,13 +2008,23 @@ impl Render for MangaView {
                         .flex_1()
                         .min_w_0()
                         .h_full()
-                        .pb(u(24.))
-                        .child(list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
-                        .child(crate::scrollbar::vertical(
-                            "manga-chapters-sb",
-                            crate::scrollbar::ScrollTarget::List(self.list.clone()),
-                            px(0.),
-                        )),
+                        .flex()
+                        .flex_col()
+                        .child(bar)
+                        .child(
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .pb(u(24.))
+                                .child(list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
+                                .child(crate::scrollbar::vertical(
+                                    "manga-chapters-sb",
+                                    crate::scrollbar::ScrollTarget::List(self.list.clone()),
+                                    px(0.),
+                                )),
+                        ),
                 )
                 .children(menu)
                 .children(tracking)
