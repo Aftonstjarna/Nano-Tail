@@ -275,6 +275,9 @@ pub fn heading(title: &str, note: impl Into<SharedString>) -> impl IntoElement {
 pub fn pill(id: &'static str, label: impl Into<SharedString>, primary: bool) -> gpui::Stateful<gpui::Div> {
     let d = div()
         .id(id)
+        .min_w_0()
+        .max_w_full()
+        .overflow_hidden()
         .h(u(44.))
         .px(u(20.))
         .rounded(u(22.))
@@ -282,7 +285,7 @@ pub fn pill(id: &'static str, label: impl Into<SharedString>, primary: bool) -> 
         .items_center()
         .gap_3()
         .cursor_pointer()
-        .child(label.into());
+        .child(div().min_w_0().truncate().child(label.into()));
     if primary {
         d.bg(rgb(crate::theme().primary)).text_color(rgb(crate::theme().background)).font_weight(FontWeight::SEMIBOLD).hover(|s| s.bg(rgb(crate::theme().primary_text)))
     } else {
