@@ -1051,6 +1051,18 @@ impl Render for Settings {
                 .child(source_buttons_chip("lib-source-btns-off", "Off", false, self.store.clone()))
                 .child(source_buttons_chip("lib-source-btns-on", "On", true, self.store.clone())),
         );
+        let hide_continue_reading = self.store.read(cx).prefs().hide_continue_reading;
+        let continue_chip = |id: &'static str, label: &'static str, hide: bool, store: Entity<Store>| {
+            small_button(id, label, hide_continue_reading == hide)
+                .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.hide_continue_reading = hide)))
+        };
+        let continue_reading_row = row(
+            "Continue reading bar",
+            "Show recently read series at the top of the Library.".into(),
+            div()
+                .child(continue_chip("lib-continue-off", "Off", true, self.store.clone()))
+                .child(continue_chip("lib-continue-on", "On", false, self.store.clone())),
+        );
         let interval = self.store.read(cx).prefs().library_update_interval_hours;
         let interval_chip = |id: &'static str, label: &'static str, value: i64, store: Entity<Store>| {
             small_button(id, label, interval == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.library_update_interval_hours = value)))
@@ -4396,6 +4408,7 @@ impl Render for Settings {
                     ("display mode grid list compact comfortable cover only", library_display_row.into_any_element()),
                     ("cover badges unread downloaded local language", library_badges_row.into_any_element()),
                     ("source buttons library header continue reading shortcuts", library_source_buttons_row.into_any_element()),
+                    ("continue reading bar shelf hide show recent library", continue_reading_row.into_any_element()),
                 ],
             )
         } else {

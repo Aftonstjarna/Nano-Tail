@@ -1656,6 +1656,9 @@ pub struct Prefs {
     /// Shows quick source buttons in the Library header beside the series and unread count.
     #[serde(default)]
     pub library_source_buttons: bool,
+    /// Hides the Continue Reading bar at the top of the Library.
+    #[serde(default)]
+    pub hide_continue_reading: bool,
     /// Pauses history, read marks, and tracker syncing across all sources.
     #[serde(default)]
     pub incognito: bool,
@@ -1840,6 +1843,7 @@ impl Default for Prefs {
             library_display_mode: Default::default(),
             library_badges: Default::default(),
             library_source_buttons: false,
+            hide_continue_reading: false,
             incognito: Default::default(),
             disabled_sources: Default::default(),
             disabled_repos: Default::default(),

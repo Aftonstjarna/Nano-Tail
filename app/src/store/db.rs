@@ -515,6 +515,7 @@ fn settings(d: &Data) -> Settings {
             ("library_badges.local", flag(p.library_badges.local)),
             ("library_badges.language", flag(p.library_badges.language)),
             ("library_source_buttons", flag(p.library_source_buttons)),
+            ("hide_continue_reading", flag(p.hide_continue_reading)),
             ("migrate_skip_chapters", flag(p.migrate_skip_chapters)),
             ("migrate_skip_categories", flag(p.migrate_skip_categories)),
             ("migrate_delete_downloads", flag(p.migrate_delete_downloads)),
@@ -884,6 +885,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.library_badges.local = on("library_badges.local", p.library_badges.local);
     p.library_badges.language = on("library_badges.language", p.library_badges.language);
     p.library_source_buttons = on("library_source_buttons", p.library_source_buttons);
+    p.hide_continue_reading = on("hide_continue_reading", p.hide_continue_reading);
     p.migrate_skip_chapters = on("migrate_skip_chapters", p.migrate_skip_chapters);
     p.migrate_skip_categories = on("migrate_skip_categories", p.migrate_skip_categories);
     p.migrate_delete_downloads = on("migrate_delete_downloads", p.migrate_delete_downloads);
@@ -1772,6 +1774,7 @@ mod tests {
                     language: true,
                 },
                 library_source_buttons: true,
+                hide_continue_reading: true,
             },
             sync: Config {
                 host: "http://sync".into(),
@@ -2012,6 +2015,7 @@ mod tests {
         expected.prefs.long_tap_menu = true;
         expected.prefs.export_dir.clear();
         expected.prefs.library_source_buttons = false;
+        expected.prefs.hide_continue_reading = false;
         expected.sync.options = Default::default();
         expected.pending_deleted_category_uids.clear();
         for l in expected.trackers.values_mut() {

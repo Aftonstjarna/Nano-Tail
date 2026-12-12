@@ -1192,10 +1192,12 @@ impl Library {
     }
 
     fn shelf(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let show_continue = !self.store.read(cx).prefs().hide_continue_reading;
         let avail = self.width / crate::zoom() - 2. * crate::page_pad();
         let n = ((avail + 14.) / 314.).floor().clamp(1., 3.) as usize;
         let w = (avail - 14. * (n - 1) as f32) / n as f32;
-        let cards: Vec<AnyElement> = self.shelf.clone().into_iter().take(CONTINUE_READING_SIZE).map(|ix| {
+        let cards: Vec<AnyElement> = if show_continue {
+            self.shelf.clone().into_iter().take(CONTINUE_READING_SIZE).map(|ix| {
             let image = self.cover_of(ix, cx);
             let s = &self.series[ix];
             let p = s.progress.clone().unwrap_or_else(|| unreachable!());
@@ -1315,7 +1317,10 @@ impl Library {
                 .on_click(cx.listener(move |this, _, _, cx| this.resume(ix, None, cx)))
                 .into_any_element()
             })
-            .collect();
+            .collect()
+        } else {
+            vec![]
+        };
 
         let undo_count = self.undo_count;
 
@@ -3399,7 +3404,8 @@ impl Render for Library {
                 start = end;
             }
         } else {
-            let shape = (!self.shelf.is_empty(), undo_count > 0);
+            let show_continue = !self.store.read(cx).prefs().hide_continue_reading;
+            let shape = (show_continue && !self.shelf.is_empty(), undo_count > 0);
             if self.shelf_shape != shape {
                 self.shelf_shape = shape;
                 self.list.remeasure();
