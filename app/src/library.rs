@@ -549,6 +549,28 @@ fn is_suggestive_or_ecchi(series: &Series) -> bool {
     }
 }
 
+fn count_tab_entries(series: &[Series], matching: &[bool], shelves: &[crate::store::Category]) -> (usize, usize, Vec<usize>) {
+    let mut all = 0;
+    let mut default = 0;
+    let mut counts = vec![0; shelves.len()];
+    for (s, &ok) in series.iter().zip(matching.iter()) {
+        if !ok {
+            continue;
+        }
+        all += 1;
+        if s.categories.is_empty() {
+            default += 1;
+        } else {
+            for (idx, shelf) in shelves.iter().enumerate() {
+                if s.categories.contains(&shelf.order) {
+                    counts[idx] += 1;
+                }
+            }
+        }
+    }
+    (all, default, counts)
+}
+
 /// The three tri-state choices, in order: Any (Ignore), Only (Include), Not (Exclude).
 const TRI_CHOICES: [(TriState, &str); 3] = [
     (TriState::Ignore, "Any"),
@@ -1565,14 +1587,28 @@ impl Library {
             .into_any_element()
     }
 
+    fn matches_filters(&self, i: usize, filters: LibraryFilters, query: &str) -> bool {
+        let s = &self.series[i];
+        matches_library_query(s, query)
+            && filters.downloaded.allows(self.downloaded_counts.get(i).copied().unwrap_or(0) > 0)
+            && filters.unread.allows(self.stats.get(i).is_some_and(|st| st.unread > 0))
+            && filters.started.allows(s.progress.is_some())
+            && filters.bookmarked.allows(!s.bookmarks.is_empty())
+            && filters.completed.allows(s.manga["status"].as_i64() == Some(2))
+            && filters.tracked.allows(!s.tracks.is_empty())
+            && filters.suggestive.allows(is_suggestive_or_ecchi(s))
+    }
+
     fn tabs(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let library = &self.series[..self.library_len.min(self.series.len())];
-        let default_count = library.iter().filter(|s| s.categories.is_empty()).count();
-        let counts: Vec<usize> = self.shelves.iter().map(|c| library.iter().filter(|s| s.categories.contains(&c.order)).count()).collect();
+        let len = self.library_len.min(self.series.len());
+        let filters = self.store.read(cx).prefs().library_filters;
+        let query = self.search.read(cx).text.trim().to_string();
+        let matching: Vec<bool> = (0..len).map(|i| self.matches_filters(i, filters, &query)).collect();
+        let (all_count, default_count, counts) = count_tab_entries(&self.series[..len], &matching, &self.shelves);
         let mut tabs: Vec<gpui::Stateful<Div>> = Vec::with_capacity(self.tab_order.len());
         for (slot, &tab_id) in self.tab_order.iter().enumerate() {
             let (label, count, active_order) = if tab_id == crate::store::ALL_CATEGORY {
-                ("All".to_string(), self.library_len, None)
+                ("All".to_string(), all_count, None)
             } else if tab_id == crate::store::DEFAULT_CATEGORY {
                 ("Default".to_string(), default_count, Some(crate::store::DEFAULT_CATEGORY))
             } else if let Some(idx) = self.shelves.iter().position(|c| c.order == tab_id) {
@@ -3181,17 +3217,7 @@ impl Render for Library {
             self.dial_labels = Some((labels, at));
             let mut shown: Vec<usize> = (0..self.library_len)
                 .filter(|&i| self.category.is_none_or(|o| crate::store::in_category(&self.series[i].categories, o)))
-                .filter(|&i| matches_library_query(&self.series[i], &query))
-                .filter(|&i| {
-                    let s = &self.series[i];
-                    filters.downloaded.allows(self.downloaded_counts[i] > 0)
-                        && filters.unread.allows(self.stats[i].unread > 0)
-                        && filters.started.allows(s.progress.is_some())
-                        && filters.bookmarked.allows(!s.bookmarks.is_empty())
-                        && filters.completed.allows(s.manga["status"].as_i64() == Some(2))
-                        && filters.tracked.allows(!s.tracks.is_empty())
-                        && filters.suggestive.allows(is_suggestive_or_ecchi(s))
-                })
+                .filter(|&i| self.matches_filters(i, filters, &query))
                 .collect();
             match sort {
                 LibrarySort::LastRead => {
@@ -3783,6 +3809,31 @@ mod tests {
             assert!(!TriState::Include.allows(super::is_suggestive_or_ecchi(&s)));
             assert!(TriState::Exclude.allows(super::is_suggestive_or_ecchi(&s)));
         }
+    }
+
+    #[test]
+    fn count_tab_entries_reflects_active_filters() {
+        use crate::store::{Category, Series};
+        let make = |url: &str, cats: Vec<i64>| {
+            let mut s = Series::new("1".into(), "S".into(), serde_json::json!({ "url": url, "title": url }));
+            s.categories = cats;
+            s
+        };
+        let cat = |order: i64, name: &str| Category { name: name.into(), order, flags: 0, uid: 0, version: 0 };
+        let series = vec![
+            make("/def", vec![]),
+            make("/a", vec![0]),
+            make("/ab", vec![0, 1]),
+            make("/b", vec![1]),
+        ];
+        let shelves = vec![cat(0, "Action"), cat(1, "Drama")];
+
+        // Unfiltered counts
+        assert_eq!(super::count_tab_entries(&series, &[true, true, true, true], &shelves), (4, 1, vec![2, 2]));
+        // Filtered counts: Drama drops to 0 when only /def and /a match
+        assert_eq!(super::count_tab_entries(&series, &[true, true, false, false], &shelves), (2, 1, vec![1, 0]));
+        // Multi-category series /ab increments both shelves
+        assert_eq!(super::count_tab_entries(&series, &[false, false, true, false], &shelves), (1, 0, vec![1, 1]));
     }
 }
 
