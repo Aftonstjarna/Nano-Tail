@@ -2,12 +2,9 @@
 
 use crate::store::SyncStatus;
 use crate::*;
-use gpui::{Animation, AnimationExt, StyledImage};
+use gpui::{Animation, AnimationExt};
 
 struct Tip(SharedString);
-
-/// The source being dragged, and whether it is in the pinned group
-struct Dragged(String, bool);
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -97,19 +94,6 @@ impl Reflow {
     }
 }
 
-fn grip() -> impl IntoElement {
-    let dots = || div().flex().flex_col().gap(u(2.)).children((0..3).map(|_| div().size(u(2.)).rounded(u(1.)).bg(rgb(crate::theme().on_surface_faint))));
-    div()
-        .flex_none()
-        .flex()
-        .gap(u(2.))
-        .cursor(gpui::CursorStyle::OpenHand)
-        .opacity(0.35)
-        .group_hover("source-row", |s| s.opacity(1.))
-        .child(dots())
-        .child(dots())
-}
-
 fn ja(text: &'static str, icon: &'static str, on: bool, narrow: bool, icons: bool) -> AnyElement {
     let color = if on { crate::theme().on_surface } else if narrow { crate::theme().on_surface_variant } else { crate::theme().on_surface_faint };
     let slot = div()
@@ -142,61 +126,13 @@ impl Root {
         cx.notify();
     }
 
-    fn pin_menu(&self, source_id: String, pkg: String, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) -> AnyElement {
-        let text = if self.store.read(cx).prefs().pinned.contains(&pkg) { "Unpin" } else { "Pin to top" };
-        let row = |id: &'static str, label: &'static str| {
-            div().id(id).px(u(12.)).py(u(7.)).rounded(u(6.)).text_size(u(13.)).cursor_pointer().hover(|s| s.bg(rgb(crate::theme().surface_container_highest))).child(label)
-        };
-        let is_local = source_id == crate::local::ID;
-        let menu = div()
-            .id("pin-menu")
-            .occlude()
-            .w(u(160.))
-            .p(u(5.))
-            .rounded(u(10.))
-            .border_1()
-            .border_color(rgb(crate::theme().outline))
-            .bg(rgb(crate::theme().surface_container_high))
-            .shadow_lg()
-            .child(row("pin-toggle", text).on_click(cx.listener(move |this, _, _, cx| {
-                this.pin_menu = None;
-                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.toggle_pin(&pkg)));
-                cx.notify();
-            })))
-            .when(!is_local, |d| {
-                d.child(row("src-disable", "Disable source").on_click(cx.listener(move |this, _, _, cx| {
-                    this.pin_menu = None;
-                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.set_source_disabled(&source_id, true)));
-                    cx.notify();
-                })))
-            })
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.pin_menu = None;
-                cx.notify();
-            }));
-        gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(u(8.)).child(menu)).with_priority(2).into_any_element()
-    }
-
     pub(crate) fn sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let narrow = self.store.read(cx).prefs().sidebar_collapsed;
         let tab_icons = self.store.read(cx).prefs().sidebar_icons;
         let in_screen = self.migrate.is_none();
-        let sources = self.registry.read(cx).browsable(self.store.read(cx));
-        let registry = self.registry.read(cx);
-        let mut icon_urls: std::collections::HashMap<String, String> = registry.index.iter().flat_map(|i| i.iter()).map(|e| (e.pkg.clone(), e.icon_url.clone())).collect();
-        for (pkg, icon) in &registry.icons {
-            icon_urls.entry(pkg.clone()).or_insert_with(|| icon.clone());
-        }
-        let icons: Vec<Option<std::sync::Arc<gpui::RenderImage>>> = sources
-            .iter()
-            .map(|s| {
-                let url = icon_urls.get(&s.pkg).filter(|u| !u.is_empty());
-                self.icons.get(&self.cache, Some(crate::covers::Fetch::Icon), url.map(String::as_str), |r: &mut Root| &mut r.icons, cx)
-            })
-            .collect();
         let updates_badge = if self.store.read(cx).prefs().hide_updates_badge { 0 } else { self.updates_count };
         let nav = |tab: Tab, jp: &'static str, icon: &'static str, en: &'static str, badge: usize, cx: &mut Context<Self>| {
-            let on = in_screen && self.tab == tab;
+            let on = in_screen && (self.tab == tab || (tab == Tab::Sources && self.tab == Tab::Browse));
             let mut row = item(en, ja(jp, icon, on, narrow, tab_icons), en.into(), on, narrow);
             if badge > 0 {
                 let text = if badge > 99 { "99+".to_string() } else { badge.to_string() };
@@ -223,121 +159,6 @@ impl Root {
             }
             row.on_click(cx.listener(move |this, _, window, cx| this.show(tab, window, cx)))
         };
-
-        let browsing = in_screen && self.tab == Tab::Browse;
-        let current = self.browse.read(cx).source_id().map(str::to_string);
-        let order: Vec<String> = sources.iter().map(|s| s.id.clone()).collect();
-        let pins = self.store.read(cx).prefs().pinned.clone();
-        let pinned = sources.iter().filter(|s| pins.contains(&s.pkg)).count();
-        let divided = pinned > 0 && pinned < sources.len();
-        let divider_h = if narrow { 13. } else { 34. };
-        let keys: Vec<(String, String)> = sources.iter().map(|s| (s.id.clone(), s.pkg.clone())).collect();
-        let mut y = 0.;
-        let mut at = vec![];
-        for (i, (id, _)) in keys.iter().enumerate() {
-            if divided && i == pinned {
-                at.push((String::new(), y));
-                y += divider_h + 2.;
-            }
-            at.push((id.clone(), y));
-            y += crate::touch_target() + 2.;
-        }
-        self.side_moves.step(&pins, at);
-        let mut source_rows: Vec<AnyElement> = sources
-            .into_iter()
-            .zip(icons)
-            .map(|(s, icon)| {
-                let on = browsing && current.as_deref() == Some(s.id.as_str());
-                let initial = s.name.chars().next().unwrap_or('?').to_uppercase().to_string();
-                let short = match (narrow, icon) {
-                    (true, icon) => div()
-                        .flex_none()
-                        .size(u(24.))
-                        .rounded(u(12.))
-                        .overflow_hidden()
-                        .border_1()
-                        .border_color(rgb(if on { crate::theme().primary } else { crate::theme().outline }))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(u(11.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(if on { crate::theme().on_surface } else { crate::theme().on_surface_variant }))
-                        .map(|d| match icon {
-                            Some(image) => d.child(gpui::img(image).size_full().object_fit(gpui::ObjectFit::Cover)),
-                            None => d.child(initial),
-                        })
-                        .into_any_element(),
-                    (false, Some(image)) => div()
-                        .flex_none()
-                        .size(u(18.))
-                        .rounded(u(4.))
-                        .overflow_hidden()
-                        .border_1()
-                        .border_color(rgb(if on { crate::theme().primary } else { crate::theme().outline }))
-                        .child(gpui::img(image).size_full().object_fit(gpui::ObjectFit::Cover))
-                        .into_any_element(),
-                    (false, None) => div().flex_none().size(u(6.)).rounded(u(3.)).bg(rgb(if on { crate::theme().primary } else { crate::theme().outline })).into_any_element(),
-                };
-                let name = if s.lang.is_empty() || s.lang == "all" || s.lang == "en" { s.name.clone() } else { format!("{} · {}", s.name, s.lang) };
-                let id = s.id.clone();
-                let name: SharedString = name.into();
-                let (grab, target, ids) = (s.id.clone(), s.id.clone(), order.clone());
-                let (here, line) = (s.id.clone(), order.clone());
-                let (pin, pkg) = (pins.contains(&s.pkg), s.pkg.clone());
-                let (rc_id, lp_id, lp_pkg) = (s.id.clone(), s.id.clone(), pkg.clone());
-                item(SharedString::from(format!("side-{}", s.id)), short, name.clone(), on, narrow)
-                    .relative()
-                    .group("source-row")
-                    .when(!narrow, |d| d.child(grip()))
-                    .on_drag(Dragged(grab, pin), move |_, _, _, cx| cx.new(|_| Tip(name.clone())))
-                    .drag_over::<Dragged>(move |d, from, _, _| {
-                        let at = |id: &str| line.iter().position(|i| i == id);
-                        if from.0 == here || from.1 != pin {
-                            d
-                        } else if at(&from.0) < at(&here) {
-                            d.border_b_2().border_color(rgb(crate::theme().primary))
-                        } else {
-                            d.border_t_2().border_color(rgb(crate::theme().primary))
-                        }
-                    })
-                    .on_drop(cx.listener(move |this, from: &Dragged, _, cx| {
-                        if from.1 != pin {
-                            return;
-                        }
-                        let mut ids = ids.clone();
-                        let (Some(a), Some(b)) = (ids.iter().position(|i| *i == from.0), ids.iter().position(|i| *i == target)) else { return };
-                        let moved = ids.remove(a);
-                        ids.insert(b, moved);
-                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.source_order = ids));
-                    }))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.show(Tab::Browse, window, cx);
-                        this.browse.update(cx, |b, cx| b.select(&id, cx));
-                    }))
-                    .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
-                        this.pin_menu = Some((rc_id.clone(), pkg.clone(), ev.position));
-                        cx.notify();
-                    }))
-                    .child(crate::long_press_target(cx.listener(move |this, ev: &gpui::LongPressEvent, _, cx| {
-                        this.pin_menu = Some((lp_id.clone(), lp_pkg.clone(), ev.start_position));
-                        cx.notify();
-                    })))
-                    .into_any_element()
-            })
-            .collect();
-        source_rows = source_rows.into_iter().zip(&keys).map(|(row, (id, pkg))| self.side_moves.slide(id, pkg, crate::theme().surface_container, row)).collect();
-        if divided {
-            let divider = div().flex_none().h(u(divider_h)).map(|d| {
-                if narrow {
-                    d.flex().items_center().px(u(10.)).child(div().w_full().h(gpui::px(1.)).bg(rgb(crate::theme().outline_variant)))
-                } else {
-                    d.pt(u(12.)).child(label("Sources"))
-                }
-            });
-            source_rows.insert(pinned, self.side_moves.slide("", "", crate::theme().surface_container, divider.into_any_element()));
-        }
-        let pin_menu = self.pin_menu.clone().map(|(id, pkg, at)| self.pin_menu(id, pkg, at, cx));
 
         struct SyncButton {
             icon: &'static str,
@@ -499,42 +320,10 @@ impl Root {
                     .child(nav(Tab::Library, "書庫", "icons/nav-library.svg", "Library", 0, cx))
                     .child(nav(Tab::Updates, "新着", "icons/nav-updates.svg", "Updates", updates_badge, cx))
                     .child(nav(Tab::History, "履歴", "icons/nav-history.svg", "History", 0, cx))
-                    .child(nav(Tab::Saved, "取得", "icons/nav-downloaded.svg", "Downloaded", 0, cx)),
+                    .child(nav(Tab::Saved, "取得", "icons/nav-downloaded.svg", "Downloaded", 0, cx))
+                    .child(nav(Tab::Sources, "出典", "icons/nav-sources.svg", "Sources", 0, cx)),
             )
-            .when(source_rows.is_empty(), |d| d.child(div().flex_1()))
-            .when(!source_rows.is_empty(), |d| {
-                d.child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .flex_col()
-                        .when(!narrow, |d| d.child(label(if pinned > 0 { "PINNED" } else { "SOURCES" })))
-                        .child(
-                            div()
-                                .relative()
-                                .flex_1()
-                                .min_h_0()
-                                .child(
-                                    div()
-                                        .id("side-sources")
-                                        .size_full()
-                                        .overflow_y_scroll()
-                                        .track_scroll(&self.sources_scroll)
-                                        .when(!narrow, |d| d.pr(u(12.)))
-                                        .flex()
-                                        .flex_col()
-                                        .gap(u(2.))
-                                        .children(source_rows),
-                                )
-                                .child(crate::scrollbar::vertical(
-                                    "side-sources-sb",
-                                    crate::scrollbar::ScrollTarget::Handle(self.sources_scroll.clone()),
-                                    gpui::px(0.),
-                                )),
-                        ),
-                )
-            })
+            .child(div().flex_1())
             .child(
                 div()
                     .flex()
@@ -679,7 +468,6 @@ impl Root {
                     .child(incognito_btn)
                     .children(sync_btn)
             })
-            .children(pin_menu)
             .with_animation(("sidebar", self.sidebar_moves), Animation::new(SLIDE).with_easing(gpui::ease_out_quint()), move |d, t| {
                 let w = from + (to - from) * t;
                 set_sidebar_width(w);

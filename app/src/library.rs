@@ -13,7 +13,7 @@ use gpui::{AnimationExt, App, ClickEvent, Div, MouseButton, MouseDownEvent, Pixe
 use crate::{Source, heading, pill};
 use gpui::{
     AnyElement, AppContext, Context, Entity, EventEmitter, SharedString, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div, list,
+    ParentElement, Render, StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, div, list,
     prelude::FluentBuilder, relative, rgb,
     ScrollHandle, point
 };
@@ -586,6 +586,8 @@ pub struct Library {
     registry: Entity<Registry>,
     cache: Entity<ImageCache>,
     covers: Covers,
+    source_icons: Covers,
+    source_buttons_seen: (bool, Vec<String>),
     list: ListState,
     /// The list caches row heights, so re-measure after a zoom change.
     zoom_seen: f32,
@@ -671,6 +673,7 @@ pub struct Library {
 impl EventEmitter<OpenManga> for Library {}
 impl EventEmitter<Resume> for Library {}
 impl EventEmitter<GoBrowse> for Library {}
+impl EventEmitter<crate::sources::OpenSource> for Library {}
 
 /// Slides a sideways row of cards by one card. Dropping the task stops the slide.
 pub(crate) fn page_shelf<V: 'static>(handle: ScrollHandle, dir: i32, cx: &mut Context<V>) -> Option<Task<()>> {
@@ -823,6 +826,8 @@ impl Library {
             registry,
             cache,
             covers: Covers::default(),
+            source_icons: Covers::default(),
+            source_buttons_seen: (false, vec![]),
             zoom_seen: 0.,
             list: ListState::new(0, ListAlignment::Top, u(800.)),
             items: vec![],
@@ -1007,7 +1012,79 @@ impl Library {
                     };
                     return div().px(u(crate::page_pad())).pt(u(32.)).child(heading("Updates", note)).into_any_element();
                 }
-                div().px(u(crate::page_pad())).pt(u(32.)).child(heading("Library", note)).into_any_element()
+                let show_sources = self.store.read(cx).prefs().library_source_buttons;
+                let source_buttons: Vec<AnyElement> = if show_sources {
+                    let (sources, icon_map) = {
+                        let registry = self.registry.read(cx);
+                        let store = self.store.read(cx);
+                        (registry.browsable(store), crate::sources::icon_urls(registry))
+                    };
+                    let touch = crate::density() == crate::store::Density::Touch;
+                    sources
+                        .into_iter()
+                        .map(|s| {
+                            let url = icon_map.get(&s.pkg).filter(|u| !u.is_empty()).map(String::as_str);
+                            let image = self.source_icons.get(&self.cache, Some(Fetch::Icon), url, |l: &mut Library| &mut l.source_icons, cx);
+                            let initial = s.name.chars().next().unwrap_or('?').to_uppercase().to_string();
+                            let icon = div()
+                                .flex_none()
+                                .size(u(16.))
+                                .rounded(u(4.))
+                                .overflow_hidden()
+                                .bg(rgb(crate::theme().surface_container_high))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(u(9.5))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(crate::theme().on_surface_variant))
+                                .map(|d| match image {
+                                    Some(image) => d.child(gpui::img(image).size_full().object_fit(gpui::ObjectFit::Cover)),
+                                    None => d.child(initial),
+                                });
+                            let id = s.id.clone();
+                            let label = crate::sources::display_name(&s);
+                            div()
+                                .id(SharedString::from(format!("lib-src-{id}")))
+                                .flex_none()
+                                .h(u(if touch { 36. } else { 30. }))
+                                .px(u(10.))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(rgb(crate::theme().outline))
+                                .bg(rgb(crate::theme().surface_container))
+                                .flex()
+                                .items_center()
+                                .gap(u(6.))
+                                .cursor_pointer()
+                                .hover(|st| st.bg(rgb(crate::theme().surface_container_high)).border_color(rgb(crate::theme().primary)))
+                                .child(icon)
+                                .child(div().text_size(u(12.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(crate::theme().body)).child(label))
+                                .on_click(cx.listener(move |_, _, _, cx| cx.emit(crate::sources::OpenSource { id: id.clone(), latest: false })))
+                                .into_any_element()
+                        })
+                        .collect()
+                } else {
+                    vec![]
+                };
+                let header = if source_buttons.is_empty() {
+                    heading("Library", note).into_any_element()
+                } else {
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(u(12.))
+                        .child(div().flex_none().child(heading("Library", note)))
+                        .child(div().flex().flex_wrap().items_center().gap(u(6.)).children(source_buttons))
+                        .into_any_element()
+                };
+                div()
+                    .px(u(crate::page_pad()))
+                    .pt(u(32.))
+                    .child(header)
+                    .into_any_element()
             }
             Some(Item::Shelf) => self.shelf(cx),
             Some(Item::UpdatesControls) => self.updates_controls(cx),
@@ -3064,6 +3141,21 @@ impl Render for Library {
         if self.zoom_seen != crate::zoom() {
             self.zoom_seen = crate::zoom();
             self.controls_h = u(64.);
+            self.relayout = true;
+        }
+        let source_buttons_key = {
+            let s = self.store.read(cx);
+            let show = !self.updates_page && s.prefs().library_source_buttons;
+            let ids = if show {
+                self.registry.read(cx).browsable(s).into_iter().map(|src| src.id).collect()
+            } else {
+                vec![]
+            };
+            (show, ids)
+        };
+        if self.source_buttons_seen != source_buttons_key {
+            self.source_buttons_seen = source_buttons_key;
+            self.list.remeasure();
             self.relayout = true;
         }
         let width = crate::content_width(window);

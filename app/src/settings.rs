@@ -1039,6 +1039,18 @@ impl Render for Settings {
                 .child(badge_chip("lib-badge-local", "Local", badges.local, |b| b.local = !b.local, self.store.clone()))
                 .child(badge_chip("lib-badge-language", "Language", badges.language, |b| b.language = !b.language, self.store.clone())),
         );
+        let source_buttons_on = self.store.read(cx).prefs().library_source_buttons;
+        let source_buttons_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
+            small_button(id, label, source_buttons_on == value)
+                .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.library_source_buttons = value)))
+        };
+        let library_source_buttons_row = row(
+            "Source buttons in Library",
+            "Show quick source buttons above Continue Reading beside the series and unread count.".into(),
+            div()
+                .child(source_buttons_chip("lib-source-btns-off", "Off", false, self.store.clone()))
+                .child(source_buttons_chip("lib-source-btns-on", "On", true, self.store.clone())),
+        );
         let interval = self.store.read(cx).prefs().library_update_interval_hours;
         let interval_chip = |id: &'static str, label: &'static str, value: i64, store: Entity<Store>| {
             small_button(id, label, interval == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.library_update_interval_hours = value)))
@@ -4383,6 +4395,7 @@ impl Render for Settings {
                 vec![
                     ("display mode grid list compact comfortable cover only", library_display_row.into_any_element()),
                     ("cover badges unread downloaded local language", library_badges_row.into_any_element()),
+                    ("source buttons library header continue reading shortcuts", library_source_buttons_row.into_any_element()),
                 ],
             )
         } else {

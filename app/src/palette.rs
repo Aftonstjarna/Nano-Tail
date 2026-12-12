@@ -76,6 +76,7 @@ impl Root {
         let pages = [
             ("Library", Go::Tab(Tab::Library), ""),
             ("Updates", Go::Tab(Tab::Updates), ""),
+            ("Sources", Go::Tab(Tab::Sources), ""),
             ("Search every source", Go::Tab(Tab::Search), ""),
             ("History", Go::Tab(Tab::History), ""),
             ("Downloads", Go::Tab(Tab::Downloads), ""),

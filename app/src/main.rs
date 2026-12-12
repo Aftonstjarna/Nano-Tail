@@ -38,6 +38,7 @@ mod settings;
 mod sidebar;
 mod slider;
 mod solver;
+mod sources;
 mod store;
 mod sync;
 mod titlebar;
@@ -46,11 +47,12 @@ mod tracking;
 mod update;
 mod webviews;
 
-use browse::{Browse, OpenManga};
+use browse::{BackToSources, Browse, OpenManga};
 use catalog::Catalog;
 use history::History;
 use library::{GoBrowse, Library, Resume};
 use registry::Registry;
+use sources::{OpenExtensions, OpenGlobalSearch, OpenSource, Sources};
 use store::Store;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, AsyncApp, Bounds, Context, Entity, FontWeight, InteractiveElement, IntoElement,
@@ -184,11 +186,12 @@ pub const SLIDE: std::time::Duration = std::time::Duration::from_millis(240);
 
 struct Assets;
 
-const ICONS: [(&str, &[u8]); 36] = [
+const ICONS: [(&str, &[u8]); 37] = [
     ("icons/nav-library.svg", include_bytes!("../assets/icons/nav-library.svg")),
     ("icons/nav-updates.svg", include_bytes!("../assets/icons/nav-updates.svg")),
     ("icons/nav-history.svg", include_bytes!("../assets/icons/nav-history.svg")),
     ("icons/nav-downloaded.svg", include_bytes!("../assets/icons/nav-downloaded.svg")),
+    ("icons/nav-sources.svg", include_bytes!("../assets/icons/nav-sources.svg")),
     ("icons/nav-downloads.svg", include_bytes!("../assets/icons/nav-downloads.svg")),
     ("icons/nav-extensions.svg", include_bytes!("../assets/icons/nav-extensions.svg")),
     ("icons/nav-settings.svg", include_bytes!("../assets/icons/nav-settings.svg")),
@@ -729,6 +732,7 @@ enum Tab {
     Search,
     Downloads,
     Saved,
+    Sources,
     Browse,
     Extensions,
     History,
@@ -742,6 +746,7 @@ struct Root {
     registry: Entity<Registry>,
     tab: Tab,
     library: Entity<Library>,
+    sources: Entity<Sources>,
     browse: Entity<Browse>,
     global: Entity<global::GlobalSearch>,
     catalog: Option<Entity<Catalog>>,
@@ -762,12 +767,6 @@ struct Root {
     /// Bumped each time the panel opens or closes, or the sidebar folds, so their slides start over.
     panel_moves: usize,
     sidebar_moves: usize,
-    /// The extension whose sidebar row was right-clicked, `(source_id, pkg, position)`.
-    pin_menu: Option<(String, String, gpui::Point<gpui::Pixels>)>,
-    side_moves: sidebar::Reflow,
-    sources_scroll: gpui::ScrollHandle,
-    /// Extension icons shown in the sidebar.
-    icons: covers::Covers,
     pub(crate) updates_count: usize,
     focus: gpui::FocusHandle,
     _subs: Vec<Subscription>,
@@ -812,6 +811,7 @@ impl Root {
         registry.update(cx, |r, cx| r.load_cached_index(repos, cx));
         let library = cx.new(|cx| Library::new(store.clone(), registry.clone(), cache.clone(), cx));
         cx.set_global(crate::library::Shared(library.clone()));
+        let sources = cx.new(|cx| Sources::new(registry.clone(), store.clone(), cache.clone(), cx));
         let browse = cx.new(|cx| Browse::new(registry.clone(), store.clone(), cache.clone(), cx));
         let global = cx.new(|cx| global::GlobalSearch::new(registry.clone(), store.clone(), cache.clone(), cx));
         let menu = menu::init(store.clone(), cx);
@@ -838,7 +838,20 @@ impl Root {
             cx.subscribe_in(&menu, window, |this, _, ev: &saved::OpenSaved, window, cx| this.open_saved(ev, window, cx)),
             cx.subscribe_in(&menu, window, |this, _, ev: &Resume, window, cx| this.resume(ev, window, cx)),
             cx.observe(&registry, |this, _, cx| this.sync_nsfw(cx)),
+            cx.subscribe_in(&sources, window, |this, _, ev: &OpenSource, window, cx| {
+                this.show(Tab::Browse, window, cx);
+                this.browse.update(cx, |b, cx| {
+                    if ev.latest {
+                        b.select_latest(&ev.id, cx);
+                    } else {
+                        b.select(&ev.id, cx);
+                    }
+                });
+            }),
+            cx.subscribe_in(&sources, window, |this, _, _: &OpenGlobalSearch, window, cx| this.show(Tab::Search, window, cx)),
+            cx.subscribe_in(&sources, window, |this, _, _: &OpenExtensions, window, cx| this.show(Tab::Extensions, window, cx)),
             cx.subscribe_in(&browse, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
+            cx.subscribe_in(&browse, window, |this, _, _: &BackToSources, window, cx| this.show(Tab::Sources, window, cx)),
             cx.subscribe_in(&global, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
             cx.subscribe_in(&global, window, |this, _, ev: &global::SeeAll, window, cx| {
                 this.show(Tab::Browse, window, cx);
@@ -846,7 +859,11 @@ impl Root {
             }),
             cx.subscribe_in(&library, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
             cx.subscribe_in(&library, window, |this, _, ev: &Resume, window, cx| this.resume(ev, window, cx)),
-            cx.subscribe_in(&library, window, |this, _, _: &GoBrowse, window, cx| this.show(Tab::Browse, window, cx)),
+            cx.subscribe_in(&library, window, |this, _, _: &GoBrowse, window, cx| this.show(Tab::Sources, window, cx)),
+            cx.subscribe_in(&library, window, |this, _, ev: &OpenSource, window, cx| {
+                this.show(Tab::Browse, window, cx);
+                this.browse.update(cx, |b, cx| b.select(&ev.id, cx));
+            }),
             {
                 let store = store.clone();
                 window.observe_window_appearance(move |window, cx| {
@@ -857,9 +874,10 @@ impl Root {
         ];
         sync::run(store.clone(), cx);
         let tab = if demo().is_some() { Tab::Browse } else { Tab::Library };
-        // NANO_TAB=library|browse|extensions|history|settings|search starts on that tab (for testing).
+        // NANO_TAB=library|sources|browse|extensions|history|settings|search starts on that tab (for testing).
         let tab = match std::env::var("NANO_TAB").as_deref() {
             Ok("library") => Tab::Library,
+            Ok("sources") => Tab::Sources,
             Ok("browse") => Tab::Browse,
             Ok("extensions") => Tab::Extensions,
             Ok("history") => Tab::History,
@@ -890,7 +908,7 @@ impl Root {
             let (store, registry, cache) = (store.clone(), registry.clone(), cache.clone());
             cx.new(|cx| History::new(store, registry, cache, cx))
         });
-        Root { cache, store, host: host_for_root, registry, tab, library, browse, global, catalog, history, saved: None, settings, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, pin_menu: None, side_moves: Default::default(), sources_scroll: gpui::ScrollHandle::new(), icons: Default::default(), updates_count, focus, _subs: subs }
+        Root { cache, store, host: host_for_root, registry, tab, library, sources, browse, global, catalog, history, saved: None, settings, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, updates_count, focus, _subs: subs }
     }
 
     /// Remembers which sources the repos flag as 18+, or as mixing 18+ in, so they can be hidden.
@@ -1156,6 +1174,7 @@ impl Root {
         let screen: AnyElement = match self.tab {
             _ if self.migrate.is_some() => self.migrate.as_ref().unwrap().0.clone().into_any_element(),
             Tab::Library | Tab::Updates => self.library.clone().into_any_element(),
+            Tab::Sources => self.sources.clone().into_any_element(),
             Tab::Browse => self.browse.clone().into_any_element(),
             Tab::Search => self.global.clone().into_any_element(),
             Tab::Downloads => downloads::get(cx).into_any_element(),
@@ -1206,7 +1225,7 @@ impl Root {
         }
         root.track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &ShowLibrary, window, cx| this.show(Tab::Library, window, cx)))
-            .on_action(cx.listener(|this, _: &ShowBrowse, window, cx| this.show(Tab::Browse, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowBrowse, window, cx| this.show(Tab::Sources, window, cx)))
             .on_action(cx.listener(|this, _: &ShowExtensions, window, cx| this.show(Tab::Extensions, window, cx)))
             .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.show(Tab::History, window, cx)))
             .on_action(cx.listener(|this, _: &ShowSettings, window, cx| this.show(Tab::Settings, window, cx)))
@@ -1223,9 +1242,6 @@ impl Root {
                 if this.menu.read(cx).is_open() {
                     cx.stop_propagation();
                     this.menu.update(cx, |m, cx| m.close(cx));
-                } else if this.pin_menu.take().is_some() {
-                    cx.stop_propagation();
-                    cx.notify();
                 } else if let Some(manga) = this.manga.as_ref().map(|(m, _)| m.clone()) {
                     cx.stop_propagation(); // or macOS would leave full screen too
                     if !manga.update(cx, |m, cx| m.close_overlay(cx)) {

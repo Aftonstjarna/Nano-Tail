@@ -26,6 +26,8 @@ pub struct OpenManga {
     pub manga: Value,
 }
 
+pub struct BackToSources;
+
 #[derive(Clone, Copy, PartialEq)]
 enum Listing {
     Popular,
@@ -66,6 +68,7 @@ pub struct Browse {
 }
 
 impl EventEmitter<OpenManga> for Browse {}
+impl EventEmitter<BackToSources> for Browse {}
 
 impl Browse {
     pub fn new(registry: Entity<Registry>, store: Entity<Store>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
@@ -154,6 +157,15 @@ impl Browse {
         self.load_filters(cx);
         let listing = if self.listing == Listing::Search && self.query.is_empty() { Listing::Popular } else { self.listing };
         self.show(listing, cx);
+    }
+
+    pub fn select_latest(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.source_id() != Some(id) {
+            self.forget_search(cx);
+        }
+        self.source = self.registry.read(cx).source(id);
+        self.load_filters(cx);
+        self.show(Listing::Latest, cx);
     }
 
     /// Opens a source already searching, as See all does from the search of every source
@@ -506,6 +518,7 @@ impl Render for Browse {
                     .flex_wrap()
                     .items_end()
                     .gap_4()
+                    .child(small_button("back-to-sources", "← Sources", false).on_click(cx.listener(|_, _, _, cx| cx.emit(BackToSources))))
                     .child(div().flex_none().max_w_full().child(heading(&title, note)))
                     .child(div().ml_auto().flex().gap_2().children(refresh).child(self.listing_switch.render("listing", cx.listener(|this, i: &usize, _, cx| {
                         this.listing_switch.pick(*i);

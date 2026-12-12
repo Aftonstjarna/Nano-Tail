@@ -1653,6 +1653,9 @@ pub struct Prefs {
     /// Which cover/row badges appear on library series.
     #[serde(default)]
     pub library_badges: LibraryBadges,
+    /// Shows quick source buttons in the Library header beside the series and unread count.
+    #[serde(default)]
+    pub library_source_buttons: bool,
     /// Pauses history, read marks, and tracker syncing across all sources.
     #[serde(default)]
     pub incognito: bool,
@@ -1836,6 +1839,7 @@ impl Default for Prefs {
             library_filters: Default::default(),
             library_display_mode: Default::default(),
             library_badges: Default::default(),
+            library_source_buttons: false,
             incognito: Default::default(),
             disabled_sources: Default::default(),
             disabled_repos: Default::default(),
