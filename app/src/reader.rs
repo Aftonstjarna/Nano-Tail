@@ -5128,28 +5128,11 @@ impl Render for Reader {
                 .when(!on, |d| d.text_color(rgb(crate::theme().on_surface_variant)).hover(|s| s.bg(rgb(crate::theme().surface_container_highest))))
                 .child(label)
         };
-        let actions_btn = div()
-            .id("page-actions")
-            .when(!vertical_bar && touch, |d| d.size(crate::u(btn_h)).rounded_full().justify_center().text_size(crate::u(16.)))
-            .when(vertical_bar || !touch, |d| {
-                d.h(crate::u(btn_h))
-                    .px(crate::u(btn_px))
-                    .rounded(crate::u(btn_r))
-                    .when(vertical_bar, |d| d.justify_center())
-                    .text_size(crate::u(btn_text))
-            })
-            .overflow_hidden()
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .text_color(rgb(crate::theme().on_surface_variant))
-            .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
-            .child("⋮")
-            .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
-                cx.stop_propagation();
-                this.page_menu = Some(ev.position());
-                cx.notify();
-            }));
+        let actions_btn = mode_button("page-actions", "Save", self.page_menu.is_some()).on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
+            cx.stop_propagation();
+            this.page_menu = Some(ev.position());
+            cx.notify();
+        }));
         let settings_btn = mode_button("settings", "Settings", self.settings_open).on_click(cx.listener(|this, _, _, cx| {
             cx.stop_propagation();
             this.toggle_settings(cx)
