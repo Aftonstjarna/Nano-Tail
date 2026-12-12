@@ -2037,10 +2037,16 @@ impl Reader {
 
         // Listening on the whole window keeps a drag going when the pointer leaves the bar.
         let entity = cx.entity().downgrade();
-        let hit = canvas(|_, _, _| (), move |bounds, _, window, _| {
+        let hit = canvas(|bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal), move |bounds, hitbox, window, _| {
             let e = entity.clone();
+            let hb_down = hitbox.clone();
             window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
-                if phase == DispatchPhase::Capture && ev.button == MouseButton::Left && bounds.contains(&ev.position) {
+                if phase == DispatchPhase::Capture
+                    && ev.button == MouseButton::Left
+                    && hb_down.is_hovered_at(ev.position, window)
+                    && e.read_with(cx, |r, _| !r.settings_open && !r.chapter_menu && r.tap_editor.is_none() && r.page_menu.is_none())
+                        .unwrap_or(false)
+                {
                     cx.stop_propagation(); // not a tap on the page underneath
                     let _ = e.update(cx, |r, cx| {
                         r.scrubbing = true;
@@ -2071,10 +2077,15 @@ impl Reader {
                 }
             });
             let e = entity.clone();
+            let hb_touch = hitbox;
             window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture {
                     match ev.phase {
-                        TouchPhase::Started if bounds.contains(&ev.start_position) => {
+                        TouchPhase::Started
+                            if hb_touch.is_hovered_at(ev.start_position, window)
+                                && e.read_with(cx, |r, _| !r.settings_open && !r.chapter_menu && r.tap_editor.is_none() && r.page_menu.is_none())
+                                    .unwrap_or(false) =>
+                        {
                             window.prevent_default();
                             cx.stop_propagation();
                             let _ = e.update(cx, |r, cx| {
@@ -2134,12 +2145,13 @@ impl Reader {
         });
         let bar = div().id("scrubber").on_hover(hover).flex().p(pad).rounded(crate::u(20.)).bg(crate::with_alpha(crate::theme().surface_container_high, 0xD0)).child(track);
         let outer = {
+            let (bar_w_opt, bar_h_opt) = prefs.reader_bar_size_for_position();
             let (horiz_bottom, vert_side, _, _, _) = reader_bar_offsets(
                 prefs.reader_bar_position,
                 vertical,
                 on_left,
-                prefs.reader_bar_width_px(),
-                prefs.reader_bar_height_px(),
+                bar_w_opt,
+                bar_h_opt,
             );
             if vertical {
                 let b = bar.absolute().top(px(top_inset) - pad);
@@ -2654,6 +2666,7 @@ impl Reader {
 
     fn toggle_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_open = !self.settings_open;
+        self.slider_drag.set(None);
         if self.settings_open {
             self.chapter_menu = false;
             self.chrome_gen += 1;
@@ -3390,12 +3403,15 @@ impl Reader {
                 .map(|(i, (pos, label))| {
                     chip(("dlg-bar-pos", i).into(), label, bar_pos == pos).on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_bar_position = pos));
+                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.set_reader_bar_position(pos)));
                         cx.notify();
                     }))
                 })
                 .collect();
                 col = col.child(group("Bottom bar position", bar_pos_chips));
+                let (bar_w_min, bar_w_max, bar_h_min, bar_h_max) = crate::store::reader_bar_size_bounds(bar_pos);
+                let bar_w_in_range = bar_w >= bar_w_min && bar_w <= bar_w_max;
+                let bar_h_in_range = bar_h >= bar_h_min && bar_h <= bar_h_max;
                 let size_summary = crate::store::format_reader_bar_size(bar_w, bar_h);
                 let size_header = div()
                     .w_full()
@@ -3426,15 +3442,15 @@ impl Reader {
                 let w_slider = crate::slider::slider(
                     "dlg-bar-w",
                     "Width",
-                    if bar_w == 0 { crate::store::READER_BAR_WIDTH_MIN as i32 } else { bar_w as i32 },
-                    crate::store::READER_BAR_WIDTH_MIN as i32,
-                    crate::store::READER_BAR_WIDTH_MAX as i32,
+                    if bar_w_in_range { bar_w as i32 } else { bar_w_min as i32 },
+                    bar_w_min as i32,
+                    bar_w_max as i32,
                     false,
                     crate::theme().primary,
-                    if bar_w == 0 { "Auto".into() } else { format!("{bar_w} px") },
+                    if bar_w_in_range { format!("{bar_w} px") } else { "Auto".into() },
                     self.slider_drag.clone(),
                     Rc::new(move |v, _, cx| {
-                        let snapped = crate::store::snap_reader_bar_width(v);
+                        let snapped = crate::store::snap_reader_bar_width(v).clamp(bar_w_min, bar_w_max);
                         let _ = e_w.update(cx, |this, cx| {
                             this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_bar_width = snapped));
                             cx.notify();
@@ -3446,15 +3462,15 @@ impl Reader {
                 let h_slider = crate::slider::slider(
                     "dlg-bar-h",
                     "Height",
-                    if bar_h == 0 { crate::store::READER_BAR_HEIGHT_MIN as i32 } else { bar_h as i32 },
-                    crate::store::READER_BAR_HEIGHT_MIN as i32,
-                    crate::store::READER_BAR_HEIGHT_MAX as i32,
+                    if bar_h_in_range { bar_h as i32 } else { bar_h_min as i32 },
+                    bar_h_min as i32,
+                    bar_h_max as i32,
                     false,
                     crate::theme().primary,
-                    if bar_h == 0 { "Auto".into() } else { format!("{bar_h} px") },
+                    if bar_h_in_range { format!("{bar_h} px") } else { "Auto".into() },
                     self.slider_drag.clone(),
                     Rc::new(move |v, _, cx| {
-                        let snapped = crate::store::snap_reader_bar_height(v);
+                        let snapped = crate::store::snap_reader_bar_height(v).clamp(bar_h_min, bar_h_max);
                         let _ = e_h.update(cx, |this, cx| {
                             this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_bar_height = snapped));
                             cx.notify();
@@ -3830,6 +3846,7 @@ impl Reader {
             .flex()
             .items_center()
             .justify_center()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
                 this.toggle_settings(cx);
@@ -3837,6 +3854,9 @@ impl Reader {
             .child(
                 div()
                     .id("reader-settings-card")
+                    .occlude()
+                    .overflow_hidden()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .w(crate::u(card_w))
                     .max_w(relative(0.92))
@@ -3850,6 +3870,7 @@ impl Reader {
                     .gap(crate::u(16.))
                     .child(
                         div()
+                            .occlude()
                             .flex()
                             .items_center()
                             .justify_between()
@@ -3889,10 +3910,12 @@ impl Reader {
                     .child(
                         div()
                             .relative()
+                            .overflow_hidden()
                             .child(
                                 div()
                                     .id("reader-settings-body")
                                     .max_h(self.viewport.height * 0.68)
+                                    .overflow_x_hidden()
                                     .overflow_y_scroll()
                                     .track_scroll(&self.settings_scroll)
                                     .pr(crate::u(16.))
@@ -5083,9 +5106,8 @@ impl Render for Reader {
         }
         let prefs = self.store.read(cx).prefs();
         let bar_pos = prefs.reader_bar_position;
-        let bar_w_opt = prefs.reader_bar_width_px();
-        let bar_h_opt = prefs.reader_bar_height_px();
-        let vertical_bar = matches!(bar_pos, crate::store::ReaderBarPosition::Left | crate::store::ReaderBarPosition::Right);
+        let (bar_w_opt, bar_h_opt) = prefs.reader_bar_size_for_position();
+        let vertical_bar = bar_pos.is_vertical();
         let (_, _, info_left, keys_right, top_toast_offset) = reader_bar_offsets(bar_pos, false, false, bar_w_opt, bar_h_opt);
         if self.tap_editor.is_some() {
             return root.child(self.tap_zone_editor(cx));
@@ -5219,6 +5241,7 @@ impl Render for Reader {
                 .overflow_hidden()
                 .flex()
                 .items_center()
+                .when(!vertical_bar, |d| d.whitespace_nowrap())
                 .when(vertical_bar, |d| d.justify_center())
                 .text_size(crate::u(btn_text))
                 .cursor_pointer()
@@ -5407,9 +5430,10 @@ impl Render for Reader {
                     )
                 })
                 .on_hover(cx.listener(hover))
-                .when_some(bar_w_opt, |d, w| d.w(crate::u(w)).flex_wrap().justify_center().overflow_hidden())
+                .when_some(bar_w_opt, |d, w| d.w(crate::u(w)).justify_center().overflow_hidden())
                 .when_some(bar_h_opt, |d, h| d.h(crate::u(h)).overflow_hidden())
                 .flex()
+                .flex_row()
                 .items_center()
                 .gap_1()
                 .p_1()

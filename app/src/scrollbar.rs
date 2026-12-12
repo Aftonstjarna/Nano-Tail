@@ -205,12 +205,13 @@ pub fn vertical(id: &'static str, target: ScrollTarget, top_inset: Pixels) -> im
             });
 
             let t_touch = target;
+            let hb_touch = hitbox;
             window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
                 if phase != DispatchPhase::Capture {
                     return;
                 }
                 match ev.phase {
-                    TouchPhase::Started if bounds.contains(&ev.start_position) && in_track(f32::from(ev.start_position.y)) => {
+                    TouchPhase::Started if hb_touch.is_hovered_at(ev.start_position, window) && in_track(f32::from(ev.start_position.y)) => {
                         window.prevent_default();
                         cx.stop_propagation();
                         let py = f32::from(ev.position.y);

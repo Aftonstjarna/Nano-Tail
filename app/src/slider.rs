@@ -1,9 +1,9 @@
 //! Horizontal slider control supporting mouse and touchscreen drag.
 
 use gpui::{
-    App, Bounds, DispatchPhase, InteractiveElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, StatefulInteractiveElement, Styled, TouchDragEvent, TouchPhase, Window, canvas, div,
-    prelude::FluentBuilder, relative, rgb,
+    App, Bounds, DispatchPhase, HitboxBehavior, InteractiveElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, StatefulInteractiveElement, Styled, TouchDragEvent, TouchPhase, Window, canvas,
+    div, prelude::FluentBuilder, relative, rgb,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -50,12 +50,13 @@ pub fn slider(
     let fill_width = (frac - zero_frac).abs();
     let knob_r = crate::u(KNOB_RADIUS);
 
-    let hit = canvas(|_, _, _| (), move |bounds, _, window, _| {
+    let hit = canvas(|bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal), move |bounds, hitbox, window, _| {
         let track = track_bounds(bounds, knob_r);
         let act = active.clone();
         let ch = on_change.clone();
+        let hb_down = hitbox.clone();
         window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
-            if phase == DispatchPhase::Capture && ev.button == MouseButton::Left && bounds.contains(&ev.position) {
+            if phase == DispatchPhase::Capture && ev.button == MouseButton::Left && hb_down.is_hovered_at(ev.position, window) {
                 cx.stop_propagation();
                 act.set(Some(id));
                 ch(slider_value(ev.position.x, track, min, max, snap_zero), window, cx);
@@ -64,8 +65,12 @@ pub fn slider(
         let act = active.clone();
         let ch = on_change.clone();
         window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
-            if phase == DispatchPhase::Capture && ev.pressed_button == Some(MouseButton::Left) && act.get() == Some(id) {
-                ch(slider_value(ev.position.x, track, min, max, snap_zero), window, cx);
+            if phase == DispatchPhase::Capture && act.get() == Some(id) {
+                if ev.pressed_button == Some(MouseButton::Left) {
+                    ch(slider_value(ev.position.x, track, min, max, snap_zero), window, cx);
+                } else {
+                    act.set(None);
+                }
             }
         });
         let act = active.clone();
@@ -82,10 +87,11 @@ pub fn slider(
         let act = active;
         let ch = on_change;
         let commit_touch = on_commit;
+        let hb_touch = hitbox;
         window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
             if phase == DispatchPhase::Capture {
                 match ev.phase {
-                    TouchPhase::Started if bounds.contains(&ev.start_position) => {
+                    TouchPhase::Started if hb_touch.is_hovered_at(ev.start_position, window) => {
                         window.prevent_default();
                         cx.stop_propagation();
                         act.set(Some(id));

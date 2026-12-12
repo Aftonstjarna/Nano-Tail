@@ -2567,7 +2567,7 @@ impl Render for Settings {
 
         let bar_pos = prefs.reader_bar_position;
         let bar_pos_btn = |id: &'static str, label: &'static str, value: crate::store::ReaderBarPosition, store: Entity<Store>| {
-            small_button(id, label, bar_pos == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_bar_position = value)))
+            small_button(id, label, bar_pos == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.set_reader_bar_position(value))))
         };
         let bar_pos_row = setting_row(
             "Bottom bar position",
@@ -2582,6 +2582,9 @@ impl Render for Settings {
                 .child(bar_pos_btn("bar-pos-right", "Right", crate::store::ReaderBarPosition::Right, self.store.clone())),
         );
         let (bar_w, bar_h) = (prefs.reader_bar_width, prefs.reader_bar_height);
+        let (bar_w_min, bar_w_max, bar_h_min, bar_h_max) = crate::store::reader_bar_size_bounds(bar_pos);
+        let bar_w_in_range = bar_w >= bar_w_min && bar_w <= bar_w_max;
+        let bar_h_in_range = bar_h >= bar_h_min && bar_h <= bar_h_max;
         let bar_size_row = div()
             .w_full()
             .py(u(12.))
@@ -2638,17 +2641,17 @@ impl Render for Settings {
             .child(crate::slider::slider(
                 "set-bar-w",
                 "Width",
-                if bar_w == 0 { crate::store::READER_BAR_WIDTH_MIN as i32 } else { bar_w as i32 },
-                crate::store::READER_BAR_WIDTH_MIN as i32,
-                crate::store::READER_BAR_WIDTH_MAX as i32,
+                if bar_w_in_range { bar_w as i32 } else { bar_w_min as i32 },
+                bar_w_min as i32,
+                bar_w_max as i32,
                 false,
                 crate::theme().primary,
-                if bar_w == 0 { "Auto".into() } else { format!("{bar_w} px") },
+                if bar_w_in_range { format!("{bar_w} px") } else { "Auto".into() },
                 self.slider_drag.clone(),
                 {
                     let store = self.store.clone();
                     Rc::new(move |v, _, cx| {
-                        let snapped = crate::store::snap_reader_bar_width(v);
+                        let snapped = crate::store::snap_reader_bar_width(v).clamp(bar_w_min, bar_w_max);
                         store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_bar_width = snapped));
                     })
                 },
@@ -2657,17 +2660,17 @@ impl Render for Settings {
             .child(crate::slider::slider(
                 "set-bar-h",
                 "Height",
-                if bar_h == 0 { crate::store::READER_BAR_HEIGHT_MIN as i32 } else { bar_h as i32 },
-                crate::store::READER_BAR_HEIGHT_MIN as i32,
-                crate::store::READER_BAR_HEIGHT_MAX as i32,
+                if bar_h_in_range { bar_h as i32 } else { bar_h_min as i32 },
+                bar_h_min as i32,
+                bar_h_max as i32,
                 false,
                 crate::theme().primary,
-                if bar_h == 0 { "Auto".into() } else { format!("{bar_h} px") },
+                if bar_h_in_range { format!("{bar_h} px") } else { "Auto".into() },
                 self.slider_drag.clone(),
                 {
                     let store = self.store.clone();
                     Rc::new(move |v, _, cx| {
-                        let snapped = crate::store::snap_reader_bar_height(v);
+                        let snapped = crate::store::snap_reader_bar_height(v).clamp(bar_h_min, bar_h_max);
                         store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_bar_height = snapped));
                     })
                 },
