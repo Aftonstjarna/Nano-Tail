@@ -981,14 +981,27 @@ impl Reader {
         crate::page_cache::get(&page.to_string()).ok_or_else(|| "The page isn't loaded yet".to_string())
     }
 
-    /// The current page's image bytes, from a local file or the page cache.
-    fn page_bytes(&self) -> Result<Vec<u8>, String> {
-        self.page_bytes_at(self.page)
+    fn action_payload(
+        &self,
+        target: PageActionTarget,
+        cx: &Context<Self>,
+    ) -> Result<(Vec<u8>, Option<Vec<u8>>, usize, Option<usize>), String> {
+        match target {
+            PageActionTarget::Spread if self.showing_pair(cx) => {
+                let invert_double = self.store.read(cx).prefs().invert_double_pages;
+                let (left_ix, right_ix) = spread_side_indices(self.page, self.rtl, invert_double);
+                let left = self.page_bytes_at(left_ix)?;
+                let right = self.page_bytes_at(right_ix)?;
+                Ok((left, Some(right), self.page + 1, Some(self.page + 2)))
+            }
+            PageActionTarget::Page(ix) => Ok((self.page_bytes_at(ix)?, None, ix + 1, None)),
+            PageActionTarget::Spread => Ok((self.page_bytes_at(self.page)?, None, self.page + 1, None)),
+        }
     }
 
-    fn set_cover(&mut self, cx: &mut Context<Self>) {
+    fn set_cover(&mut self, page_ix: usize, cx: &mut Context<Self>) {
         let url = crate::covers::cover_url_for(&self.source.id, &self.manga).unwrap_or_default();
-        let msg = match self.page_bytes().and_then(|bytes| crate::covers::set_cover(&url, &bytes)) {
+        let msg = match self.page_bytes_at(page_ix).and_then(|bytes| crate::covers::set_cover(&url, &bytes)) {
             Ok(()) => "Cover set".to_string(),
             Err(e) => e,
         };
@@ -996,48 +1009,57 @@ impl Reader {
         self.show_toast(msg, cx);
     }
 
-    fn save_page(&mut self, cx: &mut Context<Self>) {
-        let series_title = self.manga["title"].as_str().unwrap_or("Series");
-        let folder_per_manga = self.store.read(cx).prefs().folder_per_manga;
-        let dir = export_target_dir(&crate::data_dir().join("saved"), series_title, folder_per_manga);
-        let msg = match self.page_bytes().and_then(|bytes| {
-            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            let ext = image_ext(&bytes);
-            let path = dir.join(format!("{}.{}", crate::store::now_ms(), ext));
-            std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
-            Ok(path.display().to_string())
-        }) {
-            Ok(path) => format!("Saved {path}"),
-            Err(e) => e,
-        };
+    fn save_page(&mut self, target: PageActionTarget, cx: &mut Context<Self>) {
         self.page_menu = None;
-        self.show_toast(msg, cx);
+        let series_title = self.manga["title"].as_str().unwrap_or("Series").to_string();
+        let folder_per_manga = self.store.read(cx).prefs().folder_per_manga;
+        let (left_bytes, right_bytes, _, _) = match self.action_payload(target, cx) {
+            Ok(payload) => payload,
+            Err(e) => {
+                self.show_toast(e, cx);
+                return;
+            }
+        };
+        let dir = export_target_dir(&crate::data_dir().join("saved"), &series_title, folder_per_manga);
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                    let (bytes, ext) = match right_bytes {
+                        Some(right) => (combine_spread_bytes(&left_bytes, &right)?, "png"),
+                        None => {
+                            let ext = image_ext(&left_bytes);
+                            (left_bytes, ext)
+                        }
+                    };
+                    let path = dir.join(format!("{}.{}", crate::store::now_ms(), ext));
+                    std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+                    Ok::<String, String>(path.display().to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let msg = match result {
+                    Ok(path) => format!("Saved {path}"),
+                    Err(e) => e,
+                };
+                this.show_toast(msg, cx);
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
-    fn export_page(&mut self, spread: bool, cx: &mut Context<Self>) {
+    fn export_page(&mut self, target: PageActionTarget, cx: &mut Context<Self>) {
         self.page_menu = None;
-        let is_spread = spread && self.showing_pair(cx);
         let series_title = self.manga["title"].as_str().unwrap_or("Series").to_string();
         let chapter_name = self.chapters.get(self.chapter).and_then(|c| c["name"].as_str()).unwrap_or("Chapter").to_string();
-        let page_num = self.page + 1;
-        let (invert_double, folder_per_manga, export_dir) = {
+        let (folder_per_manga, export_dir) = {
             let p = self.store.read(cx).prefs();
-            (p.invert_double_pages, p.folder_per_manga, p.export_dir.clone())
+            (p.folder_per_manga, p.export_dir.clone())
         };
-        let ltr = spread_is_ltr(self.rtl, invert_double);
-        let payload = if is_spread {
-            match (self.page_bytes_at(self.page), self.page_bytes_at(self.page + 1)) {
-                (Ok(first), Ok(second)) => {
-                    let (left, right) = if ltr { (first, second) } else { (second, first) };
-                    Ok((left, Some(right)))
-                }
-                (Err(e), _) | (_, Err(e)) => Err(e),
-            }
-        } else {
-            self.page_bytes().map(|bytes| (bytes, None))
-        };
-        let (left_bytes, right_bytes) = match payload {
-            Ok(pair) => pair,
+        let (left_bytes, right_bytes, first_page, second_page) = match self.action_payload(target, cx) {
+            Ok(payload) => payload,
             Err(e) => {
                 self.show_toast(e, cx);
                 return;
@@ -1051,13 +1073,13 @@ impl Reader {
                 .spawn(async move {
                     std::fs::create_dir_all(&dir).map_err(|e| format!("Export failed: {e}"))?;
                     let (bytes, second_page, ext) = match right_bytes {
-                        Some(right) => (combine_spread_bytes(&left_bytes, &right)?, Some(page_num + 1), "png"),
+                        Some(right) => (combine_spread_bytes(&left_bytes, &right)?, second_page, "png"),
                         None => {
                             let ext = image_ext(&left_bytes);
                             (left_bytes, None, ext)
                         }
                     };
-                    let filename = export_filename(&series_title, &chapter_name, page_num, second_page, ext);
+                    let filename = export_filename(&series_title, &chapter_name, first_page, second_page, ext);
                     let path = unique_export_path(&dir, &filename);
                     std::fs::write(&path, &bytes).map_err(|e| format!("Export failed: {e}"))?;
                     Ok::<String, String>(path.display().to_string())
@@ -1077,6 +1099,9 @@ impl Reader {
 
     fn page_actions_menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> AnyElement {
         let has_spread = self.showing_pair(cx);
+        let invert_double = self.store.read(cx).prefs().invert_double_pages;
+        let cur_ix = self.page;
+        let (left_ix, right_ix) = spread_side_indices(cur_ix, self.rtl, invert_double);
         let item = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
@@ -1089,24 +1114,38 @@ impl Reader {
                 .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(crate::theme().on_surface)))
                 .child(label)
         };
-        let menu = div()
+        let sep = || div().my(crate::u(4.)).h(gpui::px(1.)).bg(rgb(crate::theme().outline_variant));
+        let mut menu = div()
             .id("page-actions-menu")
             .occlude()
-            .w(crate::u(185.))
+            .w(crate::u(if has_spread { 215. } else { 185. }))
             .p(crate::u(5.))
             .rounded(crate::u(10.))
             .border_1()
             .border_color(rgb(crate::theme().outline))
             .bg(rgb(crate::theme().surface_container_high))
-            .shadow_lg()
-            .child(item("set-cover", "Set as cover").on_click(cx.listener(|this, _, _, cx| this.set_cover(cx))))
-            .child(item("save-page", "Save page").on_click(cx.listener(|this, _, _, cx| this.save_page(cx))))
-            .child(item("export-page", "Export page").on_click(cx.listener(|this, _, _, cx| this.export_page(false, cx))))
-            .when(has_spread, |d| {
-                d.child(item("export-spread", "Export spread").on_click(cx.listener(|this, _, _, cx| this.export_page(true, cx))))
-            })
+            .shadow_lg();
+        if has_spread {
+            menu = menu
+                .child(item("set-cover-left", "Set left page as cover").on_click(cx.listener(move |this, _, _, cx| this.set_cover(left_ix, cx))))
+                .child(item("set-cover-right", "Set right page as cover").on_click(cx.listener(move |this, _, _, cx| this.set_cover(right_ix, cx))))
+                .child(sep())
+                .child(item("save-page-left", "Save left page").on_click(cx.listener(move |this, _, _, cx| this.save_page(PageActionTarget::Page(left_ix), cx))))
+                .child(item("save-page-right", "Save right page").on_click(cx.listener(move |this, _, _, cx| this.save_page(PageActionTarget::Page(right_ix), cx))))
+                .child(item("save-spread", "Save spread").on_click(cx.listener(|this, _, _, cx| this.save_page(PageActionTarget::Spread, cx))))
+                .child(sep())
+                .child(item("export-page-left", "Export left page").on_click(cx.listener(move |this, _, _, cx| this.export_page(PageActionTarget::Page(left_ix), cx))))
+                .child(item("export-page-right", "Export right page").on_click(cx.listener(move |this, _, _, cx| this.export_page(PageActionTarget::Page(right_ix), cx))))
+                .child(item("export-spread", "Export spread").on_click(cx.listener(|this, _, _, cx| this.export_page(PageActionTarget::Spread, cx))));
+        } else {
+            menu = menu
+                .child(item("set-cover", "Set as cover").on_click(cx.listener(move |this, _, _, cx| this.set_cover(cur_ix, cx))))
+                .child(item("save-page", "Save page").on_click(cx.listener(move |this, _, _, cx| this.save_page(PageActionTarget::Page(cur_ix), cx))))
+                .child(item("export-page", "Export page").on_click(cx.listener(move |this, _, _, cx| this.export_page(PageActionTarget::Page(cur_ix), cx))));
+        }
+        menu = menu
             .when(self.source.installed && self.source.id != crate::local::ID, |d| {
-                d.child(item("open-browser", "Open in browser").on_click(cx.listener(|this, _, _, cx| {
+                d.when(has_spread, |d| d.child(sep())).child(item("open-browser", "Open in browser").on_click(cx.listener(|this, _, _, cx| {
                     this.page_menu = None;
                     this.open_in_browser(cx);
                 })))
@@ -4485,9 +4524,25 @@ fn effective_double_page(layout: crate::store::PageLayout, vw: f32, vh: f32) -> 
     }
 }
 
+/// Which page(s) a page-actions menu entry targets.
+#[derive(Clone, Copy)]
+enum PageActionTarget {
+    Page(usize),
+    Spread,
+}
+
 /// Whether paired pages draw left-to-right (flipped by RTL or `invert_double_pages`).
 fn spread_is_ltr(rtl: bool, invert_double_pages: bool) -> bool {
     (!rtl) ^ invert_double_pages
+}
+
+/// Returns `(left_page_index, right_page_index)` on screen for a two-page spread starting at `page`.
+fn spread_side_indices(page: usize, rtl: bool, invert_double_pages: bool) -> (usize, usize) {
+    if spread_is_ltr(rtl, invert_double_pages) {
+        (page, page + 1)
+    } else {
+        (page + 1, page)
+    }
 }
 
 /// When zoomed horizontally past the viewport, returns the next clamped `pan.x` in `screen_dir`, or `None` at the edge.
@@ -6434,6 +6489,23 @@ mod tests {
         let second = unique_export_path(&nested, "Witch Hat - cover.png");
         assert_eq!(second, nested.join("Witch Hat - cover (1).png"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn spread_side_indices_match_reading_direction_and_invert() {
+        use super::{export_filename, spread_side_indices};
+
+        // LTR: page on left, page + 1 on right.
+        assert_eq!(spread_side_indices(4, false, false), (4, 5));
+        // RTL (manga): page + 1 on left, page on right.
+        assert_eq!(spread_side_indices(4, true, false), (5, 4));
+        // Inverted swaps them back.
+        assert_eq!(spread_side_indices(4, false, true), (5, 4));
+        assert_eq!(spread_side_indices(4, true, true), (4, 5));
+
+        let (left, right) = spread_side_indices(4, true, false);
+        assert_eq!(export_filename("Witch Hat", "Ch.1", left + 1, None, "jpg"), "Witch Hat - Ch.1 - p006.jpg");
+        assert_eq!(export_filename("Witch Hat", "Ch.1", right + 1, None, "jpg"), "Witch Hat - Ch.1 - p005.jpg");
     }
 }
 
