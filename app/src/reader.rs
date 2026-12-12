@@ -578,41 +578,12 @@ impl Reader {
         }
         if self.mode == Mode::Paged && ev.source == ScrollSource::Touch {
             cx.stop_propagation();
-            if self.zoom <= 1.01 {
+            if drag_swipes_pages(self.mode, self.zoom) {
                 match ev.touch_phase {
-                    TouchPhase::Started => {
-                        self.swiping = true;
-                        self.turn_slide = 0.;
-                        self.turn_transition = None;
-                        self.swipe_x = f32::from(delta.x);
-                    }
-                    TouchPhase::Moved if self.swiping => {
-                        self.swipe_x += f32::from(delta.x);
-                        let cur = self.current_item();
-                        let max_drag = swipe_companion(self.swipe_x, self.forward())
-                            .and_then(|(_, d)| self.adjacent_item(d, cx))
-                            .map(|comp| self.item_stride(cur, comp, cx))
-                            .unwrap_or_else(|| (f32::from(self.viewport.width) * 0.4).max(140.));
-                        self.swipe_x = self.swipe_x.clamp(-max_drag, max_drag);
-                    }
-                    TouchPhase::Ended if self.swiping => {
-                        if let Some(dir) = swipe_delta(self.swipe_x, f32::from(self.viewport.width), self.forward()) {
-                            let drag_x = self.swipe_x;
-                            self.swipe_x = 0.;
-                            self.swiping = false;
-                            self.go_with_slide_from(dir, drag_x, window, cx);
-                        } else {
-                            self.start_spring_back(cx);
-                            self.swipe_x = 0.;
-                            self.swiping = false;
-                        }
-                    }
-                    TouchPhase::Cancelled => {
-                        self.start_spring_back(cx);
-                        self.swipe_x = 0.;
-                        self.swiping = false;
-                    }
-                    _ => {}
+                    TouchPhase::Started => self.begin_swipe(f32::from(delta.x)),
+                    TouchPhase::Moved => self.move_swipe(f32::from(delta.x), cx),
+                    TouchPhase::Ended => self.end_swipe(window, cx),
+                    TouchPhase::Cancelled => self.cancel_swipe(cx),
                 }
             } else {
                 self.swipe_x = 0.;
@@ -715,6 +686,51 @@ impl Reader {
             self.strip.scroll_by(px(strip_scroll));
         }
         cx.notify();
+    }
+
+    fn begin_swipe(&mut self, initial_dx: f32) {
+        self.swiping = true;
+        self.turn_slide = 0.;
+        self.turn_transition = None;
+        self.swipe_x = initial_dx;
+    }
+
+    fn move_swipe(&mut self, dx: f32, cx: &Context<Self>) {
+        if !self.swiping {
+            return;
+        }
+        self.swipe_x += dx;
+        let cur = self.current_item();
+        let max_drag = swipe_companion(self.swipe_x, self.forward())
+            .and_then(|(_, d)| self.adjacent_item(d, cx))
+            .map(|comp| self.item_stride(cur, comp, cx))
+            .unwrap_or_else(|| (f32::from(self.viewport.width) * 0.4).max(140.));
+        self.swipe_x = self.swipe_x.clamp(-max_drag, max_drag);
+    }
+
+    fn end_swipe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.swiping {
+            return;
+        }
+        let drag_x = self.swipe_x;
+        if let Some(dir) = swipe_delta(drag_x, f32::from(self.viewport.width), self.forward()) {
+            self.swipe_x = 0.;
+            self.swiping = false;
+            self.go_with_slide_from(dir, drag_x, window, cx);
+        } else {
+            self.start_spring_back(cx);
+            self.swipe_x = 0.;
+            self.swiping = false;
+        }
+    }
+
+    fn cancel_swipe(&mut self, cx: &Context<Self>) {
+        if !self.swiping {
+            return;
+        }
+        self.start_spring_back(cx);
+        self.swipe_x = 0.;
+        self.swiping = false;
     }
 
     fn extend_chrome(&mut self, cx: &mut Context<Self>) {
@@ -4489,6 +4505,11 @@ fn clamp_pan(pan: f32, content: f32, view: f32) -> f32 {
     pan.clamp(-room, room)
 }
 
+/// Returns whether pointer/touch dragging should horizontally swipe to turn pages instead of panning X.
+fn drag_swipes_pages(mode: Mode, zoom: f32) -> bool {
+    mode == Mode::Paged && zoom <= 1.01
+}
+
 /// Applies a pointer drag delta `(dx, dy)` to the current pan state.
 /// In vertical mode, vertical drag scrolls the strip (`-dy`) so content follows the cursor.
 fn pan_delta(mode: Mode, pan: Point<f32>, dx: f32, dy: f32) -> (Point<f32>, f32) {
@@ -4922,6 +4943,9 @@ impl Render for Reader {
                     let _ = e.update(cx, |r, cx| {
                         r.middle_pan_pos = Some(ev.position);
                         r.glide = 0.;
+                        if drag_swipes_pages(r.mode, r.zoom) {
+                            r.begin_swipe(0.);
+                        }
                         cx.notify();
                     });
                 }
@@ -4933,22 +4957,34 @@ impl Render for Reader {
                         let Some(prev) = r.middle_pan_pos else { return };
                         if ev.pressed_button != Some(MouseButton::Middle) || r.chapter_menu || r.settings_open || r.tap_editor.is_some() || r.page_menu.is_some() {
                             r.middle_pan_pos = None;
+                            r.cancel_swipe(cx);
                             cx.notify();
                             return;
                         }
                         cx.stop_propagation();
                         let (dx, dy) = (f32::from(ev.position.x - prev.x), f32::from(ev.position.y - prev.y));
                         r.middle_pan_pos = Some(ev.position);
-                        r.pan_by(dx, dy, cx);
+                        if drag_swipes_pages(r.mode, r.zoom) {
+                            if !r.swiping {
+                                r.begin_swipe(0.);
+                            }
+                            r.move_swipe(dx, cx);
+                            r.pan.y += dy;
+                            cx.notify();
+                        } else {
+                            r.cancel_swipe(cx);
+                            r.pan_by(dx, dy, cx);
+                        }
                     });
                 }
             });
             let e = entity.clone();
-            window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+            window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture && ev.button == MouseButton::Middle {
                     let _ = e.update(cx, |r, cx| {
                         if r.middle_pan_pos.take().is_some() {
                             cx.stop_propagation();
+                            r.end_swipe(window, cx);
                             cx.notify();
                         }
                     });
@@ -5668,8 +5704,13 @@ mod tests {
 
     #[test]
     fn middle_mouse_pan_delta_handles_paged_and_vertical_modes() {
-        use super::{Mode, pan_delta};
+        use super::{Mode, drag_swipes_pages, pan_delta};
         use gpui::point;
+
+        assert!(drag_swipes_pages(Mode::Paged, 1.0));
+        assert!(!drag_swipes_pages(Mode::Paged, 1.5));
+        assert!(!drag_swipes_pages(Mode::Vertical, 1.0));
+        assert!(!drag_swipes_pages(Mode::Vertical, 1.5));
 
         let (paged_pan, paged_scroll) = pan_delta(Mode::Paged, point(10., -20.), 15., 35.);
         assert_eq!(paged_pan, point(25., 15.));
