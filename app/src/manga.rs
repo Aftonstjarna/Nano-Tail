@@ -1682,8 +1682,7 @@ impl MangaView {
                             .when(installed && has_saved, |d| d.child(pill("migrate", "Migrate", false).on_click(cx.listener(|_, _, _, cx| cx.emit(MangaEvent::Migrate)))))
                             .when(self.source.installed && !self.local, |d| {
                                 d.child(pill("browser", "Open in browser", false).on_click(cx.listener(|this, _, _, cx| this.open_in_browser(cx))))
-                            })
-                            .child(pill("edit-info", "Edit info", false).on_click(cx.listener(|this, _, _, cx| this.open_edit_info(cx)))),
+                            }),
             )
             .child(self.tracker_links(cx))
             .children(self.custom_links(cx))
