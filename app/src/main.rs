@@ -9,6 +9,7 @@ mod cache_db;
 mod covers;
 mod dial;
 mod downloads;
+mod edit_info;
 mod ext_settings;
 mod extensions;
 mod filters;

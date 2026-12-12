@@ -773,7 +773,12 @@ impl Reader {
         let generation = self.generation;
         let source = self.source.clone();
         let chapter = self.chapters[index].clone();
-        let title = self.manga["title"].as_str().unwrap_or_default().to_string();
+        let title = self
+            .store
+            .read(cx)
+            .get(&self.source.id, self.manga["url"].as_str().unwrap_or_default())
+            .map(|s| s.download_title().to_string())
+            .unwrap_or_else(|| self.manga["title"].as_str().unwrap_or_default().to_string());
         let url = chapter["url"].as_str().unwrap_or_default();
         let start = start_page(
             self.store.read(cx).get(&self.source.id, self.manga["url"].as_str().unwrap_or_default()),
@@ -859,7 +864,12 @@ impl Reader {
             .map(|s| s.read_flags(&self.chapters))
             .unwrap_or_default();
         let (source, manga, chapters, current) = (self.source.clone(), self.manga.clone(), self.chapters.clone(), self.chapter);
-        let title = manga["title"].as_str().unwrap_or_default().to_string();
+        let title = self
+            .store
+            .read(cx)
+            .get(&source.id, manga["url"].as_str().unwrap_or_default())
+            .map(|s| s.download_title().to_string())
+            .unwrap_or_else(|| manga["title"].as_str().unwrap_or_default().to_string());
         cx.spawn(async move |_, cx| {
             let (s, t) = (source.clone(), title.clone());
             let have = cx.background_executor().spawn(async move { crate::downloads::downloaded(&s, &t) }).await;

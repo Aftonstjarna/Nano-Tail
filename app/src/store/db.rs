@@ -3,7 +3,7 @@
 //! A field added to `Data`, `Series` or anything inside them has to be added here as well, or it is lost on restart.
 //! The round trip test builds every struct without `..Default::default()`, so a new field stops it compiling until it is filled in, and then it fails until it is saved.
 
-use super::{Category, ChapterProgress, Data, Progress, Series, Track};
+use super::{Category, ChapterProgress, CustomSeriesInfo, Data, Progress, Series, Track};
 use crate::downloads::Format;
 use crate::extensions::Repo;
 use crate::sync::{Meta, Snapshot};
@@ -30,6 +30,7 @@ const MIGRATIONS: &[&str] = &[
        AND NOT EXISTS (SELECT 1 FROM marks m WHERE m.key = s.key AND m.kind = 0 AND m.chapter = s.read_url AND m.read = 0);",
     "ALTER TABLE trackers ADD COLUMN score_format TEXT NOT NULL DEFAULT '';",
     "ALTER TABLE series ADD COLUMN reading_mode TEXT NOT NULL DEFAULT '';",
+    "ALTER TABLE series ADD COLUMN custom_info TEXT NOT NULL DEFAULT '';",
 ];
 
 const SCHEMA: &str = "
@@ -42,7 +43,7 @@ CREATE TABLE IF NOT EXISTS trackers (tracker INTEGER PRIMARY KEY, access TEXT NO
 CREATE TABLE IF NOT EXISTS series (
     key TEXT PRIMARY KEY, pos INTEGER NOT NULL, source TEXT NOT NULL, source_name TEXT NOT NULL, manga TEXT NOT NULL,
     in_library INTEGER NOT NULL, added_at INTEGER NOT NULL, scanlators_chosen INTEGER NOT NULL, independent_chapters INTEGER NOT NULL,
-    history_cleared_at INTEGER NOT NULL, read_url TEXT, read_name TEXT, read_page INTEGER, read_pages INTEGER, read_at INTEGER, reading_mode TEXT NOT NULL DEFAULT '');
+    history_cleared_at INTEGER NOT NULL, read_url TEXT, read_name TEXT, read_page INTEGER, read_pages INTEGER, read_at INTEGER, reading_mode TEXT NOT NULL DEFAULT '', custom_info TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS series_pos ON series(pos);
 CREATE TABLE IF NOT EXISTS chapters (key TEXT PRIMARY KEY REFERENCES series(key) ON DELETE CASCADE, list TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS hidden_scanlators (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, pos INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (key, pos)) WITHOUT ROWID;
@@ -1072,12 +1073,16 @@ fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<()> 
         crate::store::SeriesReadingMode::Rtl => "rtl",
         crate::store::SeriesReadingMode::Vertical => "vertical",
     };
+    let custom_info = match &s.custom_info {
+        Some(ci) if !ci.is_empty() => serde_json::to_string(ci)?,
+        _ => String::new(),
+    };
     tx.prepare_cached(
-        "INSERT INTO series(key, pos, source, source_name, manga, in_library, added_at, scanlators_chosen, independent_chapters, history_cleared_at, read_url, read_name, read_page, read_pages, read_at, reading_mode)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+        "INSERT INTO series(key, pos, source, source_name, manga, in_library, added_at, scanlators_chosen, independent_chapters, history_cleared_at, read_url, read_name, read_page, read_pages, read_at, reading_mode, custom_info)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
          ON CONFLICT(key) DO UPDATE SET pos = excluded.pos, source = excluded.source, source_name = excluded.source_name, manga = excluded.manga, in_library = excluded.in_library,
             added_at = excluded.added_at, scanlators_chosen = excluded.scanlators_chosen, independent_chapters = excluded.independent_chapters, history_cleared_at = excluded.history_cleared_at,
-            read_url = excluded.read_url, read_name = excluded.read_name, read_page = excluded.read_page, read_pages = excluded.read_pages, read_at = excluded.read_at, reading_mode = excluded.reading_mode",
+            read_url = excluded.read_url, read_name = excluded.read_name, read_page = excluded.read_page, read_pages = excluded.read_pages, read_at = excluded.read_at, reading_mode = excluded.reading_mode, custom_info = excluded.custom_info",
     )?
     .execute(params![
         key,
@@ -1096,6 +1101,7 @@ fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<()> 
         read.map(|p| p.pages as i64),
         read.map(|p| p.at),
         reading_mode,
+        custom_info,
     ])?;
     for table in ["hidden_scanlators", "sent", "marks", "bookmarks", "chapter_progress", "series_categories", "tracks"] {
         tx.prepare_cached(&format!("DELETE FROM {table} WHERE key = ?1"))?.execute([key])?;
@@ -1271,7 +1277,7 @@ impl Db {
         {
             let mut stmt = conn.prepare(
                 "SELECT s.key, s.source, s.source_name, s.manga, s.in_library, s.added_at, s.scanlators_chosen, s.independent_chapters, s.history_cleared_at,
-                        s.read_url, s.read_name, s.read_page, s.read_pages, s.read_at, c.list, s.reading_mode
+                        s.read_url, s.read_name, s.read_page, s.read_pages, s.read_at, c.list, s.reading_mode, s.custom_info
                  FROM series s LEFT JOIN chapters c ON c.key = s.key ORDER BY s.pos",
             )?;
             let rows = stmt.query_map([], |r| {
@@ -1290,11 +1296,14 @@ impl Db {
                     "vertical" => crate::store::SeriesReadingMode::Vertical,
                     _ => crate::store::SeriesReadingMode::Default,
                 };
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(3)?, r.get::<_, Option<String>>(14)?, s))
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(3)?, r.get::<_, Option<String>>(14)?, r.get::<_, String>(16)?, s))
             })?;
             for row in rows {
-                let (key, manga, list, mut s) = row?;
+                let (key, manga, list, custom_info, mut s) = row?;
                 s.manga = serde_json::from_str(&manga)?;
+                if !custom_info.is_empty() {
+                    s.custom_info = serde_json::from_str::<CustomSeriesInfo>(&custom_info).ok().filter(|c| !c.is_empty());
+                }
                 if let Some(list) = list {
                     s.chapters = Arc::new(serde_json::from_str(&list)?);
                 }
@@ -1509,7 +1518,7 @@ pub fn save_background_update(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Progress, Series};
+    use super::super::{CustomLink, Progress, Series};
     use super::*;
     use serde_json::json;
 
@@ -1570,6 +1579,21 @@ mod tests {
             history_cleared_at: 13,
             chapter_progress: [("/full/c1".to_string(), ChapterProgress { page: 4, pages: 20 })].into(),
             reading_mode: crate::store::SeriesReadingMode::Rtl,
+            custom_info: Some(CustomSeriesInfo {
+                title: Some("Custom Full".into()),
+                author: Some("Custom Author".into()),
+                artist: Some("Custom Artist".into()),
+                description: Some("Custom description".into()),
+                genre: Some(vec!["Action".into(), "Drama".into()]),
+                status: Some(2),
+                links: vec![CustomLink { label: "Wiki".into(), url: "https://example.org/wiki".into() }],
+                source_title: Some("Full".into()),
+                source_author: Some("Source Author".into()),
+                source_artist: Some("Source Artist".into()),
+                source_description: Some("Source desc".into()),
+                source_genre: Some(json!("Action")),
+                source_status: Some(1),
+            }),
         };
         Data {
             series: vec![series],
@@ -1991,6 +2015,7 @@ mod tests {
         }
         let s = &mut expected.series[0];
         s.reading_mode = Default::default();
+        s.custom_info = None;
         s.chapter_progress.clear();
         if let Some(p) = &s.progress {
             s.chapter_progress.insert(p.chapter_url.clone(), ChapterProgress { page: p.page, pages: p.pages });

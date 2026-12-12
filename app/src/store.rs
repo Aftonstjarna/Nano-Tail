@@ -73,6 +73,181 @@ pub struct Series {
     pub chapter_progress: std::collections::BTreeMap<String, ChapterProgress>,
     #[serde(default)]
     pub reading_mode: SeriesReadingMode,
+    #[serde(default)]
+    pub custom_info: Option<CustomSeriesInfo>,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
+pub struct CustomLink {
+    pub label: String,
+    pub url: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
+#[serde(default)]
+pub struct CustomSeriesInfo {
+    pub title: Option<String>,
+    pub author: Option<String>,
+    pub artist: Option<String>,
+    pub description: Option<String>,
+    pub genre: Option<Vec<String>>,
+    pub status: Option<i64>,
+    pub links: Vec<CustomLink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_artist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_genre: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_status: Option<i64>,
+}
+
+pub fn parse_genre_list(v: &Value) -> Vec<String> {
+    let raw: Vec<String> = match v {
+        Value::Array(items) => items.iter().filter_map(|x| x.as_str()).map(str::to_string).collect(),
+        Value::String(s) => s.split(',').map(str::to_string).collect(),
+        _ => Vec::new(),
+    };
+    let mut out = Vec::new();
+    for item in raw {
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !out.iter().any(|existing: &String| existing.eq_ignore_ascii_case(trimmed)) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+pub fn normalize_custom_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("javascript:") || lower.starts_with("data:") || lower.starts_with("file:") {
+        return None;
+    }
+    let candidate = if let Some(rest) = lower.strip_prefix("http://") {
+        let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        if host.is_empty() {
+            return None;
+        }
+        trimmed.to_string()
+    } else if let Some(rest) = lower.strip_prefix("https://") {
+        let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        if host.is_empty() {
+            return None;
+        }
+        trimmed.to_string()
+    } else if trimmed.contains("://") {
+        return None;
+    } else {
+        let host = trimmed.split(['/', '?', '#']).next().unwrap_or_default();
+        if !host.contains('.') || host.starts_with('.') || host.ends_with('.') {
+            return None;
+        }
+        format!("https://{trimmed}")
+    };
+    Some(candidate)
+}
+
+pub fn default_link_label(url: &str) -> String {
+    let stripped = url
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(url);
+    let host = stripped
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default()
+        .split(':')
+        .next()
+        .unwrap_or_default();
+    let clean = host
+        .strip_prefix("www.")
+        .or_else(|| host.strip_prefix("WWW."))
+        .unwrap_or(host);
+    if clean.is_empty() { url.to_string() } else { clean.to_string() }
+}
+
+impl CustomSeriesInfo {
+    pub fn is_empty(&self) -> bool {
+        self.title.is_none()
+            && self.author.is_none()
+            && self.artist.is_none()
+            && self.description.is_none()
+            && self.genre.is_none()
+            && self.status.is_none()
+            && self.links.is_empty()
+    }
+
+    pub fn apply_to(&self, manga: &mut Value) {
+        if !manga.is_object() {
+            *manga = Value::Object(Default::default());
+        }
+        let Some(obj) = manga.as_object_mut() else {
+            return;
+        };
+        if let Some(title) = &self.title {
+            obj.insert("title".into(), Value::String(title.clone()));
+        }
+        if let Some(author) = &self.author {
+            obj.insert("author".into(), Value::String(author.clone()));
+        }
+        if let Some(artist) = &self.artist {
+            obj.insert("artist".into(), Value::String(artist.clone()));
+        }
+        if let Some(description) = &self.description {
+            obj.insert("description".into(), Value::String(description.clone()));
+        }
+        if let Some(genre) = &self.genre {
+            obj.insert("genre".into(), Value::String(genre.join(", ")));
+        }
+        if let Some(status) = self.status {
+            obj.insert("status".into(), Value::Number(status.into()));
+        }
+    }
+
+    pub fn restore_source(&self, manga: &mut Value) {
+        let Some(obj) = manga.as_object_mut() else {
+            return;
+        };
+        if let Some(v) = &self.source_title {
+            obj.insert("title".into(), Value::String(v.clone()));
+        }
+        if let Some(v) = &self.source_author {
+            obj.insert("author".into(), Value::String(v.clone()));
+        }
+        if let Some(v) = &self.source_artist {
+            obj.insert("artist".into(), Value::String(v.clone()));
+        }
+        if let Some(v) = &self.source_description {
+            obj.insert("description".into(), Value::String(v.clone()));
+        }
+        if let Some(v) = &self.source_genre {
+            obj.insert("genre".into(), v.clone());
+        }
+        if let Some(v) = self.source_status {
+            obj.insert("status".into(), Value::Number(v.into()));
+        }
+    }
+
+    fn capture_source_from(&mut self, manga: &Value) {
+        self.source_title = Some(manga["title"].as_str().unwrap_or_default().to_string());
+        self.source_author = Some(manga["author"].as_str().unwrap_or_default().to_string());
+        self.source_artist = Some(manga["artist"].as_str().unwrap_or_default().to_string());
+        self.source_description = Some(manga["description"].as_str().unwrap_or_default().to_string());
+        self.source_genre = Some(if manga["genre"].is_null() { Value::String(String::new()) } else { manga["genre"].clone() });
+        self.source_status = Some(manga["status"].as_i64().unwrap_or(0));
+    }
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -188,6 +363,7 @@ impl Series {
             history_cleared_at: 0,
             chapter_progress: Default::default(),
             reading_mode: SeriesReadingMode::Default,
+            custom_info: None,
         }
     }
 
@@ -198,6 +374,7 @@ impl Series {
             || !self.marks.is_empty()
             || !self.bookmarks.is_empty()
             || self.reading_mode != SeriesReadingMode::Default
+            || self.custom_info.is_some()
             || crate::sync::unsent(self)
             || crate::sync::unsent_v1(self)
     }
@@ -208,6 +385,200 @@ impl Series {
 
     pub fn title(&self) -> &str {
         self.manga["title"].as_str().unwrap_or("Untitled")
+    }
+
+    pub fn download_title(&self) -> &str {
+        self.custom_info
+            .as_ref()
+            .and_then(|c| c.source_title.as_deref())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| self.title())
+    }
+
+    pub fn source_title(&self) -> String {
+        self.custom_info
+            .as_ref()
+            .and_then(|c| c.source_title.clone())
+            .unwrap_or_else(|| self.manga["title"].as_str().unwrap_or_default().to_string())
+    }
+
+    pub fn source_author(&self) -> String {
+        self.custom_info
+            .as_ref()
+            .and_then(|c| c.source_author.clone())
+            .unwrap_or_else(|| self.manga["author"].as_str().unwrap_or_default().to_string())
+    }
+
+    pub fn source_artist(&self) -> String {
+        self.custom_info
+            .as_ref()
+            .and_then(|c| c.source_artist.clone())
+            .unwrap_or_else(|| self.manga["artist"].as_str().unwrap_or_default().to_string())
+    }
+
+    pub fn source_description(&self) -> String {
+        self.custom_info
+            .as_ref()
+            .and_then(|c| c.source_description.clone())
+            .unwrap_or_else(|| self.manga["description"].as_str().unwrap_or_default().to_string())
+    }
+
+    pub fn source_genres(&self) -> Vec<String> {
+        let v = self
+            .custom_info
+            .as_ref()
+            .and_then(|c| c.source_genre.as_ref())
+            .unwrap_or(&self.manga["genre"]);
+        parse_genre_list(v)
+    }
+
+    pub fn source_status(&self) -> i64 {
+        self.custom_info
+            .as_ref()
+            .and_then(|c| c.source_status)
+            .unwrap_or_else(|| self.manga["status"].as_i64().unwrap_or(0))
+    }
+
+    pub fn set_custom_info(&mut self, draft: CustomSeriesInfo) {
+        let (src_title, src_author, src_artist, src_desc, src_genres, src_status) = (
+            self.source_title(),
+            self.source_author(),
+            self.source_artist(),
+            self.source_description(),
+            self.source_genres(),
+            self.source_status(),
+        );
+        let src_genre_val = self
+            .custom_info
+            .as_ref()
+            .and_then(|c| c.source_genre.clone())
+            .unwrap_or_else(|| {
+                if self.manga["genre"].is_null() {
+                    Value::String(String::new())
+                } else {
+                    self.manga["genre"].clone()
+                }
+            });
+        if let Some(prev) = self.custom_info.take() {
+            prev.restore_source(&mut self.manga);
+        }
+
+        let norm_text = |v: Option<String>, src: &str, non_empty_only: bool| -> Option<String> {
+            let trimmed = v?.trim().to_string();
+            if (non_empty_only && trimmed.is_empty()) || trimmed == src.trim() {
+                None
+            } else {
+                Some(trimmed)
+            }
+        };
+
+        let title = norm_text(draft.title, &src_title, true);
+        let author = norm_text(draft.author, &src_author, false);
+        let artist = norm_text(draft.artist, &src_artist, false);
+        let description = norm_text(draft.description, &src_desc, false);
+        let genre = draft.genre.and_then(|list| {
+            let mut cleaned = Vec::new();
+            for item in list {
+                let t = item.trim();
+                if !t.is_empty() && !cleaned.iter().any(|e: &String| e.eq_ignore_ascii_case(t)) {
+                    cleaned.push(t.to_string());
+                }
+            }
+            if cleaned == src_genres { None } else { Some(cleaned) }
+        });
+        let status = draft.status.filter(|&s| s != src_status);
+        let links: Vec<CustomLink> = draft
+            .links
+            .into_iter()
+            .filter_map(|l| {
+                let url = normalize_custom_url(&l.url)?;
+                let label = l.label.trim();
+                let label = if label.is_empty() { default_link_label(&url) } else { label.to_string() };
+                Some(CustomLink { label, url })
+            })
+            .collect();
+
+        let normalized = CustomSeriesInfo {
+            title,
+            author,
+            artist,
+            description,
+            genre,
+            status,
+            links,
+            source_title: Some(src_title),
+            source_author: Some(src_author),
+            source_artist: Some(src_artist),
+            source_description: Some(src_desc),
+            source_genre: Some(src_genre_val),
+            source_status: Some(src_status),
+        };
+        if normalized.is_empty() {
+            self.custom_info = None;
+        } else {
+            normalized.apply_to(&mut self.manga);
+            self.custom_info = Some(normalized);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn reset_custom_info(&mut self) {
+        if let Some(ci) = self.custom_info.take() {
+            ci.restore_source(&mut self.manga);
+        }
+    }
+
+    pub fn apply_source_manga(&mut self, fresh: Value) {
+        if let Some(ci) = self.custom_info.as_mut() {
+            ci.capture_source_from(&fresh);
+            self.manga = fresh;
+            ci.apply_to(&mut self.manga);
+        } else {
+            self.manga = fresh;
+        }
+    }
+
+    pub fn apply_source_fields(&mut self, fresh: &serde_json::Map<String, Value>) {
+        if !self.manga.is_object() {
+            self.manga = Value::Object(Default::default());
+        }
+        if let Some(ci) = self.custom_info.as_mut() {
+            if let Some(title) = fresh.get("title").and_then(|t| t.as_str()).map(str::trim).filter(|t| !t.is_empty()) {
+                ci.source_title = Some(title.to_string());
+            }
+            for (key, slot) in [
+                ("author", &mut ci.source_author),
+                ("artist", &mut ci.source_artist),
+                ("description", &mut ci.source_description),
+            ] {
+                if let Some(s) = fresh.get(key).and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                    *slot = Some(s.to_string());
+                }
+            }
+            if let Some(val) = fresh.get("genre").filter(|v| !v.is_null())
+                && val.as_str().is_none_or(|s| !s.trim().is_empty())
+            {
+                ci.source_genre = Some(val.clone());
+            }
+            if let Some(status) = fresh.get("status").and_then(|v| v.as_i64()) {
+                ci.source_status = Some(status);
+            }
+        }
+        if let Some(obj) = self.manga.as_object_mut() {
+            if let Some(title) = fresh.get("title").and_then(|t| t.as_str()).map(str::trim).filter(|t| !t.is_empty()) {
+                obj.insert("title".into(), Value::String(title.to_string()));
+            }
+            for key in ["thumbnailUrl", "artist", "author", "description", "genre", "status"] {
+                if let Some(val) = fresh.get(key).filter(|val| !val.is_null())
+                    && val.as_str().is_none_or(|s| !s.trim().is_empty())
+                {
+                    obj.insert(key.into(), val.clone());
+                }
+            }
+        }
+        if let Some(ci) = &self.custom_info {
+            ci.apply_to(&mut self.manga);
+        }
     }
 
     pub fn visible(&self) -> Vec<Value> {
@@ -4181,4 +4552,97 @@ fn reader_bar_size_helpers_snap_clamp_and_format() {
     p.reader_bar_height = 64;
     assert_eq!(p.reader_bar_width_px(), Some(520.0));
     assert_eq!(p.reader_bar_height_px(), Some(64.0));
+}
+
+#[cfg(test)]
+#[test]
+fn custom_series_info_overlay_refresh_and_reset() {
+    let mut s = Series::new(
+        "src".into(),
+        "Source".into(),
+        serde_json::json!({
+            "url": "/m/1",
+            "title": "Original Title",
+            "author": "Orig Author",
+            "artist": "Orig Artist",
+            "description": "Original Desc",
+            "genre": "Action, Comedy",
+            "status": 1
+        }),
+    );
+
+    s.set_custom_info(CustomSeriesInfo {
+        title: Some("Custom Title".into()),
+        author: Some("Custom Author".into()),
+        artist: Some("Orig Artist".into()),
+        description: Some("".into()),
+        genre: Some(vec!["Action".into(), "Slice of Life".into(), "action".into()]),
+        status: Some(2),
+        links: vec![
+            CustomLink { label: "".into(), url: "mangadex.org/title/123".into() },
+            CustomLink { label: "Bad".into(), url: "javascript:alert(1)".into() },
+            CustomLink { label: "Wiki".into(), url: "https://example.org/wiki".into() },
+        ],
+        ..Default::default()
+    });
+
+    assert_eq!(s.title(), "Custom Title");
+    assert_eq!(s.download_title(), "Original Title");
+    assert_eq!(s.manga["author"].as_str(), Some("Custom Author"));
+    assert_eq!(s.manga["artist"].as_str(), Some("Orig Artist"));
+    assert_eq!(s.manga["description"].as_str(), Some(""));
+    assert_eq!(s.manga["genre"].as_str(), Some("Action, Slice of Life"));
+    assert_eq!(s.manga["status"].as_i64(), Some(2));
+
+    let ci = s.custom_info.as_ref().unwrap();
+    assert_eq!(ci.artist, None);
+    assert_eq!(ci.description, Some(String::new()));
+    assert_eq!(ci.links.len(), 2);
+    assert_eq!(ci.links[0].label, "mangadex.org");
+    assert_eq!(ci.links[0].url, "https://mangadex.org/title/123");
+    assert_eq!(ci.links[1].label, "Wiki");
+    assert_eq!(ci.links[1].url, "https://example.org/wiki");
+
+    // Full source refresh keeps custom overrides while updating source backups and un-overridden fields.
+    s.apply_source_manga(serde_json::json!({
+        "url": "/m/1",
+        "title": "Updated Source Title",
+        "author": "Orig Author",
+        "artist": "New Source Artist",
+        "description": "Updated Source Desc",
+        "genre": "Action, Comedy, Drama",
+        "status": 1,
+        "thumbnailUrl": "https://img/cover.jpg"
+    }));
+    assert_eq!(s.title(), "Custom Title");
+    assert_eq!(s.download_title(), "Updated Source Title");
+    assert_eq!(s.manga["artist"].as_str(), Some("New Source Artist"));
+    assert_eq!(s.manga["thumbnailUrl"].as_str(), Some("https://img/cover.jpg"));
+    assert_eq!(s.manga["description"].as_str(), Some(""));
+
+    // Reset restores the latest source values.
+    s.reset_custom_info();
+    assert!(s.custom_info.is_none());
+    assert_eq!(s.title(), "Updated Source Title");
+    assert_eq!(s.manga["author"].as_str(), Some("Orig Author"));
+    assert_eq!(s.manga["artist"].as_str(), Some("New Source Artist"));
+    assert_eq!(s.manga["description"].as_str(), Some("Updated Source Desc"));
+    assert_eq!(s.manga["genre"].as_str(), Some("Action, Comedy, Drama"));
+    assert_eq!(s.manga["status"].as_i64(), Some(1));
+}
+
+#[cfg(test)]
+#[test]
+fn custom_url_validation_and_default_labels() {
+    assert_eq!(normalize_custom_url("  https://www.anilist.co/manga/1 "), Some("https://www.anilist.co/manga/1".into()));
+    assert_eq!(normalize_custom_url("myanimelist.net/manga/1"), Some("https://myanimelist.net/manga/1".into()));
+    assert_eq!(normalize_custom_url("http://localhost:8080/series"), Some("http://localhost:8080/series".into()));
+    assert_eq!(normalize_custom_url(""), None);
+    assert_eq!(normalize_custom_url("not a url"), None);
+    assert_eq!(normalize_custom_url("javascript:alert(1)"), None);
+    assert_eq!(normalize_custom_url("file:///etc/passwd"), None);
+    assert_eq!(normalize_custom_url("ftp://example.org/file"), None);
+
+    assert_eq!(default_link_label("https://www.anilist.co/manga/1"), "anilist.co");
+    assert_eq!(default_link_label("http://localhost:8080/series"), "localhost");
 }

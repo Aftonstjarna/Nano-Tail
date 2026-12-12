@@ -264,7 +264,7 @@ pub fn remove_after_read(source: &Source, manga: &Value, chapter: &Value, store:
         return;
     }
     let Some(series) = store.get(&source.id, manga["url"].as_str().unwrap_or_default()) else { return };
-    let title = manga["title"].as_str().unwrap_or_default();
+    let title = series.download_title();
     let idx = series.chapters.iter().position(|c| c["url"] == chapter["url"]).unwrap_or(usize::MAX);
     // The just-read chapter and the ones before it in the list, newest first.
     for c in series.chapters.iter().skip(idx).take(1 + prefs.remove_after_read_offset.max(0) as usize) {

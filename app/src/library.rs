@@ -140,6 +140,7 @@ pub fn update_library_titles(cx: &mut gpui::App) -> usize {
             let Some(title) = fresh.get("title").and_then(|t| t.as_str()).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string) else {
                 continue;
             };
+            let _ = title;
             let _ = cx.update(|cx| {
                 store.update(cx, |store, cx| {
                     let url = manga["url"].as_str().unwrap_or_default();
@@ -147,16 +148,7 @@ pub fn update_library_titles(cx: &mut gpui::App) -> usize {
                         return;
                     }
                     store.update(&source.id, &source.name, &manga, cx, |s| {
-                        if let Some(obj) = s.manga.as_object_mut() {
-                            obj.insert("title".into(), Value::String(title));
-                            for key in ["thumbnailUrl", "artist", "author", "description", "genre", "status"] {
-                                if let Some(val) = fresh.get(key).filter(|val| !val.is_null()) {
-                                    if val.as_str().is_none_or(|s| !s.trim().is_empty()) {
-                                        obj.insert(key.into(), val.clone());
-                                    }
-                                }
-                            }
-                        }
+                        s.apply_source_fields(&fresh);
                     });
                 });
                 shared.update(cx, |_, cx| cx.notify());
@@ -935,23 +927,24 @@ impl Library {
                 let Ok(v) = result else { continue };
                 let chapters = v["chapters"].as_array().cloned().unwrap_or_default();
                 let _ = this.update(cx, |this, cx| {
-                    let new = this.store.update(cx, |store, cx| {
-                        if store.get(&source.id, manga["url"].as_str().unwrap_or_default()).is_none() {
-                            return vec![];
+                    let (new, dl_title) = this.store.update(cx, |store, cx| {
+                        let url = manga["url"].as_str().unwrap_or_default();
+                        if store.get(&source.id, url).is_none() {
+                            return (vec![], String::new());
                         }
                         let auto = store.prefs().auto_download;
                         let unread_only = store.prefs().auto_download_unread_only;
                         let include = store.prefs().auto_download_include.clone();
                         let exclude = store.prefs().auto_download_exclude.clone();
                         store.update(&source.id, &source.name, &manga, cx, |s| {
+                            let dl_title = s.download_title().to_string();
                             let out = new_chapters_for_download(s, &chapters, auto, unread_only, &include, &exclude);
                             s.chapters = Arc::new(chapters);
-                            out
+                            (out, dl_title)
                         })
                     });
                     if !new.is_empty() {
-                        let title = manga["title"].as_str().unwrap_or_default().to_string();
-                        let jobs = new.into_iter().map(|chapter| crate::downloads::Job { source: source.clone(), title: title.clone(), manga: manga.clone(), chapter }).collect();
+                        let jobs = new.into_iter().map(|chapter| crate::downloads::Job { source: source.clone(), title: dl_title.clone(), manga: manga.clone(), chapter }).collect();
                         crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(jobs, cx));
                     }
                 });
@@ -1421,8 +1414,8 @@ impl Library {
                 if source.id == crate::local::ID {
                     continue;
                 }
-                let done = crate::downloads::downloaded(&source, s.title());
-                let title = s.title().to_string();
+                let done = crate::downloads::downloaded(&source, s.download_title());
+                let title = s.download_title().to_string();
                 for &ci in d.chapters.iter().rev() {
                     let c = &s.chapters[ci];
                     if !crate::downloads::has_chapter(&done, c) {
@@ -1452,7 +1445,7 @@ impl Library {
                     let s = &self.series[d.series];
                     let source = registry.source_or_saved(&s.source, &s.source_name);
                     let chapters: Vec<Value> = d.chapters.iter().map(|&ci| s.chapters[ci].clone()).collect();
-                    (source, s.title().to_string(), chapters)
+                    (source, s.download_title().to_string(), chapters)
                 })
                 .collect()
         };
@@ -1484,7 +1477,7 @@ impl Library {
                     let s = &self.series[d.series];
                     let flags = s.read_flags(&s.chapters);
                     let source = registry.source(&s.source);
-                    let dl_set = source.as_ref().filter(|src| src.id != crate::local::ID).map(|src| crate::downloads::downloaded(src, s.title()));
+                    let dl_set = source.as_ref().filter(|src| src.id != crate::local::ID).map(|src| crate::downloads::downloaded(src, s.download_title()));
                     for &ci in &d.chapters {
                         if flags[ci] {
                             any_read = true;
@@ -3108,7 +3101,7 @@ impl Render for Library {
                 let registry = self.registry.read(cx);
                 for s in &self.series {
                     let source = registry.source_or_saved(&s.source, &s.source_name);
-                    downloaded_counts.push(crate::downloads::downloaded(&source, s.title()).len());
+                    downloaded_counts.push(crate::downloads::downloaded(&source, s.download_title()).len());
                     let lang = if source.id == crate::local::ID || source.lang.is_empty() || source.lang.eq_ignore_ascii_case("all") {
                         String::new()
                     } else {
