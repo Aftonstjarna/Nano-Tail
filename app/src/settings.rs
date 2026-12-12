@@ -3125,7 +3125,7 @@ impl Render for Settings {
                     .gap(u(4.))
                     .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Export folder"))
                     .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(format!(
-                        "Where Export page and Export spread save images. Currently: {active_export_dir}"
+                        "Where Export page, Export spread, and Save cover save images. Currently: {active_export_dir}"
                     ))),
             )
             .child(
@@ -4343,7 +4343,7 @@ impl Render for Settings {
         reading_rows.push(("invert tap zones long strip vertical", vert_tap_invert_row.into_any_element()));
         reading_rows.push(("show tap zones always open guide", tap_show_row.into_any_element()));
         reading_rows.push(("long tap menu page actions export save cover", long_tap_row.into_any_element()));
-        reading_rows.push(("export folder downloads save page spread directory path", export_dir_row.into_any_element()));
+        reading_rows.push(("export folder downloads save page spread cover directory path", export_dir_row.into_any_element()));
         reading_rows.push(("save pages in series folders export subfolder manga", folder_per_manga_row.into_any_element()));
         reading_rows.push(("fullscreen window", fullscreen.into_any_element()));
         reading_rows.push(("reader background theme black gray white automatic auto", bg_row.into_any_element()));

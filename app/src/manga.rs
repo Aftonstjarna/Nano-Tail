@@ -93,6 +93,11 @@ pub struct MangaView {
     tracking: Option<Entity<crate::tracking::Tracking>>,
     /// The manual metadata editor modal while open.
     edit_info: Option<Entity<crate::edit_info::EditInfo>>,
+    /// Cover right-click / long-press actions menu position.
+    cover_menu: Option<Point<gpui::Pixels>>,
+    /// Brief feedback toast (e.g. after saving a cover).
+    toast: Option<SharedString>,
+    toast_gen: u64,
     /// Bumped when the store, downloads, chapters, scanlator filter or search change. The chapter rows are only
     /// rebuilt then, since that copies every chapter.
     data_gen: u64,
@@ -204,6 +209,9 @@ impl MangaView {
             downloaded,
             tracking: None,
             edit_info: None,
+            cover_menu: None,
+            toast: None,
+            toast_gen: 0,
             status: status.into(),
             data_gen: 0,
             built: None,
@@ -561,8 +569,105 @@ impl MangaView {
         cx.notify();
     }
 
+    fn show_toast(&mut self, msg: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.toast = Some(msg.into());
+        self.toast_gen = self.toast_gen.wrapping_add(1);
+        let stamp = self.toast_gen;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.toast_gen == stamp {
+                    this.toast = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn save_cover(&mut self, cx: &mut Context<Self>) {
+        self.cover_menu = None;
+        cx.notify();
+        let Some(url) = crate::covers::cover_url_for(&self.source.id, &self.manga) else {
+            self.show_toast("This series has no cover image", cx);
+            return;
+        };
+        let (folder_per_manga, export_dir) = {
+            let p = self.store.read(cx).prefs();
+            (p.folder_per_manga, p.export_dir.clone())
+        };
+        let series_title = {
+            let raw = self.title();
+            if raw.trim().is_empty() { "Series".to_string() } else { raw }
+        };
+        let base_dir = crate::store::resolve_export_dir(&export_dir);
+        let dir = crate::reader::export_target_dir(&base_dir, &series_title, folder_per_manga);
+        let source = self.source.clone();
+        cx.spawn(async move |this, cx| {
+            let result = match crate::covers::load_cover_bytes(&source, cx, &url).await {
+                Ok(bytes) => {
+                    cx.background_executor()
+                        .spawn(async move {
+                            std::fs::create_dir_all(&dir).map_err(|e| format!("Save cover failed: {e}"))?;
+                            let ext = crate::reader::image_ext(&bytes);
+                            let filename = crate::reader::cover_export_filename(&series_title, ext);
+                            let path = crate::reader::unique_export_path(&dir, &filename);
+                            std::fs::write(&path, &bytes).map_err(|e| format!("Save cover failed: {e}"))?;
+                            Ok::<String, String>(path.display().to_string())
+                        })
+                        .await
+                }
+                Err(e) => Err(format!("Save cover failed: {e}")),
+            };
+            let _ = this.update(cx, |this, cx| {
+                let msg = match result {
+                    Ok(path) => format!("Saved cover to {path}"),
+                    Err(e) => e,
+                };
+                this.show_toast(msg, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn cover_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let at = self.cover_menu?;
+        let menu = div()
+            .id("cover-actions")
+            .occlude()
+            .w(u(185.))
+            .p(u(5.))
+            .rounded(u(10.))
+            .border_1()
+            .border_color(rgb(crate::theme().outline))
+            .bg(rgb(crate::theme().surface_container_high))
+            .shadow_lg()
+            .child(
+                div()
+                    .id("save-cover")
+                    .px(u(12.))
+                    .py(u(7.))
+                    .rounded(u(6.))
+                    .text_size(u(13.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
+                    .child("Save cover")
+                    .on_click(cx.listener(|this, _, _, cx| this.save_cover(cx))),
+            )
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.cover_menu = None;
+                cx.notify();
+            }));
+        Some(gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(u(8.)).child(menu)).with_priority(2).into_any_element())
+    }
+
     pub fn close_overlay(&mut self, cx: &mut Context<Self>) -> bool {
         if self.edit_info.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if self.cover_menu.take().is_some() {
             cx.notify();
             return true;
         }
@@ -1633,13 +1738,24 @@ impl MangaView {
                     .gap(u(16.))
                     .child(
                         div()
+                            .id("manga-hero-cover")
+                            .relative()
                             .flex_none()
                             .w(u(120.))
                             .h(u(180.))
                             .rounded(u(4.))
                             .overflow_hidden()
                             .bg(rgb(crate::theme().surface_container_high))
-                            .when_some(cover, |d, image| d.child(img(image).size_full().object_fit(ObjectFit::Cover))),
+                            .when_some(cover, |d, image| d.child(img(image).size_full().object_fit(ObjectFit::Cover)))
+                            .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.cover_menu = Some(ev.position);
+                                cx.notify();
+                            }))
+                            .child(crate::long_press_target(cx.listener(|this, ev: &gpui::LongPressEvent, _, cx| {
+                                this.cover_menu = Some(ev.start_position);
+                                cx.notify();
+                            }))),
                     )
                     .child(
                         div()
@@ -1930,8 +2046,31 @@ impl Render for MangaView {
         self.list.remeasure_items(0..prefix.min(items.len()));
         self.items = items;
         let menu = self.row_menu(cx);
+        let cover_menu = self.cover_menu(cx);
         let tracking = self.tracking.clone();
         let edit_info = self.edit_info.clone();
+        let toast = self.toast.clone().map(|msg| {
+            gpui::deferred(
+                div()
+                    .id("manga-toast")
+                    .occlude()
+                    .absolute()
+                    .bottom(u(20.))
+                    .right(u(24.))
+                    .max_w(u(460.))
+                    .px(u(14.))
+                    .py(u(9.))
+                    .rounded(u(10.))
+                    .border_1()
+                    .border_color(rgb(crate::theme().outline))
+                    .bg(rgb(crate::theme().surface_container_high))
+                    .shadow_lg()
+                    .text_size(u(12.5))
+                    .text_color(rgb(crate::theme().on_surface))
+                    .child(msg),
+            )
+            .with_priority(3)
+        });
         let track_prompt = self.track_prompt.map(|ch| {
             let label = if (ch - ch.round()).abs() < 0.01 {
                 format!("Update trackers to ch. {}?", ch.round() as i64)
@@ -2027,9 +2166,11 @@ impl Render for MangaView {
                         ),
                 )
                 .children(menu)
+                .children(cover_menu)
                 .children(tracking)
                 .children(track_prompt)
                 .children(edit_info)
+                .children(toast)
         } else {
             let this = cx.entity();
             div()
@@ -2043,9 +2184,11 @@ impl Render for MangaView {
                     px(0.),
                 ))
                 .children(menu)
+                .children(cover_menu)
                 .children(tracking)
                 .children(track_prompt)
                 .children(edit_info)
+                .children(toast)
         }
     }
 }

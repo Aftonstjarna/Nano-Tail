@@ -6406,19 +6406,49 @@ mod tests {
         assert_eq!(wheel_discrete_step(&mut accum, -1, 200), None);
         assert_eq!(wheel_discrete_step(&mut accum, -1, 200), Some(-1));
     }
+
+    #[test]
+    fn cover_export_helpers_detect_formats_and_avoid_overwrites() {
+        use super::{cover_export_filename, export_target_dir, image_ext, unique_export_path};
+
+        assert_eq!(image_ext(b"\x89PNG\r\n\x1a\n"), "png");
+        assert_eq!(image_ext(b"RIFF1234WEBP"), "webp");
+        assert_eq!(image_ext(b"GIF89a"), "gif");
+        assert_eq!(image_ext(b"\x00\x00\x00\x0cJXL "), "jxl");
+        assert_eq!(image_ext(b"\x00\x00\x00\x1cftypavif"), "avif");
+        assert_eq!(image_ext(b"\xff\xd8\xff\xe0"), "jpg");
+
+        assert_eq!(cover_export_filename("Witch Hat Atelier", "webp"), "Witch Hat Atelier - cover.webp");
+        assert_eq!(cover_export_filename("A:B/C?", "png"), "A_B_C_ - cover.png");
+
+        let root = std::env::temp_dir().join(format!("nano-cover-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let nested = export_target_dir(&root, "Witch Hat", true);
+        assert_eq!(nested, root.join("Witch Hat"));
+        assert_eq!(export_target_dir(&root, "Witch Hat", false), root);
+
+        std::fs::create_dir_all(&nested).unwrap();
+        let first = unique_export_path(&nested, "Witch Hat - cover.png");
+        assert_eq!(first, nested.join("Witch Hat - cover.png"));
+        std::fs::write(&first, b"cover").unwrap();
+        let second = unique_export_path(&nested, "Witch Hat - cover.png");
+        assert_eq!(second, nested.join("Witch Hat - cover (1).png"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
-fn image_ext(bytes: &[u8]) -> &'static str {
+pub(crate) fn image_ext(bytes: &[u8]) -> &'static str {
     match bytes {
         b if b.starts_with(&[0x89, b'P', b'N', b'G']) => "png",
         b if b.starts_with(b"RIFF") && b.len() >= 12 && &b[8..12] == b"WEBP" => "webp",
         b if b.starts_with(b"GIF8") => "gif",
         b if b.starts_with(&[0xFF, 0x0A]) || b.starts_with(&[0x00, 0x00, 0x00, 0x0C, b'J', b'X', b'L', b' ']) => "jxl",
+        b if b.len() >= 12 && &b[4..8] == b"ftyp" && (&b[8..12] == b"avif" || &b[8..12] == b"avis") => "avif",
         _ => "jpg",
     }
 }
 
-fn sanitize_filename_part(raw: &str) -> String {
+pub(crate) fn sanitize_filename_part(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
         .map(|c| if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
@@ -6430,12 +6460,16 @@ fn sanitize_filename_part(raw: &str) -> String {
     if final_part.is_empty() { "page".into() } else { final_part.to_string() }
 }
 
-fn export_target_dir(base: &std::path::Path, series: &str, folder_per_manga: bool) -> PathBuf {
+pub(crate) fn export_target_dir(base: &std::path::Path, series: &str, folder_per_manga: bool) -> PathBuf {
     if folder_per_manga {
         base.join(sanitize_filename_part(series))
     } else {
         base.to_path_buf()
     }
+}
+
+pub(crate) fn cover_export_filename(series: &str, ext: &str) -> String {
+    format!("{} - cover.{ext}", sanitize_filename_part(series))
 }
 
 fn export_filename(series: &str, chapter: &str, first_page: usize, second_page: Option<usize>, ext: &str) -> String {
@@ -6447,7 +6481,7 @@ fn export_filename(series: &str, chapter: &str, first_page: usize, second_page: 
     }
 }
 
-fn unique_export_path(dir: &std::path::Path, filename: &str) -> std::path::PathBuf {
+pub(crate) fn unique_export_path(dir: &std::path::Path, filename: &str) -> std::path::PathBuf {
     let candidate = dir.join(filename);
     if !candidate.exists() {
         return candidate;

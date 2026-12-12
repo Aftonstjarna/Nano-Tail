@@ -186,6 +186,44 @@ pub async fn load_cover(source: &Source, cx: &mut gpui::AsyncApp, url: &str) -> 
         .await
 }
 
+/// Fetches a series cover's original bytes without decoding or resizing so exports keep full source quality.
+pub async fn load_cover_bytes(source: &Source, cx: &mut gpui::AsyncApp, url: &str) -> Result<Vec<u8>, String> {
+    let cached = cache_path(url);
+    if source.id == crate::local::ID {
+        let url = url.to_string();
+        return cx
+            .background_executor()
+            .spawn(async move { load_local_cover_bytes(&url, cached.as_deref()).map(|(bytes, _)| bytes) })
+            .await;
+    }
+    if let Some(p) = cached.clone().filter(|p| p.is_file())
+        && let Ok(bytes) = cx.background_executor().spawn(async move { std::fs::read(&p) }).await
+        && !bytes.is_empty()
+    {
+        return Ok(bytes);
+    }
+    if !source.installed {
+        return Err("Cover is not cached and the source extension is not installed".into());
+    }
+    let downloaded = source
+        .call(cx, "download", json!({ "url": url }))
+        .await
+        .and_then(|v| v.as_str().map(PathBuf::from).ok_or_else(|| "no file from host".to_string()))?;
+    cx.background_executor()
+        .spawn(async move {
+            let bytes = std::fs::read(&downloaded).map_err(|e| e.to_string())?;
+            let _ = std::fs::remove_file(&downloaded);
+            if bytes.is_empty() {
+                return Err("Downloaded cover was empty".into());
+            }
+            if let Some(target) = cached {
+                let _ = write_cover_file(&target, &bytes);
+            }
+            Ok(bytes)
+        })
+        .await
+}
+
 pub enum Fetch {
     Cover(Source),
     Icon,
@@ -360,6 +398,17 @@ mod tests {
         assert!(hit);
         assert_eq!(cached_bytes, payload);
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn write_cover_file_preserves_raw_bytes_verbatim() {
+        let root = std::env::temp_dir().join(format!("nano-covers-raw-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let target = root.join("cache").join("raw_cover");
+        let payload: Vec<u8> = (0u8..=255).cycle().take(2048).collect();
+        write_cover_file(&target, &payload).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), payload);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
