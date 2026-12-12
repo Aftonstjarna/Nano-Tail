@@ -1,15 +1,18 @@
 //! Manual series overview editor, modeled after Animetail's EditMangaDialog:
-//! overrides title, author, artist, status, description, tags, and custom links
+//! overrides cover, status, title, author, artist, description, tags, and custom links
 //! without losing changes when refreshing from the source.
 
+use crate::Source;
 use crate::catalog::small_button;
+use crate::covers::{Covers, Fetch};
+use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput};
 use crate::store::{CustomLink, CustomSeriesInfo, Store, default_link_label, normalize_custom_url, parse_genre_list};
 use crate::u;
 use gpui::{
     AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder, relative, rgb, rgba,
+    ObjectFit, ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage, Subscription, Window, div, img, prelude::FluentBuilder, relative, rgb, rgba,
 };
 use serde_json::Value;
 
@@ -37,10 +40,25 @@ pub fn status_name(status: i64) -> &'static str {
     }
 }
 
+fn hint_with_default(prefix: &str, source_val: &str, max_chars: usize) -> String {
+    let compact: String = source_val.split_whitespace().collect::<Vec<_>>().join(" ");
+    if compact.is_empty() {
+        return prefix.to_string();
+    }
+    let count = compact.chars().count();
+    let shown: String = compact.chars().take(max_chars).collect();
+    if count > max_chars {
+        format!("{prefix}: {shown}…")
+    } else {
+        format!("{prefix}: {shown}")
+    }
+}
+
 pub struct EditInfo {
+    source: Source,
+    cache: Entity<ImageCache>,
+    covers: Covers,
     store: Entity<Store>,
-    source_id: String,
-    source_name: String,
     manga: Value,
     source_title: String,
     source_author: String,
@@ -66,7 +84,8 @@ pub struct EditInfo {
 
 impl EventEmitter<Close> for EditInfo {}
 
-fn field_input(placeholder: &'static str, initial: String, multiline: bool, cx: &mut Context<EditInfo>) -> Entity<TextInput> {
+fn field_input(placeholder: impl Into<SharedString>, initial: String, multiline: bool, cx: &mut Context<EditInfo>) -> Entity<TextInput> {
+    let placeholder: SharedString = placeholder.into();
     cx.new(|cx| {
         let mut input = TextInput::new(placeholder, cx);
         input.icon = false;
@@ -79,14 +98,14 @@ fn field_input(placeholder: &'static str, initial: String, multiline: bool, cx: 
 
 impl EditInfo {
     pub fn new(
+        source: Source,
+        cache: Entity<ImageCache>,
         store: Entity<Store>,
-        source_id: String,
-        source_name: String,
         manga: Value,
         cx: &mut Context<Self>,
     ) -> Self {
         let url = manga["url"].as_str().unwrap_or_default().to_string();
-        let saved = store.read(cx).get(&source_id, &url).cloned();
+        let saved = store.read(cx).get(&source.id, &url).cloned();
 
         let (source_title, source_author, source_artist, source_description, source_genres, source_status) = match &saved {
             Some(s) => (
@@ -118,10 +137,10 @@ impl EditInfo {
         let cur_status = custom.and_then(|c| c.status);
         let cur_links = custom.map(|c| c.links.clone()).unwrap_or_default();
 
-        let title = field_input("Title", cur_title, false, cx);
-        let author = field_input("Author", cur_author, false, cx);
-        let artist = field_input("Artist", cur_artist, false, cx);
-        let description = field_input("Series description…", cur_desc, true, cx);
+        let title = field_input(hint_with_default("Title", &source_title, 48), cur_title, false, cx);
+        let author = field_input(hint_with_default("Author", &source_author, 48), cur_author, false, cx);
+        let artist = field_input(hint_with_default("Artist", &source_artist, 48), cur_artist, false, cx);
+        let description = field_input(hint_with_default("Description", &source_description, 56), cur_desc, true, cx);
         let tag_input = field_input("Add tag(s), comma-separated", String::new(), false, cx);
         let link_label = field_input("Label (optional)", String::new(), false, cx);
         let link_url = field_input("https://…", String::new(), false, cx);
@@ -133,9 +152,10 @@ impl EditInfo {
         ];
 
         Self {
+            source,
+            cache,
+            covers: Covers::default(),
             store,
-            source_id,
-            source_name,
             manga,
             source_title,
             source_author,
@@ -158,6 +178,73 @@ impl EditInfo {
             focus: cx.focus_handle(),
             _subs: subs,
         }
+    }
+
+    fn cover_url(&self) -> Option<String> {
+        crate::covers::cover_url_for(&self.source.id, &self.manga)
+    }
+
+    fn invalidate_cover_cache(&mut self, url: &str, cx: &mut Context<Self>) {
+        let removed = self.cache.update(cx, |c, _| c.remove(url));
+        if let Some(pic) = removed {
+            crate::drop_images(cx, None, pic.to_vec());
+        }
+        self.covers.reset();
+        self.store.update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+
+    fn pick_cover(&mut self, cx: &mut Context<Self>) {
+        let Some(cover_url) = self.cover_url() else {
+            self.notice = "This series has no cover key to override.".into();
+            cx.notify();
+            return;
+        };
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose cover image".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    let bytes = std::fs::read(&path).map_err(|e| format!("Couldn't read image ({e})"))?;
+                    crate::images::open(&bytes)?;
+                    crate::covers::set_cover(&cover_url, &bytes)?;
+                    Ok::<String, String>(cover_url)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match outcome {
+                    Ok(url) => {
+                        this.notice = "Cover updated.".into();
+                        this.invalidate_cover_cache(&url, cx);
+                    }
+                    Err(e) => {
+                        this.notice = e.into();
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn reset_cover(&mut self, cx: &mut Context<Self>) {
+        let Some(cover_url) = self.cover_url() else {
+            return;
+        };
+        crate::covers::remove_cover(&cover_url);
+        self.notice = "Cover reset to source default.".into();
+        self.invalidate_cover_cache(&cover_url, cx);
     }
 
     fn add_tags_from_input(&mut self, cx: &mut Context<Self>) {
@@ -248,8 +335,8 @@ impl EditInfo {
             ..Default::default()
         };
         let (source_id, source_name, manga) = (
-            self.source_id.clone(),
-            self.source_name.clone(),
+            self.source.id.clone(),
+            self.source.name.clone(),
             self.manga.clone(),
         );
         self.store.update(cx, |store, cx| {
@@ -271,6 +358,9 @@ impl EditInfo {
 
 impl Render for EditInfo {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let cover_url = self.cover_url();
+        let fetch = self.source.installed.then(|| Fetch::Cover(self.source.clone()));
+        let cover = self.covers.get(&self.cache, fetch, cover_url.as_deref(), |v: &mut EditInfo| &mut v.covers, cx);
         let src_status = self.source_status;
         let status_chips = STATUS_OPTIONS.iter().enumerate().map(|(ix, (val, label))| {
             let active = self.status == *val;
@@ -336,6 +426,22 @@ impl Render for EditInfo {
                         })),
                 )
         });
+
+        let add_tag_chip = div()
+            .id("edit-tag-add-chip")
+            .px(u(10.))
+            .py(u(4.))
+            .rounded(u(14.))
+            .border_1()
+            .border_color(rgb(crate::theme().outline))
+            .text_size(u(12.))
+            .text_color(rgb(crate::theme().primary_text))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
+            .child("+ Add tag")
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.tag_input.update(cx, |i, cx| i.focus(window, cx));
+            }));
 
         let link_rows = self.links.iter().enumerate().map(|(ix, link)| {
             div()
@@ -406,9 +512,9 @@ impl Render for EditInfo {
                 div()
                     .id("edit-info-modal")
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .w(u(640.))
-                    .max_w(relative(0.92))
-                    .max_h(relative(0.88))
+                    .w(u(620.))
+                    .max_w(relative(0.94))
+                    .h(relative(0.88))
                     .rounded(u(16.))
                     .border_1()
                     .border_color(rgb(crate::theme().outline))
@@ -419,8 +525,9 @@ impl Render for EditInfo {
                     .overflow_hidden()
                     .child(
                         div()
+                            .flex_none()
                             .px(u(24.))
-                            .pt(u(20.))
+                            .pt(u(18.))
                             .pb(u(14.))
                             .border_b_1()
                             .border_color(rgb(crate::theme().outline_variant))
@@ -451,21 +558,66 @@ impl Render for EditInfo {
                                     .overflow_y_scroll()
                                     .track_scroll(&self.scroll)
                                     .px(u(24.))
-                                    .py(u(16.))
+                                    .py(u(18.))
                                     .pr(u(28.))
                                     .flex()
                                     .flex_col()
-                                    .gap(u(14.))
+                                    .gap(u(16.))
                                     .child(
                                         div()
+                                            .w_full()
+                                            .flex()
+                                            .flex_col()
+                                            .items_center()
+                                            .gap(u(10.))
+                                            .child(
+                                                div()
+                                                    .id("edit-cover-preview")
+                                                    .w(u(100.))
+                                                    .h(u(150.))
+                                                    .rounded(u(6.))
+                                                    .border_1()
+                                                    .border_color(rgb(crate::theme().outline_variant))
+                                                    .overflow_hidden()
+                                                    .bg(rgb(crate::theme().surface_container))
+                                                    .cursor_pointer()
+                                                    .when_some(cover, |d, image| d.child(img(image).size_full().object_fit(ObjectFit::Cover)))
+                                                    .on_click(cx.listener(|this, _, _, cx| this.pick_cover(cx))),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_wrap()
+                                                    .justify_center()
+                                                    .gap(u(8.))
+                                                    .child(small_button("edit-cover-pick", "Change cover", false).on_click(cx.listener(|this, _, _, cx| this.pick_cover(cx))))
+                                                    .when(cover_url.is_some(), |d| {
+                                                        d.child(small_button("edit-cover-reset", "Reset cover", false).on_click(cx.listener(|this, _, _, cx| this.reset_cover(cx))))
+                                                    }),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .flex()
+                                            .flex_col()
+                                            .items_center()
+                                            .gap(u(8.))
+                                            .child(Self::section_label("Status"))
+                                            .child(div().w_full().flex().flex_wrap().justify_center().gap(u(6.)).children(status_chips)),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
                                             .flex()
                                             .flex_col()
                                             .gap(u(6.))
                                             .child(Self::section_label("Title"))
-                                            .child(self.title.clone()),
+                                            .child(div().w_full().child(self.title.clone())),
                                     )
                                     .child(
                                         div()
+                                            .w_full()
                                             .flex()
                                             .flex_wrap()
                                             .gap(u(12.))
@@ -477,7 +629,7 @@ impl Render for EditInfo {
                                                     .flex_col()
                                                     .gap(u(6.))
                                                     .child(Self::section_label("Author"))
-                                                    .child(self.author.clone()),
+                                                    .child(div().w_full().child(self.author.clone())),
                                             )
                                             .child(
                                                 div()
@@ -487,41 +639,37 @@ impl Render for EditInfo {
                                                     .flex_col()
                                                     .gap(u(6.))
                                                     .child(Self::section_label("Artist"))
-                                                    .child(self.artist.clone()),
+                                                    .child(div().w_full().child(self.artist.clone())),
                                             ),
                                     )
                                     .child(
                                         div()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(u(8.))
-                                            .child(Self::section_label("Status"))
-                                            .child(div().flex().flex_wrap().gap(u(6.)).children(status_chips)),
-                                    )
-                                    .child(
-                                        div()
+                                            .w_full()
                                             .flex()
                                             .flex_col()
                                             .gap(u(6.))
                                             .child(Self::section_label("Description"))
-                                            .child(self.description.clone()),
+                                            .child(div().w_full().child(self.description.clone())),
                                     )
                                     .child(
                                         div()
+                                            .w_full()
                                             .flex()
                                             .flex_col()
                                             .gap(u(8.))
                                             .child(
                                                 div()
+                                                    .w_full()
                                                     .flex()
                                                     .items_center()
                                                     .justify_between()
                                                     .child(Self::section_label("Tags"))
                                                     .child(small_button("edit-reset-tags", "Reset tags", false).on_click(cx.listener(|this, _, _, cx| this.reset_tags(cx)))),
                                             )
-                                            .when(!self.tags.is_empty(), |d| d.child(div().flex().flex_wrap().gap(u(6.)).children(tag_chips)))
+                                            .child(div().w_full().flex().flex_wrap().gap(u(6.)).children(tag_chips).child(add_tag_chip))
                                             .child(
                                                 div()
+                                                    .w_full()
                                                     .flex()
                                                     .items_center()
                                                     .gap(u(8.))
@@ -531,18 +679,20 @@ impl Render for EditInfo {
                                     )
                                     .child(
                                         div()
+                                            .w_full()
                                             .flex()
                                             .flex_col()
                                             .gap(u(8.))
                                             .child(Self::section_label("Links"))
-                                            .when(!self.links.is_empty(), |d| d.child(div().flex().flex_col().gap(u(6.)).children(link_rows)))
+                                            .when(!self.links.is_empty(), |d| d.child(div().w_full().flex().flex_col().gap(u(6.)).children(link_rows)))
                                             .child(
                                                 div()
+                                                    .w_full()
                                                     .flex()
                                                     .flex_wrap()
                                                     .items_center()
                                                     .gap(u(8.))
-                                                    .child(div().w(u(170.)).flex_none().child(self.link_label.clone()))
+                                                    .child(div().w(u(165.)).flex_none().child(self.link_label.clone()))
                                                     .child(div().flex_1().min_w(u(200.)).child(self.link_url.clone()))
                                                     .child(small_button("edit-add-link", "Add link", false).on_click(cx.listener(|this, _, _, cx| this.add_link_from_input(cx)))),
                                             ),
@@ -559,6 +709,7 @@ impl Render for EditInfo {
                     )
                     .child(
                         div()
+                            .flex_none()
                             .px(u(24.))
                             .py(u(14.))
                             .border_t_1()
@@ -574,7 +725,24 @@ impl Render for EditInfo {
                                     .items_center()
                                     .gap(u(8.))
                                     .child(small_button("edit-info-cancel", "Cancel", false).on_click(cx.listener(|_, _, _, cx| cx.emit(Close))))
-                                    .child(small_button("edit-info-save", "Save", true).on_click(cx.listener(|this, _, _, cx| this.save(cx)))),
+                                    .child(
+                                        div()
+                                            .id("edit-info-save")
+                                            .h(u(if crate::density() == crate::store::Density::Touch { 36. } else { 30. }))
+                                            .px(u(16.))
+                                            .rounded(u(18.))
+                                            .bg(rgb(crate::theme().primary))
+                                            .text_size(u(12.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(crate::theme().background))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(rgb(crate::theme().primary_text)))
+                                            .child("Save")
+                                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                                    ),
                             ),
                     ),
             )

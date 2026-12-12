@@ -60,6 +60,13 @@ pub fn set_cover(url: &str, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(&path, bytes).map_err(|e| e.to_string())
 }
 
+/// Removes a cached cover file from disk so it can be fetched cleanly from the source again.
+pub fn remove_cover(url: &str) {
+    if let Some(path) = cache_path(url) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 /// Returns the cache key / URL for a series cover. Local series always resolve to a stable
 /// `local-cover://<folder>` key so existing saved entries with empty or ephemeral paths still load.
 pub fn cover_url_for(source: &str, manga: &serde_json::Value) -> Option<String> {

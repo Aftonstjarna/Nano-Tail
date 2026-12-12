@@ -545,15 +545,16 @@ impl MangaView {
     }
 
     fn open_edit_info(&mut self, cx: &mut Context<Self>) {
-        let (store, source_id, source_name, manga) = (
+        let (source, cache, store, manga) = (
+            self.source.clone(),
+            self.cache.clone(),
             self.store.clone(),
-            self.source.id.clone(),
-            self.source.name.clone(),
             self.manga.clone(),
         );
-        let view = cx.new(|cx| crate::edit_info::EditInfo::new(store, source_id, source_name, manga, cx));
+        let view = cx.new(|cx| crate::edit_info::EditInfo::new(source, cache, store, manga, cx));
         self._subs.push(cx.subscribe(&view, |this, _, _: &crate::edit_info::Close, cx| {
             this.edit_info = None;
+            this.covers.reset();
             cx.notify();
         }));
         self.edit_info = Some(view);
@@ -1507,6 +1508,32 @@ impl MangaView {
                     .items_center()
                     .gap_3()
                     .child(mono(div()).flex_1().min_w_0().truncate().text_size(u(11.)).text_color(rgb(crate::theme().primary_text)).child(kicker))
+                    .child({
+                        let touch = crate::density() == crate::store::Density::Touch;
+                        div()
+                            .id("edit-info-header")
+                            .group("edit-info-header")
+                            .flex_none()
+                            .size(u(if touch { 40. } else { 30. }))
+                            .when(touch, |d| d.rounded_full())
+                            .when(!touch, |d| d.rounded(u(15.)))
+                            .border_1()
+                            .border_color(rgb(crate::theme().outline))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(crate::theme().surface_container_high)))
+                            .child(
+                                gpui::svg()
+                                    .path("icons/edit.svg")
+                                    .size(u(if touch { 17. } else { 14. }))
+                                    .text_color(rgb(crate::theme().on_surface_variant))
+                                    .group_hover("edit-info-header", |s| s.text_color(rgb(crate::theme().on_surface))),
+                            )
+                            .tooltip(move |_, cx| cx.new(|_| crate::Tip("Edit info".into())).into())
+                            .on_click(cx.listener(|this, _, _, cx| this.open_edit_info(cx)))
+                    })
                     .when(self.source.installed && !self.local, |d| {
                         let touch = crate::density() == crate::store::Density::Touch;
                         let icon = gpui::svg().path("icons/refresh.svg").size(u(if touch { 18. } else { 15. })).text_color(rgb(crate::theme().on_surface_variant)).group_hover("refresh", |s| s.text_color(rgb(crate::theme().on_surface)));
