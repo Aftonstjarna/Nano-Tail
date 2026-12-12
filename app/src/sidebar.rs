@@ -269,11 +269,11 @@ impl Root {
             .child(
                 div()
                     .flex()
-                    .items_baseline()
-                    .gap_2()
-                    .when(!narrow, |d| d.px(u(8.)))
-                    .child(div().font_family(CJK).font_weight(FontWeight::BLACK).text_size(u(22.)).text_color(rgb(crate::theme().primary)).child("読"))
-                    .when(!narrow, |d| d.child(div().font_family(crate::fonts::display()).font_weight(FontWeight::BLACK).text_size(u(24.)).child("NANO"))),
+                    .items_center()
+                    .gap(u(8.))
+                    .when(!narrow, |d| d.pl(u(6.)).pr(u(4.)).min_w_0())
+                    .child(gpui::img("icons/logo.png").size(u(24.)).flex_none())
+                    .when(!narrow, |d| d.child(div().font_family(crate::fonts::display()).font_weight(FontWeight::BLACK).text_size(u(20.)).whitespace_nowrap().child("NANO-TAIL"))),
             )
             .child(
                 div()

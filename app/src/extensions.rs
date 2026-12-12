@@ -108,7 +108,7 @@ pub fn add_repo(input: &str) -> Result<Repo, String> {
     let name = index["name"].as_str().unwrap_or("Repo").to_string();
     let list = parse_index(&text, &key)?;
     if list.is_empty() {
-        return Err("This repo has no desktop (.jar) builds, so Nano can't use its extensions".into());
+        return Err("This repo has no desktop (.jar) builds, so Nano-Tail can't use its extensions".into());
     }
     Ok(Repo { url, name, key })
 }

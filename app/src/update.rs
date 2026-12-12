@@ -145,7 +145,7 @@ impl Render for Banner {
             .text_size(u(13.))
             .text_color(rgb(crate::theme().on_surface_variant))
             .child(div().size(u(8.)).rounded_full().bg(rgb(crate::theme().primary)))
-            .child(div().flex().gap(u(4.)).child("Nano").child(div().font_weight(FontWeight::MEDIUM).text_color(rgb(crate::theme().on_surface)).child(version.clone())).child("is available"))
+            .child(div().flex().gap(u(4.)).child("Nano-Tail").child(div().font_weight(FontWeight::MEDIUM).text_color(rgb(crate::theme().on_surface)).child(version.clone())).child("is available"))
             .child(
                 div()
                     .id("update-download")

@@ -45,7 +45,7 @@ pub fn resolve(saved: &str) -> PathBuf {
 /// macOS runs a freshly downloaded app from a read-only copy elsewhere, where there's nowhere to save
 pub fn check() {
     if cfg!(target_os = "macos") && root().is_some_and(|r| r.to_string_lossy().contains("/AppTranslocation/")) {
-        let alert = r#"display alert "Nano can't save here yet" message "macOS is running this download from a temporary copy. In Terminal, type xattr -cr followed by a space, drag the Nano folder onto the window, press Return, then open Nano again.""#;
+        let alert = r#"display alert "Nano-Tail can't save here yet" message "macOS is running this download from a temporary copy. In Terminal, type xattr -cr followed by a space, drag the Nano-Tail folder onto the window, press Return, then open Nano-Tail again.""#;
         eprintln!("portable: running from a translocated copy");
         let _ = std::process::Command::new("osascript").args(["-e", alert]).status();
         std::process::exit(1);

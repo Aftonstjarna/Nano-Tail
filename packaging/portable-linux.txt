@@ -1,4 +1,4 @@
-Nano portable for Linux
+Nano-Tail portable for Linux
 
 RUNNING
 Run ./nano-tail from this folder.

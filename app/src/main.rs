@@ -186,7 +186,8 @@ pub const SLIDE: std::time::Duration = std::time::Duration::from_millis(240);
 
 struct Assets;
 
-const ICONS: [(&str, &[u8]); 37] = [
+const ICONS: [(&str, &[u8]); 38] = [
+    ("icons/logo.png", include_bytes!("../assets/icons/logo.png")),
     ("icons/nav-library.svg", include_bytes!("../assets/icons/nav-library.svg")),
     ("icons/nav-updates.svg", include_bytes!("../assets/icons/nav-updates.svg")),
     ("icons/nav-history.svg", include_bytes!("../assets/icons/nav-history.svg")),
@@ -1434,7 +1435,7 @@ fn main() {
             gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" }, Quit, None),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.set_menus(vec![gpui::Menu { name: "Nano".into(), items: vec![gpui::MenuItem::action("Quit Nano", Quit)], disabled: false }]);
+        cx.set_menus(vec![gpui::Menu { name: "Nano-Tail".into(), items: vec![gpui::MenuItem::action("Quit Nano-Tail", Quit)], disabled: false }]);
         cx.on_window_closed(|cx, _| {
             // The hidden WebView window shouldn't keep the app open.
             if cx.windows().iter().all(|w| webviews::is_webview_window(cx, w.window_id())) {

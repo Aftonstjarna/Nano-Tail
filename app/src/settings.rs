@@ -3256,8 +3256,8 @@ impl Render for Settings {
                 small_button(id, label, off == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.updates_off = value)))
             };
             let status = match &found {
-                Some(u) => format!("Nano {} is available", u.version),
-                None if note.is_empty() => format!("You have Nano {have}"),
+                Some(u) => format!("Nano-Tail {} is available", u.version),
+                None if note.is_empty() => format!("You have Nano-Tail {have}"),
                 None => note.to_string(),
             };
             let store = self.store.clone();
@@ -3283,7 +3283,7 @@ impl Render for Settings {
                                 .flex_col()
                                 .gap(u(4.))
                                 .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Check for updates"))
-                                .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Look for a new Nano release when the app starts, at most once a day. A banner links to the download. Nothing is installed for you.")),
+                                .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Look for a new Nano-Tail release when the app starts, at most once a day. A banner links to the download. Nothing is installed for you.")),
                         )
                         .child(div().flex_none().flex().gap(u(6.)).child(chip("updates-off", "Off", true)).child(chip("updates-on", "On", false))),
                 )
@@ -3421,7 +3421,7 @@ impl Render for Settings {
                 .children(note)
                 .children(list)
         });
-        let fonts_note = div().pt(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Search all of Google Fonts, then click a font’s download icon before using it. It saves to the Nano fonts folder.");
+        let fonts_note = div().pt(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Search all of Google Fonts, then click a font’s download icon before using it. It saves to the Nano-Tail fonts folder.");
 
         let chosen = self.store.read(cx).prefs().host_heap_mb;
         let auto = crate::host::auto_heap_mb();
@@ -3455,7 +3455,7 @@ impl Render for Settings {
                     .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
                         "How much memory extensions can use.",
                     ))
-                    .when(restart, |d| d.child(div().text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child("Restart Nano to apply"))),
+                    .when(restart, |d| d.child(div().text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child("Restart Nano-Tail to apply"))),
             )
             .child(div().flex_none().flex().gap(u(6.)).children(heap_chips));
 
@@ -3776,7 +3776,7 @@ impl Render for Settings {
             .children(trackers)
             .when(!self.track_note.is_empty(), |d| d.child(div().pt(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(self.track_note.clone())))
             .child(div().pt(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
-                "Link a series from its page under Tracking. Chapters you read in Nano then count on your list there.",
+                "Link a series from its page under Tracking. Chapters you read in Nano-Tail then count on your list there.",
             ));
 
         let query = self.search.read(cx).text.trim().to_string();

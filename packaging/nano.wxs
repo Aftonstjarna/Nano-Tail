@@ -1,7 +1,7 @@
 <!-- A per-user install with no admin prompt or wizard, adding Start menu and desktop shortcuts -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="Nano Tail" Manufacturer="Nano Tail" Version="$(var.Version)" UpgradeCode="2A4079AA-B498-45E9-9633-8A0E6A0D1A37" Scope="perUser" Language="1033">
-    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of Nano is already installed." />
+  <Package Name="Nano-Tail" Manufacturer="Nano-Tail" Version="$(var.Version)" UpgradeCode="2A4079AA-B498-45E9-9633-8A0E6A0D1A37" Scope="perUser" Language="1033">
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of Nano-Tail is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
     <Icon Id="Nano.ico" SourceFile="$(var.Icon)" />
@@ -13,8 +13,8 @@
         <Directory Id="INSTALLFOLDER" Name="Nano Tail">
           <Files Include="$(var.Source)\**" />
           <Component Id="Shortcuts" Guid="*">
-            <Shortcut Id="StartMenuShortcut" Name="Nano Tail" Description="Manga reader" Directory="ProgramMenuFolder" Target="[INSTALLFOLDER]nano-tail.exe" WorkingDirectory="INSTALLFOLDER" Icon="Nano.ico" />
-            <Shortcut Id="DesktopShortcut" Name="Nano Tail" Description="Manga reader" Directory="DesktopFolder" Target="[INSTALLFOLDER]nano-tail.exe" WorkingDirectory="INSTALLFOLDER" Icon="Nano.ico" />
+            <Shortcut Id="StartMenuShortcut" Name="Nano-Tail" Description="Manga reader" Directory="ProgramMenuFolder" Target="[INSTALLFOLDER]nano-tail.exe" WorkingDirectory="INSTALLFOLDER" Icon="Nano.ico" />
+            <Shortcut Id="DesktopShortcut" Name="Nano-Tail" Description="Manga reader" Directory="DesktopFolder" Target="[INSTALLFOLDER]nano-tail.exe" WorkingDirectory="INSTALLFOLDER" Icon="Nano.ico" />
             <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
             <RegistryValue Root="HKCU" Key="Software\Nano" Name="installed" Type="integer" Value="1" KeyPath="yes" />
           </Component>

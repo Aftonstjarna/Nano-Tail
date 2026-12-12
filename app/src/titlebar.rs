@@ -9,7 +9,7 @@ const BUTTON: f32 = 46.;
 const SHADOW: f32 = 10.;
 
 pub fn options() -> (TitlebarOptions, Option<WindowDecorations>) {
-    let title = Some("Nano".into());
+    let title = Some("Nano-Tail".into());
     if cfg!(target_os = "macos") {
         (TitlebarOptions { title, ..Default::default() }, None)
     } else if cfg!(windows) {
@@ -71,11 +71,13 @@ fn bar(window: &Window) -> Stateful<Div> {
         .px(px(12.))
         .flex()
         .items_center()
+        .gap(px(8.))
         .window_control_area(WindowControlArea::Drag)
         .font_family(crate::fonts::sans())
         .text_size(px(12.))
         .text_color(rgb(crate::theme().on_surface_variant))
-        .child("Nano");
+        .child(gpui::img("icons/logo.png").size(px(16.)).flex_none())
+        .child("Nano-Tail");
     if linux {
         drag = drag
             .on_mouse_down(MouseButton::Left, |e, window, _| {

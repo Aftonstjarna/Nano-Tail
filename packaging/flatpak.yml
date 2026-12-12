@@ -18,7 +18,7 @@ modules:
       - mkdir -p /app/bin /app/nano
       - cp -a nano/. /app/nano/
       - ln -s /app/nano/nano-tail /app/bin/nano-tail
-      - install -Dm644 packaging/nano.svg /app/share/icons/hicolor/scalable/apps/io.github.aftonstjarna.NanoTail.svg
+      - install -Dm644 packaging/nano.png /app/share/icons/hicolor/512x512/apps/io.github.aftonstjarna.NanoTail.png
       - install -Dm644 packaging/io.github.aftonstjarna.NanoTail.desktop /app/share/applications/io.github.aftonstjarna.NanoTail.desktop
     sources:
       - type: dir

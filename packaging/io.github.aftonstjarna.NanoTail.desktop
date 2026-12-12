@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Nano Tail
+Name=Nano-Tail
 Comment=Manga reader with Mihon extensions
 Exec=nano-tail
 Icon=io.github.aftonstjarna.NanoTail

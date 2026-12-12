@@ -1,12 +1,12 @@
-Nano portable for Windows
+Nano-Tail portable for Windows
 
 FIRST LAUNCH
-Extract the whole zip before opening Nano. Don't run it from inside the zip.
+Extract the whole zip before opening Nano-Tail. Don't run it from inside the zip.
 Put the folder somewhere you can write to, so not in Program Files.
 Windows may warn about an unsigned app. Choose More info, then Run anyway.
 
 WHAT THE COMPUTER NEEDS
-Java is included. Nano also needs the Microsoft Edge WebView2 Runtime, which Windows 10 and 11 normally have.
+Java is included. Nano-Tail also needs the Microsoft Edge WebView2 Runtime, which Windows 10 and 11 normally have.
 If Windows says VCRUNTIME140.dll is missing, install the Microsoft Visual C++ Redistributable.
 
 YOUR DATA

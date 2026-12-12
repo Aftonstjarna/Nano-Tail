@@ -1235,7 +1235,7 @@ fn prepare(conn: &mut Connection, steps: &[&str]) -> Res<()> {
     let tables: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table'", [], |r| r.get(0))?;
     if tables > 0 {
         if !(FIRST..=latest).contains(&version) {
-            return Err(format!("this library is laid out for another version of Nano (layout {version}, this one reads {FIRST} to {latest})").into());
+            return Err(format!("this library is laid out for another version of Nano-Tail (layout {version}, this one reads {FIRST} to {latest})").into());
         }
         for (i, sql) in steps.iter().enumerate() {
             let to = FIRST + 1 + i as i64;
