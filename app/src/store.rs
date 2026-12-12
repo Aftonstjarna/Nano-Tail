@@ -782,12 +782,14 @@ pub struct LibraryFilters {
     pub bookmarked: TriState,
     pub completed: TriState,
     pub tracked: TriState,
+    #[serde(default)]
+    pub suggestive: TriState,
 }
 
 impl LibraryFilters {
     /// How many filters are set (not Ignore).
     pub fn active(&self) -> usize {
-        [self.downloaded, self.unread, self.started, self.bookmarked, self.completed, self.tracked]
+        [self.downloaded, self.unread, self.started, self.bookmarked, self.completed, self.tracked, self.suggestive]
             .iter()
             .filter(|s| **s != TriState::Ignore)
             .count()
@@ -3567,8 +3569,9 @@ mod tests {
             bookmarked: TriState::Ignore,
             completed: TriState::Ignore,
             tracked: TriState::Include,
+            suggestive: TriState::Exclude,
         };
-        assert_eq!(f.active(), 3);
+        assert_eq!(f.active(), 4);
     }
 
     #[test]

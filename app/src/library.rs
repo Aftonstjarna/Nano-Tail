@@ -510,7 +510,7 @@ fn random_key(seed: i64, index: usize) -> u64 {
 }
 
 /// The filter rows' labels, in panel order.
-const FILTER_LABELS: [&str; 6] = ["Downloaded", "Unread", "Started", "Bookmarked", "Completed", "Tracked"];
+const FILTER_LABELS: [&str; 7] = ["Downloaded", "Unread", "Started", "Bookmarked", "Completed", "Tracked", "Suggestive / Ecchi"];
 
 fn filter_state(filters: LibraryFilters, i: usize) -> TriState {
     match i {
@@ -519,7 +519,8 @@ fn filter_state(filters: LibraryFilters, i: usize) -> TriState {
         2 => filters.started,
         3 => filters.bookmarked,
         4 => filters.completed,
-        _ => filters.tracked,
+        5 => filters.tracked,
+        _ => filters.suggestive,
     }
 }
 
@@ -530,7 +531,21 @@ fn filter_set(filters: &mut LibraryFilters, i: usize, state: TriState) {
         2 => filters.started = state,
         3 => filters.bookmarked = state,
         4 => filters.completed = state,
-        _ => filters.tracked = state,
+        5 => filters.tracked = state,
+        _ => filters.suggestive = state,
+    }
+}
+
+fn is_suggestive_or_ecchi(series: &Series) -> bool {
+    const TAGS: [&str; 6] = ["suggestive", "ecchi", "erotica", "smut", "fanservice", "fan service"];
+    let matches_tag = |raw: &str| {
+        let trimmed = raw.split(':').next_back().unwrap_or(raw).trim().to_lowercase();
+        TAGS.contains(&trimmed.as_str())
+    };
+    match &series.manga["genre"] {
+        Value::String(s) => s.split(',').any(matches_tag),
+        Value::Array(items) => items.iter().filter_map(|v| v.as_str()).any(matches_tag),
+        _ => false,
     }
 }
 
@@ -2557,7 +2572,7 @@ impl Library {
         let panel = div()
             .id("filters-menu")
             .mt(u(6.))
-            .w(u(272.))
+            .w(u(308.))
             .p(u(5.))
             .rounded(u(10.))
             .border_1()
@@ -3175,6 +3190,7 @@ impl Render for Library {
                         && filters.bookmarked.allows(!s.bookmarks.is_empty())
                         && filters.completed.allows(s.manga["status"].as_i64() == Some(2))
                         && filters.tracked.allows(!s.tracks.is_empty())
+                        && filters.suggestive.allows(is_suggestive_or_ecchi(s))
                 })
                 .collect();
             match sort {
@@ -3731,6 +3747,42 @@ mod tests {
         assert!(list > 0.);
         assert!(comf > compact);
         assert_eq!(compact, cover_only);
+    }
+
+    #[test]
+    fn suggestive_ecchi_filter_matches_expected_tags() {
+        use crate::store::{Series, TriState};
+        use serde_json::Value;
+        let with_genre = |genre: Value| Series::new("1".into(), "S".into(), serde_json::json!({ "url": "/a", "title": "A", "genre": genre }));
+
+        for tag in [
+            Value::String("Action, Ecchi".into()),
+            Value::String("Content Rating: Suggestive, Romance".into()),
+            Value::String("Suggestive".into()),
+            Value::String("Erotica, Drama".into()),
+            Value::String("Smut".into()),
+            Value::String("Fan Service".into()),
+            serde_json::json!(["Comedy", "Ecchi"]),
+        ] {
+            let s = with_genre(tag);
+            assert!(super::is_suggestive_or_ecchi(&s));
+            assert!(TriState::Ignore.allows(super::is_suggestive_or_ecchi(&s)));
+            assert!(TriState::Include.allows(super::is_suggestive_or_ecchi(&s)));
+            assert!(!TriState::Exclude.allows(super::is_suggestive_or_ecchi(&s)));
+        }
+
+        for safe in [
+            Value::String("Seinen, Mature, Action".into()),
+            Value::String("Comedy, Fantasy".into()),
+            Value::String("".into()),
+            Value::Null,
+        ] {
+            let s = with_genre(safe);
+            assert!(!super::is_suggestive_or_ecchi(&s));
+            assert!(TriState::Ignore.allows(super::is_suggestive_or_ecchi(&s)));
+            assert!(!TriState::Include.allows(super::is_suggestive_or_ecchi(&s)));
+            assert!(TriState::Exclude.allows(super::is_suggestive_or_ecchi(&s)));
+        }
     }
 }
 

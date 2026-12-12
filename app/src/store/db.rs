@@ -552,6 +552,7 @@ fn settings(d: &Data) -> Settings {
             ("library_filters.bookmarked", tri(p.library_filters.bookmarked)),
             ("library_filters.completed", tri(p.library_filters.completed)),
             ("library_filters.tracked", tri(p.library_filters.tracked)),
+            ("library_filters.suggestive", tri(p.library_filters.suggestive)),
             ("incognito", flag(p.incognito)),
             ("verbose_logging", flag(p.verbose_logging)),
             ("custom_user_agent", text(&p.custom_user_agent)),
@@ -928,6 +929,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.library_filters.bookmarked = tri_from(num("library_filters.bookmarked", p.library_filters.bookmarked as i64));
     p.library_filters.completed = tri_from(num("library_filters.completed", p.library_filters.completed as i64));
     p.library_filters.tracked = tri_from(num("library_filters.tracked", p.library_filters.tracked as i64));
+    p.library_filters.suggestive = tri_from(num("library_filters.suggestive", p.library_filters.suggestive as i64));
     p.incognito = on("incognito", p.incognito);
     p.verbose_logging = on("verbose_logging", p.verbose_logging);
     p.custom_user_agent = txt("custom_user_agent", &p.custom_user_agent);
@@ -1734,6 +1736,7 @@ mod tests {
                     bookmarked: crate::store::TriState::Exclude,
                     completed: crate::store::TriState::Exclude,
                     tracked: crate::store::TriState::Include,
+                    suggestive: crate::store::TriState::Exclude,
                 },
                 library_display_mode: crate::store::LibraryDisplayMode::CompactGrid,
                 library_badges: crate::store::LibraryBadges {
