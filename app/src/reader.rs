@@ -2726,7 +2726,8 @@ impl Reader {
         let keep_on = !prefs.allow_screen_sleep;
         let scrubber_pos = prefs.scrubber_position;
         let scrubber_height = prefs.scrubber_height();
-        let (bar_pos, bar_w, bar_h) = (prefs.reader_bar_position, prefs.reader_bar_width, prefs.reader_bar_height);
+        let bar_pos = prefs.reader_bar_position;
+        let (bar_w, bar_h) = prefs.reader_bar_size();
         let filter = prefs.reader_filter;
         let bar_buttons = [
             (crate::store::ReaderBarButton::Chapters, "Chapters", prefs.reader_bar_shows(crate::store::ReaderBarButton::Chapters)),
@@ -3411,7 +3412,8 @@ impl Reader {
                 let (bar_w_min, bar_w_max, bar_h_min, bar_h_max) = crate::store::reader_bar_size_bounds(bar_pos);
                 let bar_w_in_range = bar_w >= bar_w_min && bar_w <= bar_w_max;
                 let bar_h_in_range = bar_h >= bar_h_min && bar_h <= bar_h_max;
-                let size_summary = crate::store::format_reader_bar_size(bar_w, bar_h);
+                let (disp_w, disp_h) = (if bar_w_in_range { bar_w } else { 0 }, if bar_h_in_range { bar_h } else { 0 });
+                let size_summary = crate::store::format_reader_bar_size(disp_w, disp_h);
                 let size_header = div()
                     .w_full()
                     .flex()
@@ -3424,15 +3426,10 @@ impl Reader {
                             .items_center()
                             .gap(crate::u(8.))
                             .child(div().font_family(crate::fonts::mono()).text_size(crate::u(12.)).text_color(rgb(crate::theme().on_surface_variant)).child(size_summary))
-                            .when(bar_w > 0 || bar_h > 0, |d| {
+                            .when(disp_w > 0 || disp_h > 0, |d| {
                                 d.child(chip("dlg-bar-size-reset".into(), "Auto", false).on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.store.update(cx, |s, cx| {
-                                        s.edit_prefs(cx, |p| {
-                                            p.reader_bar_width = 0;
-                                            p.reader_bar_height = 0;
-                                        })
-                                    });
+                                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reset_reader_bar_size()));
                                     cx.notify();
                                 })))
                             }),
@@ -3451,7 +3448,7 @@ impl Reader {
                     Rc::new(move |v, _, cx| {
                         let snapped = crate::store::snap_reader_bar_width(v).clamp(bar_w_min, bar_w_max);
                         let _ = e_w.update(cx, |this, cx| {
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_bar_width = snapped));
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.set_reader_bar_width(snapped)));
                             cx.notify();
                         });
                     }),
@@ -3471,7 +3468,7 @@ impl Reader {
                     Rc::new(move |v, _, cx| {
                         let snapped = crate::store::snap_reader_bar_height(v).clamp(bar_h_min, bar_h_max);
                         let _ = e_h.update(cx, |this, cx| {
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_bar_height = snapped));
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.set_reader_bar_height(snapped)));
                             cx.notify();
                         });
                     }),

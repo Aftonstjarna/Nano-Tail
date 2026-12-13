@@ -490,6 +490,8 @@ fn settings(d: &Data) -> Settings {
             })),
             ("reader_bar_width", int(p.reader_bar_width as i64)),
             ("reader_bar_height", int(p.reader_bar_height as i64)),
+            ("reader_bar_vertical_width", int(p.reader_bar_vertical_width as i64)),
+            ("reader_bar_vertical_height", int(p.reader_bar_vertical_height as i64)),
             ("reader_bar_hidden", text(&p.reader_bar_hidden.iter().map(|b| match b {
                 crate::store::ReaderBarButton::Chapters => "chapters",
                 crate::store::ReaderBarButton::ReadingMode => "reading_mode",
@@ -842,18 +844,34 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
         Some(Sql::Text(_)) => crate::store::ReaderBarPosition::Bottom,
         _ => p.reader_bar_position,
     };
-    let raw_bar_w = num("reader_bar_width", 0);
-    p.reader_bar_width = if raw_bar_w <= 0 {
-        0
-    } else {
-        raw_bar_w.clamp(crate::store::READER_BAR_WIDTH_MIN as i64, crate::store::READER_BAR_WIDTH_MAX as i64) as u16
+    let clamp_w = |raw: i64| {
+        if raw <= 0 {
+            0
+        } else {
+            raw.clamp(crate::store::READER_BAR_WIDTH_MIN as i64, crate::store::READER_BAR_WIDTH_MAX as i64) as u16
+        }
     };
-    let raw_bar_h = num("reader_bar_height", 0);
-    p.reader_bar_height = if raw_bar_h <= 0 {
-        0
-    } else {
-        raw_bar_h.clamp(crate::store::READER_BAR_HEIGHT_MIN as i64, crate::store::READER_BAR_HEIGHT_MAX as i64) as u16
+    let clamp_h = |raw: i64| {
+        if raw <= 0 {
+            0
+        } else {
+            raw.clamp(crate::store::READER_BAR_HEIGHT_MIN as i64, crate::store::READER_BAR_HEIGHT_MAX as i64) as u16
+        }
     };
+    let bar_w = clamp_w(num("reader_bar_width", 0));
+    let bar_h = clamp_h(num("reader_bar_height", 0));
+    let has_vert_keys = scalars.contains_key("reader_bar_vertical_width") || scalars.contains_key("reader_bar_vertical_height");
+    if !has_vert_keys && p.reader_bar_position.is_vertical() && (bar_w > 0 || bar_h > 0) {
+        p.reader_bar_width = 0;
+        p.reader_bar_height = 0;
+        p.reader_bar_vertical_width = bar_w;
+        p.reader_bar_vertical_height = bar_h;
+    } else {
+        p.reader_bar_width = bar_w;
+        p.reader_bar_height = bar_h;
+        p.reader_bar_vertical_width = clamp_w(num("reader_bar_vertical_width", 0));
+        p.reader_bar_vertical_height = clamp_h(num("reader_bar_vertical_height", 0));
+    }
     if let Some(Sql::Text(v)) = scalars.get("reader_bar_hidden") {
         p.reader_bar_hidden = v
             .split(',')
@@ -1703,6 +1721,8 @@ mod tests {
                 reader_bar_position: crate::store::ReaderBarPosition::Left,
                 reader_bar_width: 480,
                 reader_bar_height: 56,
+                reader_bar_vertical_width: 80,
+                reader_bar_vertical_height: 420,
                 reader_bar_hidden: vec![crate::store::ReaderBarButton::PageGap, crate::store::ReaderBarButton::Zoom],
                 sidebar_collapsed: true,
                 sidebar_icons: !crate::store::default_sidebar_icons(),
@@ -1992,6 +2012,8 @@ mod tests {
         expected.prefs.reader_bar_position = crate::store::ReaderBarPosition::Bottom;
         expected.prefs.reader_bar_width = 0;
         expected.prefs.reader_bar_height = 0;
+        expected.prefs.reader_bar_vertical_width = 0;
+        expected.prefs.reader_bar_vertical_height = 0;
         expected.prefs.reader_bar_hidden.clear();
         expected.prefs.sidebar_icons = crate::store::default_sidebar_icons();
         expected.prefs.window_maximized = false;
@@ -2137,5 +2159,29 @@ mod tests {
         assert_eq!(loaded.series[0].marks, original.series[0].marks);
         assert_eq!(loaded.series[0].categories, original.series[0].categories);
         assert!(loaded.series[0].sync.is_some());
+    }
+
+    #[test]
+    fn legacy_vertical_reader_bar_size_migrates_when_vertical_keys_missing() {
+        let path = dir("legacy-bar").join("library.db");
+        Db::new(path.clone()).save(full()).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        conn.execute("DELETE FROM settings WHERE key IN ('reader_bar_vertical_width', 'reader_bar_vertical_height')", [])
+            .unwrap();
+        conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('reader_bar_position', 'right')", [])
+            .unwrap();
+        conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('reader_bar_width', 80)", [])
+            .unwrap();
+        conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('reader_bar_height', 420)", [])
+            .unwrap();
+        drop(conn);
+
+        let loaded = Db::new(path).load().unwrap().unwrap();
+        assert_eq!(loaded.prefs.reader_bar_position, crate::store::ReaderBarPosition::Right);
+        assert_eq!(loaded.prefs.reader_bar_width, 0);
+        assert_eq!(loaded.prefs.reader_bar_height, 0);
+        assert_eq!(loaded.prefs.reader_bar_vertical_width, 80);
+        assert_eq!(loaded.prefs.reader_bar_vertical_height, 420);
+        assert_eq!(loaded.prefs.reader_bar_size(), (80, 420));
     }
 }

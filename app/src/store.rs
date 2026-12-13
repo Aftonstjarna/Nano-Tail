@@ -1517,6 +1517,12 @@ pub struct Prefs {
     /// Custom reader toolbar height in logical pixels (`0` = automatic).
     #[serde(default)]
     pub reader_bar_height: u16,
+    /// Custom vertical (Left/Right) reader toolbar width in logical pixels (`0` = automatic).
+    #[serde(default)]
+    pub reader_bar_vertical_width: u16,
+    /// Custom vertical (Left/Right) reader toolbar height in logical pixels (`0` = automatic).
+    #[serde(default)]
+    pub reader_bar_vertical_height: u16,
     #[serde(default)]
     pub reader_bar_hidden: Vec<ReaderBarButton>,
     #[serde(default)]
@@ -1811,6 +1817,8 @@ impl Default for Prefs {
             reader_bar_position: Default::default(),
             reader_bar_width: 0,
             reader_bar_height: 0,
+            reader_bar_vertical_width: 0,
+            reader_bar_vertical_height: 0,
             reader_bar_hidden: Default::default(),
             sidebar_collapsed: Default::default(),
             sidebar_icons: default_sidebar_icons(),
@@ -1927,17 +1935,48 @@ fn resolve_export_dir_with(configured: &str, home: Option<&Path>, default: PathB
 
 impl Prefs {
     pub fn set_reader_bar_position(&mut self, pos: ReaderBarPosition) {
-        if self.reader_bar_position.is_vertical() != pos.is_vertical() {
+        self.reader_bar_position = pos;
+    }
+
+    pub fn reader_bar_size(&self) -> (u16, u16) {
+        if self.reader_bar_position.is_vertical() {
+            (self.reader_bar_vertical_width, self.reader_bar_vertical_height)
+        } else {
+            (self.reader_bar_width, self.reader_bar_height)
+        }
+    }
+
+    pub fn set_reader_bar_width(&mut self, w: u16) {
+        if self.reader_bar_position.is_vertical() {
+            self.reader_bar_vertical_width = w;
+        } else {
+            self.reader_bar_width = w;
+        }
+    }
+
+    pub fn set_reader_bar_height(&mut self, h: u16) {
+        if self.reader_bar_position.is_vertical() {
+            self.reader_bar_vertical_height = h;
+        } else {
+            self.reader_bar_height = h;
+        }
+    }
+
+    pub fn reset_reader_bar_size(&mut self) {
+        if self.reader_bar_position.is_vertical() {
+            self.reader_bar_vertical_width = 0;
+            self.reader_bar_vertical_height = 0;
+        } else {
             self.reader_bar_width = 0;
             self.reader_bar_height = 0;
         }
-        self.reader_bar_position = pos;
     }
 
     pub fn reader_bar_size_for_position(&self) -> (Option<f32>, Option<f32>) {
         let (w_min, w_max, h_min, h_max) = reader_bar_size_bounds(self.reader_bar_position);
-        let w = (self.reader_bar_width >= w_min && self.reader_bar_width <= w_max).then_some(self.reader_bar_width as f32);
-        let h = (self.reader_bar_height >= h_min && self.reader_bar_height <= h_max).then_some(self.reader_bar_height as f32);
+        let (raw_w, raw_h) = self.reader_bar_size();
+        let w = (raw_w >= w_min && raw_w <= w_max).then_some(raw_w as f32);
+        let h = (raw_h >= h_min && raw_h <= h_max).then_some(raw_h as f32);
         (w, h)
     }
 
@@ -4626,24 +4665,46 @@ fn reader_bar_size_helpers_snap_clamp_and_format() {
 
 #[cfg(test)]
 #[test]
-fn reader_bar_position_orientation_switch_resets_dimensions_and_filters_out_of_range() {
+fn reader_bar_position_preserves_size_per_orientation_and_filters_out_of_range() {
     let mut p = Prefs::default();
     p.set_reader_bar_position(ReaderBarPosition::Left);
-    p.reader_bar_width = 80;
-    p.reader_bar_height = 400;
+    p.set_reader_bar_width(80);
+    p.set_reader_bar_height(400);
+    assert_eq!(p.reader_bar_size(), (80, 400));
     assert_eq!(p.reader_bar_size_for_position(), (Some(80.0), Some(400.0)));
 
     // Moving from Left to Right preserves vertical custom dimensions.
     p.set_reader_bar_position(ReaderBarPosition::Right);
-    assert_eq!(p.reader_bar_width, 80);
-    assert_eq!(p.reader_bar_height, 400);
+    assert_eq!(p.reader_bar_size(), (80, 400));
 
-    // Moving to Bottom resets dimensions back to Auto so vertical width doesn't collapse horizontal bar.
+    // Moving to Bottom yields horizontal Auto without erasing vertical (80, 400).
     p.set_reader_bar_position(ReaderBarPosition::Bottom);
-    assert_eq!((p.reader_bar_width, p.reader_bar_height), (0, 0));
+    assert_eq!(p.reader_bar_size(), (0, 0));
     assert_eq!(p.reader_bar_size_for_position(), (None, None));
+    assert_eq!((p.reader_bar_vertical_width, p.reader_bar_vertical_height), (80, 400));
 
-    // Even if out-of-orientation values exist on disk, reader_bar_size_for_position ignores them.
+    // Setting Bottom (600, 56) persists across Bottom -> Top.
+    p.set_reader_bar_width(600);
+    p.set_reader_bar_height(56);
+    assert_eq!(p.reader_bar_size(), (600, 56));
+    p.set_reader_bar_position(ReaderBarPosition::Top);
+    assert_eq!(p.reader_bar_size(), (600, 56));
+    assert_eq!(p.reader_bar_size_for_position(), (Some(600.0), Some(56.0)));
+
+    // Switching back Top -> Right restores (80, 400), and Right -> Bottom restores (600, 56).
+    p.set_reader_bar_position(ReaderBarPosition::Right);
+    assert_eq!(p.reader_bar_size(), (80, 400));
+    assert_eq!(p.reader_bar_size_for_position(), (Some(80.0), Some(400.0)));
+    p.set_reader_bar_position(ReaderBarPosition::Bottom);
+    assert_eq!(p.reader_bar_size(), (600, 56));
+    assert_eq!(p.reader_bar_size_for_position(), (Some(600.0), Some(56.0)));
+
+    // reset_reader_bar_size resets only the active orientation.
+    p.reset_reader_bar_size();
+    assert_eq!(p.reader_bar_size(), (0, 0));
+    assert_eq!((p.reader_bar_vertical_width, p.reader_bar_vertical_height), (80, 400));
+
+    // Out-of-range values on disk are ignored by reader_bar_size_for_position.
     p.reader_bar_width = 70;
     p.reader_bar_height = 400;
     assert_eq!(p.reader_bar_size_for_position(), (None, None));

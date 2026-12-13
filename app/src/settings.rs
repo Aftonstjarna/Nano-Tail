@@ -2581,10 +2581,11 @@ impl Render for Settings {
                 .child(bar_pos_btn("bar-pos-left", "Left", crate::store::ReaderBarPosition::Left, self.store.clone()))
                 .child(bar_pos_btn("bar-pos-right", "Right", crate::store::ReaderBarPosition::Right, self.store.clone())),
         );
-        let (bar_w, bar_h) = (prefs.reader_bar_width, prefs.reader_bar_height);
+        let (bar_w, bar_h) = prefs.reader_bar_size();
         let (bar_w_min, bar_w_max, bar_h_min, bar_h_max) = crate::store::reader_bar_size_bounds(bar_pos);
         let bar_w_in_range = bar_w >= bar_w_min && bar_w <= bar_w_max;
         let bar_h_in_range = bar_h >= bar_h_min && bar_h <= bar_h_max;
+        let (disp_w, disp_h) = (if bar_w_in_range { bar_w } else { 0 }, if bar_h_in_range { bar_h } else { 0 });
         let bar_size_row = div()
             .w_full()
             .py(u(12.))
@@ -2623,17 +2624,12 @@ impl Render for Settings {
                                     .font_family(crate::fonts::mono())
                                     .text_size(u(12.))
                                     .text_color(rgb(crate::theme().on_surface_variant))
-                                    .child(crate::store::format_reader_bar_size(bar_w, bar_h)),
+                                    .child(crate::store::format_reader_bar_size(disp_w, disp_h)),
                             )
-                            .when(bar_w > 0 || bar_h > 0, |d| {
+                            .when(disp_w > 0 || disp_h > 0, |d| {
                                 let store = self.store.clone();
                                 d.child(small_button("bar-size-reset", "Auto", false).on_click(move |_, _, cx| {
-                                    store.update(cx, |s, cx| {
-                                        s.edit_prefs(cx, |p| {
-                                            p.reader_bar_width = 0;
-                                            p.reader_bar_height = 0;
-                                        })
-                                    })
+                                    store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reset_reader_bar_size()))
                                 }))
                             }),
                     ),
@@ -2652,7 +2648,7 @@ impl Render for Settings {
                     let store = self.store.clone();
                     Rc::new(move |v, _, cx| {
                         let snapped = crate::store::snap_reader_bar_width(v).clamp(bar_w_min, bar_w_max);
-                        store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_bar_width = snapped));
+                        store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.set_reader_bar_width(snapped)));
                     })
                 },
                 None,
@@ -2671,7 +2667,7 @@ impl Render for Settings {
                     let store = self.store.clone();
                     Rc::new(move |v, _, cx| {
                         let snapped = crate::store::snap_reader_bar_height(v).clamp(bar_h_min, bar_h_max);
-                        store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_bar_height = snapped));
+                        store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.set_reader_bar_height(snapped)));
                     })
                 },
                 None,
