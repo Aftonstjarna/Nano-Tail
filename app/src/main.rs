@@ -419,7 +419,7 @@ pub(crate) fn history_undo_banner(
                 .cursor_pointer()
                 .text_color(rgb(crate::theme().on_surface_variant))
                 .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(crate::theme().on_surface)))
-                .child(gpui::svg().path("icons/win-close.svg").size(u(12.)))
+                .child(gpui::svg().path("icons/win-close.svg").size(u(12.)).text_color(rgb(crate::theme().on_surface_variant)))
                 .on_click(move |_, _, cx| {
                     store.update(cx, |s, cx| s.dismiss_history_undo(cx));
                 }),

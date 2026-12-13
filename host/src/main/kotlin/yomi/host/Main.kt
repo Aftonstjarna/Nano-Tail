@@ -152,8 +152,8 @@ class Host {
                     req["needsChapters"]?.jsonPrimitive?.booleanOrNull ?: true,
                 )
                 buildJsonObject {
-                    // Like Mihon, keep the series' own URL and title when the details leave them out.
-                    if (runCatching { u.manga.url }.isFailure) u.manga.url = input.url
+                    // Like Mihon, never take the URL from details. Some return an empty one.
+                    u.manga.url = input.url
                     if (runCatching { u.manga.title }.isFailure) u.manga.title = input.title
                     put("manga", u.manga.toJson())
                     put("chapters", JsonArray(u.chapters.map { it.toJson() }))
