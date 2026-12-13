@@ -1,6 +1,7 @@
 //! One series: details, then its chapters, in one scrolling list (some series have thousands).
 //! Chapters can be searched and filtered by scanlator, which on multi-language sources means by language too.
 
+use crate::scrollbar;
 use crate::u;
 use crate::covers::{Covers, Fetch};
 use crate::images::ImageCache;
@@ -8,10 +9,10 @@ use crate::input::{InputEvent, TextInput};
 use crate::store::{ChapterProgress, Store, default_hidden, now_ms, scanlator_counts, visible_chapters};
 use crate::{ACCENT, ACCENT_TEXT, BODY, FAINT, HOVER, LINE, MUTED, RULE, SURFACE, Source, TEXT, heading, pill};
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, AppContext, Bounds, Context, Corners, Entity, EventEmitter, FocusHandle, FontWeight, Hsla, InteractiveElement,
+    Animation, AnimationExt, AnyElement, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, ListAlignment, ListState, ObjectFit, ParentElement, Point, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, canvas, div, fill, img, list, point, prelude::FluentBuilder,
-    px, relative, rgb, size,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, canvas, div, img, list, point, prelude::FluentBuilder,
+    px, relative, rgb,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -1468,25 +1469,6 @@ impl MangaView {
             })
             .into_any_element()
     }
-}
-
-/// A thin thumb along the right of a scrolling menu, drawn only when there is more to see
-pub(crate) fn scrollbar(scroll: ScrollHandle) -> impl IntoElement {
-    let thumb: Hsla = rgb(FAINT).into();
-    canvas(|_, _, _| (), move |_, _, window, _| {
-        let (view, max) = (scroll.bounds(), scroll.max_offset().y);
-        if max <= px(0.) {
-            return;
-        }
-        let track = view.size.height - u(12.);
-        let len = (track * (view.size.height / (view.size.height + max))).max(u(24.));
-        let top = view.top() + u(6.) + (track - len) * (-scroll.offset().y / max).clamp(0., 1.);
-        let mut quad = fill(Bounds::new(point(view.right() - u(4.), top), size(u(3.), len)), thumb.opacity(0.6));
-        quad.corner_radii = Corners::all(u(1.5));
-        window.paint_quad(quad);
-    })
-    .absolute()
-    .size_full()
 }
 
 /// Hangs a menu under a 40px header button, lined up with its right edge and kept inside the window

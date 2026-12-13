@@ -28,6 +28,7 @@ mod reader;
 mod registry;
 mod rich;
 mod saved;
+mod scrollbar;
 mod segmented;
 mod settings;
 mod sidebar;
@@ -45,6 +46,7 @@ use catalog::Catalog;
 use history::History;
 use library::{GoBrowse, Library, Resume};
 use registry::Registry;
+use scrollbar::scrollbar;
 use store::Store;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, AsyncApp, Bounds, Context, Entity, FontWeight, InteractiveElement, IntoElement,
