@@ -150,11 +150,10 @@ pub struct Library {
     data_gen: u64,
     stats: Vec<crate::store::Stats>,
     built_data: Option<(u64, bool)>,
-    /// Downloaded chapter counts for the cards drawn so far.
-    on_disk: std::collections::HashMap<usize, usize>,
+    /// Downloaded chapter counts by source and title, for drawn cards.
+    pub on_disk: std::collections::HashMap<(String, String), usize>,
     disk_seen: u64,
     built_view: Option<(Option<i64>, Filter, Sort, bool)>,
-    unread_total: usize,
     fresh_total: usize,
     _subs: Vec<Subscription>,
 }
@@ -284,6 +283,8 @@ impl Library {
                 cx.notify();
             }),
             cx.observe(&registry, |this, registry, cx| {
+                // A source's folder needs its language, known once it loads
+                this.on_disk.clear();
                 if registry.read(cx).ready && !this.checked {
                     this.checked = true;
                     this.check_for_updates(cx);
@@ -341,7 +342,6 @@ impl Library {
             on_disk: Default::default(),
             disk_seen: 0,
             built_view: None,
-            unread_total: 0,
             fresh_total: 0,
             _subs: subs,
         }
@@ -434,10 +434,13 @@ impl Library {
     fn item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         match self.items.get(ix).copied() {
             Some(Item::Heading) => {
-                let unread = self.unread_total;
+                // Counts follow the picked category
+                let (series, new) = (0..self.library_len)
+                    .filter(|&i| self.category.is_none_or(|c| self.series[i].categories.contains(&c)))
+                    .fold((0, 0), |(series, new), i| (series + 1, new + self.stats[i].unread));
                 let note = match self.checking {
-                    Some((done, total)) => format!("{} SERIES · CHECKING {done}/{total}", self.library_len),
-                    None => format!("{} SERIES · {unread} UNREAD", self.library_len),
+                    Some((done, total)) => format!("{series} SERIES · CHECKING {done}/{total}"),
+                    None => format!("{series} SERIES · {new} NEW"),
                 };
                 if self.updates_page {
                     let fresh = self.fresh_total;
@@ -899,9 +902,9 @@ impl Library {
         if !self.store.read(cx).prefs().download_badge {
             return 0;
         }
+        let s = &self.series[i];
         // Read when first drawn, which is quick for a local folder
-        *self.on_disk.entry(i).or_insert_with(|| {
-            let s = &self.series[i];
+        *self.on_disk.entry((s.source.clone(), s.title().to_string())).or_insert_with(|| {
             let source = self.registry.read(cx).source_or_saved(&s.source, &s.source_name);
             crate::downloads::downloaded(&source, s.title()).len()
         })
@@ -1073,7 +1076,7 @@ impl Render for Library {
         self.undo_count = undo_count;
         let data_key = (self.data_gen, self.updates_page);
         let disk = crate::downloads::disk_gen();
-        if self.disk_seen != disk || self.built_data != Some(data_key) {
+        if self.disk_seen != disk {
             self.disk_seen = disk;
             self.on_disk.clear();
         }
@@ -1089,7 +1092,6 @@ impl Render for Library {
             }).collect();
             self.library_len = self.series.len();
             self.stats = self.series.iter().map(|s| s.stats_of(&s.chapters)).collect();
-            self.unread_total = self.stats.iter().map(|st| st.unread).sum();
             self.shelves = store.categories().into_iter().filter(|c| !store.hides_category(c.id)).collect();
             if self.category.is_some_and(|id| !self.shelves.iter().any(|c| c.id == id)) {
                 self.category = None;
@@ -1226,15 +1228,22 @@ impl Render for Library {
                 }
             }
         }
+        let keep = items.iter().position(|i| matches!(i, Item::Controls)).map_or(0, |c| c + 1);
         if self.page_seen != self.updates_page {
             self.page_seen = self.updates_page;
             self.list.reset(items.len());
+            self.kept = keep;
+        }
+        // Continue reading can come or go, so swap just its row to keep your place
+        if keep > 0 && self.kept > 0 && keep != self.kept {
+            self.list.splice(1..self.kept - 1, keep - 2);
+            self.kept = keep;
+            self.relayout = true;
         }
         // Swap only what follows the controls, so changing them keeps your scroll position.
         let old = self.list.item_count();
         if self.relayout || items.len() != old {
             self.relayout = false;
-            let keep = items.iter().position(|i| matches!(i, Item::Controls)).map_or(0, |c| c + 1);
             let top = self.list.logical_scroll_top();
             if keep == self.kept && keep <= old {
                 self.list.splice(keep..old, items.len() - keep);

@@ -636,7 +636,6 @@ impl Root {
             Ok("search") => Tab::Search,
             _ => tab,
         };
-        library.update(cx, |l, _| l.updates_page = tab == Tab::Updates);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let banner = cx.new(|cx| update::Banner::new(store.clone(), cx));
@@ -648,19 +647,10 @@ impl Root {
             }
         })
         .detach();
-        let settings = (tab == Tab::Settings).then(|| {
-            let store = store.clone();
-            cx.new(|cx| settings::Settings::new(store, cx))
-        });
-        let catalog = (tab == Tab::Extensions).then(|| {
-            let (registry, store, cache) = (registry.clone(), store.clone(), cache.clone());
-            cx.new(|cx| Catalog::new(registry, store, cache, cx))
-        });
-        let history = (tab == Tab::History).then(|| {
-            let (store, registry, cache) = (store.clone(), registry.clone(), cache.clone());
-            cx.new(|cx| History::new(store, registry, cache, cx))
-        });
-        Root { cache, store, registry, tab, library, browse, global, catalog, history, saved: None, settings, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, pin_menu: None, side_moves: Default::default(), icons: Default::default(), focus, _subs: subs }
+        let mut root = Root { cache, store, registry, tab, library, browse, global, catalog: None, history: None, saved: None, settings: None, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, pin_menu: None, side_moves: Default::default(), icons: Default::default(), focus, _subs: subs };
+        // Start the same way tabs switch, so each screen's events are heard
+        root.show(tab, window, cx);
+        root
     }
 
     /// Remembers which sources the repos flag as 18+, or as mixing 18+ in, so they can be hidden.
@@ -704,6 +694,8 @@ impl Root {
         self.menu.update(cx, |m, cx| m.close(cx));
         self.library.update(cx, |l, cx| {
             l.updates_page = tab == Tab::Updates;
+            // Recount on coming back, in case files changed outside Nano
+            l.on_disk.clear();
             cx.notify();
         });
         self.close_manga(cx);

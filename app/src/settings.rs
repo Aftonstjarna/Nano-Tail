@@ -640,10 +640,15 @@ impl Render for Settings {
             .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(MUTED)).child("Series in a highlighted category are hidden wherever the options above hide NSFW, and the category's tab leaves the Library."))
             .child(div().flex().flex_wrap().gap(u(8.)).children(category_rows))
             .children(cat_list.is_empty().then(|| div().text_size(u(13.)).text_color(rgb(FAINT)).child("No categories yet.")));
-        let start_on = self.store.read(cx).prefs().start_on.clone();
+        let data = self.store.read(cx);
+        // A category the Library hides opens on All, so show that as chosen
+        let start_on = match data.prefs().start_on.as_str() {
+            v if v.parse().is_ok_and(|id| data.hides_category(id)) => String::new(),
+            v => v.to_string(),
+        };
         let fixed = |value: &str, label: &str| (value.to_string(), label.to_string());
         let start_chips: Vec<_> = std::iter::once(fixed("", "Library"))
-            .chain(cat_list.iter().map(|c| (c.id.to_string(), c.name.clone())))
+            .chain(cat_list.iter().filter(|c| !data.hides_category(c.id)).map(|c| (c.id.to_string(), c.name.clone())))
             .chain([fixed("updates", "Updates"), fixed("history", "History")])
             .enumerate()
             .map(|(i, (value, label))| {
