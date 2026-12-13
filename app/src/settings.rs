@@ -2106,6 +2106,41 @@ impl Render for Settings {
                     .child(sidebar_icon_btn("nav-icons", "Icons", true, self.store.clone()))
                     .child(sidebar_icon_btn("nav-kanji", "Kanji", false, self.store.clone())),
             );
+        let no_hero = prefs.hide_cover_hero;
+        let cover_hero_btn = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
+            small_button(id, label, no_hero == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.hide_cover_hero = value)))
+        };
+        let cover_hero_row = div()
+            .w_full()
+            .py(u(14.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Cover backdrop"))
+                    .child(
+                        div()
+                            .text_size(u(13.))
+                            .text_color(rgb(crate::theme().on_surface_variant))
+                            .child("Show the cover, blurred and faded, behind the top of a series page."),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap(u(6.))
+                    .child(cover_hero_btn("hero-off", "Off", true, self.store.clone()))
+                    .child(cover_hero_btn("hero-on", "On", false, self.store.clone())),
+            );
         let appearance = div()
             .flex()
             .flex_col()
@@ -2114,7 +2149,8 @@ impl Render for Settings {
             .child(theme_row)
             .when(active_theme_id == "custom", |d| d.child(custom_elements))
             .child(density_row)
-            .child(sidebar_icons_row);
+            .child(sidebar_icons_row)
+            .child(cover_hero_row);
 
         let reading = div()
             .w_full()
@@ -3788,7 +3824,7 @@ impl Render for Settings {
                 active_tab == tab
             }
         };
-        let show_appearance = show(SettingsTab::Appearance, "Appearance", "theme mode light dark system pure black custom hex color wheel density touch classic color scheme sidebar icons kanji tabs labels");
+        let show_appearance = show(SettingsTab::Appearance, "Appearance", "theme mode light dark system pure black custom hex color wheel density touch classic color scheme sidebar icons kanji tabs labels cover backdrop hero series header blur");
         let show_fonts = show(SettingsTab::Appearance, "Fonts", "font family sans serif mono cjk typeface");
         let show_categories = show(SettingsTab::Library, "Categories", "category tabs organize library picker dial tabs shelves categorized display sort");
         let show_nsfw = show(SettingsTab::Library, "NSFW", "nsfw adult mature hide filter content warning safe mixed 18+");

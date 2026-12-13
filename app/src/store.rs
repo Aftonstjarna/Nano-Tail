@@ -1621,6 +1621,9 @@ pub struct Prefs {
     /// Hides the unread updates badge on the Updates sidebar tab.
     #[serde(default)]
     pub hide_updates_badge: bool,
+    /// No cover behind the series header.
+    #[serde(default)]
+    pub hide_cover_hero: bool,
     #[serde(default)]
     pub last_update_check: i64,
     #[serde(default)]
@@ -1845,6 +1848,7 @@ impl Default for Prefs {
             fonts: Default::default(),
             reader_fullscreen: Default::default(),
             chapters_oldest_first: Default::default(),
+            hide_cover_hero: Default::default(),
             updates_off: Default::default(),
             library_update_interval_hours: Default::default(),
             library_update_check: Default::default(),

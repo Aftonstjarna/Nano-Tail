@@ -224,6 +224,23 @@ pub async fn load_cover_bytes(source: &Source, cx: &mut gpui::AsyncApp, url: &st
         .await
 }
 
+/// The cover as downloaded, for viewing large.
+pub async fn load_full(cx: &mut gpui::AsyncApp, url: &str) -> Option<Picture> {
+    let cached = cache_path(url);
+    let url = url.to_string();
+    cx.background_executor()
+        .spawn(async move {
+            let bytes = cached
+                .as_deref()
+                .filter(|p| p.is_file())
+                .and_then(|p| std::fs::read(p).ok())
+                .filter(|b| !b.is_empty())
+                .or_else(|| read_local_source_bytes(&url).ok())?;
+            images::decode_bytes(bytes, images::fit(1600, 2400)).await.ok()
+        })
+        .await
+}
+
 pub enum Fetch {
     Cover(Source),
     Icon,

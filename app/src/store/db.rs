@@ -520,6 +520,7 @@ fn settings(d: &Data) -> Settings {
             ("remove_after_read_offset", int(p.remove_after_read_offset)),
             ("reader_fullscreen", flag(p.reader_fullscreen)),
             ("chapters_oldest_first", flag(p.chapters_oldest_first)),
+            ("hide_cover_hero", flag(p.hide_cover_hero)),
             ("updates_off", flag(p.updates_off)),
             ("library_update_interval_hours", int(p.library_update_interval_hours)),
             ("library_update_check", int(p.library_update_check)),
@@ -909,6 +910,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.remove_after_read_offset = num("remove_after_read_offset", p.remove_after_read_offset);
     p.reader_fullscreen = on("reader_fullscreen", p.reader_fullscreen);
     p.chapters_oldest_first = on("chapters_oldest_first", p.chapters_oldest_first);
+    p.hide_cover_hero = on("hide_cover_hero", p.hide_cover_hero);
     p.updates_off = on("updates_off", p.updates_off);
     p.library_update_interval_hours = num("library_update_interval_hours", p.library_update_interval_hours);
     p.library_update_check = num("library_update_check", p.library_update_check);
@@ -1757,6 +1759,7 @@ mod tests {
                 fonts: [("ui".to_string(), "Inter".to_string())].into(),
                 reader_fullscreen: true,
                 chapters_oldest_first: true,
+                hide_cover_hero: true,
                 updates_off: true,
                 migrate_skip_chapters: true,
                 migrate_skip_categories: true,
@@ -2029,6 +2032,7 @@ mod tests {
         expected.prefs.custom_theme = Default::default();
         expected.prefs.reader_filter = Default::default();
         expected.prefs.reader_background = Default::default();
+        expected.prefs.hide_cover_hero = false;
         expected.prefs.show_page_number = false;
         expected.prefs.page_number_position = Default::default();
         expected.prefs.image_scale = Default::default();

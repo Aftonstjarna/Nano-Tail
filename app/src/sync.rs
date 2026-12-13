@@ -1247,9 +1247,13 @@ async fn v1_pass(store: &Entity<Store>, cfg: &mut Config, cx: &mut gpui::AsyncAp
     let V1Parsed::Got { bytes, tag, remote, reply } = parsed else { return Ok(SyncSummary::default()) };
     let taken = store.update(cx, |s, cx| s.apply_v1(&reply, opts, cx));
     cfg.v1_etag = tag.clone();
-    let (body, sent, cats_changed, deleted_uids, deleted_names, cat_gen) = store.read_with(cx, |s, _| s.v1_outgoing(&remote, opts));
+    let (mut body, sent, cats_changed, deleted_uids, deleted_names, cat_gen) = store.read_with(cx, |s, _| s.v1_outgoing(&remote, opts));
+    let repaired = fill_library_ids(&mut body);
     let sent_count = sent.len();
-    if sent.is_empty() && !(opts.categories && (cats_changed || !deleted_uids.is_empty() || !deleted_names.is_empty())) {
+    if sent.is_empty()
+        && !repaired
+        && !(opts.categories && (cats_changed || !deleted_uids.is_empty() || !deleted_names.is_empty()))
+    {
         store.update(cx, |s, cx| s.set_v1_etag(tag, cx));
         return Ok(SyncSummary { pulled: taken, uploaded: 0, deleted_cats: 0 });
     }
@@ -1341,8 +1345,9 @@ fn run_inner(store: Entity<Store>, manual: bool, cx: &mut App) {
                 return v1_pass(&store, &mut cfg, cx).await;
             }
             let mut summary = SyncSummary::default();
+            let full = cfg.cursor == 0;
             let dirty = store.read_with(cx, |s, _| s.sync_dirty(opts));
-            if cfg.cursor == 0 || !dirty {
+            if full || !dirty {
                 store.update(cx, |s, cx| s.set_sync_stage("Pulling…", cx));
                 let (c, prev_cursor) = (cfg.clone(), cfg.cursor);
                 if let Some(reply) = cx.background_executor().spawn(async move { snapshot(&c, prev_cursor) }).await? {
@@ -1358,102 +1363,105 @@ fn run_inner(store: Entity<Store>, manual: bool, cx: &mut App) {
                     );
                 }
             }
-            if store.read_with(cx, |s, _| s.sync_dirty(opts)) {
-                store.update(cx, |s, cx| s.set_sync_stage("Uploading…", cx));
-                let (body, sent, deleted_uids, deleted_names, cat_gen) = store.read_with(cx, |s, _| s.sync_outgoing(false, opts));
-                let sent_count = sent.len();
-                let deleted_count = deleted_uids.len();
-                let mut applied_names = 0;
-                if opts.categories && !deleted_names.is_empty() {
-                    let keys: Vec<String> = deleted_names.iter().map(|n| format!("name:{n}")).collect();
-                    let sent_name_count = keys.len();
-                    let applied = cx
-                        .background_executor()
-                        .spawn({
-                            let cfg = cfg.clone();
-                            async move { post_category_deletions(&cfg, &keys) }
-                        })
-                        .await?;
-                    applied_names = applied;
-                    crate::logs::push(
-                        crate::logs::LogLevel::Info,
-                        "sync",
-                        format!("v2 name category deletions sent={sent_name_count} applied={applied}"),
-                    );
-                }
-                let mut reply = cx
-                    .background_executor()
-                    .spawn({
-                        let (cfg, deleted_uids) = (cfg.clone(), deleted_uids.clone());
-                        let known_fields = caps.known_fields;
-                        async move { merge(&cfg, &body, false, &deleted_uids, known_fields, opts.categories) }
-                    })
-                    .await?;
-                if opts.categories && !deleted_uids.is_empty() {
-                    let fallback_keys = unmatched_deleted_category_keys(&reply.categories, &deleted_uids);
-                    if !fallback_keys.is_empty() {
-                        let fallback_count = fallback_keys.len();
+            if full || store.read_with(cx, |s, _| s.sync_dirty(opts)) {
+                let (body, sent, deleted_uids, deleted_names, cat_gen) = store.read_with(cx, |s, _| s.sync_outgoing(full, opts));
+                let dirty_now = store.read_with(cx, |s, _| s.sync_dirty(opts));
+                if !full || !body.0.is_empty() || !deleted_uids.is_empty() || !deleted_names.is_empty() || dirty_now {
+                    store.update(cx, |s, cx| s.set_sync_stage("Uploading…", cx));
+                    let sent_count = sent.len();
+                    let deleted_count = deleted_uids.len();
+                    let mut applied_names = 0;
+                    if opts.categories && !deleted_names.is_empty() {
+                        let keys: Vec<String> = deleted_names.iter().map(|n| format!("name:{n}")).collect();
+                        let sent_name_count = keys.len();
                         let applied = cx
                             .background_executor()
                             .spawn({
                                 let cfg = cfg.clone();
-                                async move { post_category_deletions(&cfg, &fallback_keys) }
+                                async move { post_category_deletions(&cfg, &keys) }
                             })
                             .await?;
+                        applied_names = applied;
                         crate::logs::push(
                             crate::logs::LogLevel::Info,
                             "sync",
-                            format!("v2 fallback name category deletions sent={fallback_count} applied={applied}"),
+                            format!("v2 name category deletions sent={sent_name_count} applied={applied}"),
                         );
-                        if applied > 0 {
-                            reply.categories.retain(|cat| !(cat.uid != 0 && deleted_uids.contains(&cat.uid)));
-                        }
                     }
-                }
-                let full_requested = reply.full_requested;
-                cfg.cursor = reply.cursor;
-                summary.uploaded += sent_count;
-                summary.deleted_cats += deleted_count + applied_names;
-                summary.pulled += store.update(cx, |s, cx| {
-                    s.mark_synced(sent, cx);
-                    if opts.categories {
-                        s.ack_categories_synced(cat_gen, &deleted_uids, &deleted_names);
-                    }
-                    let prune = opts.categories && !reply.empty_server && !s.categories_changed();
-                    let next_cursor = if full_requested { 0 } else { reply.cursor };
-                    s.apply_sync(&reply, next_cursor, prune, opts, cx)
-                });
-                crate::logs::push(
-                    crate::logs::LogLevel::Info,
-                    "sync",
-                    format!(
-                        "v2 merge uploaded_series={sent_count} deleted_cats={deleted_count} cursor={} full_requested={full_requested}",
-                        reply.cursor
-                    ),
-                );
-                if full_requested {
-                    store.update(cx, |s, cx| s.set_sync_stage("Uploading…", cx));
-                    let (full_body, full_sent, _, _, _) = store.read_with(cx, |s, _| s.sync_outgoing(true, opts));
-                    let full_sent_count = full_sent.len();
-                    let full_reply = cx
+                    let mut reply = cx
                         .background_executor()
                         .spawn({
-                            let cfg = cfg.clone();
+                            let (cfg, deleted_uids) = (cfg.clone(), deleted_uids.clone());
                             let known_fields = caps.known_fields;
-                            async move { merge(&cfg, &full_body, true, &[], known_fields, opts.categories) }
+                            async move { merge(&cfg, &body, full, &deleted_uids, known_fields, opts.categories) }
                         })
                         .await?;
-                    summary.uploaded += full_sent_count;
+                    if opts.categories && !deleted_uids.is_empty() {
+                        let fallback_keys = unmatched_deleted_category_keys(&reply.categories, &deleted_uids);
+                        if !fallback_keys.is_empty() {
+                            let fallback_count = fallback_keys.len();
+                            let applied = cx
+                                .background_executor()
+                                .spawn({
+                                    let cfg = cfg.clone();
+                                    async move { post_category_deletions(&cfg, &fallback_keys) }
+                                })
+                                .await?;
+                            crate::logs::push(
+                                crate::logs::LogLevel::Info,
+                                "sync",
+                                format!("v2 fallback name category deletions sent={fallback_count} applied={applied}"),
+                            );
+                            if applied > 0 {
+                                reply.categories.retain(|cat| !(cat.uid != 0 && deleted_uids.contains(&cat.uid)));
+                            }
+                        }
+                    }
+                    let full_requested = reply.full_requested;
+                    cfg.cursor = reply.cursor;
+                    summary.uploaded += sent_count;
+                    summary.deleted_cats += deleted_count + applied_names;
                     summary.pulled += store.update(cx, |s, cx| {
-                        s.mark_synced(full_sent, cx);
-                        let prune = opts.categories && !full_reply.empty_server && !s.categories_changed();
-                        s.apply_sync(&full_reply, full_reply.cursor, prune, opts, cx)
+                        s.mark_synced(sent, cx);
+                        if opts.categories {
+                            s.ack_categories_synced(cat_gen, &deleted_uids, &deleted_names);
+                        }
+                        let prune = opts.categories && !reply.empty_server && !s.categories_changed();
+                        let next_cursor = if full_requested { 0 } else { reply.cursor };
+                        s.apply_sync(&reply, next_cursor, prune, opts, cx)
                     });
                     crate::logs::push(
                         crate::logs::LogLevel::Info,
                         "sync",
-                        format!("v2 full follow-up complete cursor={}", full_reply.cursor),
+                        format!(
+                            "v2 merge uploaded_series={sent_count} deleted_cats={deleted_count} cursor={} full_requested={full_requested}",
+                            reply.cursor
+                        ),
                     );
+                    if full_requested {
+                        store.update(cx, |s, cx| s.set_sync_stage("Uploading…", cx));
+                        let (full_body, full_sent, _, _, _) = store.read_with(cx, |s, _| s.sync_outgoing(true, opts));
+                        let full_sent_count = full_sent.len();
+                        let full_reply = cx
+                            .background_executor()
+                            .spawn({
+                                let cfg = cfg.clone();
+                                let known_fields = caps.known_fields;
+                                async move { merge(&cfg, &full_body, true, &[], known_fields, opts.categories) }
+                            })
+                            .await?;
+                        summary.uploaded += full_sent_count;
+                        summary.pulled += store.update(cx, |s, cx| {
+                            s.mark_synced(full_sent, cx);
+                            let prune = opts.categories && !full_reply.empty_server && !s.categories_changed();
+                            s.apply_sync(&full_reply, full_reply.cursor, prune, opts, cx)
+                        });
+                        crate::logs::push(
+                            crate::logs::LogLevel::Info,
+                            "sync",
+                            format!("v2 full follow-up complete cursor={}", full_reply.cursor),
+                        );
+                    }
                 }
             }
             Ok(summary)
@@ -1684,6 +1692,46 @@ pub struct Sent {
     raw: Raw,
 }
 
+fn fill_library_ids(body: &mut Msg) -> bool {
+    let mut filled = false;
+    for (n, v) in &mut body.0 {
+        let (&mut B_MANGA, Val::Bytes(b)) = (n, v) else { continue };
+        let Some(mut manga) = Msg::parse(b) else { continue };
+        let mut changed = false;
+        for (n, v) in &mut manga.0 {
+            let (&mut M_TRACKING, Val::Bytes(t)) = (n, v) else { continue };
+            let Some(mut track) = Msg::parse(t).filter(|t| t.get(T_LIBRARY_ID).is_none()) else { continue };
+            track.set_int(T_LIBRARY_ID, 0);
+            *t = track.encode();
+            changed = true;
+        }
+        if changed {
+            *b = manga.encode();
+            filled = true;
+        }
+    }
+    filled
+}
+
+/// The series as the server last had it.
+fn whole(raw: &Raw, s: &Series, opts: SyncOptions) -> Msg {
+    let mut m = raw.manga.clone();
+    if opts.sync_chapters() {
+        for c in raw.chapters.values() {
+            m.push(M_CHAPTERS, c);
+        }
+    }
+    if opts.sync_history()
+        && let Some(p) = &s.progress
+    {
+        let mut h = Msg::default();
+        h.set_str(H_URL, &p.chapter_url);
+        h.set_int(H_READ_AT, p.at);
+        m.push(M_HISTORY, &h);
+    }
+    m
+}
+
 /// The old file with our changes laid into it.
 #[cfg(test)]
 fn v1_merge(series: &[Series], remote: &Msg, now: i64) -> (Msg, Vec<Sent>) {
@@ -1769,9 +1817,17 @@ impl Store {
                     dirty(s, opts)
                 }
             }) {
+                let is_dirty = dirty(s, opts);
                 let raw = s.sync.as_ref().and_then(|_| Raw::load(&dir, &s.source, s.url()));
                 let old = s.sync.as_ref().map(|x| &x.sent);
-                let (mut m, raw) = outgoing_with(s, raw, now, opts);
+                let (mut m, raw) = match (is_dirty, raw) {
+                    (true, raw) => outgoing_with(s, raw, now, opts),
+                    (false, Some(raw)) => (Msg::default(), raw),
+                    (false, None) => continue,
+                };
+                if full {
+                    m = whole(&raw, s, opts);
+                }
                 if !opts.categories {
                     m = m.without(&[M_CATEGORIES]);
                 }
@@ -1780,12 +1836,14 @@ impl Store {
                 }
                 body.push(B_MANGA, &m);
                 sources.insert(s.source.clone(), s.source_name.clone());
-                sent.push(Sent {
-                    source: s.source.clone(),
-                    url: s.url().to_string(),
-                    snapshot: Snapshot::of(s).merge_enabled(old, opts),
-                    raw,
-                });
+                if is_dirty {
+                    sent.push(Sent {
+                        source: s.source.clone(),
+                        url: s.url().to_string(),
+                        snapshot: Snapshot::of(s).merge_enabled(old, opts),
+                        raw,
+                    });
+                }
             }
             put_sources(&mut body, sources);
         }
@@ -2727,5 +2785,59 @@ mod tests {
         assert_eq!(body["device_id"], "nano-test");
         assert_eq!(body["device_name"], "Nano-Tail");
         assert_eq!(body["message"], "done syncing");
+    }
+
+    #[test]
+    fn a_library_id_the_server_dropped_is_put_back() {
+        let mut track = Msg::default();
+        track.set_int(T_SYNC_ID, 1);
+        let mut manga = Msg::default();
+        manga.push(M_TRACKING, &track);
+        let mut body = Msg::default();
+        body.push(B_MANGA, &manga);
+        assert!(fill_library_ids(&mut body));
+        let manga = Msg::parse(body.all(B_MANGA).next().unwrap()).unwrap();
+        let track = Msg::parse(manga.all(M_TRACKING).next().unwrap()).unwrap();
+        assert_eq!(track.get(T_LIBRARY_ID), Some(&Val::Varint(0)));
+        assert!(!fill_library_ids(&mut body));
+    }
+
+    #[test]
+    fn a_full_upload_sends_the_series_the_server_may_have_lost_as_it_had_them() {
+        let dir = std::env::temp_dir().join(format!("nano-full-upload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = series();
+        s.in_library = true;
+        s.progress = Some(Progress { chapter_url: "/c1".into(), chapter_name: "Ch.1".into(), page: 2, pages: 9, at: 5000 });
+        s.sync = Some(Meta { sent: Snapshot::of(&s) });
+        // The server's copy
+        let mut raw = Raw { manga: new_manga(&s), chapters: HashMap::new() };
+        raw.manga.set_int(M_VERSION, 4);
+        for (url, read) in [("/c0", true), ("/c1", false)] {
+            let mut c = new_chapter(&json!({ "url": url, "name": url }), 0);
+            c.set_int(C_VERSION, 3);
+            c.set_int(C_READ, read as i64);
+            raw.chapters.insert(url.into(), c);
+        }
+        raw.save(&dir.join("sync"), &s.source, s.url());
+        std::fs::write(dir.join("library.json"), json!({ "series": [s] }).to_string()).unwrap();
+        let store = Store::load(dir.join("library.json"));
+        let opts = SyncOptions::default();
+
+        let (delta_body, delta_sent, _, _, _) = store.sync_outgoing(false, opts);
+        assert!(delta_sent.is_empty());
+        assert_eq!(delta_body.all(B_MANGA).count(), 0, "nothing changed, so a normal sync sends nothing");
+
+        let (full_body, full_sent, _, _, _) = store.sync_outgoing(true, opts);
+        assert!(full_sent.is_empty(), "what was already marked as sent stays that way");
+        let manga = Msg::parse(full_body.all(B_MANGA).next().unwrap()).unwrap();
+        assert_eq!(manga.int(M_VERSION), 4);
+        let chapters: Vec<(String, i64)> = manga.all(M_CHAPTERS).filter_map(Msg::parse).map(|c| (c.str(C_URL), c.int(C_VERSION))).collect();
+        assert_eq!(chapters.len(), 2);
+        assert!(chapters.iter().all(|(_, v)| *v == 3), "at their own versions, so a server that has them newer keeps its own");
+        let history = Msg::parse(manga.all(M_HISTORY).next().unwrap()).unwrap();
+        assert_eq!((history.str(H_URL), history.int(H_READ_AT)), ("/c1".to_string(), 5000));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
