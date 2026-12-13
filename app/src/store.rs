@@ -435,6 +435,9 @@ pub struct Prefs {
     pub reader_fullscreen: bool,
     #[serde(default)]
     pub chapters_oldest_first: bool,
+    /// No cover behind the series header.
+    #[serde(default)]
+    pub hide_cover_hero: bool,
     #[serde(default)]
     pub updates_off: bool,
     #[serde(default)]

@@ -1200,7 +1200,7 @@ impl MangaView {
         let tags_open = self.tags_open;
         let title = self.text("title").unwrap_or_default();
         let has_chapters = !self.visible.is_empty();
-        let backdrop = cover.clone().and_then(|c| self.blurred_cover(c, cx));
+        let backdrop = cover.clone().filter(|_| !self.store.read(cx).prefs().hide_cover_hero).and_then(|c| self.blurred_cover(c, cx));
 
         div()
             .relative()
