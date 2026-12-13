@@ -5185,7 +5185,7 @@ impl Render for Reader {
         let show_gap_btn = show_gap && prefs.reader_bar_shows(crate::store::ReaderBarButton::PageGap);
         let show_zoom = prefs.reader_bar_shows(crate::store::ReaderBarButton::Zoom);
         let vert_w = bar_w_opt.unwrap_or(124.);
-        let touch = crate::density() == crate::store::Density::Touch;
+        let touch = crate::density().is_touch();
         let btn_h = if vertical_bar {
             if let Some(h) = bar_h_opt {
                 let mut rows = 3usize;

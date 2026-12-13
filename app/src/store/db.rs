@@ -359,7 +359,14 @@ fn settings(d: &Data) -> Settings {
     let mut out = Settings {
         scalars: vec![
             ("host_heap_mb", opt(p.host_heap_mb)),
-            ("density", text(if p.density == crate::store::Density::Classic { "classic" } else { "touch" })),
+            (
+                "density",
+                text(match p.density {
+                    crate::store::Density::Touch => "touch",
+                    crate::store::Density::Touch7 => "touch7",
+                    crate::store::Density::Classic => "classic",
+                }),
+            ),
             ("theme_mode", text(match p.theme_mode {
                 crate::store::ThemeMode::System => "system",
                 crate::store::ThemeMode::Light => "light",
@@ -684,6 +691,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.host_heap_mb = opt("host_heap_mb", p.host_heap_mb);
     p.density = match scalars.get("density") {
         Some(Sql::Text(v)) if v == "classic" => crate::store::Density::Classic,
+        Some(Sql::Text(v)) if v == "touch7" => crate::store::Density::Touch7,
         Some(Sql::Text(_)) => crate::store::Density::Touch,
         _ => p.density,
     };
@@ -2187,5 +2195,15 @@ mod tests {
         assert_eq!(loaded.prefs.reader_bar_vertical_width, 80);
         assert_eq!(loaded.prefs.reader_bar_vertical_height, 420);
         assert_eq!(loaded.prefs.reader_bar_size(), (80, 420));
+    }
+
+    #[test]
+    fn touch7_density_survives_round_trip() {
+        let path = dir("touch7").join("library.db");
+        let mut d = full();
+        d.prefs.density = crate::store::Density::Touch7;
+        Db::new(path.clone()).save(d).unwrap();
+        let loaded = Db::new(path).load().unwrap().unwrap();
+        assert_eq!(loaded.prefs.density, crate::store::Density::Touch7);
     }
 }

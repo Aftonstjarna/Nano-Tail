@@ -757,7 +757,7 @@ pub(crate) fn shelf_arrow(
         .child(
             div()
                 .id(id)
-                .size(u(if crate::density() == crate::store::Density::Touch { 38. } else { 28. }))
+                .size(u(if crate::density().is_touch() { 38. } else { 28. }))
                 .rounded_full()
                 .flex()
                 .items_center()
@@ -1019,7 +1019,7 @@ impl Library {
                         let store = self.store.read(cx);
                         (registry.browsable(store), crate::sources::icon_urls(registry))
                     };
-                    let touch = crate::density() == crate::store::Density::Touch;
+                    let touch = crate::density().is_touch();
                     sources
                         .into_iter()
                         .map(|s| {
@@ -1693,7 +1693,7 @@ impl Library {
             };
             tabs.push(self.category_tab(slot, label, count, tab_id, active_order, cx));
         }
-        let touch = crate::density() == crate::store::Density::Touch;
+        let touch = crate::density().is_touch();
         let add = div()
             .id("cat-tab-add")
             .flex_none()

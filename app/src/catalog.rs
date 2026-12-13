@@ -818,7 +818,7 @@ struct SmallButtonMetrics {
 }
 
 fn small_button_metrics(label: &str, density: crate::store::Density) -> SmallButtonMetrics {
-    if density == crate::store::Density::Classic {
+    if !density.is_touch() {
         return SmallButtonMetrics {
             height: 30.,
             fixed_width: None,
@@ -828,7 +828,7 @@ fn small_button_metrics(label: &str, density: crate::store::Density) -> SmallBut
             circular_radius: false,
         };
     }
-    let h = crate::chip_height();
+    let h = crate::chip_height_for(density);
     let chars = label.chars().count();
     match chars {
         1 => SmallButtonMetrics {
@@ -1125,5 +1125,17 @@ mod tests {
             assert_eq!(m.pad_x, 16.);
             assert!(m.circular_radius);
         }
+
+        let touch7_glyph = small_button_metrics("↑", Density::Touch7);
+        assert_eq!(touch7_glyph.height, 38.);
+        assert_eq!(touch7_glyph.fixed_width, Some(38.));
+        assert_eq!(touch7_glyph.pad_x, 0.);
+        assert!(touch7_glyph.circular_radius);
+
+        let touch7_wide = small_button_metrics("Delete", Density::Touch7);
+        assert_eq!(touch7_wide.height, 38.);
+        assert_eq!(touch7_wide.min_width, Some(38.));
+        assert_eq!(touch7_wide.pad_x, 16.);
+        assert!(touch7_wide.circular_radius);
     }
 }

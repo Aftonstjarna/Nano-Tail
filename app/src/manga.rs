@@ -1284,7 +1284,7 @@ impl MangaView {
                             .when(!selecting, |d| d.children(self.download_badge(i, cx)))
                             .child(mono(div()).flex_none().w(u(DATE_W)).text_color(rgb(if read { crate::theme().on_surface_faint } else { crate::theme().on_surface_variant })).child(date))
                             .when(!selecting, |d| {
-                                let touch = crate::density() == crate::store::Density::Touch;
+                                let touch = crate::density().is_touch();
                                 d.child(
                                     div()
                                         .id(("more", i))
@@ -1709,7 +1709,7 @@ impl MangaView {
                 )
             });
         let save_btn = (!closing).then(|| {
-            let touch = crate::density() == crate::store::Density::Touch;
+            let touch = crate::density().is_touch();
             div()
                 .id("cover-zoom-save-wrap")
                 .absolute()
@@ -1844,7 +1844,7 @@ impl MangaView {
                     .gap_3()
                     .child(mono(div()).flex_1().min_w_0().truncate().text_size(u(11.)).text_color(rgb(crate::theme().primary_text)).child(kicker))
                     .child({
-                        let touch = crate::density() == crate::store::Density::Touch;
+                        let touch = crate::density().is_touch();
                         div()
                             .id("edit-info-header")
                             .group("edit-info-header")
@@ -1870,7 +1870,7 @@ impl MangaView {
                             .on_click(cx.listener(|this, _, _, cx| this.open_edit_info(cx)))
                     })
                     .when(self.source.installed && !self.local, |d| {
-                        let touch = crate::density() == crate::store::Density::Touch;
+                        let touch = crate::density().is_touch();
                         let icon = gpui::svg().path("icons/refresh.svg").size(u(if touch { 18. } else { 15. })).text_color(rgb(crate::theme().on_surface_variant)).group_hover("refresh", |s| s.text_color(rgb(crate::theme().on_surface)));
                         let icon = if updating {
                             icon.with_animation("refresh-spin", Animation::new(std::time::Duration::from_millis(900)).repeat(), |s, t| {
@@ -1903,9 +1903,9 @@ impl MangaView {
                         div()
                             .id("close")
                             .flex_none()
-                            .size(u(if crate::density() == crate::store::Density::Touch { 40. } else { 30. }))
-                            .when(crate::density() == crate::store::Density::Touch, |d| d.rounded_full().text_size(u(16.)))
-                            .when(crate::density() != crate::store::Density::Touch, |d| d.rounded(u(15.)))
+                            .size(u(if crate::density().is_touch() { 40. } else { 30. }))
+                            .when(crate::density().is_touch(), |d| d.rounded_full().text_size(u(16.)))
+                            .when(!crate::density().is_touch(), |d| d.rounded(u(15.)))
                             .border_1()
                             .border_color(rgb(crate::theme().outline))
                             .flex()
@@ -2220,6 +2220,7 @@ impl Render for MangaView {
             self.selected = remap_selected_chapters(&prev_visible, &self.selected, &self.visible, &self.rows);
             self.built = Some(self.data_gen);
         }
+        // Only desktop Touch uses the two-pane split; 7" Touch and Classic use a single scrolling column.
         let two_pane = crate::density() == crate::store::Density::Touch;
         let mut items = if two_pane {
             vec![Item::Header]

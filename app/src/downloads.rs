@@ -683,7 +683,7 @@ impl gpui::Render for Downloads {
             (n, f) => format!("{n} in queue · {f} failed"),
         };
         let button = |id: &'static str, label: &'static str| {
-            let touch = crate::density() == crate::store::Density::Touch;
+            let touch = crate::density().is_touch();
             let icon_only = touch && label.chars().count() == 1;
             div()
                 .id(id)

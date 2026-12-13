@@ -840,7 +840,14 @@ pub fn visible_chapters(chapters: &[Value], hidden: &[String]) -> Vec<Value> {
 pub enum Density {
     #[default]
     Touch,
+    Touch7,
     Classic,
+}
+
+impl Density {
+    pub fn is_touch(self) -> bool {
+        matches!(self, Self::Touch | Self::Touch7)
+    }
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]

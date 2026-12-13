@@ -728,7 +728,7 @@ impl Render for EditInfo {
                                     .child(
                                         div()
                                             .id("edit-info-save")
-                                            .h(u(if crate::density() == crate::store::Density::Touch { 36. } else { 30. }))
+                                            .h(u(if crate::density().is_touch() { 36. } else { 30. }))
                                             .px(u(16.))
                                             .rounded(u(18.))
                                             .bg(rgb(crate::theme().primary))

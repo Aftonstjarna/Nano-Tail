@@ -203,7 +203,7 @@ impl Sources {
             crate::store::SourceRating::Mixed => "MIXED",
             crate::store::SourceRating::Nsfw => "18+",
         };
-        let touch = crate::density() == crate::store::Density::Touch;
+        let touch = crate::density().is_touch();
         let pin_btn_h = if touch { 40. } else { 30. };
 
         let mut row = div()

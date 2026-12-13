@@ -15,7 +15,7 @@ impl Render for Tip {
 /// A row with a short label that stays when collapsed and a long one that hides.
 fn item(id: impl Into<gpui::ElementId>, short: AnyElement, label: SharedString, on: bool, narrow: bool) -> gpui::Stateful<gpui::Div> {
     let tip = label.clone();
-    let touch = crate::density() == crate::store::Density::Touch;
+    let touch = crate::density().is_touch();
     let rail = narrow && touch;
     div()
         .id(id)
@@ -236,7 +236,7 @@ impl Root {
             }
         };
 
-        let touch = crate::density() == crate::store::Density::Touch;
+        let touch = crate::density().is_touch();
         let search = div()
             .id("side-search")
             .flex_none()

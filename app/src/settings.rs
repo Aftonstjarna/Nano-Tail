@@ -2070,7 +2070,7 @@ impl Render for Settings {
                     .flex_col()
                     .gap(u(4.))
                     .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Density"))
-                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Spacing and hit target size across the interface.")),
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Spacing, layout, and hit target size across the interface.")),
             )
             .child(
                 div()
@@ -2078,7 +2078,65 @@ impl Render for Settings {
                     .flex()
                     .gap(u(6.))
                     .child(density_btn("density-touch", "Touch", crate::store::Density::Touch, self.store.clone()))
+                    .child(density_btn("density-touch7", "7\" Touch", crate::store::Density::Touch7, self.store.clone()))
                     .child(density_btn("density-classic", "Classic", crate::store::Density::Classic, self.store.clone())),
+            );
+        let scale_pct = (crate::ui_scale() * 100.).round() as i32;
+        let ui_scale_down = {
+            let store = self.store.clone();
+            small_button("ui-scale-down", "−", false).on_click(move |_, window, cx| {
+                crate::set_ui_scale(crate::ui_scale() - 0.1);
+                let z = crate::ui_scale();
+                store.update(cx, |s, cx| s.set_zoom(z, cx));
+                window.refresh();
+            })
+        };
+        let ui_scale_reset = {
+            let store = self.store.clone();
+            small_button("ui-scale-reset", format!("{scale_pct}%"), scale_pct != 100)
+                .tooltip(|_, cx| cx.new(|_| crate::Tip("Reset UI scale to 100%".into())).into())
+                .on_click(move |_, window, cx| {
+                    crate::set_ui_scale(1.0);
+                    store.update(cx, |s, cx| s.set_zoom(1.0, cx));
+                    window.refresh();
+                })
+        };
+        let ui_scale_up = {
+            let store = self.store.clone();
+            small_button("ui-scale-up", "+", false).on_click(move |_, window, cx| {
+                crate::set_ui_scale(crate::ui_scale() + 0.1);
+                let z = crate::ui_scale();
+                store.update(cx, |s, cx| s.set_zoom(z, cx));
+                window.refresh();
+            })
+        };
+        let ui_scale_row = div()
+            .w_full()
+            .py(u(14.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("UI scale"))
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Adjust interface text and control size. Reader pages are unaffected.")),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(u(6.))
+                    .child(ui_scale_down)
+                    .child(ui_scale_reset)
+                    .child(ui_scale_up),
             );
         let sidebar_icons_row = div()
             .w_full()
@@ -2149,6 +2207,7 @@ impl Render for Settings {
             .child(theme_row)
             .when(active_theme_id == "custom", |d| d.child(custom_elements))
             .child(density_row)
+            .child(ui_scale_row)
             .child(sidebar_icons_row)
             .child(cover_hero_row);
 
@@ -3824,7 +3883,7 @@ impl Render for Settings {
                 active_tab == tab
             }
         };
-        let show_appearance = show(SettingsTab::Appearance, "Appearance", "theme mode light dark system pure black custom hex color wheel density touch classic color scheme sidebar icons kanji tabs labels cover backdrop hero series header blur");
+        let show_appearance = show(SettingsTab::Appearance, "Appearance", "theme mode light dark system pure black custom hex color wheel density touch 7 inch handheld classic scale zoom ui scale color scheme sidebar icons kanji tabs labels cover backdrop hero series header blur");
         let show_fonts = show(SettingsTab::Appearance, "Fonts", "font family sans serif mono cjk typeface");
         let show_categories = show(SettingsTab::Library, "Categories", "category tabs organize library picker dial tabs shelves categorized display sort");
         let show_nsfw = show(SettingsTab::Library, "NSFW", "nsfw adult mature hide filter content warning safe mixed 18+");

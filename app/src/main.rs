@@ -77,15 +77,27 @@ mod theme;
 pub use theme::{Theme, theme, with_alpha};
 pub const APP_ID: &str = "io.github.aftonstjarna.NanoTail";
 
-/// UI zoom. Every UI size goes through `u`. Reader pages use real pixels and don't zoom.
+/// Base UI zoom chosen by the user. Every UI size goes through `u` using `ui_scale() * density_scale_for(density())`.
+/// Reader pages use real pixels and don't zoom.
 static ZOOM: AtomicU32 = AtomicU32::new(1f32.to_bits());
 
-pub fn zoom() -> f32 {
+pub fn ui_scale() -> f32 {
     f32::from_bits(ZOOM.load(Ordering::Relaxed))
 }
 
-fn set_zoom(z: f32) {
+pub fn set_ui_scale(z: f32) {
     ZOOM.store(((z * 10.).round() / 10.).clamp(0.7, 2.0).to_bits(), Ordering::Relaxed);
+}
+
+pub fn density_scale_for(d: crate::store::Density) -> f32 {
+    match d {
+        crate::store::Density::Touch7 => 1.2,
+        crate::store::Density::Touch | crate::store::Density::Classic => 1.0,
+    }
+}
+
+pub fn zoom() -> f32 {
+    ui_scale() * density_scale_for(density())
 }
 
 pub fn u(v: f32) -> gpui::Pixels {
@@ -97,71 +109,95 @@ static DENSITY: AtomicU8 = AtomicU8::new(0);
 pub fn density() -> crate::store::Density {
     match DENSITY.load(Ordering::Relaxed) {
         1 => crate::store::Density::Classic,
+        2 => crate::store::Density::Touch7,
         _ => crate::store::Density::Touch,
     }
 }
 
 pub fn set_density(d: crate::store::Density) {
-    DENSITY.store(matches!(d, crate::store::Density::Classic) as u8, Ordering::Relaxed);
+    let raw = match d {
+        crate::store::Density::Touch => 0,
+        crate::store::Density::Classic => 1,
+        crate::store::Density::Touch7 => 2,
+    };
+    DENSITY.store(raw, Ordering::Relaxed);
 }
 
 pub fn page_pad() -> f32 {
     match density() {
         crate::store::Density::Touch => 24.,
+        crate::store::Density::Touch7 => 12.,
         crate::store::Density::Classic => 40.,
     }
 }
 pub fn panel_pad() -> f32 {
-    24.
+    match density() {
+        crate::store::Density::Touch7 => 16.,
+        crate::store::Density::Touch | crate::store::Density::Classic => 24.,
+    }
 }
 pub fn library_gap() -> f32 {
     match density() {
         crate::store::Density::Touch => 12.,
+        crate::store::Density::Touch7 => 10.,
         crate::store::Density::Classic => 20.,
     }
 }
 pub fn catalog_gap() -> f32 {
     match density() {
         crate::store::Density::Touch => 12.,
+        crate::store::Density::Touch7 => 10.,
         crate::store::Density::Classic => 16.,
     }
 }
 pub fn grid_gap() -> f32 {
     match density() {
         crate::store::Density::Touch => 16.,
+        crate::store::Density::Touch7 => 10.,
         crate::store::Density::Classic => 24.,
     }
 }
 pub fn dial_pad() -> f32 {
     match density() {
         crate::store::Density::Touch => 10.,
+        crate::store::Density::Touch7 => 8.,
         crate::store::Density::Classic => 6.,
     }
 }
 pub fn sidebar_wide() -> f32 {
-    232.
+    match density() {
+        crate::store::Density::Touch7 => 204.,
+        crate::store::Density::Touch | crate::store::Density::Classic => 232.,
+    }
 }
 pub fn sidebar_narrow() -> f32 {
     match density() {
         crate::store::Density::Touch => 96.,
+        crate::store::Density::Touch7 => 76.,
         crate::store::Density::Classic => 64.,
     }
 }
 pub fn series_panel_width() -> f32 {
     match density() {
         crate::store::Density::Touch => 450.,
+        crate::store::Density::Touch7 => 360.,
         crate::store::Density::Classic => 440.,
     }
 }
-pub fn chip_height() -> f32 {
-    match density() {
+pub fn chip_height_for(d: crate::store::Density) -> f32 {
+    match d {
         crate::store::Density::Touch => 40.,
+        crate::store::Density::Touch7 => 38.,
         crate::store::Density::Classic => 32.,
     }
+}
+pub fn chip_height() -> f32 {
+    chip_height_for(density())
 }
 pub fn touch_target() -> f32 {
     match density() {
         crate::store::Density::Touch => 48.,
+        crate::store::Density::Touch7 => 44.,
         crate::store::Density::Classic => 32.,
     }
 }
@@ -693,6 +729,28 @@ mod tests {
         assert_eq!(series_panel_width(), 450.);
         assert_eq!(chip_height(), 40.);
         assert_eq!(touch_target(), 48.);
+        assert_eq!(density_scale_for(Density::Touch), 1.0);
+
+        set_density(Density::Touch7);
+        assert_eq!(page_pad(), 12.);
+        assert_eq!(panel_pad(), 16.);
+        assert_eq!(library_gap(), 10.);
+        assert_eq!(catalog_gap(), 10.);
+        assert_eq!(grid_gap(), 10.);
+        assert_eq!(dial_pad(), 8.);
+        assert_eq!(sidebar_wide(), 204.);
+        assert_eq!(sidebar_narrow(), 76.);
+        assert_eq!(series_panel_width(), 360.);
+        assert_eq!(chip_height(), 38.);
+        assert_eq!(touch_target(), 44.);
+        assert_eq!(density_scale_for(Density::Touch7), 1.2);
+        set_ui_scale(1.0);
+        assert!((zoom() - 1.2).abs() < 1e-6);
+        set_ui_scale(1.1);
+        assert!((zoom() - 1.32).abs() < 1e-5);
+
+        set_density(Density::Touch);
+        set_ui_scale(1.0);
     }
 }
 
@@ -781,7 +839,7 @@ impl Root {
         let cache = cx.new(|_| ImageCache::new(images::BUDGET_BYTES));
         let updates_count = library::unread_updates_count(&store);
         let store = cx.new(|_| store);
-        set_zoom(store.read(cx).zoom());
+        set_ui_scale(store.read(cx).zoom());
         set_density(store.read(cx).prefs().density);
         theme::apply(&store.read(cx).prefs(), theme::system_dark(window));
         downloads::apply(&store.read(cx).prefs().download_dir, store.read(cx).prefs().download_format);
@@ -945,8 +1003,8 @@ impl Root {
     }
 
     fn zoom_by(&mut self, delta: f32, cx: &mut Context<Self>) {
-        set_zoom(zoom() + delta);
-        let z = zoom();
+        set_ui_scale(ui_scale() + delta);
+        let z = ui_scale();
         self.store.update(cx, |s, cx| s.set_zoom(z, cx));
         cx.refresh_windows();
     }
@@ -1140,7 +1198,7 @@ impl Root {
                 .child(
                     div()
                         .id("sync-toast-close")
-                        .size(u(if density() == crate::store::Density::Touch { 34. } else { 28. }))
+                        .size(u(if density().is_touch() { 34. } else { 28. }))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -1187,11 +1245,11 @@ impl Root {
             Tab::History => self.history.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
             Tab::Settings => self.settings.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
         };
-        // In Touch density, open series take the full content area for a two-pane view; Classic uses the slide-over panel.
-        let two_pane = density() == crate::store::Density::Touch;
+        // In touch densities, open series take the full content area instead of Classic's slide-over panel.
+        let full_area = density().is_touch();
         let open = self.manga.is_some();
         let active_manga = self.manga.as_ref().map(|(m, _)| m.clone()).filter(|_| self.migrate.is_none());
-        let screen: AnyElement = if two_pane {
+        let screen: AnyElement = if full_area {
             if let Some(view) = active_manga {
                 view.into_any_element()
             } else {
@@ -1200,7 +1258,7 @@ impl Root {
         } else {
             screen
         };
-        let view = if two_pane {
+        let view = if full_area {
             None
         } else {
             self.manga.as_ref().map(|(m, _)| m.clone()).or_else(|| self.closing.clone()).filter(|_| self.migrate.is_none())
@@ -1237,7 +1295,7 @@ impl Root {
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_by(0.1, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_by(-0.1, cx)))
-            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom_by(1. - zoom(), cx)))
+            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom_by(1. - ui_scale(), cx)))
             .child(self.sidebar(cx))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
                 if ev.keystroke.key != "escape" {
