@@ -5139,7 +5139,7 @@ impl Render for Reader {
         if !self.chrome && !self.scrubbing && !self.chapter_menu && !self.settings_open && self.page_menu.is_none() {
             if show_page_number && len > 0 {
                 let page_pill = div()
-                    .px(crate::u(10.))
+                    .px(crate::u(8.))
                     .py(crate::u(3.))
                     .rounded(crate::u(10.))
                     .bg(crate::with_alpha(0x000000, 0x99))
@@ -5148,16 +5148,16 @@ impl Render for Reader {
                     .text_color(rgb(0xF0F0F0))
                     .child(position);
                 let wrap = match page_number_pos {
-                    crate::store::PageNumberPosition::BottomLeft => div().absolute().bottom(crate::u(12.)).left(crate::u(16.)),
+                    crate::store::PageNumberPosition::BottomLeft => div().absolute().bottom(crate::u(12.)).left(crate::u(8.)),
                     crate::store::PageNumberPosition::BottomCenter => {
                         div().absolute().bottom(crate::u(12.)).left_0().right_0().flex().justify_center()
                     }
-                    crate::store::PageNumberPosition::BottomRight => div().absolute().bottom(crate::u(12.)).right(crate::u(16.)),
-                    crate::store::PageNumberPosition::TopLeft => div().absolute().top(crate::u(12.)).left(crate::u(16.)),
+                    crate::store::PageNumberPosition::BottomRight => div().absolute().bottom(crate::u(12.)).right(crate::u(8.)),
+                    crate::store::PageNumberPosition::TopLeft => div().absolute().top(crate::u(12.)).left(crate::u(8.)),
                     crate::store::PageNumberPosition::TopCenter => {
                         div().absolute().top(crate::u(12.)).left_0().right_0().flex().justify_center()
                     }
-                    crate::store::PageNumberPosition::TopRight => div().absolute().top(crate::u(12.)).right(crate::u(16.)),
+                    crate::store::PageNumberPosition::TopRight => div().absolute().top(crate::u(12.)).right(crate::u(8.)),
                 };
                 root = root.child(wrap.child(page_pill));
             }
@@ -6235,16 +6235,16 @@ mod tests {
 
         use super::reader_bar_offsets;
         use crate::store::ReaderBarPosition;
-        assert_eq!(reader_bar_offsets(ReaderBarPosition::Bottom, false, false, None, None), (84., 16., 28., 28., 24.));
-        assert_eq!(reader_bar_offsets(ReaderBarPosition::Bottom, false, false, None, Some(80.)), (118., 16., 28., 28., 24.));
-        assert_eq!(reader_bar_offsets(ReaderBarPosition::Top, false, false, None, None), (24., 16., 28., 28., 80.));
-        assert_eq!(reader_bar_offsets(ReaderBarPosition::Top, false, false, None, Some(70.)), (24., 16., 28., 28., 104.));
+        assert_eq!(reader_bar_offsets(ReaderBarPosition::Bottom, false, false, None, None), (84., 16., 10., 28., 24.));
+        assert_eq!(reader_bar_offsets(ReaderBarPosition::Bottom, false, false, None, Some(80.)), (118., 16., 10., 28., 24.));
+        assert_eq!(reader_bar_offsets(ReaderBarPosition::Top, false, false, None, None), (24., 16., 10., 28., 80.));
+        assert_eq!(reader_bar_offsets(ReaderBarPosition::Top, false, false, None, Some(70.)), (24., 16., 10., 28., 104.));
         assert_eq!(reader_bar_offsets(ReaderBarPosition::Left, true, true, None, None), (24., 152., 152., 28., 24.));
         assert_eq!(reader_bar_offsets(ReaderBarPosition::Left, true, true, Some(200.), None), (24., 228., 228., 28., 24.));
         assert_eq!(reader_bar_offsets(ReaderBarPosition::Left, true, false, None, None), (24., 16., 152., 28., 24.));
-        assert_eq!(reader_bar_offsets(ReaderBarPosition::Right, true, false, None, None), (24., 152., 28., 152., 24.));
-        assert_eq!(reader_bar_offsets(ReaderBarPosition::Right, true, false, Some(180.), None), (24., 208., 28., 208., 24.));
-        assert_eq!(reader_bar_offsets(ReaderBarPosition::Right, true, true, None, None), (24., 16., 28., 152., 24.));
+        assert_eq!(reader_bar_offsets(ReaderBarPosition::Right, true, false, None, None), (24., 152., 10., 152., 24.));
+        assert_eq!(reader_bar_offsets(ReaderBarPosition::Right, true, false, Some(180.), None), (24., 208., 10., 208., 24.));
+        assert_eq!(reader_bar_offsets(ReaderBarPosition::Right, true, true, None, None), (24., 16., 10., 152., 24.));
     }
 
     #[test]
@@ -7225,7 +7225,7 @@ fn reader_bar_offsets(
     } else {
         16.
     };
-    let info_left = if bar_pos == ReaderBarPosition::Left { side_clearance } else { 28. };
+    let info_left = if bar_pos == ReaderBarPosition::Left { side_clearance } else { 10. };
     let keys_right = if bar_pos == ReaderBarPosition::Right { side_clearance } else { 28. };
     let toast_top = if bar_pos == ReaderBarPosition::Top { 24. + eff_h + 10. } else { 24. };
     (horiz_bottom, vert_side, info_left, keys_right, toast_top)
