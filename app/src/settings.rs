@@ -1,5 +1,6 @@
 use crate::catalog::small_button;
 use crate::input::{InputEvent, TextInput};
+use crate::sidebar::{item, ja};
 use crate::store::{Store, SyncStatus};
 use crate::{ACCENT_TEXT, FAINT, HOVER, LINE, MUTED, RULE, SURFACE, TEXT, fonts, heading, u};
 use gpui::{
@@ -14,6 +15,15 @@ use std::cell::Cell;
 const PAD: f32 = 40.;
 const ROW_H: f32 = 52.;
 const SLIDE_MS: u64 = 220;
+/// Each page's name, what it's for and its kanji.
+const PAGES: [(&str, &str, &str); 6] = [
+    ("Reading", "How chapters open and look while you read.", "読書"),
+    ("Appearance", "How series pages look, and the fonts Nano uses.", "外観"),
+    ("Library", "Where Nano opens, your categories and what stays hidden.", "書庫"),
+    ("Downloads & storage", "Where chapters are saved and how much stays on disk.", "保存"),
+    ("Accounts & sync", "Manage manga trackers, cross-device sync and library backups.", "同期"),
+    ("Advanced", "Updates, Cloudflare checks and extension memory.", "詳細"),
+];
 
 struct DraggedCategory(i64);
 
@@ -71,6 +81,7 @@ fn slide_targets(n: usize, from: usize, over: usize) -> Vec<f32> {
 
 pub struct Settings {
     store: Entity<Store>,
+    page: usize,
     /// Shows "Cleared" on the button until the next visit.
     covers_cleared: bool,
     pages_cleared: bool,
@@ -137,7 +148,7 @@ impl Settings {
         }
         let font_search = plain("Search Google Fonts", "", cx);
         cx.observe(&font_search, |this, _, cx| this.filter_fonts(cx)).detach();
-        Settings { store, covers_cleared: false, pages_cleared: false, sync_host, sync_key, solver, new_category, signing_in: None, track_note: String::new(), login_open: None, login_user, login_pass, backup_note: String::new(), font_open: None, font_files: vec![], font_matches: vec![], font_search, downloading: vec![], font_failed: None, cat_drag: None, cat_moves: 0, cat_w: Default::default(), }
+        Settings { store, page: 0, covers_cleared: false, pages_cleared: false, sync_host, sync_key, solver, new_category, signing_in: None, track_note: String::new(), login_open: None, login_user, login_pass, backup_note: String::new(), font_open: None, font_files: vec![], font_matches: vec![], font_search, downloading: vec![], font_failed: None, cat_drag: None, cat_moves: 0, cat_w: Default::default(), }
     }
 
     fn add_category(&mut self, cx: &mut Context<Self>) {
@@ -356,7 +367,6 @@ impl Render for Settings {
         let storage = div()
             .w_full()
             .py(u(14.))
-            .border_t_1()
             .border_b_1()
             .border_color(rgb(RULE))
             .flex()
@@ -490,19 +500,23 @@ impl Render for Settings {
 
         let categories = div()
             .w_full()
-            .child(div().w_full().border_t_1().border_color(rgb(RULE)).child(list))
+            .py(u(14.))
+            .border_b_1()
+            .border_color(rgb(RULE))
+            .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Categories"))
+            .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(MUTED)).child(
+                "Shelves for your library, shown as tabs above it. Put a series in one from its page. They sync with your phone through SyncYomi.",
+            ))
+            .child(list)
             .child(
                 div()
-                    .py(u(12.))
+                    .pt(u(12.))
                     .flex()
                     .items_center()
                     .gap_3()
                     .child(div().flex_1().max_w(u(420.)).child(self.new_category.clone()))
                     .child(small_button("add-category", "Add", true).on_click(cx.listener(|this, _, _, cx| this.add_category(cx)))),
-            )
-            .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(
-                "Shelves for your library, shown as tabs above it. Put a series in one from its page. They sync with your phone through SyncYomi.",
-            ));
+            );
         let auto = self.store.read(cx).prefs().auto_download;
         let auto_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
             small_button(id, label, auto == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_download = value)))
@@ -511,7 +525,6 @@ impl Render for Settings {
         let downloads = div()
             .w_full()
             .py(u(14.))
-            .border_t_1()
             .border_b_1()
             .border_color(rgb(RULE))
             .flex()
@@ -584,7 +597,6 @@ impl Render for Settings {
         let nsfw_rows = div()
             .w_full()
             .py(u(10.))
-            .border_t_1()
             .border_b_1()
             .border_color(rgb(RULE))
             .flex()
@@ -661,7 +673,6 @@ impl Render for Settings {
         let startup = div()
             .w_full()
             .py(u(14.))
-            .border_t_1()
             .border_b_1()
             .border_color(rgb(RULE))
             .flex()
@@ -687,7 +698,6 @@ impl Render for Settings {
         let reading = div()
             .w_full()
             .py(u(14.))
-            .border_t_1()
             .border_b_1()
             .border_color(rgb(RULE))
             .flex()
@@ -793,7 +803,6 @@ impl Render for Settings {
         let series_page = div()
             .w_full()
             .py(u(14.))
-            .border_t_1()
             .border_b_1()
             .border_color(rgb(RULE))
             .flex()
@@ -828,7 +837,6 @@ impl Render for Settings {
             let store = self.store.clone();
             div()
                 .w_full()
-                .border_t_1()
                 .border_b_1()
                 .border_color(rgb(RULE))
                 .flex()
@@ -969,7 +977,7 @@ impl Render for Settings {
                         .flex()
                         .items_center()
                         .gap_4()
-                        .child(div().flex_1().min_w_0().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child(label))
+                        .child(div().flex_1().min_w_0().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child(format!("{label} font")))
                         .child(small_button(("font-slot", slot), "", open).child(current.clone().unwrap_or_else(|| default.to_string())).on_click(cx.listener(move |this, _, _, cx| {
                             this.font_open = if this.font_open == Some(slot) { None } else { Some(slot) };
                             if this.font_open.is_some() {
@@ -1002,7 +1010,6 @@ impl Render for Settings {
         let heap = div()
             .w_full()
             .py(u(14.))
-            .border_t_1()
             .border_b_1()
             .border_color(rgb(RULE))
             .flex()
@@ -1032,7 +1039,6 @@ impl Render for Settings {
         let sync = div()
             .w_full()
             .py(u(14.))
-            .border_t_1()
             .border_b_1()
             .border_color(rgb(RULE))
             .flex()
@@ -1079,7 +1085,6 @@ impl Render for Settings {
         let backup = div()
             .w_full()
             .py(u(14.))
-            .border_t_1()
             .border_b_1()
             .border_color(rgb(RULE))
             .flex()
@@ -1171,7 +1176,8 @@ impl Render for Settings {
         });
         let tracking = div()
             .w_full()
-            .border_t_1()
+            .pb(u(14.))
+            .border_b_1()
             .border_color(rgb(RULE))
             .children(trackers)
             .when(!self.track_note.is_empty(), |d| d.child(div().pt(u(10.)).text_size(u(13.)).text_color(rgb(ACCENT_TEXT)).child(self.track_note.clone())))
@@ -1179,78 +1185,79 @@ impl Render for Settings {
                 "Link a series from its page under Tracking. Chapters you read in Nano then count on your list there.",
             ));
 
-        div()
-            .id("settings")
-            .size_full()
-            .overflow_y_scroll()
+        let solver = div()
+            .w_full()
+            .py(u(14.))
+            .border_b_1()
+            .border_color(rgb(RULE))
             .flex()
-            .flex_col()
-            .px(u(PAD))
-            .pt(u(28.))
-            .pb(u(40.))
-            .child(heading("Settings", ""))
-            .child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("STARTUP"))
-            .child(startup)
-            .child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("READING"))
-            .child(reading)
-            .when(paged_mode, |d| d.child(page_layout))
-            .child(page_spacing)
-            .child(fullscreen)
-            .child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("SERIES PAGE"))
-            .child(series_page)
-            .child(div().pt(u(24.)).pb(u(10.)).font_family(fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("FONTS"))
-            .child(div().w_full().border_t_1().border_color(rgb(RULE)).children(font_rows))
-            .child(fonts_note)
-            .child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("CATEGORIES"))
-            .child(categories)
-            .child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("DOWNLOADS"))
-            .child(downloads)
-            .child(location)
-            .child(kind)
-            .child(badge)
-            .child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("NSFW"))
-            .child(nsfw_rows)
-            .child(nsfw_categories)
-            .child(nsfw_note)
-            .child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("TRACKING"))
-            .child(tracking)
-            .child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("SYNC"))
-            .child(sync)
-            .child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("BACKUP"))
-            .child(backup)
-            .when(crate::update::current().is_some(), |d| {
-                d.child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("UPDATES")).child(updates)
-            })
-            .child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("CLOUDFLARE"))
+            .items_center()
+            .gap_4()
             .child(
                 div()
-                    .w_full()
-                    .py(u(14.))
-                    .border_t_1()
-                    .border_b_1()
-                    .border_color(rgb(RULE))
+                    .flex_1()
+                    .min_w_0()
                     .flex()
-                    .items_center()
-                    .gap_4()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(u(4.))
-                            .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Solver"))
-                            .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(
-                                "Optional FlareSolverr or Byparr address, tried first.",
-                            )),
-                    )
-                    .child(div().flex_none().w(u(340.)).child(self.solver.clone())),
+                    .flex_col()
+                    .gap(u(4.))
+                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Cloudflare solver"))
+                    .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(
+                        "Optional FlareSolverr or Byparr address, tried first.",
+                    )),
             )
-            .child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("STORAGE"))
-            .child(storage)
-            .child(pages)
-            .child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("MEMORY"))
-            .child(heap)
+            .child(div().flex_none().w(u(340.)).child(self.solver.clone()));
+
+        let (title, about, _) = PAGES[self.page];
+        let menu = div().flex_none().w(u(200.)).flex().flex_col().gap(u(2.)).children(PAGES.iter().enumerate().map(|(i, &(name, _, kanji))| {
+            let on = i == self.page;
+            item(("settings-page", i), ja(kanji, on, false), name.into(), on, false).on_click(cx.listener(move |this, _, _, cx| {
+                this.page = i;
+                cx.notify();
+            }))
+        }));
+        let body = div().w_full().flex().flex_col();
+        let body = match self.page {
+            0 => body.child(reading).when(paged_mode, |d| d.child(page_layout)).child(page_spacing).child(fullscreen),
+            1 => body.child(series_page).children(font_rows).child(fonts_note),
+            2 => body.child(startup).child(categories).child(nsfw_rows).child(nsfw_categories).child(nsfw_note),
+            3 => body.child(downloads).child(location).child(kind).child(badge).child(storage).child(pages),
+            4 => body.child(tracking).child(sync).child(backup),
+            _ => body.when(crate::update::current().is_some(), |d| d.child(updates)).child(solver).child(heap),
+        };
+        let page = div()
+            .w_full()
+            .max_w(u(820.))
+            .flex()
+            .flex_col()
+            .gap(u(28.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .child(div().text_size(u(24.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(div().text_size(u(14.)).text_color(rgb(MUTED)).child(about)),
+            )
+            .child(body);
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(u(24.))
+            .px(u(PAD))
+            .pt(u(28.))
+            .child(heading("Settings", ""))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .gap(u(32.))
+                    .child(menu)
+                    // A new id per page so each one opens at the top
+                    .child(div().id(("settings", self.page)).flex_1().min_w_0().overflow_y_scroll().pb(u(40.)).child(page)),
+            )
     }
 }
 

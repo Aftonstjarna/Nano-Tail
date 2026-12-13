@@ -19,7 +19,7 @@ impl Render for Tip {
 }
 
 /// A row with a short label that stays when collapsed and a long one that hides.
-fn item(id: impl Into<gpui::ElementId>, short: AnyElement, label: SharedString, on: bool, narrow: bool) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn item(id: impl Into<gpui::ElementId>, short: AnyElement, label: SharedString, on: bool, narrow: bool) -> gpui::Stateful<gpui::Div> {
     let tip = label.clone();
     div()
         .id(id)
@@ -98,7 +98,7 @@ fn grip() -> impl IntoElement {
         .child(dots())
 }
 
-fn ja(text: &'static str, on: bool, narrow: bool) -> AnyElement {
+pub(crate) fn ja(text: &'static str, on: bool, narrow: bool) -> AnyElement {
     div()
         .font_family(CJK)
         .text_size(u(if narrow { 12. } else { 11. }))
