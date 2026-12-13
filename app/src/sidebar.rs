@@ -12,15 +12,98 @@ impl Render for Tip {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SidebarMetrics {
+    item_h: f32,
+    search_h: f32,
+    collapse_size: f32,
+    footer_h: f32,
+    footer_gap: f32,
+    section_gap: f32,
+    pad_x: f32,
+    pad_top: f32,
+    pad_bottom: f32,
+    brand_narrow_gap: f32,
+    label_pb: f32,
+}
+
+impl SidebarMetrics {
+    #[cfg(test)]
+    fn min_content_height(self, narrow: bool) -> f32 {
+        let brand_h = if narrow {
+            22. + self.brand_narrow_gap + self.collapse_size
+        } else {
+            self.collapse_size.max(24.)
+        };
+        let label_h = if narrow { 0. } else { 16. + self.label_pb };
+        let reading_h = 5. * self.item_h + 4. * 2.;
+        let system_h = 3. * self.item_h + 2. * 2.;
+        let footer_h = 2. * self.footer_h + self.footer_gap;
+        self.pad_top
+            + self.pad_bottom
+            + brand_h
+            + self.search_h
+            + label_h
+            + reading_h
+            + system_h
+            + footer_h
+            + 4. * self.section_gap
+    }
+}
+
+fn sidebar_metrics(density: crate::store::Density, narrow: bool) -> SidebarMetrics {
+    match density {
+        crate::store::Density::Touch7 => SidebarMetrics {
+            item_h: if narrow { 40. } else { 36. },
+            search_h: 36.,
+            collapse_size: 34.,
+            footer_h: 34.,
+            footer_gap: 6.,
+            section_gap: 8.,
+            pad_x: 10.,
+            pad_top: 10.,
+            pad_bottom: 10.,
+            brand_narrow_gap: 6.,
+            label_pb: 3.,
+        },
+        crate::store::Density::Touch => SidebarMetrics {
+            item_h: 48.,
+            search_h: 44.,
+            collapse_size: 40.,
+            footer_h: 38.,
+            footer_gap: 8.,
+            section_gap: 18.,
+            pad_x: 12.,
+            pad_top: 18.,
+            pad_bottom: 14.,
+            brand_narrow_gap: 10.,
+            label_pb: 6.,
+        },
+        crate::store::Density::Classic => SidebarMetrics {
+            item_h: 32.,
+            search_h: 34.,
+            collapse_size: 28.,
+            footer_h: 32.,
+            footer_gap: 8.,
+            section_gap: 18.,
+            pad_x: 12.,
+            pad_top: 18.,
+            pad_bottom: 14.,
+            brand_narrow_gap: 10.,
+            label_pb: 6.,
+        },
+    }
+}
+
 /// A row with a short label that stays when collapsed and a long one that hides.
-fn item(id: impl Into<gpui::ElementId>, short: AnyElement, label: SharedString, on: bool, narrow: bool) -> gpui::Stateful<gpui::Div> {
+fn item(id: impl Into<gpui::ElementId>, short: AnyElement, label: SharedString, on: bool, narrow: bool, item_h: f32) -> gpui::Stateful<gpui::Div> {
     let tip = label.clone();
     let touch = crate::density().is_touch();
     let rail = narrow && touch;
     div()
         .id(id)
         .flex_none()
-        .h(u(crate::touch_target()))
+        .h(u(item_h))
         .rounded(u(if rail { 12. } else { 7. }))
         .flex()
         .items_center()
@@ -114,8 +197,8 @@ fn ja(text: &'static str, icon: &'static str, on: bool, narrow: bool, icons: boo
         .into_any_element()
 }
 
-fn label(text: &'static str) -> impl IntoElement {
-    div().flex_none().px(u(10.)).pb(u(6.)).text_size(u(12.)).font_weight(FontWeight::MEDIUM).text_color(rgb(crate::theme().on_surface_faint)).child(text)
+fn label(text: &'static str, pb: f32) -> impl IntoElement {
+    div().flex_none().px(u(10.)).pb(u(pb)).text_size(u(12.)).font_weight(FontWeight::MEDIUM).text_color(rgb(crate::theme().on_surface_faint)).child(text)
 }
 
 impl Root {
@@ -131,9 +214,10 @@ impl Root {
         let tab_icons = self.store.read(cx).prefs().sidebar_icons;
         let in_screen = self.migrate.is_none();
         let updates_badge = if self.store.read(cx).prefs().hide_updates_badge { 0 } else { self.updates_count };
+        let metrics = sidebar_metrics(crate::density(), narrow);
         let nav = |tab: Tab, jp: &'static str, icon: &'static str, en: &'static str, badge: usize, cx: &mut Context<Self>| {
             let on = in_screen && (self.tab == tab || (tab == Tab::Sources && self.tab == Tab::Browse));
-            let mut row = item(en, ja(jp, icon, on, narrow, tab_icons), en.into(), on, narrow);
+            let mut row = item(en, ja(jp, icon, on, narrow, tab_icons), en.into(), on, narrow, metrics.item_h);
             if badge > 0 {
                 let text = if badge > 99 { "99+".to_string() } else { badge.to_string() };
                 let pill = div()
@@ -236,11 +320,10 @@ impl Root {
             }
         };
 
-        let touch = crate::density().is_touch();
         let search = div()
             .id("side-search")
             .flex_none()
-            .h(u(if touch { 44. } else { 34. }))
+            .h(u(metrics.search_h))
             .px(u(10.))
             .rounded(u(8.))
             .border_1()
@@ -262,10 +345,11 @@ impl Root {
             .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx)));
 
         let brand = div()
+            .flex_none()
             .flex()
             .items_center()
             .justify_between()
-            .when(narrow, |d| d.flex_col().gap(u(10.)))
+            .when(narrow, |d| d.flex_col().gap(u(metrics.brand_narrow_gap)))
             .child(
                 div()
                     .flex()
@@ -278,7 +362,7 @@ impl Root {
             .child(
                 div()
                     .id("collapse")
-                    .size(u(if touch { 40. } else { 28. }))
+                    .size(u(metrics.collapse_size))
                     .rounded(u(7.))
                     .flex()
                     .items_center()
@@ -305,40 +389,51 @@ impl Root {
             .border_color(rgb(crate::theme().outline_variant))
             .flex()
             .flex_col()
-            .gap(u(18.))
-            .px(u(12.))
-            .pt(u(18.))
-            .pb(u(14.))
+            .gap(u(metrics.section_gap))
+            .px(u(metrics.pad_x))
+            .pt(u(metrics.pad_top))
+            .pb(u(metrics.pad_bottom))
             .child(brand)
             .child(search)
             .child(
                 div()
+                    .id("sidebar-nav")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap(u(2.))
-                    .when(!narrow, |d| d.child(label("Reading")))
-                    .child(nav(Tab::Library, "書庫", "icons/nav-library.svg", "Library", 0, cx))
-                    .child(nav(Tab::Updates, "新着", "icons/nav-updates.svg", "Updates", updates_badge, cx))
-                    .child(nav(Tab::History, "履歴", "icons/nav-history.svg", "History", 0, cx))
-                    .child(nav(Tab::Saved, "取得", "icons/nav-downloaded.svg", "Downloaded", 0, cx))
-                    .child(nav(Tab::Downloads, "保存", "icons/nav-downloads.svg", "Downloads", 0, cx)),
-            )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(u(2.))
-                    .child(nav(Tab::Sources, "出典", "icons/nav-sources.svg", "Sources", 0, cx))
-                    .child(nav(Tab::Extensions, "拡張", "icons/nav-extensions.svg", "Extensions", 0, cx))
-                    .child(nav(Tab::Settings, "設定", "icons/nav-settings.svg", "Settings", 0, cx)),
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .gap(u(2.))
+                            .when(!narrow, |d| d.child(label("Reading", metrics.label_pb)))
+                            .child(nav(Tab::Library, "書庫", "icons/nav-library.svg", "Library", 0, cx))
+                            .child(nav(Tab::Updates, "新着", "icons/nav-updates.svg", "Updates", updates_badge, cx))
+                            .child(nav(Tab::History, "履歴", "icons/nav-history.svg", "History", 0, cx))
+                            .child(nav(Tab::Saved, "取得", "icons/nav-downloaded.svg", "Downloaded", 0, cx))
+                            .child(nav(Tab::Downloads, "保存", "icons/nav-downloads.svg", "Downloads", 0, cx)),
+                    )
+                    .child(div().flex_1().min_h(u(metrics.section_gap)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .gap(u(2.))
+                            .child(nav(Tab::Sources, "出典", "icons/nav-sources.svg", "Sources", 0, cx))
+                            .child(nav(Tab::Extensions, "拡張", "icons/nav-extensions.svg", "Extensions", 0, cx))
+                            .child(nav(Tab::Settings, "設定", "icons/nav-settings.svg", "Settings", 0, cx)),
+                    ),
             )
             .child({
                 let incognito = self.store.read(cx).prefs().incognito;
                 let incognito_btn = div()
                     .id("side-incognito")
                     .flex_none()
-                    .h(u(if touch { 38. } else { 32. }))
+                    .h(u(metrics.footer_h))
                     .px(u(10.))
                     .when(narrow, |d| d.justify_center().px_0())
                     .rounded(u(8.))
@@ -414,7 +509,7 @@ impl Root {
                         .id("side-sync")
                         .group("side-sync")
                         .flex_none()
-                        .h(u(if touch { 38. } else { 32. }))
+                        .h(u(metrics.footer_h))
                         .px(u(10.))
                         .when(narrow, |d| d.justify_center().px_0())
                         .rounded(u(8.))
@@ -464,7 +559,7 @@ impl Root {
                     .flex_none()
                     .flex()
                     .flex_col()
-                    .gap(u(8.))
+                    .gap(u(metrics.footer_gap))
                     .child(incognito_btn)
                     .children(sync_btn)
             })
@@ -478,7 +573,8 @@ impl Root {
 
 #[cfg(test)]
 mod tests {
-    use super::Reflow;
+    use super::{Reflow, sidebar_metrics};
+    use crate::store::Density;
 
     #[test]
     fn rows_slide_from_where_they_were_only_on_a_pin_change() {
@@ -490,5 +586,29 @@ mod tests {
         r.step(&["one".into()], rows("one", "two"));
         assert_eq!((r.from["one"], r.from["two"]), (34., -34.));
         assert_eq!(r.changed, ["one"]);
+    }
+
+    #[test]
+    fn touch7_sidebar_fits_720p_height_in_both_modes() {
+        let scale = crate::density_scale_for(Density::Touch7);
+        for narrow in [false, true] {
+            let m = sidebar_metrics(Density::Touch7, narrow);
+            let physical_h = m.min_content_height(narrow) * scale;
+            assert!(
+                physical_h <= 700.,
+                "Touch7 sidebar (narrow={narrow}) exceeds 720p budget: {physical_h}px"
+            );
+            assert!(m.item_h * scale >= 40., "nav row too small for touch: {}", m.item_h * scale);
+            assert!(m.footer_h * scale >= 40., "footer button too small for touch: {}", m.footer_h * scale);
+            assert!(m.search_h * scale >= 40., "search button too small for touch: {}", m.search_h * scale);
+        }
+
+        let touch_m = sidebar_metrics(Density::Touch, false);
+        assert_eq!(touch_m.item_h, 48.);
+        assert_eq!(touch_m.footer_h, 38.);
+
+        let classic_m = sidebar_metrics(Density::Classic, false);
+        assert_eq!(classic_m.item_h, 32.);
+        assert_eq!(classic_m.footer_h, 32.);
     }
 }
