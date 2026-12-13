@@ -851,7 +851,7 @@ fn small_button_metrics(label: &str, density: crate::store::Density) -> SmallBut
             height: h,
             fixed_width: None,
             min_width: Some(h),
-            pad_x: 16.,
+            pad_x: if density == crate::store::Density::Touch7 { 12. } else { 16. },
             font_size: 13.,
             circular_radius: true,
         },
@@ -1135,7 +1135,7 @@ mod tests {
         let touch7_wide = small_button_metrics("Delete", Density::Touch7);
         assert_eq!(touch7_wide.height, 38.);
         assert_eq!(touch7_wide.min_width, Some(38.));
-        assert_eq!(touch7_wide.pad_x, 16.);
+        assert_eq!(touch7_wide.pad_x, 12.);
         assert!(touch7_wide.circular_radius);
     }
 }

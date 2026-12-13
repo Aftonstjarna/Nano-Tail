@@ -675,6 +675,66 @@ impl EventEmitter<Resume> for Library {}
 impl EventEmitter<GoBrowse> for Library {}
 impl EventEmitter<crate::sources::OpenSource> for Library {}
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ToolbarMetrics {
+    bar_gap: f32,
+    bar_py: f32,
+    search_min_w: f32,
+    search_max_w: f32,
+    pill_h: f32,
+    pill_px: f32,
+    pill_gap: f32,
+    pill_text: f32,
+    chevron: f32,
+    sort_fixed_w: Option<f32>,
+    sort_max_w: Option<f32>,
+}
+
+impl ToolbarMetrics {
+    #[cfg(test)]
+    fn estimated_single_line_width(self, button_pad_x: f32) -> f32 {
+        let sort_w = self.sort_fixed_w.or(self.sort_max_w).unwrap_or(145.);
+        let menu_chrome = 2. * self.pill_px + self.pill_gap + self.chevron;
+        let filters_w = 58. + menu_chrome;
+        let group_w = 88. + menu_chrome;
+        let display_w = 122. + menu_chrome;
+        let random_w = 48. + 2. * button_pad_x;
+        let select_w = 40. + 2. * button_pad_x;
+        self.search_min_w + filters_w + sort_w + group_w + display_w + random_w + select_w + 6. * self.bar_gap
+    }
+}
+
+fn toolbar_metrics(density: crate::store::Density) -> ToolbarMetrics {
+    match density {
+        crate::store::Density::Touch7 => ToolbarMetrics {
+            bar_gap: 6.,
+            bar_py: 8.,
+            search_min_w: 110.,
+            search_max_w: 220.,
+            pill_h: 38.,
+            pill_px: 10.,
+            pill_gap: 5.,
+            pill_text: 12.5,
+            chevron: 12.,
+            sort_fixed_w: None,
+            sort_max_w: Some(145.),
+        },
+        crate::store::Density::Touch | crate::store::Density::Classic => ToolbarMetrics {
+            bar_gap: 10.,
+            bar_py: 12.,
+            search_min_w: 140.,
+            search_max_w: 220.,
+            pill_h: 40.,
+            pill_px: 16.,
+            pill_gap: 8.,
+            pill_text: 13.,
+            chevron: 14.,
+            sort_fixed_w: Some(200.),
+            sort_max_w: None,
+        },
+    }
+}
+
 /// Slides a sideways row of cards by one card. Dropping the task stops the slide.
 pub(crate) fn page_shelf<V: 'static>(handle: ScrollHandle, dir: i32, cx: &mut Context<V>) -> Option<Task<()>> {
     const EPS: f32 = 1.0;
@@ -1645,13 +1705,16 @@ impl Library {
     }
 
     fn search_box(&self, cx: &mut Context<Self>) -> AnyElement {
+        let m = toolbar_metrics(crate::density());
         let searching = !self.search.read(cx).text.trim().is_empty();
         div()
-            .flex_none()
+            .flex_1()
+            .min_w(u(m.search_min_w))
+            .max_w(u(m.search_max_w))
             .flex()
             .items_center()
             .gap(u(6.))
-            .child(div().w(u(220.)).child(self.search.clone()))
+            .child(div().flex_1().min_w_0().child(self.search.clone()))
             .when(searching, |d| {
                 d.child(crate::catalog::small_button("lib-search-clear", "Clear", false).on_click(cx.listener(|this, _, _, cx| {
                     this.search.update(cx, |i, cx| i.clear(cx));
@@ -1790,29 +1853,48 @@ impl Library {
         if use_dial && let Some((labels, at)) = self.dial_labels.take() {
             self.dial.update(cx, |d, _| d.set(labels, at));
         }
-        div()
+        let m = toolbar_metrics(crate::density());
+        let row = div()
             .w_full()
             .px(u(crate::page_pad()))
-            .py(u(12.))
+            .py(u(m.bar_py))
             .when(sticky, |d| {
                 d.bg(rgb(crate::theme().background))
                     .border_b_1()
                     .border_color(rgb(crate::theme().outline_variant))
                     .occlude()
-            })
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(u(10.))
-            .when(use_dial, |d| {
-                d.child(if self.shelves.is_empty() && !self.show_default {
-                    Self::section_title("EVERYTHING").into_any_element()
-                } else {
-                    self.dial.clone().into_any_element()
+            });
+        if self.selecting || use_dial {
+            return row
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(u(m.bar_gap))
+                .when(use_dial, |d| {
+                    d.child(if self.shelves.is_empty() && !self.show_default {
+                        Self::section_title("EVERYTHING").into_any_element()
+                    } else {
+                        self.dial.clone().into_any_element()
+                    })
                 })
-            })
-            .child(self.search_box(cx))
-            .child(self.filters_menu(cx))
+                .child(self.search_box(cx))
+                .child(self.filters_menu(cx))
+                .child(self.right_controls(cx))
+                .into_any_element();
+        }
+        row.flex()
+            .items_center()
+            .gap(u(m.bar_gap))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(u(m.bar_gap))
+                    .child(self.search_box(cx))
+                    .child(self.filters_menu(cx)),
+            )
             .child(self.right_controls(cx))
             .into_any_element()
     }
@@ -1925,25 +2007,27 @@ impl Library {
             effective_sort(p, self.category)
         };
         let open = self.sort_open;
+        let m = toolbar_metrics(crate::density());
         let button = div()
             .id("sort")
-            .h(u(40.))
-            .w(u(200.))
-            .px(u(16.))
-            .rounded(u(20.))
+            .h(u(m.pill_h))
+            .when_some(m.sort_fixed_w, |d, w| d.w(u(w)))
+            .when_some(m.sort_max_w, |d, w| d.max_w(u(w)))
+            .px(u(m.pill_px))
+            .rounded(u(m.pill_h * 0.5))
             .border_1()
             .border_color(rgb(crate::theme().outline))
             .flex()
             .items_center()
-            .gap(u(8.))
+            .gap(u(m.pill_gap))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(crate::theme().surface_container_high)))
-            .child(div().flex_1().min_w_0().truncate().text_size(u(13.)).text_color(rgb(crate::theme().body)).child(format!("{} {}", sort_label(sort), sort_arrow(sort, asc))))
+            .child(div().flex_1().min_w_0().truncate().text_size(u(m.pill_text)).text_color(rgb(crate::theme().body)).child(format!("{} {}", sort_label(sort), sort_arrow(sort, asc))))
             .child(
                 gpui::svg()
                     .path("icons/chevron.svg")
                     .flex_none()
-                    .size(u(14.))
+                    .size(u(m.chevron))
                     .text_color(rgb(crate::theme().on_surface_variant))
                     .when(open, |d| d.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI)))),
             )
@@ -1999,8 +2083,8 @@ impl Library {
             .relative()
             .child(button)
             .when(open, |d| {
-                let panel = panel.absolute().left_0().with_animation("sort-in", gpui::Animation::new(std::time::Duration::from_millis(140)).with_easing(gpui::ease_out_quint()), |d, t| {
-                    d.opacity(t).top(u(40. - 6. * (1. - t)))
+                let panel = panel.absolute().left_0().with_animation("sort-in", gpui::Animation::new(std::time::Duration::from_millis(140)).with_easing(gpui::ease_out_quint()), move |d, t| {
+                    d.opacity(t).top(u(m.pill_h - 6. * (1. - t)))
                 });
                 d.child(gpui::deferred(panel).with_priority(1))
             })
@@ -2010,24 +2094,25 @@ impl Library {
     fn group_menu(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let active = self.store.read(cx).prefs().library_group;
         let open = self.group_open;
+        let m = toolbar_metrics(crate::density());
         let button = div()
             .id("group")
-            .h(u(40.))
-            .px(u(16.))
-            .rounded(u(20.))
+            .h(u(m.pill_h))
+            .px(u(m.pill_px))
+            .rounded(u(m.pill_h * 0.5))
             .border_1()
             .border_color(rgb(crate::theme().outline))
             .flex()
             .items_center()
-            .gap(u(8.))
+            .gap(u(m.pill_gap))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(crate::theme().surface_container_high)))
-            .child(div().text_size(u(13.)).text_color(rgb(crate::theme().body)).child(format!("Group · {}", group_label(active))))
+            .child(div().whitespace_nowrap().text_size(u(m.pill_text)).text_color(rgb(crate::theme().body)).child(format!("Group · {}", group_label(active))))
             .child(
                 gpui::svg()
                     .path("icons/chevron.svg")
                     .flex_none()
-                    .size(u(14.))
+                    .size(u(m.chevron))
                     .text_color(rgb(crate::theme().on_surface_variant))
                     .when(open, |d| d.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI)))),
             )
@@ -2083,8 +2168,8 @@ impl Library {
             .relative()
             .child(button)
             .when(open, |d| {
-                let panel = panel.absolute().left_0().with_animation("group-in", gpui::Animation::new(std::time::Duration::from_millis(140)).with_easing(gpui::ease_out_quint()), |d, t| {
-                    d.opacity(t).top(u(40. - 6. * (1. - t)))
+                let panel = panel.absolute().left_0().with_animation("group-in", gpui::Animation::new(std::time::Duration::from_millis(140)).with_easing(gpui::ease_out_quint()), move |d, t| {
+                    d.opacity(t).top(u(m.pill_h - 6. * (1. - t)))
                 });
                 d.child(gpui::deferred(panel).with_priority(1))
             })
@@ -2375,24 +2460,25 @@ impl Library {
         let mode = self.effective_display_mode(cx);
         let badges = self.store.read(cx).prefs().library_badges;
         let open = self.display_open;
+        let m = toolbar_metrics(crate::density());
         let button = div()
             .id("display")
-            .h(u(40.))
-            .px(u(16.))
-            .rounded(u(20.))
+            .h(u(m.pill_h))
+            .px(u(m.pill_px))
+            .rounded(u(m.pill_h * 0.5))
             .border_1()
             .border_color(rgb(crate::theme().outline))
             .flex()
             .items_center()
-            .gap(u(8.))
+            .gap(u(m.pill_gap))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(crate::theme().surface_container_high)))
-            .child(div().text_size(u(13.)).text_color(rgb(crate::theme().body)).child(format!("Display · {}", display_mode_label(mode))))
+            .child(div().whitespace_nowrap().text_size(u(m.pill_text)).text_color(rgb(crate::theme().body)).child(format!("Display · {}", display_mode_label(mode))))
             .child(
                 gpui::svg()
                     .path("icons/chevron.svg")
                     .flex_none()
-                    .size(u(14.))
+                    .size(u(m.chevron))
                     .text_color(rgb(crate::theme().on_surface_variant))
                     .when(open, |d| d.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI)))),
             )
@@ -2501,8 +2587,8 @@ impl Library {
             .relative()
             .child(button)
             .when(open, |d| {
-                let panel = panel.absolute().right_0().with_animation("display-in", gpui::Animation::new(std::time::Duration::from_millis(140)).with_easing(gpui::ease_out_quint()), |d, t| {
-                    d.opacity(t).top(u(40. - 6. * (1. - t)))
+                let panel = panel.absolute().right_0().with_animation("display-in", gpui::Animation::new(std::time::Duration::from_millis(140)).with_easing(gpui::ease_out_quint()), move |d, t| {
+                    d.opacity(t).top(u(m.pill_h - 6. * (1. - t)))
                 });
                 d.child(gpui::deferred(panel).with_priority(1))
             })
@@ -2511,7 +2597,12 @@ impl Library {
 
     /// The header's right-hand controls: sort/layout normally, batch actions while selecting.
     fn right_controls(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let mut controls = div().ml_auto().flex().flex_wrap().items_center().gap(u(10.));
+        let m = toolbar_metrics(crate::density());
+        let mut controls = if self.selecting {
+            div().flex().flex_wrap().items_center().gap(u(m.bar_gap))
+        } else {
+            div().flex_none().flex().items_center().gap(u(m.bar_gap))
+        };
         if self.selecting {
             let n = self.selected.len();
             controls = controls
@@ -2626,24 +2717,25 @@ impl Library {
         let filters = self.store.read(cx).prefs().library_filters;
         let active = filters.active();
         let open = self.filters_open;
+        let m = toolbar_metrics(crate::density());
         let button = div()
             .id("filters")
-            .h(u(40.))
-            .px(u(16.))
-            .rounded(u(20.))
+            .h(u(m.pill_h))
+            .px(u(m.pill_px))
+            .rounded(u(m.pill_h * 0.5))
             .border_1()
             .border_color(rgb(crate::theme().outline))
             .flex()
             .items_center()
-            .gap(u(8.))
+            .gap(u(m.pill_gap))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(crate::theme().surface_container_high)))
-            .child(div().text_size(u(13.)).text_color(rgb(crate::theme().body)).child(format!("Filters · {active}")))
+            .child(div().whitespace_nowrap().text_size(u(m.pill_text)).text_color(rgb(crate::theme().body)).child(format!("Filters · {active}")))
             .child(
                 gpui::svg()
                     .path("icons/chevron.svg")
                     .flex_none()
-                    .size(u(14.))
+                    .size(u(m.chevron))
                     .text_color(rgb(crate::theme().on_surface_variant))
                     .when(open, |d| d.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI)))),
             )
@@ -2703,8 +2795,8 @@ impl Library {
             .relative()
             .child(button)
             .when(open, |d| {
-                let panel = panel.absolute().left_0().with_animation("filters-in", gpui::Animation::new(std::time::Duration::from_millis(140)).with_easing(gpui::ease_out_quint()), |d, t| {
-                    d.opacity(t).top(u(40. - 6. * (1. - t)))
+                let panel = panel.absolute().left_0().with_animation("filters-in", gpui::Animation::new(std::time::Duration::from_millis(140)).with_easing(gpui::ease_out_quint()), move |d, t| {
+                    d.opacity(t).top(u(m.pill_h - 6. * (1. - t)))
                 });
                 d.child(gpui::deferred(panel).with_priority(1))
             })
@@ -3925,6 +4017,17 @@ mod tests {
         assert_eq!(super::count_tab_entries(&series, &[true, true, false, false], &shelves), (2, 1, vec![1, 0]));
         // Multi-category series /ab increments both shelves
         assert_eq!(super::count_tab_entries(&series, &[false, false, true, false], &shelves), (1, 0, vec![1, 1]));
+    }
+
+    #[test]
+    fn touch7_toolbar_fits_single_line_at_1280px() {
+        let m = super::toolbar_metrics(crate::store::Density::Touch7);
+        // 1280px / 1.2 density scale - 204 expanded sidebar - 2*12 page pad = ~838.6 design px.
+        let est_w = m.estimated_single_line_width(12.);
+        assert!(
+            est_w <= 838.,
+            "Touch7 library toolbar should fit in one line with expanded sidebar: {est_w}px"
+        );
     }
 }
 
