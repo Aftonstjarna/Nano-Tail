@@ -2,10 +2,10 @@ use crate::catalog::small_button;
 use crate::input::{InputEvent, TextInput};
 use crate::sidebar::{item, ja};
 use crate::store::{Store, SyncStatus};
-use crate::{ACCENT_TEXT, FAINT, HOVER, LINE, MUTED, RULE, SURFACE, TEXT, fonts, heading, u};
+use crate::{ACCENT, ACCENT_TEXT, BG, BORDER, FAINT, HOVER, LINE, MUTED, PANEL_BG, RULE, SURFACE, TEXT, fonts, heading, u};
 use gpui::{
-    Animation, AnimationExt, AppContext, Context, DragMoveEvent, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, rgb,
+    Animation, AnimationExt, AnyElement, AppContext, Context, DragMoveEvent, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, rgb,
     uniform_list,
 };
 use std::time::{Duration, Instant};
@@ -366,27 +366,7 @@ impl Render for Settings {
             this.covers_cleared = true;
             cx.notify();
         }));
-        let storage = div()
-            .w_full()
-            .py(u(14.))
-            .border_b_1()
-            .border_color(rgb(RULE))
-            .flex()
-            .items_center()
-            .gap_4()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(u(4.))
-                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Cover cache"))
-                    .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(
-                        "Covers are kept for a week, so sites aren’t asked (or verified) again. Clear to fetch every cover fresh.",
-                    )),
-            )
-            .child(clear);
+        let storage = row("Cover cache", "Covers are kept for a week, so sites aren’t asked (or verified) again. Clear to fetch every cover fresh.", div().child(clear));
         let cap = self.store.read(cx).page_cache_mb();
         let caps = crate::page_cache::CAPS_MB.map(|mb| {
             let label = if mb >= 1024 { format!("{} GB", mb / 1024) } else { format!("{mb} MB") };
@@ -400,28 +380,7 @@ impl Render for Settings {
             this.pages_cleared = true;
             cx.notify();
         }));
-        let pages = div()
-            .w_full()
-            .py(u(14.))
-            .border_b_1()
-            .border_color(rgb(RULE))
-            .flex()
-            .items_center()
-            .gap_4()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(u(4.))
-                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Page cache"))
-                    .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(
-                        "Read pages stay on disk, up to the limit.",
-                    )),
-            )
-            .child(div().flex_none().flex().gap(u(6.)).children(caps))
-            .child(clear_pages);
+        let pages = row("Page cache", "Read pages stay on disk, up to the limit.", div().children(caps).child(clear_pages));
 
         let categories = self.store.read(cx).categories();
         let category_ids: Vec<i64> = categories.iter().map(|c| c.id).collect();
@@ -504,13 +463,7 @@ impl Render for Settings {
 
         let categories = div()
             .w_full()
-            .py(u(14.))
-            .border_b_1()
-            .border_color(rgb(RULE))
-            .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Categories"))
-            .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(MUTED)).child(
-                "Shelves for your library, shown as tabs above it. Put a series in one from its page. They sync with your phone through SyncYomi.",
-            ))
+            .pb(u(12.))
             .child(list)
             .child(
                 div()
@@ -519,49 +472,21 @@ impl Render for Settings {
                     .items_center()
                     .gap_3()
                     .child(div().flex_1().max_w(u(420.)).child(self.new_category.clone()))
-                    .child(small_button("add-category", "Add", true).on_click(cx.listener(|this, _, _, cx| this.add_category(cx)))),
+                    .child(action("add-category", "", "Add", false).on_click(cx.listener(|this, _, _, cx| this.add_category(cx)))),
             );
         let auto = self.store.read(cx).prefs().auto_download;
         let auto_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
             small_button(id, label, auto == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_download = value)))
         };
         let folder = crate::downloads::dir().map(|d| d.display().to_string()).unwrap_or_default();
-        let downloads = div()
-            .w_full()
-            .py(u(14.))
-            .border_b_1()
-            .border_color(rgb(RULE))
-            .flex()
-            .items_center()
-            .gap_4()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(u(4.))
-                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Download new chapters"))
-                    .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(format!(
-                        "Downloads new library chapters to {folder}"
-                    ))),
-            )
-            .child(div().flex_none().flex().gap(u(6.)).child(auto_chip("auto-off", "Off", false, self.store.clone())).child(auto_chip("auto-on", "On", true, self.store.clone())));
+        let downloads = row(
+            "Download new chapters",
+            format!("Downloads new library chapters to {folder}"),
+            div().child(auto_chip("auto-off", "Off", false, self.store.clone())).child(auto_chip("auto-on", "On", true, self.store.clone())),
+        );
         let (custom, format) = { let p = self.store.read(cx).prefs(); (!p.download_dir.is_empty(), p.download_format) };
         let format_chip = |id: &'static str, label: &'static str, value: crate::downloads::Format, store: Entity<Store>| {
             small_button(id, label, format == value).on_click(move |_, _, cx| set_downloads(&store, cx, |p| p.download_format = value))
-        };
-        let row = |title: &'static str, note: String, controls: gpui::Div| {
-            div()
-                .w_full()
-                .py(u(14.))
-                .border_b_1()
-                .border_color(rgb(RULE))
-                .flex()
-                .items_center()
-                .gap_4()
-                .child(div().flex_1().min_w_0().flex().flex_col().gap(u(4.)).child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child(title)).child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(note)))
-                .child(controls.flex_none().flex().gap(u(6.)))
         };
         let location = row(
             "Downloads folder",
@@ -572,7 +497,7 @@ impl Render for Settings {
         );
         let kind = row(
             "Download format",
-            "Pages is a folder of images, as Mihon keeps them. CBZ is one archive per chapter. Applies to new downloads, and both read the same.".into(),
+            "Pages is a folder of images, as Mihon keeps them. CBZ is one archive per chapter. Applies to new downloads, and both read the same.",
             div().child(format_chip("format-pages", "Pages", crate::downloads::Format::Pages, self.store.clone())).child(format_chip("format-cbz", "CBZ", crate::downloads::Format::Cbz, self.store.clone())),
         );
         let badge_on = self.store.read(cx).prefs().download_badge;
@@ -582,7 +507,7 @@ impl Render for Settings {
         };
         let badge = row(
             "Download badge",
-            "Show how many chapters are downloaded on each Library cover.".into(),
+            "Show how many chapters are downloaded on each Library cover.",
             div().child(badge_chip("badge-off", "Off", false)).child(badge_chip("badge-on", "On", true)),
         );
         let nsfw = self.store.read(cx).prefs().nsfw;
@@ -601,8 +526,6 @@ impl Render for Settings {
         let nsfw_rows = div()
             .w_full()
             .py(u(10.))
-            .border_b_1()
-            .border_color(rgb(RULE))
             .flex()
             .flex_col()
             .child(toggle("nsfw-all", "Hide all NSFW", "Everything from sources the extension repos flag as 18+, in every place below.", nsfw.all, false, false, |n| n.all = !n.all, self.store.clone()))
@@ -648,8 +571,6 @@ impl Render for Settings {
         let nsfw_categories = div()
             .w_full()
             .py(u(10.))
-            .border_b_1()
-            .border_color(rgb(RULE))
             .flex()
             .flex_col()
             .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("NSFW categories"))
@@ -677,14 +598,11 @@ impl Render for Settings {
         let startup = div()
             .w_full()
             .py(u(14.))
-            .border_b_1()
-            .border_color(rgb(RULE))
             .flex()
             .flex_col()
             .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Open Nano on"))
             .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(MUTED)).child("Where Nano starts the next time you open it."))
             .child(div().flex().flex_wrap().gap(u(8.)).children(start_chips));
-        let nsfw_note = div().pt(u(8.)).text_size(u(13.)).text_color(rgb(MUTED)).child("Based on the content warning each extension repo gives its extensions. A source the repo doesn't flag isn't hidden.");
         let prefs = self.store.read(cx).prefs();
         let current = (prefs.vertical_reader, prefs.right_to_left && !prefs.vertical_reader);
         let mode_chip = |id: &'static str, label: &'static str, value: (bool, bool), store: Entity<Store>| {
@@ -699,53 +617,21 @@ impl Render for Settings {
                 })
             })
         };
-        let reading = div()
-            .w_full()
-            .py(u(14.))
-            .border_b_1()
-            .border_color(rgb(RULE))
-            .flex()
-            .items_center()
-            .gap_4()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(u(4.))
-                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Reading mode"))
-                    .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(
-                        "How chapters open. Press V in the reader to switch between paged and vertical.",
-                    )),
-            )
-            .child(div().flex_none().flex().gap(u(6.)).child(mode_chip("mode-ltr", "Left to right", (false, false), self.store.clone())).child(mode_chip("mode-rtl", "Right to left", (false, true), self.store.clone())).child(mode_chip("mode-vertical", "Vertical", (true, false), self.store.clone())));
+        let reading = row(
+            "Reading mode",
+            "How chapters open. Press V in the reader to switch between paged and vertical.",
+            div().child(mode_chip("mode-ltr", "Left to right", (false, false), self.store.clone())).child(mode_chip("mode-rtl", "Right to left", (false, true), self.store.clone())).child(mode_chip("mode-vertical", "Vertical", (true, false), self.store.clone())),
+        );
         let paged_mode = !prefs.vertical_reader;
         let double = prefs.double_page;
         let layout_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
             small_button(id, label, double == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.double_page = value)))
         };
-        let page_layout = div()
-            .w_full()
-            .py(u(14.))
-            .border_b_1()
-            .border_color(rgb(RULE))
-            .flex()
-            .items_center()
-            .gap_4()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(u(4.))
-                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Page layout"))
-                    .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(
-                        "Show one page or two pages side by side in paged mode. Press D in the reader to toggle.",
-                    )),
-            )
-            .child(div().flex_none().flex().gap(u(6.)).child(layout_chip("layout-single", "Single", false, self.store.clone())).child(layout_chip("layout-double", "Double", true, self.store.clone())));
+        let page_layout = row(
+            "Page layout",
+            "Show one page or two pages side by side in paged mode. Press D in the reader to toggle.",
+            div().child(layout_chip("layout-single", "Single", false, self.store.clone())).child(layout_chip("layout-double", "Double", true, self.store.clone())),
+        );
         let gap = prefs.page_gap;
         let gap_chips: Vec<_> = crate::reader::PAGE_GAPS
             .into_iter()
@@ -755,74 +641,29 @@ impl Render for Settings {
                     .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.page_gap = value)))
             })
             .collect();
-        let page_spacing = div()
-            .w_full()
-            .py(u(14.))
-            .border_b_1()
-            .border_color(rgb(RULE))
-            .flex()
-            .items_center()
-            .gap_4()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(u(4.))
-                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Page spacing"))
-                    .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(
-                        "Space between side-by-side pages in double mode and between pages in vertical mode. Press G in the reader to cycle.",
-                    )),
-            )
-            .child(div().flex_none().flex().gap(u(6.)).children(gap_chips));
+        let page_spacing = row(
+            "Page spacing",
+            "Space between side-by-side pages in double mode and between pages in vertical mode. Press G in the reader to cycle.",
+            div().children(gap_chips),
+        );
         let full = self.store.read(cx).prefs().reader_fullscreen;
         let full_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
             small_button(id, label, full == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_fullscreen = value)))
         };
-        let fullscreen = div()
-            .w_full()
-            .py(u(14.))
-            .border_b_1()
-            .border_color(rgb(RULE))
-            .flex()
-            .items_center()
-            .gap_4()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(u(4.))
-                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Fullscreen reader"))
-                    .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child("Go fullscreen when a chapter opens, and back when it closes. Press F in the reader to toggle it.")),
-            )
-            .child(div().flex_none().flex().gap(u(6.)).child(full_chip("full-off", "Off", false, self.store.clone())).child(full_chip("full-on", "On", true, self.store.clone())));
-
+        let fullscreen = row(
+            "Fullscreen reader",
+            "Go fullscreen when a chapter opens, and back when it closes. Press F in the reader to toggle it.",
+            div().child(full_chip("full-off", "Off", false, self.store.clone())).child(full_chip("full-on", "On", true, self.store.clone())),
+        );
         let no_hero = self.store.read(cx).prefs().hide_cover_hero;
         let hero_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
             small_button(id, label, no_hero == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.hide_cover_hero = value)))
         };
-        let series_page = div()
-            .w_full()
-            .py(u(14.))
-            .border_b_1()
-            .border_color(rgb(RULE))
-            .flex()
-            .items_center()
-            .gap_4()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(u(4.))
-                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Cover backdrop"))
-                    .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child("Show the cover, blurred and faded, behind the top of a series page.")),
-            )
-            .child(div().flex_none().flex().gap(u(6.)).child(hero_chip("hero-off", "Off", true, self.store.clone())).child(hero_chip("hero-on", "On", false, self.store.clone())));
+        let series_page = row(
+            "Cover backdrop",
+            "Show the cover, blurred and faded, behind the top of a series page.",
+            div().child(hero_chip("hero-off", "Off", true, self.store.clone())).child(hero_chip("hero-on", "On", false, self.store.clone())),
+        );
 
         let updates = {
             let s = self.store.read(cx);
@@ -839,53 +680,33 @@ impl Render for Settings {
                 None => note.to_string(),
             };
             let store = self.store.clone();
-            div()
-                .w_full()
-                .border_b_1()
-                .border_color(rgb(RULE))
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .w_full()
-                        .py(u(14.))
-                        .flex()
-                        .items_center()
-                        .gap_4()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(u(4.))
-                                .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Check for updates"))
-                                .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child("Look for a new Nano release when the app starts, at most once a day. A banner links to the download. Nothing is installed for you.")),
-                        )
-                        .child(div().flex_none().flex().gap(u(6.)).child(chip("updates-off", "Off", true)).child(chip("updates-on", "On", false))),
+            vec![
+                row(
+                    "Check for updates",
+                    "Look for a new Nano release when the app starts, at most once a day. A banner links to the download. Nothing is installed for you.",
+                    div().child(chip("updates-off", "Off", true)).child(chip("updates-on", "On", false)),
                 )
-                .child(
-                    div()
-                        .w_full()
-                        .py(u(14.))
-                        .border_t_1()
-                        .border_color(rgb(RULE))
-                        .flex()
-                        .items_center()
-                        .gap_4()
-                        .child(div().flex_1().min_w_0().font_family(fonts::mono()).text_size(u(13.)).child(status))
-                        .child(
-                            div()
-                                .flex_none()
-                                .flex()
-                                .gap(u(8.))
-                                .children(found.map(|u| small_button("update-download", "Download", true).on_click(move |_, _, cx| cx.open_url(&u.url))))
-                                .child(small_button("update-check", "Check now", false).on_click(move |_, _, cx| crate::update::check(store.clone(), true, cx))),
-                        ),
-                )
+                .into_any_element(),
+                div()
+                    .w_full()
+                    .py(u(14.))
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .child(div().flex_1().min_w_0().font_family(fonts::mono()).text_size(u(13.)).child(status))
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .gap(u(8.))
+                            .children(found.map(|u| action("update-download", "icons/download.svg", "Download", true).on_click(move |_, _, cx| cx.open_url(&u.url))))
+                            .child(action("update-check", "icons/refresh.svg", "Check now", false).on_click(move |_, _, cx| crate::update::check(store.clone(), true, cx))),
+                    )
+                    .into_any_element(),
+            ]
         };
 
-        let font_rows = fonts::SLOTS.into_iter().enumerate().map(|(slot, (key, label, default))| {
+        let font_rows = fonts::SLOTS.into_iter().enumerate().map(|(slot, (key, name, default))| {
             let current = self.store.read(cx).prefs().fonts.get(key).cloned();
             let open = self.font_open == Some(slot);
             let list = open.then(|| {
@@ -971,8 +792,6 @@ impl Render for Settings {
             div()
                 .w_full()
                 .py(u(14.))
-                .border_b_1()
-                .border_color(rgb(RULE))
                 .flex()
                 .flex_col()
                 .gap(u(10.))
@@ -981,7 +800,7 @@ impl Render for Settings {
                         .flex()
                         .items_center()
                         .gap_4()
-                        .child(div().flex_1().min_w_0().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child(format!("{label} font")))
+                        .child(label(format!("{name} font"), ""))
                         .child(small_button(("font-slot", slot), "", open).child(current.clone().unwrap_or_else(|| default.to_string())).on_click(cx.listener(move |this, _, _, cx| {
                             this.font_open = if this.font_open == Some(slot) { None } else { Some(slot) };
                             if this.font_open.is_some() {
@@ -996,8 +815,8 @@ impl Render for Settings {
                 )
                 .children(note)
                 .children(list)
+                .into_any_element()
         });
-        let fonts_note = div().pt(u(10.)).text_size(u(13.)).text_color(rgb(MUTED)).child("Search all of Google Fonts, then click a font’s download icon before using it. It saves to the Nano fonts folder.");
 
         let chosen = self.store.read(cx).prefs().host_heap_mb;
         let auto = crate::host::auto_heap_mb();
@@ -1014,24 +833,10 @@ impl Render for Settings {
         let heap = div()
             .w_full()
             .py(u(14.))
-            .border_b_1()
-            .border_color(rgb(RULE))
             .flex()
             .items_center()
             .gap_4()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(u(4.))
-                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Extension memory"))
-                    .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(
-                        "How much memory extensions can use.",
-                    ))
-                    .when(restart, |d| d.child(div().text_size(u(13.)).text_color(rgb(ACCENT_TEXT)).child("Restart Nano to apply"))),
-            )
+            .child(label("Extension memory", "How much memory extensions can use.").when(restart, |d| d.child(div().text_size(u(13.)).text_color(rgb(ACCENT_TEXT)).child("Restart Nano to apply"))))
             .child(div().flex_none().flex().gap(u(6.)).children(heap_chips));
 
         let (sync_label, sync_failed) = match &self.store.read(cx).sync_status {
@@ -1192,25 +997,40 @@ impl Render for Settings {
         let solver = div()
             .w_full()
             .py(u(14.))
-            .border_b_1()
-            .border_color(rgb(RULE))
             .flex()
             .items_center()
             .gap_4()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(u(4.))
-                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Cloudflare solver"))
-                    .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(
-                        "Optional FlareSolverr or Byparr address, tried first.",
-                    )),
-            )
+            .child(label("Cloudflare solver", "Optional FlareSolverr or Byparr address, tried first."))
             .child(div().flex_none().w(u(340.)).child(self.solver.clone()));
 
+        let one = |row: gpui::Div| card(vec![row.into_any_element()]);
+        let many = |rows: Vec<gpui::Div>| card(rows.into_iter().map(IntoElement::into_any_element).collect());
+        let sections: Vec<gpui::Div> = match self.page {
+            0 => {
+                let paged = [Some(reading), paged_mode.then_some(page_layout), Some(page_spacing)];
+                vec![section("Pages", "", many(paged.into_iter().flatten().collect())), section("Screen", "", one(fullscreen))]
+            }
+            1 => vec![
+                section("Series page", "", one(series_page)),
+                section("Fonts", "Search all of Google Fonts, then click a font’s download icon before using it. It saves to the Nano fonts folder.", card(font_rows.collect())),
+            ],
+            2 => vec![
+                section("Startup", "", one(startup)),
+                section("Categories", "Shelves for your library, shown as tabs above it. Put a series in one from its page. They sync with your phone through SyncYomi.", one(categories)),
+                section("NSFW", "Based on the content warning each extension repo gives its extensions. A source the repo doesn't flag isn't hidden.", many(vec![nsfw_rows, nsfw_categories])),
+            ],
+            3 => vec![
+                section("Downloads", "", many(vec![downloads, location, kind, badge])),
+                section("Storage", "", many(vec![storage, pages])),
+            ],
+            4 => vec![tracking, sync, backup],
+            _ => crate::update::current()
+                .is_some()
+                .then(|| section("Updates", "", card(updates)))
+                .into_iter()
+                .chain([section("Network", "", one(solver)), section("Extensions", "", one(heap))])
+                .collect(),
+        };
         let (title, about, _) = PAGES[self.page];
         let menu = div().flex_none().w(u(200.)).flex().flex_col().gap(u(2.)).children(PAGES.iter().enumerate().map(|(i, &(name, _, kanji))| {
             let on = i == self.page;
@@ -1219,15 +1039,6 @@ impl Render for Settings {
                 cx.notify();
             }))
         }));
-        let body = div().w_full().flex().flex_col();
-        let body = match self.page {
-            0 => body.child(reading).when(paged_mode, |d| d.child(page_layout)).child(page_spacing).child(fullscreen),
-            1 => body.child(series_page).children(font_rows).child(fonts_note),
-            2 => body.child(startup).child(categories).child(nsfw_rows).child(nsfw_categories).child(nsfw_note),
-            3 => body.child(downloads).child(location).child(kind).child(badge).child(storage).child(pages),
-            4 => body.child(tracking).child(sync).child(backup),
-            _ => body.when(crate::update::current().is_some(), |d| d.child(updates)).child(solver).child(heap),
-        };
         let page = div()
             .w_full()
             .max_w(u(820.))
@@ -1242,7 +1053,7 @@ impl Render for Settings {
                     .child(div().text_size(u(24.)).font_weight(FontWeight::SEMIBOLD).child(title))
                     .child(div().text_size(u(14.)).text_color(rgb(MUTED)).child(about)),
             )
-            .child(body);
+            .children(sections);
 
         div()
             .size_full()
@@ -1263,6 +1074,67 @@ impl Render for Settings {
                     .child(div().id(("settings", self.page)).flex_1().min_w_0().overflow_y_scroll().pb(u(40.)).child(page)),
             )
     }
+}
+
+/// A title over a quieter line, taking the room its controls leave.
+fn label(title: impl Into<SharedString>, note: impl Into<SharedString>) -> gpui::Div {
+    let note: SharedString = note.into();
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(u(4.))
+        .child(div().text_size(u(14.)).font_weight(FontWeight::SEMIBOLD).child(title.into()))
+        .when(!note.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(note)))
+}
+
+fn row(title: &'static str, note: impl Into<SharedString>, controls: gpui::Div) -> gpui::Div {
+    let text = label(title, note).min_w(u(240.));
+    div().w_full().py(u(14.)).flex().flex_wrap().items_center().gap_4().child(text).child(controls.flex_none().flex().gap(u(6.)))
+}
+
+/// A bordered box with a line between its rows.
+fn card(rows: Vec<AnyElement>) -> gpui::Div {
+    div().w_full().rounded(u(10.)).border_1().border_color(rgb(BORDER)).bg(rgb(PANEL_BG)).children(
+        rows.into_iter().enumerate().map(|(i, row)| div().w_full().px(u(16.)).when(i > 0, |d| d.border_t_1().border_color(rgb(BORDER))).child(row)),
+    )
+}
+
+/// A card under its own heading.
+fn section(title: &'static str, note: &'static str, body: gpui::Div) -> gpui::Div {
+    let head = div()
+        .flex()
+        .flex_col()
+        .gap(u(2.))
+        .child(div().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).child(title))
+        .when(!note.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(note)));
+    div().w_full().flex().flex_col().gap(u(10.)).child(head).child(body)
+}
+
+/// A squared-off button for doing something, unlike the round ones that pick a value.
+fn action(id: impl Into<gpui::ElementId>, icon: &'static str, text: &'static str, filled: bool) -> Stateful<gpui::Div> {
+    let ink = if filled { BG } else { TEXT };
+    div()
+        .id(id)
+        .flex_none()
+        .h(u(34.))
+        .px(u(14.))
+        .rounded(u(8.))
+        .flex()
+        .items_center()
+        .gap(u(8.))
+        .border_1()
+        .text_size(u(13.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(ink))
+        .cursor_pointer()
+        .map(|d| match filled {
+            true => d.bg(rgb(ACCENT)).border_color(rgb(ACCENT)).hover(|s| s.bg(rgb(ACCENT_TEXT))),
+            false => d.bg(rgb(SURFACE)).border_color(rgb(LINE)).hover(|s| s.bg(rgb(HOVER))),
+        })
+        .when(!icon.is_empty(), |d| d.child(gpui::svg().path(icon).flex_none().size(u(15.)).text_color(rgb(ink))))
+        .child(text)
 }
 
 /// Saves a download setting and applies it to the queue straight away.
