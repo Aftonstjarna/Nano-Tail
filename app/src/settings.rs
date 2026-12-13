@@ -558,6 +558,16 @@ impl Render for Settings {
             "Pages is a folder of images, as Mihon keeps them. CBZ is one archive per chapter. Applies to new downloads, and both read the same.".into(),
             div().child(format_chip("format-pages", "Pages", crate::downloads::Format::Pages, self.store.clone())).child(format_chip("format-cbz", "CBZ", crate::downloads::Format::Cbz, self.store.clone())),
         );
+        let badge_on = self.store.read(cx).prefs().download_badge;
+        let badge_chip = |id: &'static str, label: &'static str, value: bool| {
+            let store = self.store.clone();
+            small_button(id, label, badge_on == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.download_badge = value)))
+        };
+        let badge = row(
+            "Download badge",
+            "Show how many chapters are downloaded on each Library cover.".into(),
+            div().child(badge_chip("badge-off", "Off", false)).child(badge_chip("badge-on", "On", true)),
+        );
         let nsfw = self.store.read(cx).prefs().nsfw;
         let toggle = |id: &'static str, title: &'static str, note: &'static str, on: bool, locked: bool, nested: bool, flip: fn(&mut crate::store::Nsfw), store: Entity<Store>| {
             let row = checkbox(id, title, note, on, locked, nested);
@@ -630,6 +640,35 @@ impl Render for Settings {
             .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(MUTED)).child("Series in a highlighted category are hidden wherever the options above hide NSFW, and the category's tab leaves the Library."))
             .child(div().flex().flex_wrap().gap(u(8.)).children(category_rows))
             .children(cat_list.is_empty().then(|| div().text_size(u(13.)).text_color(rgb(FAINT)).child("No categories yet.")));
+        let data = self.store.read(cx);
+        // A category the Library hides opens on All, so show that as chosen
+        let start_on = match data.prefs().start_on.as_str() {
+            v if v.parse().is_ok_and(|id| data.hides_category(id)) => String::new(),
+            v => v.to_string(),
+        };
+        let fixed = |value: &str, label: &str| (value.to_string(), label.to_string());
+        let start_chips: Vec<_> = std::iter::once(fixed("", "Library"))
+            .chain(cat_list.iter().filter(|c| !data.hides_category(c.id)).map(|c| (c.id.to_string(), c.name.clone())))
+            .chain([fixed("updates", "Updates"), fixed("history", "History")])
+            .enumerate()
+            .map(|(i, (value, label))| {
+                let (on, store) = (start_on == value, self.store.clone());
+                small_button(("start-on", i), label, on).when(on, |d| d.border_color(rgb(crate::ACCENT))).on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.start_on = value.clone()))
+                })
+            })
+            .collect();
+        let startup = div()
+            .w_full()
+            .py(u(14.))
+            .border_t_1()
+            .border_b_1()
+            .border_color(rgb(RULE))
+            .flex()
+            .flex_col()
+            .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Open Nano on"))
+            .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(MUTED)).child("Where Nano starts the next time you open it."))
+            .child(div().flex().flex_wrap().gap(u(8.)).children(start_chips));
         let nsfw_note = div().pt(u(8.)).text_size(u(13.)).text_color(rgb(MUTED)).child("Based on the content warning each extension repo gives its extensions. A source the repo doesn't flag isn't hidden.");
         let prefs = self.store.read(cx).prefs();
         let current = (prefs.vertical_reader, prefs.right_to_left && !prefs.vertical_reader);
@@ -1150,6 +1189,8 @@ impl Render for Settings {
             .pt(u(28.))
             .pb(u(40.))
             .child(heading("Settings", ""))
+            .child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("STARTUP"))
+            .child(startup)
             .child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("READING"))
             .child(reading)
             .when(paged_mode, |d| d.child(page_layout))
@@ -1166,6 +1207,7 @@ impl Render for Settings {
             .child(downloads)
             .child(location)
             .child(kind)
+            .child(badge)
             .child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("NSFW"))
             .child(nsfw_rows)
             .child(nsfw_categories)

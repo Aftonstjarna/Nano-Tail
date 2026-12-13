@@ -26,6 +26,8 @@ mod arc_vec {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Stats {
     pub unread: usize,
+    /// Every chapter not read yet, new or not.
+    pub not_read: usize,
     pub caught_up: bool,
     pub read_fraction: Option<f32>,
 }
@@ -274,7 +276,7 @@ impl Series {
             };
             ((read_count as f32 + partial) / list.len() as f32).min(1.)
         });
-        Stats { unread, caught_up, read_fraction }
+        Stats { unread, not_read: list.len() - read_count, caught_up, read_fraction }
     }
 
     /// Marks chapters read or unread by hand.
@@ -438,6 +440,9 @@ pub struct Prefs {
     /// No cover behind the series header.
     #[serde(default)]
     pub hide_cover_hero: bool,
+    /// Empty for the Library, else "updates", "history" or a category id.
+    #[serde(default)]
+    pub start_on: String,
     #[serde(default)]
     pub updates_off: bool,
     #[serde(default)]
@@ -461,6 +466,9 @@ pub struct Prefs {
     pub download_dir: String,
     #[serde(default)]
     pub download_format: crate::downloads::Format,
+    /// Show downloaded chapter counts on Library covers.
+    #[serde(default)]
+    pub download_badge: bool,
     /// Where NSFW sources are hidden.
     #[serde(default)]
     pub nsfw: Nsfw,
@@ -1150,8 +1158,11 @@ impl Store {
                 }
             }
         }
-        // A new category can reuse the number, so it must not inherit the NSFW mark.
+        // A new category can reuse the number, so forget it here too
         self.data.prefs.nsfw_categories.retain(|i| *i != id);
+        if self.data.prefs.start_on == id.to_string() {
+            self.data.prefs.start_on.clear();
+        }
     }
 
     pub(crate) fn categories_changed(&self) -> bool {
@@ -1704,8 +1715,10 @@ mod tests {
         };
         store.data.categories = vec![cat("Reading", 1), cat("Spicy", 2)];
         store.data.prefs.nsfw_categories = vec![2];
+        store.data.prefs.start_on = "2".into();
         store.drop_category(2);
         assert!(store.data.prefs.nsfw_categories.is_empty());
+        assert!(store.data.prefs.start_on.is_empty());
         // The next category gets number 2 again and starts unmarked.
         let order = store
             .data
@@ -1941,7 +1954,12 @@ mod tests {
             copy.scanlators_chosen = true;
             assert_eq!(
                 copy.stats_of(&copy.chapters),
-                Stats { unread: copy.unread(), caught_up: copy.caught_up(), read_fraction: copy.read_fraction() }
+                Stats {
+                    unread: copy.unread(),
+                    not_read: copy.read_flags(&copy.chapters).iter().filter(|r| !**r).count(),
+                    caught_up: copy.caught_up(),
+                    read_fraction: copy.read_fraction(),
+                }
             );
         };
         assert_parity(&s);

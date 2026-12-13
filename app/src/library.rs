@@ -2,7 +2,7 @@
 
 use crate::u;
 use crate::browse::OpenManga;
-use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover, grid};
+use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover, cover_with_downloads, download_icon, grid};
 use crate::images::ImageCache;
 use crate::registry::Registry;
 use crate::store::{Series, Store, ago, now_ms};
@@ -62,6 +62,7 @@ enum Sort {
     LastRead,
     LatestChapter,
     MostNew,
+    Unread,
     Title,
 }
 
@@ -70,12 +71,22 @@ impl Sort {
         match self {
             Sort::LastRead => "Last read",
             Sort::LatestChapter => "Latest chapter",
-            Sort::MostNew => "Most new chapters",
+            Sort::MostNew => "New chapters",
+            Sort::Unread => "Unread count",
             Sort::Title => "Title",
         }
     }
 
-    const ALL: [Sort; 4] = [Sort::LastRead, Sort::LatestChapter, Sort::MostNew, Sort::Title];
+    /// The normal order's name, then the reversed one.
+    fn directions(self) -> [&'static str; 2] {
+        match self {
+            Sort::LastRead | Sort::LatestChapter => ["Newest first ↓", "Oldest first ↑"],
+            Sort::MostNew | Sort::Unread => ["Most first ↓", "Fewest first ↑"],
+            Sort::Title => ["A–Z ↑", "Z–A ↓"],
+        }
+    }
+
+    const ALL: [Sort; 5] = [Sort::LastRead, Sort::LatestChapter, Sort::MostNew, Sort::Unread, Sort::Title];
 }
 
 /// One series' chapters that came out on the same day.
@@ -112,6 +123,7 @@ pub struct Library {
     checked: bool,
     filter: Filter,
     sort: Sort,
+    reversed: bool,
     as_list: bool,
     relayout: bool,
     filter_switch: Segmented,
@@ -138,8 +150,10 @@ pub struct Library {
     data_gen: u64,
     stats: Vec<crate::store::Stats>,
     built_data: Option<(u64, bool)>,
-    built_view: Option<(Option<i64>, Filter, Sort)>,
-    unread_total: usize,
+    /// Downloaded chapter counts by source and title, for drawn cards.
+    pub on_disk: std::collections::HashMap<(String, String), usize>,
+    disk_seen: u64,
+    built_view: Option<(Option<i64>, Filter, Sort, bool)>,
     fresh_total: usize,
     _subs: Vec<Subscription>,
 }
@@ -247,9 +261,20 @@ pub(crate) fn shelf_arrow(
 impl Library {
     pub fn new(store: Entity<Store>, registry: Entity<Registry>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
         let dial = gpui::AppContext::new(cx, crate::dial::Dial::new);
+        let downloads = crate::downloads::get(cx);
         let subs = vec![
+            cx.observe(&downloads, |this, _, cx| {
+                // Progress notifies often, so only redraw for a change on disk
+                if this.disk_seen != crate::downloads::disk_gen() {
+                    cx.notify();
+                }
+            }),
             cx.subscribe(&dial, |this, _, p: &crate::dial::Picked, cx| {
                 this.category = if p.0 == 0 { None } else { this.shelves.get(p.0 - 1).map(|c| c.id) };
+                // Continue reading is rebuilt for the category, from its start
+                this.data_gen += 1;
+                this.shelf_anim = None;
+                this.shelf_scroll.set_offset(Default::default());
                 this.relayout = true;
                 cx.notify();
             }),
@@ -258,6 +283,8 @@ impl Library {
                 cx.notify();
             }),
             cx.observe(&registry, |this, registry, cx| {
+                // A source's folder needs its language, known once it loads
+                this.on_disk.clear();
                 if registry.read(cx).ready && !this.checked {
                     this.checked = true;
                     this.check_for_updates(cx);
@@ -270,7 +297,7 @@ impl Library {
         let layout_switch = Segmented::new(&["Grid", "List"], usize::from(as_list));
         Library {
             shelves: vec![],
-            category: None,
+            category: store.read(cx).prefs().start_on.parse().ok(),
             dial,
             dial_labels: None,
             filter_switch,
@@ -296,6 +323,7 @@ impl Library {
             checked: false,
             filter: Filter::All,
             sort: Sort::LastRead,
+            reversed: false,
             // NANO_LIBRARY=list starts in the list view (for testing).
             as_list,
             relayout: false,
@@ -311,8 +339,9 @@ impl Library {
             data_gen: 0,
             stats: vec![],
             built_data: None,
+            on_disk: Default::default(),
+            disk_seen: 0,
             built_view: None,
-            unread_total: 0,
             fresh_total: 0,
             _subs: subs,
         }
@@ -405,10 +434,13 @@ impl Library {
     fn item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         match self.items.get(ix).copied() {
             Some(Item::Heading) => {
-                let unread = self.unread_total;
+                // Counts follow the picked category
+                let (series, new) = (0..self.library_len)
+                    .filter(|&i| self.category.is_none_or(|c| self.series[i].categories.contains(&c)))
+                    .fold((0, 0), |(series, new), i| (series + 1, new + self.stats[i].unread));
                 let note = match self.checking {
-                    Some((done, total)) => format!("{} SERIES · CHECKING {done}/{total}", self.library_len),
-                    None => format!("{} SERIES · {unread} UNREAD", self.library_len),
+                    Some((done, total)) => format!("{series} SERIES · CHECKING {done}/{total}"),
+                    None => format!("{series} SERIES · {new} NEW"),
                 };
                 if self.updates_page {
                     let fresh = self.fresh_total;
@@ -689,7 +721,7 @@ impl Library {
                 cx.notify();
             })))
             .child(
-                div().ml_auto().flex().flex_wrap().gap(u(10.)).child(self.sort_menu(cx)).child(self.layout_switch.render("layout", cx.listener(|this, i: &usize, _, cx| {
+                div().ml_auto().flex().flex_wrap().gap(u(10.)).child(div().flex().gap(u(6.)).child(self.direction_button(cx)).child(self.sort_menu(cx))).child(self.layout_switch.render("layout", cx.listener(|this, i: &usize, _, cx| {
                     this.layout_switch.pick(*i);
                     this.as_list = *i == 1;
                     this.relayout = true;
@@ -699,12 +731,36 @@ impl Library {
             .into_any_element()
     }
 
+    fn direction_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("sort-direction")
+            .h(u(40.))
+            .w(u(130.))
+            .flex_none()
+            .rounded(u(20.))
+            .border_1()
+            .border_color(rgb(LINE))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(SURFACE)))
+            .text_size(u(13.))
+            .text_color(rgb(crate::BODY))
+            .child(self.sort.directions()[usize::from(self.reversed)])
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.reversed = !this.reversed;
+                this.relayout = true;
+                cx.notify();
+            }))
+    }
+
     fn sort_menu(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let open = self.sort_open;
         let button = div()
             .id("sort")
             .h(u(40.))
-            .w(u(200.))
+            .w(u(146.))
             .px(u(16.))
             .rounded(u(20.))
             .border_1()
@@ -744,6 +800,8 @@ impl Library {
                 .hover(|d| d.bg(rgb(crate::HOVER)).text_color(rgb(if on { ACCENT_TEXT } else { TEXT })))
                 .child(sort.label())
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    // A different sort starts in its normal order
+                    this.reversed &= this.sort == sort;
                     this.sort = sort;
                     this.sort_open = false;
                     this.relayout = true;
@@ -753,7 +811,7 @@ impl Library {
         let panel = div()
             .id("sort-menu")
             .mt(u(6.))
-            .w(u(200.))
+            .w(u(146.))
             .p(u(5.))
             .rounded(u(10.))
             .border_1()
@@ -784,10 +842,12 @@ impl Library {
     fn line(&mut self, row: usize, cx: &mut Context<Self>) -> AnyElement {
         let i = self.shown[row];
         let image = self.cover_of(i, cx);
+        let badge_on = self.store.read(cx).prefs().download_badge;
+        let on_disk = self.downloads_of(i, cx);
         let s = &self.series[i];
         let chapter = s.progress.as_ref().map_or_else(|| format!("{} chapters", s.chapters.len()), |p| p.chapter_name.clone());
         let when = s.progress.as_ref().map_or(String::new(), |p| ago(p.at, now_ms()));
-        let unread = self.stats[i].unread;
+        let (count, word) = self.count_of(i);
         let row = div()
             .id(("line", i))
             .px(u(6.))
@@ -809,31 +869,58 @@ impl Library {
             )
             .child(div().w(u(160.)).flex_none().truncate().text_size(u(13.)).text_color(rgb(MUTED)).child(s.source_name.clone()))
             .child(div().w(u(110.)).flex_none().text_size(u(13.)).text_color(rgb(MUTED)).child(when))
+            .children(badge_on.then(|| {
+                let column = div().w(u(60.)).flex_none().flex().items_center().justify_end().gap(u(4.)).font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(MUTED));
+                column.when(on_disk > 0, |d| d.child(download_icon(MUTED)).child(on_disk.to_string()))
+            }))
             .child(
                 div()
-                    .w(u(70.))
+                    .w(u(90.))
                     .flex_none()
                     .flex()
                     .justify_end()
                     .font_family(crate::fonts::mono())
                     .text_size(u(12.))
                     .text_color(rgb(ACCENT_TEXT))
-                    .map(|d| if unread > 0 { d.child(format!("{unread} new")) } else { d.child(crate::check(16., ACCENT_TEXT)) }),
+                    .map(|d| if count > 0 { d.child(format!("{count} {word}")) } else { d.child(crate::check(16., ACCENT_TEXT)) }),
             )
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(i, ev.position, cx)))
             .on_click(cx.listener(move |this, _, _, cx| this.open(i, cx)));
         div().w_full().px(u(PAD)).child(row).into_any_element()
     }
 
+    /// The number a card shows follows the sort.
+    fn count_of(&self, i: usize) -> (usize, &'static str) {
+        match self.sort {
+            Sort::Unread => (self.stats[i].not_read, "unread"),
+            _ => (self.stats[i].unread, "new"),
+        }
+    }
+
+    /// Downloaded chapters of a series, or 0 with the badge off.
+    fn downloads_of(&mut self, i: usize, cx: &App) -> usize {
+        if !self.store.read(cx).prefs().download_badge {
+            return 0;
+        }
+        let s = &self.series[i];
+        // Read when first drawn, which is quick for a local folder
+        *self.on_disk.entry((s.source.clone(), s.title().to_string())).or_insert_with(|| {
+            let source = self.registry.read(cx).source_or_saved(&s.source, &s.source_name);
+            crate::downloads::downloaded(&source, s.title()).len()
+        })
+    }
+
     fn card(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let image = self.cover_of(i, cx);
+        let on_disk = self.downloads_of(i, cx);
+        let (count, word) = self.count_of(i);
         let s = &self.series[i];
         let st = self.stats[i];
         let title = s.title().to_string();
-        let sub = match st.unread {
+        let sub = match count {
             _ if st.caught_up => format!("Caught up · {}", s.source_name),
             0 => s.source_name.clone(),
-            n => format!("{n} new · {}", s.source_name),
+            n => format!("{n} {word} · {}", s.source_name),
         };
         div()
             .id(("lib", i))
@@ -842,7 +929,7 @@ impl Library {
             .flex_col()
             .gap_2()
             .cursor_pointer()
-            .child(card_cover(cover(image, &title, self.card_w, self.card_w * CARD_H / CARD_W, st.unread), st.read_fraction, st.caught_up))
+            .child(card_cover(cover_with_downloads(image, &title, self.card_w, self.card_w * CARD_H / CARD_W, count, on_disk), st.read_fraction, st.caught_up))
             .child(div().text_size(u(13.5)).font_weight(FontWeight::MEDIUM).truncate().child(title))
             .child(div().mt(u(-5.)).text_size(u(12.)).text_color(rgb(FAINT)).truncate().child(sub))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(i, ev.position, cx)))
@@ -988,6 +1075,11 @@ impl Render for Library {
         let undo_count = self.store.read(cx).history_undo().len();
         self.undo_count = undo_count;
         let data_key = (self.data_gen, self.updates_page);
+        let disk = crate::downloads::disk_gen();
+        if self.disk_seen != disk {
+            self.disk_seen = disk;
+            self.on_disk.clear();
+        }
         if self.built_data != Some(data_key) {
             let store = self.store.read(cx);
             let area = if self.updates_page { crate::store::Area::Updates } else { crate::store::Area::Library };
@@ -1000,18 +1092,22 @@ impl Render for Library {
             }).collect();
             self.library_len = self.series.len();
             self.stats = self.series.iter().map(|s| s.stats_of(&s.chapters)).collect();
-            self.unread_total = self.stats.iter().map(|st| st.unread).sum();
-            let reading: Vec<Series> = store.history().into_iter().filter(|s| !store.hides_series(crate::store::Area::History, s)).take(CONTINUE_READING_SIZE).cloned().map(|mut s| {
-                s.chapters = Arc::new(s.visible());
-                s.hidden_scanlators.clear();
-                s.scanlators_chosen = true;
-                s
-            }).collect();
-
             self.shelves = store.categories().into_iter().filter(|c| !store.hides_category(c.id)).collect();
             if self.category.is_some_and(|id| !self.shelves.iter().any(|c| c.id == id)) {
                 self.category = None;
             }
+            let reading: Vec<Series> = store.history().into_iter()
+                .filter(|s| !store.hides_series(crate::store::Area::History, s))
+                .filter(|s| self.category.is_none_or(|c| s.categories.contains(&c)))
+                .take(CONTINUE_READING_SIZE)
+                .cloned()
+                .map(|mut s| {
+                    s.chapters = Arc::new(s.visible());
+                    s.hidden_scanlators.clear();
+                    s.scanlators_chosen = true;
+                    s
+                })
+                .collect();
             if self.updates_page {
                 let mut updates: Vec<(usize, usize, i64)> = self
                     .series
@@ -1057,7 +1153,7 @@ impl Render for Library {
             self.built_data = Some(data_key);
             self.built_view = None;
         }
-        let view_key = (self.category, self.filter, self.sort);
+        let view_key = (self.category, self.filter, self.sort, self.reversed);
         if self.built_view != Some(view_key) {
             let labels: Vec<String> = std::iter::once("All".to_string()).chain(self.shelves.iter().map(|c| c.name.clone())).collect();
             let at = self.category.and_then(|id| self.shelves.iter().position(|c| c.id == id)).map_or(0, |p| p + 1);
@@ -1070,12 +1166,21 @@ impl Render for Library {
                     Filter::Done => self.stats[i].caught_up,
                 })
                 .collect();
+            let latest = |i: usize| self.series[i].chapters.iter().filter_map(|c| c["dateUpload"].as_i64()).max().unwrap_or(0);
             match self.sort {
                 Sort::LastRead => {}
                 // Series from sources that give no dates go last
-                Sort::LatestChapter => shown.sort_by_cached_key(|&i| std::cmp::Reverse(self.series[i].chapters.iter().filter_map(|c| c["dateUpload"].as_i64()).max().unwrap_or(0))),
+                Sort::LatestChapter => shown.sort_by_cached_key(|&i| std::cmp::Reverse(latest(i))),
                 Sort::MostNew => shown.sort_by_key(|&i| std::cmp::Reverse(self.stats[i].unread)),
+                Sort::Unread => shown.sort_by_key(|&i| std::cmp::Reverse(self.stats[i].not_read)),
                 Sort::Title => shown.sort_by_cached_key(|&i| self.series[i].title().to_lowercase()),
+            }
+            if self.reversed {
+                shown.reverse();
+                // Undated series stay last either way
+                if self.sort == Sort::LatestChapter {
+                    shown.sort_by_cached_key(|&i| latest(i) <= 0);
+                }
             }
             self.shown = shown;
             self.built_view = Some(view_key);
@@ -1123,15 +1228,22 @@ impl Render for Library {
                 }
             }
         }
+        let keep = items.iter().position(|i| matches!(i, Item::Controls)).map_or(0, |c| c + 1);
         if self.page_seen != self.updates_page {
             self.page_seen = self.updates_page;
             self.list.reset(items.len());
+            self.kept = keep;
+        }
+        // Continue reading can come or go, so swap just its row to keep your place
+        if keep > 0 && self.kept > 0 && keep != self.kept {
+            self.list.splice(1..self.kept - 1, keep - 2);
+            self.kept = keep;
+            self.relayout = true;
         }
         // Swap only what follows the controls, so changing them keeps your scroll position.
         let old = self.list.item_count();
         if self.relayout || items.len() != old {
             self.relayout = false;
-            let keep = items.iter().position(|i| matches!(i, Item::Controls)).map_or(0, |c| c + 1);
             let top = self.list.logical_scroll_top();
             if keep == self.kept && keep <= old {
                 self.list.splice(keep..old, items.len() - keep);
