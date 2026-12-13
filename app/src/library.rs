@@ -262,6 +262,10 @@ impl Library {
         let subs = vec![
             cx.subscribe(&dial, |this, _, p: &crate::dial::Picked, cx| {
                 this.category = if p.0 == 0 { None } else { this.shelves.get(p.0 - 1).map(|c| c.id) };
+                // Continue reading is rebuilt for the category, from its start
+                this.data_gen += 1;
+                this.shelf_anim = None;
+                this.shelf_scroll.set_offset(Default::default());
                 this.relayout = true;
                 cx.notify();
             }),
@@ -1049,17 +1053,22 @@ impl Render for Library {
             self.library_len = self.series.len();
             self.stats = self.series.iter().map(|s| s.stats_of(&s.chapters)).collect();
             self.unread_total = self.stats.iter().map(|st| st.unread).sum();
-            let reading: Vec<Series> = store.history().into_iter().filter(|s| !store.hides_series(crate::store::Area::History, s)).take(CONTINUE_READING_SIZE).cloned().map(|mut s| {
-                s.chapters = Arc::new(s.visible());
-                s.hidden_scanlators.clear();
-                s.scanlators_chosen = true;
-                s
-            }).collect();
-
             self.shelves = store.categories().into_iter().filter(|c| !store.hides_category(c.id)).collect();
             if self.category.is_some_and(|id| !self.shelves.iter().any(|c| c.id == id)) {
                 self.category = None;
             }
+            let reading: Vec<Series> = store.history().into_iter()
+                .filter(|s| !store.hides_series(crate::store::Area::History, s))
+                .filter(|s| self.category.is_none_or(|c| s.categories.contains(&c)))
+                .take(CONTINUE_READING_SIZE)
+                .cloned()
+                .map(|mut s| {
+                    s.chapters = Arc::new(s.visible());
+                    s.hidden_scanlators.clear();
+                    s.scanlators_chosen = true;
+                    s
+                })
+                .collect();
             if self.updates_page {
                 let mut updates: Vec<(usize, usize, i64)> = self
                     .series
