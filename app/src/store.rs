@@ -26,6 +26,8 @@ mod arc_vec {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Stats {
     pub unread: usize,
+    /// Every chapter not read yet, new or not.
+    pub not_read: usize,
     pub caught_up: bool,
     pub read_fraction: Option<f32>,
 }
@@ -274,7 +276,7 @@ impl Series {
             };
             ((read_count as f32 + partial) / list.len() as f32).min(1.)
         });
-        Stats { unread, caught_up, read_fraction }
+        Stats { unread, not_read: list.len() - read_count, caught_up, read_fraction }
     }
 
     /// Marks chapters read or unread by hand.
@@ -1941,7 +1943,12 @@ mod tests {
             copy.scanlators_chosen = true;
             assert_eq!(
                 copy.stats_of(&copy.chapters),
-                Stats { unread: copy.unread(), caught_up: copy.caught_up(), read_fraction: copy.read_fraction() }
+                Stats {
+                    unread: copy.unread(),
+                    not_read: copy.read_flags(&copy.chapters).iter().filter(|r| !**r).count(),
+                    caught_up: copy.caught_up(),
+                    read_fraction: copy.read_fraction(),
+                }
             );
         };
         assert_parity(&s);

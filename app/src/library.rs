@@ -62,6 +62,7 @@ enum Sort {
     LastRead,
     LatestChapter,
     MostNew,
+    Unread,
     Title,
 }
 
@@ -71,11 +72,12 @@ impl Sort {
             Sort::LastRead => "Last read",
             Sort::LatestChapter => "Latest chapter",
             Sort::MostNew => "Most new chapters",
+            Sort::Unread => "Unread count",
             Sort::Title => "Title",
         }
     }
 
-    const ALL: [Sort; 4] = [Sort::LastRead, Sort::LatestChapter, Sort::MostNew, Sort::Title];
+    const ALL: [Sort; 5] = [Sort::LastRead, Sort::LatestChapter, Sort::MostNew, Sort::Unread, Sort::Title];
 }
 
 /// One series' chapters that came out on the same day.
@@ -787,7 +789,7 @@ impl Library {
         let s = &self.series[i];
         let chapter = s.progress.as_ref().map_or_else(|| format!("{} chapters", s.chapters.len()), |p| p.chapter_name.clone());
         let when = s.progress.as_ref().map_or(String::new(), |p| ago(p.at, now_ms()));
-        let unread = self.stats[i].unread;
+        let (count, word) = self.count_of(i);
         let row = div()
             .id(("line", i))
             .px(u(6.))
@@ -811,29 +813,38 @@ impl Library {
             .child(div().w(u(110.)).flex_none().text_size(u(13.)).text_color(rgb(MUTED)).child(when))
             .child(
                 div()
-                    .w(u(70.))
+                    .w(u(90.))
                     .flex_none()
                     .flex()
                     .justify_end()
                     .font_family(crate::fonts::mono())
                     .text_size(u(12.))
                     .text_color(rgb(ACCENT_TEXT))
-                    .map(|d| if unread > 0 { d.child(format!("{unread} new")) } else { d.child(crate::check(16., ACCENT_TEXT)) }),
+                    .map(|d| if count > 0 { d.child(format!("{count} {word}")) } else { d.child(crate::check(16., ACCENT_TEXT)) }),
             )
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(i, ev.position, cx)))
             .on_click(cx.listener(move |this, _, _, cx| this.open(i, cx)));
         div().w_full().px(u(PAD)).child(row).into_any_element()
     }
 
+    /// The number a card shows follows the sort.
+    fn count_of(&self, i: usize) -> (usize, &'static str) {
+        match self.sort {
+            Sort::Unread => (self.stats[i].not_read, "unread"),
+            _ => (self.stats[i].unread, "new"),
+        }
+    }
+
     fn card(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let image = self.cover_of(i, cx);
+        let (count, word) = self.count_of(i);
         let s = &self.series[i];
         let st = self.stats[i];
         let title = s.title().to_string();
-        let sub = match st.unread {
+        let sub = match count {
             _ if st.caught_up => format!("Caught up · {}", s.source_name),
             0 => s.source_name.clone(),
-            n => format!("{n} new · {}", s.source_name),
+            n => format!("{n} {word} · {}", s.source_name),
         };
         div()
             .id(("lib", i))
@@ -842,7 +853,7 @@ impl Library {
             .flex_col()
             .gap_2()
             .cursor_pointer()
-            .child(card_cover(cover(image, &title, self.card_w, self.card_w * CARD_H / CARD_W, st.unread), st.read_fraction, st.caught_up))
+            .child(card_cover(cover(image, &title, self.card_w, self.card_w * CARD_H / CARD_W, count), st.read_fraction, st.caught_up))
             .child(div().text_size(u(13.5)).font_weight(FontWeight::MEDIUM).truncate().child(title))
             .child(div().mt(u(-5.)).text_size(u(12.)).text_color(rgb(FAINT)).truncate().child(sub))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(i, ev.position, cx)))
@@ -1075,6 +1086,7 @@ impl Render for Library {
                 // Series from sources that give no dates go last
                 Sort::LatestChapter => shown.sort_by_cached_key(|&i| std::cmp::Reverse(self.series[i].chapters.iter().filter_map(|c| c["dateUpload"].as_i64()).max().unwrap_or(0))),
                 Sort::MostNew => shown.sort_by_key(|&i| std::cmp::Reverse(self.stats[i].unread)),
+                Sort::Unread => shown.sort_by_key(|&i| std::cmp::Reverse(self.stats[i].not_read)),
                 Sort::Title => shown.sort_by_cached_key(|&i| self.series[i].title().to_lowercase()),
             }
             self.shown = shown;
