@@ -18,8 +18,10 @@ Nano-Tail is a fork of [NanoYomi](https://github.com/SELECT-stupidity-FROM-disco
 
 ![Library](./.github/readme-images/library.jpg)
 
-| Library Filters | Series Overview |
+| Reader | Reader — Color Filter |
 | --- | --- |
+| ![Reader](./.github/readme-images/reader.jpg) | ![Reader — Color Filter](./.github/readme-images/reader-settings-filter.jpg) |
+| **Library Filters** | **Series Overview** |
 | ![Library Filters](./.github/readme-images/library-filters.jpg) | ![Series Overview](./.github/readme-images/series.jpg) |
 | **Edit Series Info** | **Sources** |
 | ![Edit Series Info](./.github/readme-images/series-edit.jpg) | ![Sources](./.github/readme-images/sources.jpg) |
@@ -27,9 +29,14 @@ Nano-Tail is a fork of [NanoYomi](https://github.com/SELECT-stupidity-FROM-disco
 | ![Source Settings](./.github/readme-images/source-settings.png) | ![Appearance & Themes](./.github/readme-images/settings-appearance.png) |
 
 <details>
-<summary>More screenshots (Settings & Sync)</summary>
+<summary>More screenshots (Reader, Settings & Sync)</summary>
 
-| Reading — Layout & Zoom | Reading — Scrubber, Tap Zones & Export |
+| Reader Settings — Reading Mode | Reader Settings — Controls |
+| --- | --- |
+| ![Reader Settings — Reading Mode](./.github/readme-images/reader-settings-mode.jpg) | ![Reader Settings — Controls](./.github/readme-images/reader-settings-controls.jpg) |
+| **Reader Settings — Display** | **Reader Save Menu (Double-Page)** |
+| ![Reader Settings — Display](./.github/readme-images/reader-settings-display.jpg) | ![Reader Save Menu (Double-Page)](./.github/readme-images/reader-save-menu.png) |
+| **Reading — Layout & Zoom** | **Reading — Scrubber, Tap Zones & Export** |
 | --- | --- |
 | ![Reading — Layout & Zoom](./.github/readme-images/settings-reading-layout.jpg) | ![Reading — Scrubber, Tap Zones & Export](./.github/readme-images/settings-reading-controls.jpg) |
 | **Reading — Background, Auto-scroll & Wheel** | **Reading — Bottom Bar & Color Filters** |
