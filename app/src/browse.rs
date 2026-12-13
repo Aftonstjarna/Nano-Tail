@@ -354,7 +354,11 @@ impl Render for Browse {
         let rows = self.mangas.len().div_ceil(cols);
         let registry = self.registry.read(cx);
         let selected = self.source.as_ref().map(|s| s.id.clone());
-        let title = self.source.as_ref().map_or("Browse".to_string(), |s| s.name.clone());
+        let hide_komga = self.store.read(cx).prefs().hide_komga_source_name;
+        let title = self
+            .source
+            .as_ref()
+            .map_or("Browse".to_string(), |s| crate::sources::visible_name(&s.name, hide_komga).to_string());
         let note: SharedString = if !registry.ready {
             registry.status.clone()
         } else if self.source.is_none() {

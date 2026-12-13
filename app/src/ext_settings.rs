@@ -226,9 +226,11 @@ impl Render for ExtSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let prefs = self.prefs.clone();
         let rows: Vec<AnyElement> = prefs.iter().enumerate().map(|(i, p)| self.row(i, p, cx)).collect();
-        let name = self.source().name;
+        let hide_komga = self.store.read(cx).prefs().hide_komga_source_name;
+        let name = crate::sources::visible_name(&self.source().name, hide_komga).to_string();
         let multi_langs = self.sources.iter().map(|s| s.lang.as_str()).collect::<HashSet<_>>().len() > 1;
-        let picker_labels = source_picker_labels(self.sources.iter().map(|s| (s.name.as_str(), s.lang.as_str())));
+        let picker_labels = source_picker_labels(self.sources.iter().map(|s| (crate::sources::visible_name(&s.name, hide_komga), s.lang.as_str())));
+        let is_komga = self.sources.iter().any(|s| crate::sources::is_komga_name(&s.name));
         let languages = (self.sources.len() > 1).then(|| {
             div().flex().flex_wrap().gap(u(6.)).pb(u(8.)).children(picker_labels.into_iter().enumerate().map(|(i, label)| {
                 chip(SharedString::from(format!("ext-lang-{i}")), label, i == self.picked).on_click(cx.listener(move |this, _, _, cx| {
@@ -315,6 +317,28 @@ impl Render for ExtSettings {
                     .child(rating_btn("ext-rate-mixed", "Mixed", SourceRating::Mixed))
                     .child(rating_btn("ext-rate-nsfw", "18+", SourceRating::Nsfw)),
             );
+        let hide_komga_row = is_komga.then(|| {
+            let komga_btn = |id: &'static str, label: &'static str, value: bool| {
+                small_button(id, label, hide_komga == value).on_click(cx.listener(move |this, _, _, cx| {
+                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.hide_komga_source_name = value));
+                    cx.notify();
+                }))
+            };
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .pb(u(8.))
+                .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Hide Komga prefix"))
+                .child(
+                    div()
+                        .flex()
+                        .gap(u(6.))
+                        .child(komga_btn("ext-komga-prefix-off", "Off", false))
+                        .child(komga_btn("ext-komga-prefix-on", "On", true)),
+                )
+        });
         let key_fp = self.registry.read(cx).keys.get(&self.pkg).map(|k| {
             let start = &k[..k.len().min(8)];
             let end = &k[k.len().saturating_sub(8)..];
@@ -432,6 +456,7 @@ impl Render for ExtSettings {
                             .children(in_browse)
                             .child(source_enabled)
                             .child(content_rating)
+                            .children(hide_komga_row)
                             .child(ext_controls)
                             .when(!self.status.is_empty(), |d| d.child(div().py(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(self.status.clone())))
                             .children(rows),

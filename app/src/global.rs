@@ -106,7 +106,8 @@ impl GlobalSearch {
 
     fn row(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let source = self.rows[i].0.clone();
-        let label = if source.lang.is_empty() || source.lang == "en" { source.name.clone() } else { format!("{} · {}", source.name, source.lang) };
+        let hide_komga = self.store.read(cx).prefs().hide_komga_source_name;
+        let label = crate::sources::format_name_lang(&source.name, &source.lang, hide_komga);
         let body: AnyElement = match &self.rows[i].1 {
             Results::Loading => div().h(u(CARD * CARD_H / CARD_W)).flex().items_center().text_color(rgb(crate::theme().on_surface_faint)).child("Searching…").into_any_element(),
             Results::Failed(e) => div().text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(e.clone()).into_any_element(),

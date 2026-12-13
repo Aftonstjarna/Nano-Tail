@@ -46,13 +46,39 @@ pub(crate) fn icon_urls(registry: &Registry) -> HashMap<String, String> {
     urls
 }
 
-/// Formats a source name with its language suffix when it is neither empty, "all", nor "en".
-pub(crate) fn display_name(s: &SourceInfo) -> String {
-    if s.lang.is_empty() || s.lang == "all" || s.lang == "en" {
-        s.name.clone()
-    } else {
-        format!("{} · {}", s.name, s.lang)
+/// Returns whether `name` is a Komga source or split Komga instance name.
+pub(crate) fn is_komga_name(name: &str) -> bool {
+    name == "Komga" || (name.starts_with("Komga (") && name.ends_with(')'))
+}
+
+/// Strips the `"Komga (…)"` prefix when `hide_komga` is enabled and a non-empty,
+/// non-numeric custom name is set inside the parentheses.
+pub(crate) fn visible_name(raw: &str, hide_komga: bool) -> &str {
+    if !hide_komga {
+        return raw;
     }
+    let Some(rest) = raw.strip_prefix("Komga (") else { return raw };
+    let Some(inner) = rest.strip_suffix(')') else { return raw };
+    let inner = inner.trim();
+    if inner.is_empty() || inner.chars().all(|c| c.is_ascii_digit()) {
+        return raw;
+    }
+    inner
+}
+
+/// Formats a source name with its language suffix when it is neither empty, "all", nor "en".
+pub(crate) fn format_name_lang(name: &str, lang: &str, hide_komga: bool) -> String {
+    let base = visible_name(name, hide_komga);
+    if lang.is_empty() || lang == "all" || lang == "en" {
+        base.to_string()
+    } else {
+        format!("{base} · {lang}")
+    }
+}
+
+/// Formats a source info name with its language suffix when it is neither empty, "all", nor "en".
+pub(crate) fn display_name(s: &SourceInfo, hide_komga: bool) -> String {
+    format_name_lang(&s.name, &s.lang, hide_komga)
 }
 
 pub(crate) fn matches_filter(s: &SourceInfo, query: &str) -> bool {
@@ -186,8 +212,10 @@ impl Sources {
         all_order: &[String],
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let hide_komga = self.store.read(cx).prefs().hide_komga_source_name;
+        let visible_title = visible_name(&s.name, hide_komga).to_string();
         let image = self.icons.get(&self.cache, Some(Fetch::Icon), icon_url, |this: &mut Sources| &mut this.icons, cx);
-        let icon = self.source_icon(&s.name, image, 36.);
+        let icon = self.source_icon(&visible_title, image, 36.);
         let id = s.id.clone();
         let pkg = s.pkg.clone();
         let is_local = s.id == crate::local::ID;
@@ -232,7 +260,7 @@ impl Sources {
                     .flex()
                     .items_center()
                     .gap(u(8.))
-                    .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(s.name.clone()))
+                    .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(visible_title))
                     .when(!lang_tag.is_empty(), |d| {
                         d.child(
                             div()
@@ -638,9 +666,28 @@ mod tests {
 
     #[test]
     fn display_name_omits_default_or_english_language() {
-        assert_eq!(display_name(&src("1", "MangaDex", "en")), "MangaDex");
-        assert_eq!(display_name(&src("2", "Comick", "all")), "Comick");
-        assert_eq!(display_name(&src("3", "Rawkuma", "ja")), "Rawkuma · ja");
+        assert_eq!(display_name(&src("1", "MangaDex", "en"), false), "MangaDex");
+        assert_eq!(display_name(&src("2", "Comick", "all"), false), "Comick");
+        assert_eq!(display_name(&src("3", "Rawkuma", "ja"), false), "Rawkuma · ja");
+    }
+
+    #[test]
+    fn komga_visible_name_respects_hide_toggle_and_custom_names() {
+        use super::{is_komga_name, visible_name};
+
+        assert!(is_komga_name("Komga"));
+        assert!(is_komga_name("Komga (My Manga)"));
+        assert!(!is_komga_name("Comick (Unoriginal)"));
+
+        assert_eq!(visible_name("Komga (My Manga)", false), "Komga (My Manga)");
+        assert_eq!(visible_name("Komga (My Manga)", true), "My Manga");
+        assert_eq!(visible_name("Komga (Main (HD))", true), "Main (HD)");
+        assert_eq!(visible_name("Komga (2)", true), "Komga (2)");
+        assert_eq!(visible_name("Komga", true), "Komga");
+        assert_eq!(visible_name("Komga (   )", true), "Komga (   )");
+        assert_eq!(visible_name("Comick (Unoriginal)", true), "Comick (Unoriginal)");
+        assert_eq!(display_name(&src("k1", "Komga (Comics)", "all"), true), "Comics");
+        assert_eq!(display_name(&src("k2", "Komga (Comics)", "ja"), true), "Comics · ja");
     }
 
     #[test]

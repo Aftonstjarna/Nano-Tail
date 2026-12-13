@@ -52,27 +52,35 @@ impl Root {
         let q = query.to_lowercase();
         let hit = |s: &str| q.is_empty() || s.to_lowercase().contains(&q);
         let store = self.store.read(cx);
+        let hide_komga = store.prefs().hide_komga_source_name;
         let mut out: Vec<Entry> = store
             .library()
             .into_iter()
             .filter(|s| !store.hides_series(crate::store::Area::Library, s))
-            .filter(|s| hit(s.title()) || hit(&s.source_name))
+            .filter(|s| hit(s.title()) || hit(&s.source_name) || hit(crate::sources::visible_name(&s.source_name, hide_komga)))
             .map(|s| Entry {
                 group: "Your series",
                 label: s.title().into(),
                 hint: match s.unread() {
-                    0 => s.source_name.clone(),
+                    0 => crate::sources::visible_name(&s.source_name, hide_komga).to_string(),
                     n => format!("{n} new"),
                 },
                 go: Go::Series(s.source.clone(), s.url().into()),
             })
             .collect();
-        out.extend(self.registry.read(cx).browsable(store).into_iter().filter(|s| hit(&format!("Browse {}", s.name))).map(|s| Entry {
-            group: "Browse",
-            label: format!("Browse {}", s.name),
-            hint: s.lang.clone(),
-            go: Go::Source(s.id.clone()),
-        }));
+        out.extend(
+            self.registry
+                .read(cx)
+                .browsable(store)
+                .into_iter()
+                .filter(|s| hit(&format!("Browse {}", crate::sources::visible_name(&s.name, hide_komga))) || hit(&s.name))
+                .map(|s| Entry {
+                    group: "Browse",
+                    label: format!("Browse {}", crate::sources::visible_name(&s.name, hide_komga)),
+                    hint: s.lang.clone(),
+                    go: Go::Source(s.id.clone()),
+                }),
+        );
         let pages = [
             ("Library", Go::Tab(Tab::Library), ""),
             ("Updates", Go::Tab(Tab::Updates), ""),
@@ -86,7 +94,12 @@ impl Root {
         ];
         out.extend(pages.into_iter().filter(|(l, _, _)| hit(l)).map(|(l, go, hint)| Entry { group: "Go to", label: l.into(), hint: hint.into(), go }));
         if !query.is_empty() {
-            let name = self.browse.read(cx).source_id().and_then(|id| self.registry.read(cx).source(id)).map(|s| s.name);
+            let name = self
+                .browse
+                .read(cx)
+                .source_id()
+                .and_then(|id| self.registry.read(cx).source(id))
+                .map(|s| crate::sources::visible_name(&s.name, hide_komga).to_string());
             out.push(Entry { group: "Search", label: format!("Search every source for “{query}”"), hint: "⏎".into(), go: Go::SearchAll(query.clone()) });
             if let Some(name) = name {
                 out.push(Entry { group: "Search", label: format!("Search {name} for “{query}”"), hint: String::new(), go: Go::Search(query) });

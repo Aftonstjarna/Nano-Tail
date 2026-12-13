@@ -114,7 +114,8 @@ impl Migrate {
         // A copy keeps the old series, so it keeps its downloads too
         let delete = !keep_old && prefs.migrate_delete_downloads && self.downloaded > 0;
         self.busy = true;
-        self.status = format!("Fetching chapters from {}…", source.name).into();
+        let hide_komga = self.store.read(cx).prefs().hide_komga_source_name;
+        self.status = format!("Fetching chapters from {}…", crate::sources::visible_name(&source.name, hide_komga)).into();
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = source.call(cx, "update", json!({ "manga": manga, "chapters": [] })).await;
@@ -334,7 +335,11 @@ impl Render for Migrate {
                     .flex()
                     .items_end()
                     .gap_4()
-                    .child(div().flex_1().min_w_0().child(heading("Migrate", format!("{} · from {}", self.from.title(), self.from.source_name))))
+                    .child(div().flex_1().min_w_0().child(heading("Migrate", format!(
+                        "{} · from {}",
+                        self.from.title(),
+                        crate::sources::visible_name(&self.from.source_name, self.store.read(cx).prefs().hide_komga_source_name)
+                    ))))
                     .child(div().w(u(320.)).child(self.query.clone())),
             )
             .child(

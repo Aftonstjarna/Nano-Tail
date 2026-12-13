@@ -179,10 +179,11 @@ impl MangaView {
             }),
             cx.observe(&downloads, |this, downloads, cx| this.on_downloads(downloads, cx)),
         ];
+        let hide_komga = store.read(cx).prefs().hide_komga_source_name;
         let status = if is_local {
             String::new()
         } else if !source.installed {
-            format!("{} isn't installed. Showing what was saved.", source.name)
+            format!("{} isn't installed. Showing what was saved.", crate::sources::visible_name(&source.name, hide_komga))
         } else {
             String::new()
         };
@@ -1777,7 +1778,9 @@ impl MangaView {
             _ => "",
         };
         let updating = self.updating;
-        let kicker = [self.source.name.as_str(), status, &self.status].iter().filter(|s| !s.is_empty()).map(|s| s.to_uppercase()).collect::<Vec<_>>().join(" · ");
+        let hide_komga = self.store.read(cx).prefs().hide_komga_source_name;
+        let source_label = crate::sources::visible_name(&self.source.name, hide_komga);
+        let kicker = [source_label, status, &self.status].iter().filter(|s| !s.is_empty()).map(|s| s.to_uppercase()).collect::<Vec<_>>().join(" · ");
         let people: SharedString = [self.text("author"), self.text("artist")]
             .into_iter()
             .flatten()

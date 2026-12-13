@@ -1051,6 +1051,18 @@ impl Render for Settings {
                 .child(source_buttons_chip("lib-source-btns-off", "Off", false, self.store.clone()))
                 .child(source_buttons_chip("lib-source-btns-on", "On", true, self.store.clone())),
         );
+        let hide_komga_name = self.store.read(cx).prefs().hide_komga_source_name;
+        let hide_komga_chip = |id: &'static str, label: &'static str, hide: bool, store: Entity<Store>| {
+            small_button(id, label, hide_komga_name == hide)
+                .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.hide_komga_source_name = hide)))
+        };
+        let hide_komga_row = row(
+            "Hide Komga prefix",
+            "Show only custom names for Komga sources.".into(),
+            div()
+                .child(hide_komga_chip("lib-komga-prefix-off", "Off", false, self.store.clone()))
+                .child(hide_komga_chip("lib-komga-prefix-on", "On", true, self.store.clone())),
+        );
         let hide_continue_reading = self.store.read(cx).prefs().hide_continue_reading;
         let continue_chip = |id: &'static str, label: &'static str, hide: bool, store: Entity<Store>| {
             small_button(id, label, hide_continue_reading == hide)
@@ -4539,6 +4551,7 @@ impl Render for Settings {
                     ("display mode grid list compact comfortable cover only", library_display_row.into_any_element()),
                     ("cover badges unread downloaded local language", library_badges_row.into_any_element()),
                     ("source buttons library header continue reading shortcuts", library_source_buttons_row.into_any_element()),
+                    ("hide komga source name prefix custom names", hide_komga_row.into_any_element()),
                     ("continue reading bar shelf hide show recent library", continue_reading_row.into_any_element()),
                 ],
             )

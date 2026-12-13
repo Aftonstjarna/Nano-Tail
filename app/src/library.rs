@@ -606,7 +606,7 @@ pub struct Library {
     cache: Entity<ImageCache>,
     covers: Covers,
     source_icons: Covers,
-    source_buttons_seen: (bool, Vec<String>),
+    source_buttons_seen: (bool, bool, Vec<String>),
     list: ListState,
     /// The list caches row heights, so re-measure after a zoom change.
     zoom_seen: f32,
@@ -672,7 +672,7 @@ pub struct Library {
     /// Uppercase source language tag for each series (`""` for local or multi/unknown), indexed like `series`.
     source_langs: Vec<String>,
     built_data: Option<(u64, bool)>,
-    built_view: Option<(Option<i64>, LibrarySort, bool, i64, LibraryFilters, LibraryGroup, String)>,
+    built_view: Option<(Option<i64>, LibrarySort, bool, i64, LibraryFilters, LibraryGroup, String, bool)>,
     disk_seen: u64,
     fresh_total: usize,
     random_picks: usize,
@@ -923,7 +923,7 @@ impl Library {
             cache,
             covers: Covers::default(),
             source_icons: Covers::default(),
-            source_buttons_seen: (false, vec![]),
+            source_buttons_seen: (false, false, vec![]),
             zoom_seen: 0.,
             list: ListState::new(0, ListAlignment::Top, u(800.)),
             items: vec![],
@@ -1117,6 +1117,7 @@ impl Library {
                     return div().px(u(crate::page_pad())).pt(u(32.)).child(heading("Updates", note)).into_any_element();
                 }
                 let show_sources = self.store.read(cx).prefs().library_source_buttons;
+                let hide_komga = self.store.read(cx).prefs().hide_komga_source_name;
                 let source_buttons: Vec<AnyElement> = if show_sources {
                     let (sources, icon_map) = {
                         let registry = self.registry.read(cx);
@@ -1129,7 +1130,9 @@ impl Library {
                         .map(|s| {
                             let url = icon_map.get(&s.pkg).filter(|u| !u.is_empty()).map(String::as_str);
                             let image = self.source_icons.get(&self.cache, Some(Fetch::Icon), url, |l: &mut Library| &mut l.source_icons, cx);
-                            let initial = s.name.chars().next().unwrap_or('?').to_uppercase().to_string();
+                            let id = s.id.clone();
+                            let label = crate::sources::display_name(&s, hide_komga);
+                            let initial = label.chars().next().unwrap_or('?').to_uppercase().to_string();
                             let icon = div()
                                 .flex_none()
                                 .size(u(16.))
@@ -1146,8 +1149,6 @@ impl Library {
                                     Some(image) => d.child(gpui::img(image).size_full().object_fit(gpui::ObjectFit::Cover)),
                                     None => d.child(initial),
                                 });
-                            let id = s.id.clone();
-                            let label = crate::sources::display_name(&s);
                             div()
                                 .id(SharedString::from(format!("lib-src-{id}")))
                                 .flex_none()
@@ -1297,6 +1298,7 @@ impl Library {
 
     fn shelf(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let show_continue = !self.store.read(cx).prefs().hide_continue_reading;
+        let hide_komga = self.store.read(cx).prefs().hide_komga_source_name;
         let avail = self.width / crate::zoom() - 2. * crate::page_pad();
         let n = ((avail + 14.) / 314.).floor().clamp(1., 3.) as usize;
         let w = (avail - 14. * (n - 1) as f32) / n as f32;
@@ -1414,7 +1416,7 @@ impl Library {
                                 .font_family(crate::fonts::mono())
                                 .text_size(u(11.))
                                 .text_color(rgb(crate::theme().on_surface_faint))
-                                .child(div().truncate().child(s.source_name.clone()))
+                                .child(div().truncate().child(crate::sources::visible_name(&s.source_name, hide_komga).to_string()))
                                 .child(div().flex_none().child(ago(p.at, now_ms()))),
                         ),
                 )
@@ -2224,13 +2226,13 @@ impl Library {
     }
 
     /// Groups `shown` (positions into `series`) for a non-default grouping. Each group's `items` are positions in `shown`.
-    fn group_series(&self, group: LibraryGroup) -> Vec<Group> {
+    fn group_series(&self, group: LibraryGroup, hide_komga: bool) -> Vec<Group> {
         let mut groups: Vec<Group> = vec![];
         match group {
             LibraryGroup::Source => {
                 let mut by_name: Vec<(String, Vec<usize>)> = vec![];
                 for (pos, &series) in self.shown.iter().enumerate() {
-                    let name = self.series[series].source_name.clone();
+                    let name = crate::sources::visible_name(&self.series[series].source_name, hide_komga).to_string();
                     add_to_group(&mut by_name, if name.is_empty() { "Unknown".to_string() } else { name }, pos);
                 }
                 by_name.sort_by(|a, b| a.0.cmp(&b.0));
@@ -2854,9 +2856,11 @@ impl Library {
         let i = self.shown[row];
         let image = self.cover_of(i, cx);
         let badges = self.store.read(cx).prefs().library_badges;
+        let hide_komga = self.store.read(cx).prefs().hide_komga_source_name;
         let dl = self.downloaded_counts[i];
         let lang = self.source_langs[i].clone();
         let s = &self.series[i];
+        let source_label = crate::sources::visible_name(&s.source_name, hide_komga).to_string();
         let is_local = s.source == crate::local::ID;
         let chapter = s.progress.as_ref().map_or_else(|| format!("{} chapters", s.chapters.len()), |p| p.chapter_name.clone());
         let when = s.progress.as_ref().map_or(String::new(), |p| ago(p.at, now_ms()));
@@ -2901,7 +2905,7 @@ impl Library {
             .when(badges.local && is_local, |d| d.child(cover_pill("LOCAL", crate::theme().surface_container_highest, crate::theme().on_surface_variant)))
             .when(badges.language && !lang.is_empty(), |d| d.child(cover_pill(&lang, crate::theme().surface_container_highest, crate::theme().on_surface_variant)))
             .when(badges.downloaded && dl > 0, |d| d.child(cover_pill(&format!("↓{dl}"), crate::theme().secondary_container, crate::theme().on_secondary_container)))
-            .child(div().w(u(160.)).flex_none().truncate().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(s.source_name.clone()))
+            .child(div().w(u(160.)).flex_none().truncate().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(source_label))
             .child(div().w(u(110.)).flex_none().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(when))
             .child(
                 div()
@@ -2944,16 +2948,18 @@ impl Library {
         let image = self.cover_of(i, cx);
         let mode = self.effective_display_mode(cx);
         let badges = self.store.read(cx).prefs().library_badges;
+        let hide_komga = self.store.read(cx).prefs().hide_komga_source_name;
         let dl = self.downloaded_counts[i];
         let lang = self.source_langs[i].clone();
         let s = &self.series[i];
+        let source_label = crate::sources::visible_name(&s.source_name, hide_komga).to_string();
         let is_local = s.source == crate::local::ID;
         let st = self.stats[i];
         let title = s.title().to_string();
         let sub = match st.unread {
-            _ if st.caught_up => format!("Caught up · {}", s.source_name),
-            0 => s.source_name.clone(),
-            n => format!("{n} new · {}", s.source_name),
+            _ if st.caught_up => format!("Caught up · {source_label}"),
+            0 => source_label,
+            n => format!("{n} new · {source_label}"),
         };
         let (selecting, selected) = (self.selecting, self.selected.contains(&i));
         div()
@@ -3095,7 +3101,7 @@ impl Library {
                             .items_baseline()
                             .gap(u(10.))
                             .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(s.title().to_string()))
-                            .child(div().flex_none().text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).child(s.source_name.clone())),
+                            .child(div().flex_none().text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).child(crate::sources::visible_name(&s.source_name, self.store.read(cx).prefs().hide_komga_source_name).to_string())),
                     )
                     .children(lines)
                     .when(more > 0, |d| d.child(div().pl(u(13.)).text_size(u(12.5)).text_color(rgb(crate::theme().on_surface_faint)).child(format!("+{more} more")))),
@@ -3290,12 +3296,13 @@ impl Render for Library {
         let source_buttons_key = {
             let s = self.store.read(cx);
             let show = !self.updates_page && s.prefs().library_source_buttons;
+            let hide_komga = s.prefs().hide_komga_source_name;
             let ids = if show {
                 self.registry.read(cx).browsable(s).into_iter().map(|src| src.id).collect()
             } else {
                 vec![]
             };
-            (show, ids)
+            (show, hide_komga, ids)
         };
         if self.source_buttons_seen != source_buttons_key {
             self.source_buttons_seen = source_buttons_key;
@@ -3433,13 +3440,13 @@ impl Render for Library {
             self.built_data = Some(data_key);
             self.built_view = None;
         }
-        let (sort, asc, seed, filters, group) = {
+        let (sort, asc, seed, filters, group, hide_komga) = {
             let p = self.store.read(cx).prefs();
             let (sort, asc) = effective_sort(p, self.category);
-            (sort, asc, p.library_random_seed, p.library_filters, p.library_group)
+            (sort, asc, p.library_random_seed, p.library_filters, p.library_group, p.hide_komga_source_name)
         };
         let query = self.search.read(cx).text.trim().to_string();
-        let view_key = (self.category, sort, asc, seed, filters, group, query.clone());
+        let view_key = (self.category, sort, asc, seed, filters, group, query.clone(), hide_komga);
         if self.built_view.as_ref() != Some(&view_key) {
             self.move_menu = None;
             let tab_name = |tab_id: i64| -> String {
@@ -3524,7 +3531,7 @@ impl Render for Library {
                 None => BTreeSet::new(),
             };
             self.grouping = group != LibraryGroup::Default;
-            self.groups = if self.grouping { self.group_series(group) } else { Vec::new() };
+            self.groups = if self.grouping { self.group_series(group, hide_komga) } else { Vec::new() };
             self.built_view = Some(view_key);
         }
 

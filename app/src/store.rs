@@ -1704,6 +1704,9 @@ pub struct Prefs {
     /// Initial screen or category id to open on launch (`""` = Library All).
     #[serde(default)]
     pub start_on: String,
+    /// Displays only custom names for Komga sources (`Komga (Custom)` -> `Custom`).
+    #[serde(default)]
+    pub hide_komga_source_name: bool,
     /// Pauses history, read marks, and tracker syncing across all sources.
     #[serde(default)]
     pub incognito: bool,
@@ -1894,6 +1897,7 @@ impl Default for Prefs {
             library_source_buttons: false,
             hide_continue_reading: false,
             start_on: String::new(),
+            hide_komga_source_name: false,
             incognito: Default::default(),
             disabled_sources: Default::default(),
             disabled_repos: Default::default(),
