@@ -5172,7 +5172,7 @@ impl Render for Reader {
         let paged = self.mode == Mode::Paged;
         let show_gap = !paged || self.double_page;
         let gap_label = if self.page_gap == 0 { "Gap".to_string() } else { format!("Gap {}", self.page_gap) };
-        let corner = |id: &'static str| div().id(id).absolute().bottom(crate::u(28.)).flex().flex_col().gap_1().font_family(crate::fonts::mono()).text_size(crate::u(12.)).text_color(rgb(crate::theme().on_surface_faint)).bg(crate::with_alpha(crate::theme().background, 0xB0)).px_2().py_1().rounded(crate::u(4.));
+        let corner = |id: &'static str| div().id(id).absolute().bottom(crate::u(16.)).flex().flex_col().gap_1().font_family(crate::fonts::mono()).text_size(crate::u(12.)).text_color(rgb(crate::theme().on_surface_faint)).bg(crate::with_alpha(crate::theme().background, 0xB0)).px_2().py_1().rounded(crate::u(4.));
         let hover = |this: &mut Self, hovered: &bool, _: &mut Window, cx: &mut Context<Self>| {
             if *hovered {
                 this.extend_chrome(cx)
@@ -6239,9 +6239,9 @@ mod tests {
         assert_eq!(reader_bar_offsets(ReaderBarPosition::Bottom, false, false, None, Some(80.)), (118., 16., 10., 28., 24.));
         assert_eq!(reader_bar_offsets(ReaderBarPosition::Top, false, false, None, None), (24., 16., 10., 28., 80.));
         assert_eq!(reader_bar_offsets(ReaderBarPosition::Top, false, false, None, Some(70.)), (24., 16., 10., 28., 104.));
-        assert_eq!(reader_bar_offsets(ReaderBarPosition::Left, true, true, None, None), (24., 152., 152., 28., 24.));
-        assert_eq!(reader_bar_offsets(ReaderBarPosition::Left, true, true, Some(200.), None), (24., 228., 228., 28., 24.));
-        assert_eq!(reader_bar_offsets(ReaderBarPosition::Left, true, false, None, None), (24., 16., 152., 28., 24.));
+        assert_eq!(reader_bar_offsets(ReaderBarPosition::Left, true, true, None, None), (24., 152., 10., 28., 24.));
+        assert_eq!(reader_bar_offsets(ReaderBarPosition::Left, true, true, Some(200.), None), (24., 228., 10., 28., 24.));
+        assert_eq!(reader_bar_offsets(ReaderBarPosition::Left, true, false, None, None), (24., 16., 10., 28., 24.));
         assert_eq!(reader_bar_offsets(ReaderBarPosition::Right, true, false, None, None), (24., 152., 10., 152., 24.));
         assert_eq!(reader_bar_offsets(ReaderBarPosition::Right, true, false, Some(180.), None), (24., 208., 10., 208., 24.));
         assert_eq!(reader_bar_offsets(ReaderBarPosition::Right, true, true, None, None), (24., 16., 10., 152., 24.));
@@ -7225,7 +7225,7 @@ fn reader_bar_offsets(
     } else {
         16.
     };
-    let info_left = if bar_pos == ReaderBarPosition::Left { side_clearance } else { 10. };
+    let info_left = 10.;
     let keys_right = if bar_pos == ReaderBarPosition::Right { side_clearance } else { 28. };
     let toast_top = if bar_pos == ReaderBarPosition::Top { 24. + eff_h + 10. } else { 24. };
     (horiz_bottom, vert_side, info_left, keys_right, toast_top)
