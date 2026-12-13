@@ -1229,9 +1229,11 @@ impl Render for Library {
             }
         }
         let keep = items.iter().position(|i| matches!(i, Item::Controls)).map_or(0, |c| c + 1);
+        // A guess for rows not drawn yet, so the scrollbar knows how long the list is
+        let tall = u(if self.updates_page || self.as_list { 72. } else { self.card_w * CARD_H / CARD_W + 72. });
         if self.page_seen != self.updates_page {
             self.page_seen = self.updates_page;
-            self.list.reset(items.len());
+            self.list.reset_with_uniform_height(items.len(), tall);
             self.kept = keep;
         }
         // Continue reading can come or go, so swap just its row to keep your place
@@ -1247,8 +1249,9 @@ impl Render for Library {
             let top = self.list.logical_scroll_top();
             if keep == self.kept && keep <= old {
                 self.list.splice(keep..old, items.len() - keep);
+                self.list.clone().with_uniform_item_height(tall);
             } else {
-                self.list.reset(items.len());
+                self.list.reset_with_uniform_height(items.len(), tall);
             }
             self.kept = keep;
             // A new width reflows the rows, so go back to the row holding the same series
@@ -1265,7 +1268,7 @@ impl Render for Library {
         let this = cx.entity();
         div().size_full().pb(u(24.)).child(
             list(self.list.clone(), move |ix, _window, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full(),
-        )
+        ).child(crate::scrollbar(self.list.clone()))
     }
 }
 

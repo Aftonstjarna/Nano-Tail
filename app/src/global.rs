@@ -199,7 +199,7 @@ impl Render for GlobalSearch {
             _ => 2,
         });
         let rows: Vec<AnyElement> = order.into_iter().map(|i| self.row(i, cx)).collect();
-        div()
+        let page = div()
             .id("global-search")
             .size_full()
             .overflow_y_scroll()
@@ -213,6 +213,7 @@ impl Render for GlobalSearch {
             .when(self.query.is_empty(), |d| {
                 d.child(div().pt(u(24.)).text_color(rgb(MUTED)).child("Type a title and press Enter to search every source you browse at once."))
             })
-            .children(rows)
+            .children(rows);
+        div().size_full().child(page).child(crate::scrollbar(self.scroll.clone()))
     }
 }

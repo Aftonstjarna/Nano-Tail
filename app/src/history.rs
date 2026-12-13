@@ -202,5 +202,6 @@ impl Render for History {
                 .track_scroll(&self.grid)
                 .flex_1(),
             )
+            .child(crate::scrollbar(self.grid.clone()))
     }
 }

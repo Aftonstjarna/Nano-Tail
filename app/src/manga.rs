@@ -98,6 +98,7 @@ pub struct MangaView {
     cat_menu: bool,
     cat_closed: Option<std::time::Instant>,
     cat_scroll: ScrollHandle,
+    scan_scroll: ScrollHandle,
     cat_focus: FocusHandle,
     cat_prev: Option<FocusHandle>,
     cat_typed: String,
@@ -208,6 +209,7 @@ impl MangaView {
             cat_menu: false,
             cat_closed: None,
             cat_scroll: ScrollHandle::new(),
+            scan_scroll: ScrollHandle::new(),
             cat_focus: cx.focus_handle(),
             cat_prev: None,
             cat_typed: String::new(),
@@ -1046,6 +1048,7 @@ impl MangaView {
         }
         let panel = div()
             .id("scanlator-list")
+            .track_scroll(&self.scan_scroll)
             .w(u(280.))
             .max_h(u(360.))
             .overflow_y_scroll()
@@ -1062,7 +1065,7 @@ impl MangaView {
                 this.menu_closed = Some(std::time::Instant::now());
                 cx.notify();
             }));
-        div().flex_none().relative().child(button).when(self.menu, |d| d.child(below_button(panel, 0))).into_any_element()
+        div().flex_none().relative().child(button).when(self.menu, |d| d.child(below_button(div().child(panel).child(scrollbar(self.scan_scroll.clone())), 0))).into_any_element()
     }
 
     fn blurred_cover(&mut self, cover: Arc<gpui::RenderImage>, cx: &mut Context<Self>) -> Option<Arc<gpui::RenderImage>> {
@@ -1558,10 +1561,12 @@ impl Render for MangaView {
         items.extend((0..self.rows.len()).map(Item::Row));
         let old = self.list.item_count();
         if old == 0 {
-            self.list.reset(items.len());
+            self.list.reset_with_uniform_height(items.len(), u(56.));
         } else if items.len() != old {
             // Only the rows changed, so keep the scroll position.
             self.list.splice(3..old, items.len() - 3);
+            // A guess for rows not drawn yet, so the scrollbar knows how long the list is
+            self.list.clone().with_uniform_item_height(u(56.));
         }
         self.list.remeasure_items(0..3.min(items.len()));
         self.items = items;
@@ -1573,6 +1578,7 @@ impl Render for MangaView {
             .size_full()
             .pb(u(24.))
             .child(list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
+            .child(scrollbar(self.list.clone()))
             .children(menu)
             .children(self.tracking.clone())
             .children(big_cover)

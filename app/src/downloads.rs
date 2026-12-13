@@ -492,7 +492,7 @@ impl gpui::Render for Downloads {
                 .child(button("cancel", "Cancel").id(("cancel", i)).on_click(cx.listener(move |this, _, _, cx| this.cancel(&url, cx))))
         });
         let empty = self.queue.is_empty();
-        div()
+        let page = div()
             .id("downloads")
             .size_full()
             .overflow_y_scroll()
@@ -518,7 +518,8 @@ impl gpui::Render for Downloads {
             .child(div().pt(u(20.)).children(rows))
             .when(empty, |d| {
                 d.child(div().pt(u(8.)).text_color(rgb(MUTED)).child("Download chapters from a series' page: right-click a chapter, or use Download unread. They're kept in Mihon's folder layout."))
-            })
+            });
+        div().size_full().child(page).child(crate::scrollbar(self.scroll.clone()))
     }
 }
 

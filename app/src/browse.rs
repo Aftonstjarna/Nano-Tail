@@ -63,6 +63,7 @@ pub struct Browse {
     filter_defaults: Vec<Value>,
     filter_inputs: HashMap<Path, Entity<TextInput>>,
     filters_open: bool,
+    filters_scroll: gpui::ScrollHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -83,6 +84,7 @@ impl Browse {
             cx.observe(&store, |this, _, cx| this.check_source(cx)),
         ];
         Browse {
+            filters_scroll: Default::default(),
             grid: UniformListScrollHandle::new(),
             registry,
             store,
@@ -381,7 +383,8 @@ impl Render for Browse {
                         cx.notify();
                     })),
                 ))
-                .child(div().id("filters-scroll").flex_1().min_h_0().overflow_y_scroll().px(u(24.)).pb(u(24.)).child(body))
+                .child(div().id("filters-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.filters_scroll).px(u(24.)).pb(u(24.)).child(body))
+                .child(crate::scrollbar(self.filters_scroll.clone()))
                 .child(
                     div()
                         .px(u(24.))
@@ -541,6 +544,7 @@ impl Render for Browse {
                 .flex_1()
                 .into_any_element()
             })
+            .children((!broken && !empty).then(|| crate::scrollbar(self.grid.clone())))
             .children(drawer)
     }
 }
