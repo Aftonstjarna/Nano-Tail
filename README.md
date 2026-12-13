@@ -18,13 +18,28 @@ Nano-Tail is a fork of [NanoYomi](https://github.com/SELECT-stupidity-FROM-disco
 
 ![Library](./.github/readme-images/library.jpg)
 
-| Browse | Series |
-|-------|-------|
-| ![Browse](./.github/readme-images/browse.jpg) | ![Series](./.github/readme-images/series.jpg) |
-| **Reader** | **History** |
-| ![Reader](./.github/readme-images/reader.jpg) | ![History](./.github/readme-images/history.jpg) |
-| **Extensions** | **Settings** |
-| ![Extensions](./.github/readme-images/extensions.jpg) | ![Settings](./.github/readme-images/settings.jpg) |
+| Library Filters | Series Overview |
+| --- | --- |
+| ![Library Filters](./.github/readme-images/library-filters.jpg) | ![Series Overview](./.github/readme-images/series.jpg) |
+| **Edit Series Info** | **Sources** |
+| ![Edit Series Info](./.github/readme-images/series-edit.jpg) | ![Sources](./.github/readme-images/sources.jpg) |
+| **Source Settings** | **Appearance & Themes** |
+| ![Source Settings](./.github/readme-images/source-settings.png) | ![Appearance & Themes](./.github/readme-images/settings-appearance.png) |
+
+<details>
+<summary>More screenshots (Settings & Sync)</summary>
+
+| Reading — Layout & Zoom | Reading — Scrubber, Tap Zones & Export |
+| --- | --- |
+| ![Reading — Layout & Zoom](./.github/readme-images/settings-reading-layout.jpg) | ![Reading — Scrubber, Tap Zones & Export](./.github/readme-images/settings-reading-controls.jpg) |
+| **Reading — Background, Auto-scroll & Wheel** | **Reading — Bottom Bar & Color Filters** |
+| ![Reading — Background, Auto-scroll & Wheel](./.github/readme-images/settings-reading-display.jpg) | ![Reading — Bottom Bar & Color Filters](./.github/readme-images/settings-reading-filters.png) |
+| **Library — Categories** | **Library — Updates & Background Service** |
+| ![Library — Categories](./.github/readme-images/settings-library-categories.png) | ![Library — Updates & Background Service](./.github/readme-images/settings-library-updates.png) |
+| **Sidebar Sync Button** | **Sync Status Toast** |
+| ![Sidebar Sync Button](./.github/readme-images/sync-button.png) | ![Sync Status Toast](./.github/readme-images/sync-toast.png) |
+
+</details>
 
 ## Features
 
