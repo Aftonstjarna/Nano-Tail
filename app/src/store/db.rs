@@ -206,6 +206,7 @@ fn settings(d: &Data) -> Settings {
             ("auto_download", flag(p.auto_download)),
             ("reader_fullscreen", flag(p.reader_fullscreen)),
             ("chapters_oldest_first", flag(p.chapters_oldest_first)),
+            ("hide_cover_hero", flag(p.hide_cover_hero)),
             ("updates_off", flag(p.updates_off)),
             ("migrate_skip_chapters", flag(p.migrate_skip_chapters)),
             ("migrate_skip_categories", flag(p.migrate_skip_categories)),
@@ -290,6 +291,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.auto_download = on("auto_download", p.auto_download);
     p.reader_fullscreen = on("reader_fullscreen", p.reader_fullscreen);
     p.chapters_oldest_first = on("chapters_oldest_first", p.chapters_oldest_first);
+    p.hide_cover_hero = on("hide_cover_hero", p.hide_cover_hero);
     p.updates_off = on("updates_off", p.updates_off);
     p.migrate_skip_chapters = on("migrate_skip_chapters", p.migrate_skip_chapters);
     p.migrate_skip_categories = on("migrate_skip_categories", p.migrate_skip_categories);
@@ -899,6 +901,7 @@ mod tests {
                 fonts: [("ui".to_string(), "Inter".to_string())].into(),
                 reader_fullscreen: true,
                 chapters_oldest_first: true,
+                hide_cover_hero: true,
                 updates_off: true,
                 migrate_skip_chapters: true,
                 migrate_skip_categories: true,
@@ -1037,6 +1040,7 @@ mod tests {
         expected.prefs.pinned.clear();
         expected.prefs.double_page = false;
         expected.prefs.page_gap = 0;
+        expected.prefs.hide_cover_hero = false;
         (expected.prefs.migrate_skip_chapters, expected.prefs.migrate_skip_categories, expected.prefs.migrate_delete_downloads) = (false, false, false);
         for l in expected.trackers.values_mut() {
             l.score_format.clear();

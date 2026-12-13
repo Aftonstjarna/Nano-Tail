@@ -26,6 +26,17 @@ const DESC_FOLD_H: f32 = 84.;
 /// The series panel's width beside the grid.
 pub const PANEL: f32 = 440.;
 
+const ZOOM_IN: std::time::Duration = std::time::Duration::from_millis(340);
+const ZOOM_OUT: std::time::Duration = std::time::Duration::from_millis(280);
+
+/// The cover opened large.
+struct Zoom {
+    image: Arc<gpui::RenderImage>,
+    /// The large copy is loaded, and is ours to free.
+    full: bool,
+    closing: bool,
+}
+
 pub enum MangaEvent {
     Back,
     Read { chapters: Arc<Vec<Value>>, index: usize, page: usize },
@@ -46,6 +57,11 @@ pub struct MangaView {
     cache: Entity<ImageCache>,
     store: Entity<Store>,
     covers: Covers,
+    /// The cover and its blurred copy.
+    backdrop: Option<(Arc<gpui::RenderImage>, Arc<gpui::RenderImage>)>,
+    zoom: Option<Zoom>,
+    /// Where the small cover is on screen.
+    thumb_at: std::rc::Rc<std::cell::Cell<Bounds<gpui::Pixels>>>,
     pub manga: Value,
     chapters: Arc<Vec<Value>>,
     /// Shown from downloads alone, so only downloaded chapters list.
@@ -130,6 +146,11 @@ impl MangaView {
             (dl.completed_gen, dl.touches_series(&source.id, manga["title"].as_str().unwrap_or_default()))
         };
         let subs = vec![
+            cx.on_release(|this, cx| {
+                let backdrop = this.backdrop.take().map(|(_, blurred)| blurred);
+                let large = this.zoom.take().filter(|z| z.full).map(|z| z.image);
+                crate::drop_images(cx, None, backdrop.into_iter().chain(large).collect());
+            }),
             cx.observe(&store, |this, _, cx| this.changed(cx)),
             cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()),
             // The input only emits on Enter, and also notifies when just the cursor moves, so compare the text.
@@ -158,6 +179,9 @@ impl MangaView {
             cache,
             store,
             covers: Covers::default(),
+            backdrop: None,
+            zoom: None,
+            thumb_at: Default::default(),
             manga,
             chapters,
             hidden: if is_local { vec![] } else { saved.as_ref().map(|s| s.hidden()).unwrap_or_default() },
@@ -399,6 +423,10 @@ impl MangaView {
     }
 
     pub fn close_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.zoom.is_some() {
+            self.close_cover(cx);
+            return true;
+        }
         if self.tracking.take().is_some() {
             cx.notify();
             return true;
@@ -1036,6 +1064,93 @@ impl MangaView {
         div().flex_none().relative().child(button).when(self.menu, |d| d.child(below_button(panel, 0))).into_any_element()
     }
 
+    fn blurred_cover(&mut self, cover: Arc<gpui::RenderImage>, cx: &mut Context<Self>) -> Option<Arc<gpui::RenderImage>> {
+        if !self.backdrop.as_ref().is_some_and(|(from, _)| Arc::ptr_eq(from, &cover)) {
+            let blurred = crate::images::blurred(&cover)?;
+            if let Some((_, old)) = self.backdrop.replace((cover, blurred)) {
+                // Deferred so this window frees it too.
+                cx.defer(|cx| crate::drop_images(cx, None, vec![old]));
+            }
+        }
+        self.backdrop.as_ref().map(|(_, blurred)| blurred.clone())
+    }
+
+    fn open_cover(&mut self, thumb: Arc<gpui::RenderImage>, cx: &mut Context<Self>) {
+        let url = self.manga["thumbnailUrl"].as_str().map(str::to_string);
+        cx.spawn(async move |this, cx| {
+            let picture = match url {
+                Some(url) => crate::covers::load_full(cx, &url).await,
+                None => None,
+            };
+            let _ = this.update(cx, |this, cx| {
+                let large = picture.and_then(|p| p.first().cloned());
+                let full = large.is_some();
+                this.zoom = Some(Zoom { image: large.unwrap_or(thumb), full, closing: false });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn close_cover(&mut self, cx: &mut Context<Self>) {
+        let Some(zoom) = self.zoom.as_mut().filter(|z| !z.closing) else { return };
+        zoom.closing = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(ZOOM_OUT).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(zoom) = this.zoom.take() {
+                    if zoom.full {
+                        crate::drop_images(cx, None, vec![zoom.image]);
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The large cover, growing out of the small one.
+    fn cover_overlay(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let zoom = self.zoom.as_ref()?;
+        let view = crate::titlebar::viewport(window);
+        let (vw, vh) = (f32::from(view.width), f32::from(view.height));
+        let size = zoom.image.size(0);
+        let aspect = u32::from(size.width) as f32 / u32::from(size.height).max(1) as f32;
+        let h = (vh * 0.86).min(vw * 0.9 / aspect);
+        let w = h * aspect;
+        let (image, closing, thumb) = (zoom.image.clone(), zoom.closing, self.thumb_at.clone());
+        let (name, time) = if closing { ("cover-out", ZOOM_OUT) } else { ("cover-in", ZOOM_IN) };
+        let overlay = div()
+            .id("cover-zoom")
+            .relative()
+            .w(view.width)
+            .h(view.height)
+            .occlude()
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| this.close_cover(cx)))
+            .with_animation(name, Animation::new(time), move |d, t| {
+                // 0 is the small cover and 1 is fully open.
+                let open = if closing { 1. - gpui::ease_in_out(t) } else { gpui::ease_in_out(t) };
+                let from = thumb.get();
+                let lerp = |a: f32, b: f32, p: f32| a + (b - a) * p;
+                let cw = lerp(f32::from(from.size.width), w, open);
+                let ch = lerp(f32::from(from.size.height), h, open);
+                let x = lerp(f32::from(from.center().x), vw / 2., open) - cw / 2.;
+                let y = lerp(f32::from(from.center().y), vh / 2., open) - ch / 2.;
+                d.bg(gpui::rgba((open * 225.) as u32)).child(
+                    div()
+                        .absolute()
+                        .left(px(x))
+                        .top(px(y))
+                        .w(px(cw))
+                        .h(px(ch))
+                        .child(img(image.clone()).size_full().rounded(px(lerp(4., 10., open))).object_fit(ObjectFit::Cover)),
+                )
+            });
+        Some(gpui::deferred(gpui::anchored().position(point(px(0.), px(0.))).child(overlay)).with_priority(4).into_any_element())
+    }
+
     fn hero(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let url = self.manga["thumbnailUrl"].as_str().map(str::to_string);
         let fetch = self.source.installed.then(|| Fetch::Cover(self.source.clone()));
@@ -1085,6 +1200,7 @@ impl MangaView {
         let tags_open = self.tags_open;
         let title = self.text("title").unwrap_or_default();
         let has_chapters = !self.visible.is_empty();
+        let backdrop = cover.clone().filter(|_| !self.store.read(cx).prefs().hide_cover_hero).and_then(|c| self.blurred_cover(c, cx));
 
         div()
             .relative()
@@ -1095,6 +1211,23 @@ impl MangaView {
             .px(u(PAD))
             .pt(u(22.))
             .pb(u(28.))
+            // The cover, fading into the panel.
+            .children(backdrop.map(|image| {
+                let fade = gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(gpui::rgba(crate::PANEL_BG << 8 | 0xD6), 0.),
+                    gpui::linear_color_stop(rgb(crate::PANEL_BG), 1.),
+                );
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(u(420.))
+                    .overflow_hidden()
+                    .child(img(image).size_full().object_fit(ObjectFit::Cover))
+                    .child(div().absolute().top_0().left_0().size_full().bg(fade))
+            }))
             .when(updating, |d| {
                 let bar = div().absolute().top_0().h_full().w(relative(0.3)).bg(rgb(ACCENT)).with_animation(
                     "update-sweep",
@@ -1161,13 +1294,21 @@ impl MangaView {
                     .gap(u(16.))
                     .child(
                         div()
+                            .id("cover")
+                            .relative()
                             .flex_none()
                             .w(u(120.))
                             .h(u(180.))
                             .rounded(u(4.))
                             .overflow_hidden()
                             .bg(rgb(SURFACE))
-                            .when_some(cover, |d, image| d.child(img(image).size_full().object_fit(ObjectFit::Cover))),
+                            .when_some(cover, |d, image| {
+                                let (big, at) = (image.clone(), self.thumb_at.clone());
+                                d.cursor_pointer()
+                                    .child(canvas(move |bounds, _, _| at.set(bounds), |_, _, _, _| {}).absolute().size_full())
+                                    .on_click(cx.listener(move |this, _, _, cx| this.open_cover(big.clone(), cx)))
+                                    .child(img(image).size_full().object_fit(ObjectFit::Cover))
+                            }),
                     )
                     .child(
                         div()
@@ -1402,7 +1543,7 @@ fn mono(d: gpui::Div) -> gpui::Div {
 }
 
 impl Render for MangaView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.zoom_seen != crate::zoom() {
             self.zoom_seen = crate::zoom();
             self.list.remeasure();
@@ -1444,6 +1585,7 @@ impl Render for MangaView {
         self.items = items;
         let this = cx.entity();
         let menu = self.row_menu(cx);
+        let big_cover = self.cover_overlay(window, cx);
         div()
             .relative()
             .size_full()
@@ -1451,6 +1593,7 @@ impl Render for MangaView {
             .child(list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
             .children(menu)
             .children(self.tracking.clone())
+            .children(big_cover)
     }
 }
 

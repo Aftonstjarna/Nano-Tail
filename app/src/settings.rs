@@ -747,6 +747,31 @@ impl Render for Settings {
             )
             .child(div().flex_none().flex().gap(u(6.)).child(full_chip("full-off", "Off", false, self.store.clone())).child(full_chip("full-on", "On", true, self.store.clone())));
 
+        let no_hero = self.store.read(cx).prefs().hide_cover_hero;
+        let hero_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
+            small_button(id, label, no_hero == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.hide_cover_hero = value)))
+        };
+        let series_page = div()
+            .w_full()
+            .py(u(14.))
+            .border_t_1()
+            .border_b_1()
+            .border_color(rgb(RULE))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Cover backdrop"))
+                    .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child("Show the cover, blurred and faded, behind the top of a series page.")),
+            )
+            .child(div().flex_none().flex().gap(u(6.)).child(hero_chip("hero-off", "Off", true, self.store.clone())).child(hero_chip("hero-on", "On", false, self.store.clone())));
+
         let updates = {
             let s = self.store.read(cx);
             let off = s.prefs().updates_off;
@@ -1130,6 +1155,8 @@ impl Render for Settings {
             .when(paged_mode, |d| d.child(page_layout))
             .child(page_spacing)
             .child(fullscreen)
+            .child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("SERIES PAGE"))
+            .child(series_page)
             .child(div().pt(u(24.)).pb(u(10.)).font_family(fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("FONTS"))
             .child(div().w_full().border_t_1().border_color(rgb(RULE)).children(font_rows))
             .child(fonts_note)

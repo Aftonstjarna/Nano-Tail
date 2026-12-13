@@ -168,6 +168,15 @@ pub fn fit_width(w: u32) -> impl FnOnce(DynamicImage) -> Vec<DynamicImage> {
     }
 }
 
+/// A small blurred copy for the header.
+pub fn blurred(picture: &RenderImage) -> Option<Arc<RenderImage>> {
+    let size = picture.size(0);
+    let (w, h) = (u32::from(size.width), u32::from(size.height));
+    let pixels = image::RgbaImage::from_raw(w, h, picture.as_bytes(0)?.to_vec())?;
+    let small = image::imageops::thumbnail(&pixels, 240, (240 * h / w.max(1)).max(1));
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(image::imageops::blur(&small, 1.2))])))
+}
+
 /// GPUI uploads BGRA frames as-is.
 fn to_render(img: DynamicImage) -> Arc<RenderImage> {
     let mut rgba = img.into_rgba8();

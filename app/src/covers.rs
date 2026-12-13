@@ -93,6 +93,12 @@ pub async fn load_cover(source: &Source, cx: &mut gpui::AsyncApp, url: &str) -> 
         .await
 }
 
+/// The cover as downloaded, for viewing large.
+pub async fn load_full(cx: &mut gpui::AsyncApp, url: &str) -> Option<Picture> {
+    let path = cache_path(url)?;
+    cx.background_executor().spawn(async move { images::decode_bytes(std::fs::read(path).ok()?, images::fit(1600, 2400)).await.ok() }).await
+}
+
 pub enum Fetch {
     Cover(Source),
     Icon,
