@@ -29,6 +29,7 @@ pub struct Tracking {
     cache: Entity<ImageCache>,
     covers: Covers,
     status: SharedString,
+    scroll: gpui::ScrollHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -79,7 +80,7 @@ impl Tracking {
             })
             .detach();
         }
-        Tracking { store, key, title, query, chapters: HashMap::new(), scores: HashMap::new(), searching: None, results: vec![], cache, covers: Covers::default(), status: "".into(), _subs: subs }
+        Tracking { scroll: Default::default(), store, key, title, query, chapters: HashMap::new(), scores: HashMap::new(), searching: None, results: vec![], cache, covers: Covers::default(), status: "".into(), _subs: subs }
     }
 
     fn track(&self, tracker: i64, cx: &Context<Self>) -> Option<Track> {
@@ -467,6 +468,7 @@ impl Render for Tracking {
             .child(
                 div()
                     .id("tracking-scroll")
+                    .track_scroll(&self.scroll)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -479,5 +481,6 @@ impl Render for Tracking {
                         "Chapters you read here update your list there. Tracking syncs with your phone through SyncYomi.",
                     )),
             )
+            .child(crate::scrollbar(self.scroll.clone()))
     }
 }

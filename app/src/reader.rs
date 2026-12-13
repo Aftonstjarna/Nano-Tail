@@ -859,7 +859,8 @@ impl Reader {
                     .bg(rgb(SURFACE))
                     .border_1()
                     .border_color(rgb(LINE))
-                    .child(list),
+                    .child(list)
+                    .child(crate::scrollbar(self.chapter_scroll.clone())),
             )
             .into_any_element()
     }

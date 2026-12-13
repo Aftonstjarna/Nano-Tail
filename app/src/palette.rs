@@ -22,6 +22,7 @@ struct Entry {
 }
 
 pub struct Palette {
+    scroll: gpui::ScrollHandle,
     input: Entity<TextInput>,
     selected: usize,
     _sub: Subscription,
@@ -36,7 +37,7 @@ impl Root {
         });
         input.update(cx, |i, cx| i.focus(window, cx));
         let sub = cx.subscribe_in(&input, window, |this, _, _: &InputEvent, window, cx| this.pick(None, window, cx));
-        self.palette = Some(Palette { input, selected: 0, _sub: sub });
+        self.palette = Some(Palette { scroll: Default::default(), input, selected: 0, _sub: sub });
         cx.notify();
     }
 
@@ -204,13 +205,15 @@ impl Root {
                         .child(
                             div()
                                 .id("palette-list")
+                                .track_scroll(&p.scroll)
                                 .flex_1()
                                 .min_h_0()
                                 .overflow_y_scroll()
                                 .p(u(6.))
                                 .when(empty, |d| d.child(div().p(u(24.)).flex().justify_center().text_color(rgb(MUTED)).child("Nothing matches.")))
                                 .children(rows),
-                        ),
+                        )
+                        .child(crate::scrollbar(p.scroll.clone())),
                 )
                 // Fades in and rises a little. The state is dropped while closed, so it plays on every open.
                 .with_animation("palette-in", Animation::new(std::time::Duration::from_millis(160)).with_easing(gpui::ease_out_quint()), |d, t| {

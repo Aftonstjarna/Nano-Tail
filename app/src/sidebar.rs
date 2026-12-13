@@ -376,7 +376,8 @@ impl Root {
                         .flex()
                         .flex_col()
                         .when(!narrow, |d| d.child(label(if pinned > 0 { "PINNED" } else { "SOURCES" })))
-                        .child(div().id("side-sources").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(u(2.)).children(source_rows)),
+                        .child(div().id("side-sources").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.side_scroll).flex().flex_col().gap(u(2.)).children(source_rows))
+                        .child(crate::scrollbar(self.side_scroll.clone())),
                 )
             })
             .child(

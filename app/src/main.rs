@@ -588,6 +588,7 @@ struct Root {
     /// The extension whose sidebar row was right-clicked, and where
     pin_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
     side_moves: sidebar::Reflow,
+    side_scroll: gpui::ScrollHandle,
     /// Extension icons shown in the sidebar.
     icons: covers::Covers,
     focus: gpui::FocusHandle,
@@ -653,7 +654,7 @@ impl Root {
             }
         })
         .detach();
-        let mut root = Root { cache, store, registry, tab, library, browse, global, catalog: None, history: None, saved: None, settings: None, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, pin_menu: None, side_moves: Default::default(), icons: Default::default(), focus, _subs: subs };
+        let mut root = Root { cache, store, registry, tab, library, browse, global, catalog: None, history: None, saved: None, settings: None, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, pin_menu: None, side_moves: Default::default(), side_scroll: Default::default(), icons: Default::default(), focus, _subs: subs };
         // Start the same way tabs switch, so each screen's events are heard
         root.show(tab, window, cx);
         root

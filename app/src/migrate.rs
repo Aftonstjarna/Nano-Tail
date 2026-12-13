@@ -29,6 +29,7 @@ enum Found {
 }
 
 pub struct Migrate {
+    scroll: gpui::ScrollHandle,
     store: Entity<Store>,
     cache: Entity<ImageCache>,
     from: Series,
@@ -65,7 +66,7 @@ impl Migrate {
         let old = registry.read(cx).source_or_saved(&from.source, &from.source_name);
         let downloaded = crate::downloads::downloaded(&old, from.title()).len();
         let subs = vec![cx.subscribe(&query, |this, _, _: &InputEvent, cx| this.search(cx))];
-        let mut this = Migrate { store, cache, from, old, downloaded, targets, picked: None, query, covers: Covers::default(), shelves: vec![], slides: Default::default(), status: "".into(), busy: false, generation: 0, _subs: subs };
+        let mut this = Migrate { scroll: Default::default(), store, cache, from, old, downloaded, targets, picked: None, query, covers: Covers::default(), shelves: vec![], slides: Default::default(), status: "".into(), busy: false, generation: 0, _subs: subs };
         this.search(cx);
         this
     }
@@ -339,6 +340,7 @@ impl Render for Migrate {
             .child(
                 div()
                     .id("migrate-list")
+                    .track_scroll(&self.scroll)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -349,6 +351,7 @@ impl Render for Migrate {
                     .when(self.targets.is_empty(), |d| d.child(div().pt(u(24.)).text_color(rgb(MUTED)).child("No other sources installed. Add one in Extensions.")))
                     .children(rows),
             )
+            .child(crate::scrollbar(self.scroll.clone()))
             .child(
                 div()
                     .px(u(40.))

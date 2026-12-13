@@ -112,6 +112,8 @@ pub struct Settings {
     /// Used for animating category sliding.
     cat_moves: usize,
     cat_w: Rc<Cell<f32>>,
+    scroll: gpui::ScrollHandle,
+    font_scroll: gpui::UniformListScrollHandle,
 }
 
 impl Settings {
@@ -153,7 +155,7 @@ impl Settings {
         }
         let font_search = plain("Search Google Fonts", "", cx);
         cx.observe(&font_search, |this, _, cx| this.filter_fonts(cx)).detach();
-        Settings { store, page: 0, covers_cleared: false, pages_cleared: false, sync_host, sync_key, solver, new_category, signing_in: None, track_note: String::new(), login_open: None, login_user, login_pass, backup_note: String::new(), font_open: None, font_files: vec![], font_matches: vec![], font_search, downloading: vec![], font_failed: None, cat_drag: None, cat_moves: 0, cat_w: Default::default(), }
+        Settings { scroll: Default::default(), font_scroll: Default::default(), store, page: 0, covers_cleared: false, pages_cleared: false, sync_host, sync_key, solver, new_category, signing_in: None, track_note: String::new(), login_open: None, login_user, login_pass, backup_note: String::new(), font_open: None, font_files: vec![], font_matches: vec![], font_search, downloading: vec![], font_failed: None, cat_drag: None, cat_moves: 0, cat_w: Default::default(), }
     }
 
     fn add_category(&mut self, cx: &mut Context<Self>) {
@@ -763,13 +765,14 @@ impl Render for Settings {
                             .collect::<Vec<_>>()
                     }),
                 )
+                .track_scroll(&self.font_scroll)
                 .size_full();
                 div()
                     .flex()
                     .flex_col()
                     .gap(u(8.))
                     .child(self.font_search.clone())
-                    .child(div().w_full().h(u(280.)).p(u(6.)).rounded(u(10.)).border_1().border_color(rgb(LINE)).child(rows))
+                    .child(div().w_full().h(u(280.)).p(u(6.)).rounded(u(10.)).border_1().border_color(rgb(LINE)).child(rows).child(crate::scrollbar(self.font_scroll.clone())))
             });
             let note = open.then(|| self.font_failed.clone()).flatten().map(|(name, why)| {
                 let page = format!("https://fonts.google.com/specimen/{}", name.replace(' ', "+"));
@@ -807,6 +810,7 @@ impl Render for Settings {
                         .child(small_button(("font-slot", slot), "", open).child(current.clone().unwrap_or_else(|| default.to_string())).on_click(cx.listener(move |this, _, _, cx| {
                             this.font_open = if this.font_open == Some(slot) { None } else { Some(slot) };
                             if this.font_open.is_some() {
+                                this.font_scroll = Default::default();
                                 this.font_search.update(cx, |i, cx| {
                                     i.text.clear();
                                     cx.notify();
@@ -1032,6 +1036,7 @@ impl Render for Settings {
             let on = i == self.page;
             item(("settings-page", i), ja(kanji, on, false), name.into(), on, false).on_click(cx.listener(move |this, _, _, cx| {
                 this.page = i;
+                this.scroll = Default::default(); // each page opens at the top
                 cx.notify();
             }))
         }));
@@ -1056,7 +1061,7 @@ impl Render for Settings {
             .flex()
             .flex_col()
             .gap(u(24.))
-            .px(u(PAD))
+            .pl(u(PAD))
             .pt(u(28.))
             .child(heading("Settings", ""))
             .child(
@@ -1066,8 +1071,15 @@ impl Render for Settings {
                     .flex()
                     .gap(u(32.))
                     .child(menu)
-                    // A new id per page so each one opens at the top
-                    .child(div().id(("settings", self.page)).flex_1().min_w_0().overflow_y_scroll().pb(u(40.)).child(page)),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().id("settings-page").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).pr(u(PAD)).pb(u(40.)).child(page))
+                            .child(crate::scrollbar(self.scroll.clone())),
+                    ),
             )
     }
 }
