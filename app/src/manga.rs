@@ -1,6 +1,7 @@
 //! One series: details, then its chapters, in one scrolling list (some series have thousands).
 //! Chapters can be searched and filtered by scanlator, which on multi-language sources means by language too.
 
+use crate::scrollbar;
 use crate::u;
 use crate::covers::{Covers, Fetch};
 use crate::images::ImageCache;
@@ -8,10 +9,10 @@ use crate::input::{InputEvent, TextInput};
 use crate::store::{ChapterProgress, Store, default_hidden, now_ms, scanlator_counts, visible_chapters};
 use crate::{ACCENT, ACCENT_TEXT, BODY, FAINT, HOVER, LINE, MUTED, RULE, SURFACE, Source, TEXT, heading, pill};
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, AppContext, Bounds, Context, Corners, Entity, EventEmitter, FocusHandle, FontWeight, Hsla, InteractiveElement,
+    Animation, AnimationExt, AnyElement, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, ListAlignment, ListState, ObjectFit, ParentElement, Point, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, canvas, div, fill, img, list, point, prelude::FluentBuilder,
-    px, relative, rgb, size,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, canvas, div, img, list, point, prelude::FluentBuilder,
+    px, relative, rgb,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -97,6 +98,7 @@ pub struct MangaView {
     cat_menu: bool,
     cat_closed: Option<std::time::Instant>,
     cat_scroll: ScrollHandle,
+    scan_scroll: ScrollHandle,
     cat_focus: FocusHandle,
     cat_prev: Option<FocusHandle>,
     cat_typed: String,
@@ -207,6 +209,7 @@ impl MangaView {
             cat_menu: false,
             cat_closed: None,
             cat_scroll: ScrollHandle::new(),
+            scan_scroll: ScrollHandle::new(),
             cat_focus: cx.focus_handle(),
             cat_prev: None,
             cat_typed: String::new(),
@@ -1045,6 +1048,7 @@ impl MangaView {
         }
         let panel = div()
             .id("scanlator-list")
+            .track_scroll(&self.scan_scroll)
             .w(u(280.))
             .max_h(u(360.))
             .overflow_y_scroll()
@@ -1061,7 +1065,7 @@ impl MangaView {
                 this.menu_closed = Some(std::time::Instant::now());
                 cx.notify();
             }));
-        div().flex_none().relative().child(button).when(self.menu, |d| d.child(below_button(panel, 0))).into_any_element()
+        div().flex_none().relative().child(button).when(self.menu, |d| d.child(below_button(div().child(panel).child(scrollbar(self.scan_scroll.clone())), 0))).into_any_element()
     }
 
     fn blurred_cover(&mut self, cover: Arc<gpui::RenderImage>, cx: &mut Context<Self>) -> Option<Arc<gpui::RenderImage>> {
@@ -1470,25 +1474,6 @@ impl MangaView {
     }
 }
 
-/// A thin thumb along the right of a scrolling menu, drawn only when there is more to see
-pub(crate) fn scrollbar(scroll: ScrollHandle) -> impl IntoElement {
-    let thumb: Hsla = rgb(FAINT).into();
-    canvas(|_, _, _| (), move |_, _, window, _| {
-        let (view, max) = (scroll.bounds(), scroll.max_offset().y);
-        if max <= px(0.) {
-            return;
-        }
-        let track = view.size.height - u(12.);
-        let len = (track * (view.size.height / (view.size.height + max))).max(u(24.));
-        let top = view.top() + u(6.) + (track - len) * (-scroll.offset().y / max).clamp(0., 1.);
-        let mut quad = fill(Bounds::new(point(view.right() - u(4.), top), size(u(3.), len)), thumb.opacity(0.6));
-        quad.corner_radii = Corners::all(u(1.5));
-        window.paint_quad(quad);
-    })
-    .absolute()
-    .size_full()
-}
-
 /// Hangs a menu under a 40px header button, lined up with its right edge and kept inside the window
 fn below_button(menu: impl IntoElement, priority: usize) -> impl IntoElement {
     let menu = gpui::anchored().anchor(gpui::Anchor::TopRight).snap_to_window_with_margin(u(8.)).child(menu);
@@ -1576,10 +1561,12 @@ impl Render for MangaView {
         items.extend((0..self.rows.len()).map(Item::Row));
         let old = self.list.item_count();
         if old == 0 {
-            self.list.reset(items.len());
+            self.list.reset_with_uniform_height(items.len(), u(56.));
         } else if items.len() != old {
             // Only the rows changed, so keep the scroll position.
             self.list.splice(3..old, items.len() - 3);
+            // A guess for rows not drawn yet, so the scrollbar knows how long the list is
+            self.list.clone().with_uniform_item_height(u(56.));
         }
         self.list.remeasure_items(0..3.min(items.len()));
         self.items = items;
@@ -1591,6 +1578,7 @@ impl Render for MangaView {
             .size_full()
             .pb(u(24.))
             .child(list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
+            .child(scrollbar(self.list.clone()))
             .children(menu)
             .children(self.tracking.clone())
             .children(big_cover)

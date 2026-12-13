@@ -168,6 +168,7 @@ impl Render for Saved {
                 .track_scroll(&self.grid)
                 .flex_1(),
             )
+            .child(crate::scrollbar(self.grid.clone()))
     }
 }
 

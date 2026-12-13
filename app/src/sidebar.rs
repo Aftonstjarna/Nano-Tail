@@ -19,7 +19,7 @@ impl Render for Tip {
 }
 
 /// A row with a short label that stays when collapsed and a long one that hides.
-fn item(id: impl Into<gpui::ElementId>, short: AnyElement, label: SharedString, on: bool, narrow: bool) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn item(id: impl Into<gpui::ElementId>, short: AnyElement, label: SharedString, on: bool, narrow: bool) -> gpui::Stateful<gpui::Div> {
     let tip = label.clone();
     div()
         .id(id)
@@ -85,20 +85,20 @@ impl Reflow {
     }
 }
 
-fn grip() -> impl IntoElement {
+pub(crate) fn grip(rest: f32) -> impl IntoElement {
     let dots = || div().flex().flex_col().gap(u(2.)).children((0..3).map(|_| div().size(u(2.)).rounded(u(1.)).bg(rgb(FAINT))));
     div()
         .flex_none()
         .flex()
         .gap(u(2.))
         .cursor(gpui::CursorStyle::OpenHand)
-        .opacity(0.35)
+        .opacity(rest)
         .group_hover("source-row", |s| s.opacity(1.))
         .child(dots())
         .child(dots())
 }
 
-fn ja(text: &'static str, on: bool, narrow: bool) -> AnyElement {
+pub(crate) fn ja(text: &'static str, on: bool, narrow: bool) -> AnyElement {
     div()
         .font_family(CJK)
         .text_size(u(if narrow { 12. } else { 11. }))
@@ -229,7 +229,7 @@ impl Root {
                 let (pin, pkg) = (pins.contains(&s.pkg), s.pkg.clone());
                 item(SharedString::from(format!("side-{}", s.id)), short, name.clone(), on, narrow)
                     .group("source-row")
-                    .when(!narrow, |d| d.child(grip()))
+                    .when(!narrow, |d| d.child(grip(0.35)))
                     .on_drag(Dragged(grab, pin), move |_, _, _, cx| cx.new(|_| Tip(name.clone())))
                     .drag_over::<Dragged>(move |d, from, _, _| {
                         let at = |id: &str| line.iter().position(|i| i == id);
@@ -376,7 +376,8 @@ impl Root {
                         .flex()
                         .flex_col()
                         .when(!narrow, |d| d.child(label(if pinned > 0 { "PINNED" } else { "SOURCES" })))
-                        .child(div().id("side-sources").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(u(2.)).children(source_rows)),
+                        .child(div().id("side-sources").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.side_scroll).flex().flex_col().gap(u(2.)).children(source_rows))
+                        .child(crate::scrollbar(self.side_scroll.clone())),
                 )
             })
             .child(

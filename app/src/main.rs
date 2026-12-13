@@ -28,6 +28,7 @@ mod reader;
 mod registry;
 mod rich;
 mod saved;
+mod scrollbar;
 mod segmented;
 mod settings;
 mod sidebar;
@@ -45,6 +46,7 @@ use catalog::Catalog;
 use history::History;
 use library::{GoBrowse, Library, Resume};
 use registry::Registry;
+use scrollbar::scrollbar;
 use store::Store;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, AsyncApp, Bounds, Context, Entity, FontWeight, InteractiveElement, IntoElement,
@@ -115,7 +117,11 @@ pub const SLIDE: std::time::Duration = std::time::Duration::from_millis(240);
 
 struct Assets;
 
-const ICONS: [(&str, &[u8]); 23] = [
+const ICONS: [(&str, &[u8]); 27] = [
+    ("icons/archive.svg", include_bytes!("../assets/icons/archive.svg")),
+    ("icons/upload.svg", include_bytes!("../assets/icons/upload.svg")),
+    ("icons/eye.svg", include_bytes!("../assets/icons/eye.svg")),
+    ("icons/eye-off.svg", include_bytes!("../assets/icons/eye-off.svg")),
     ("icons/tracker-anilist-color.svg", include_bytes!("../assets/icons/tracker-anilist-color.svg")),
     ("icons/tracker-kitsu-color.svg", include_bytes!("../assets/icons/tracker-kitsu-color.svg")),
     ("icons/tracker-mangabaka-color.png", include_bytes!("../assets/icons/tracker-mangabaka-color.png")),
@@ -582,6 +588,7 @@ struct Root {
     /// The extension whose sidebar row was right-clicked, and where
     pin_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
     side_moves: sidebar::Reflow,
+    side_scroll: gpui::ScrollHandle,
     /// Extension icons shown in the sidebar.
     icons: covers::Covers,
     focus: gpui::FocusHandle,
@@ -647,7 +654,7 @@ impl Root {
             }
         })
         .detach();
-        let mut root = Root { cache, store, registry, tab, library, browse, global, catalog: None, history: None, saved: None, settings: None, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, pin_menu: None, side_moves: Default::default(), icons: Default::default(), focus, _subs: subs };
+        let mut root = Root { cache, store, registry, tab, library, browse, global, catalog: None, history: None, saved: None, settings: None, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, pin_menu: None, side_moves: Default::default(), side_scroll: Default::default(), icons: Default::default(), focus, _subs: subs };
         // Start the same way tabs switch, so each screen's events are heard
         root.show(tab, window, cx);
         root

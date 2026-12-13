@@ -69,6 +69,8 @@ pub struct Catalog {
     top_langs: Vec<String>,
     built_list: Option<(u64, String, Option<String>, bool)>,
     moves: crate::sidebar::Reflow,
+    local_scroll: gpui::ScrollHandle,
+    repos_scroll: gpui::ScrollHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -100,6 +102,8 @@ impl Catalog {
             cx.subscribe(&repo_input, |this, _, _: &InputEvent, cx| this.add_repo(cx)),
         ];
         Catalog {
+            local_scroll: Default::default(),
+            repos_scroll: Default::default(),
             registry,
             store,
             cache,
@@ -280,7 +284,8 @@ impl Catalog {
                             cx.notify();
                         }))),
                 )
-                .child(div().id("local-scroll").flex_1().min_h_0().overflow_y_scroll().px(u(24.)).pb(u(24.)).children(rows).when(one, |d| d.child(div().py(u(14.)).child(self.icon_input.clone()))))
+                .child(div().id("local-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.local_scroll).px(u(24.)).pb(u(24.)).children(rows).when(one, |d| d.child(div().py(u(14.)).child(self.icon_input.clone()))))
+                .child(crate::scrollbar(self.local_scroll.clone()))
                 .child(
                     div()
                         .px(u(24.))
@@ -813,14 +818,21 @@ impl Render for Catalog {
             items.extend((0..self.available.len().div_ceil(self.cols)).map(Item::Row));
         }
         if items.len() != self.list.item_count() {
-            self.list.reset(items.len());
+            self.list.reset_with_uniform_height(items.len(), u(80.));
         }
         self.items = items;
         let this = cx.entity();
         let on_repos = self.tabs.selected == 1;
 
         let body = if on_repos {
-            div().id("repos-scroll").flex_1().min_h_0().overflow_y_scroll().child(self.repos(cx)).into_any_element()
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(div().id("repos-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.repos_scroll).child(self.repos(cx)))
+                .child(crate::scrollbar(self.repos_scroll.clone()))
+                .into_any_element()
         } else {
             div()
                 .flex_1()
@@ -856,7 +868,8 @@ impl Render for Catalog {
                     div()
                         .flex_1()
                         .min_h_0()
-                        .child(list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full()),
+                        .child(list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
+                        .child(crate::scrollbar(self.list.clone())),
                 )
                 .into_any_element()
         };
