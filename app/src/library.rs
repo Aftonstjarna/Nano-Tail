@@ -71,9 +71,18 @@ impl Sort {
         match self {
             Sort::LastRead => "Last read",
             Sort::LatestChapter => "Latest chapter",
-            Sort::MostNew => "Most new chapters",
+            Sort::MostNew => "New chapters",
             Sort::Unread => "Unread count",
             Sort::Title => "Title",
+        }
+    }
+
+    /// The normal order's name, then the reversed one.
+    fn directions(self) -> [&'static str; 2] {
+        match self {
+            Sort::LastRead | Sort::LatestChapter => ["Newest first ↓", "Oldest first ↑"],
+            Sort::MostNew | Sort::Unread => ["Most first ↓", "Fewest first ↑"],
+            Sort::Title => ["A–Z ↑", "Z–A ↓"],
         }
     }
 
@@ -114,6 +123,7 @@ pub struct Library {
     checked: bool,
     filter: Filter,
     sort: Sort,
+    reversed: bool,
     as_list: bool,
     relayout: bool,
     filter_switch: Segmented,
@@ -140,7 +150,7 @@ pub struct Library {
     data_gen: u64,
     stats: Vec<crate::store::Stats>,
     built_data: Option<(u64, bool)>,
-    built_view: Option<(Option<i64>, Filter, Sort)>,
+    built_view: Option<(Option<i64>, Filter, Sort, bool)>,
     unread_total: usize,
     fresh_total: usize,
     _subs: Vec<Subscription>,
@@ -298,6 +308,7 @@ impl Library {
             checked: false,
             filter: Filter::All,
             sort: Sort::LastRead,
+            reversed: false,
             // NANO_LIBRARY=list starts in the list view (for testing).
             as_list,
             relayout: false,
@@ -691,7 +702,7 @@ impl Library {
                 cx.notify();
             })))
             .child(
-                div().ml_auto().flex().flex_wrap().gap(u(10.)).child(self.sort_menu(cx)).child(self.layout_switch.render("layout", cx.listener(|this, i: &usize, _, cx| {
+                div().ml_auto().flex().flex_wrap().gap(u(10.)).child(div().flex().gap(u(6.)).child(self.direction_button(cx)).child(self.sort_menu(cx))).child(self.layout_switch.render("layout", cx.listener(|this, i: &usize, _, cx| {
                     this.layout_switch.pick(*i);
                     this.as_list = *i == 1;
                     this.relayout = true;
@@ -701,12 +712,36 @@ impl Library {
             .into_any_element()
     }
 
+    fn direction_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("sort-direction")
+            .h(u(40.))
+            .w(u(130.))
+            .flex_none()
+            .rounded(u(20.))
+            .border_1()
+            .border_color(rgb(LINE))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(SURFACE)))
+            .text_size(u(13.))
+            .text_color(rgb(crate::BODY))
+            .child(self.sort.directions()[usize::from(self.reversed)])
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.reversed = !this.reversed;
+                this.relayout = true;
+                cx.notify();
+            }))
+    }
+
     fn sort_menu(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let open = self.sort_open;
         let button = div()
             .id("sort")
             .h(u(40.))
-            .w(u(200.))
+            .w(u(146.))
             .px(u(16.))
             .rounded(u(20.))
             .border_1()
@@ -746,6 +781,8 @@ impl Library {
                 .hover(|d| d.bg(rgb(crate::HOVER)).text_color(rgb(if on { ACCENT_TEXT } else { TEXT })))
                 .child(sort.label())
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    // A different sort starts in its normal order
+                    this.reversed &= this.sort == sort;
                     this.sort = sort;
                     this.sort_open = false;
                     this.relayout = true;
@@ -755,7 +792,7 @@ impl Library {
         let panel = div()
             .id("sort-menu")
             .mt(u(6.))
-            .w(u(200.))
+            .w(u(146.))
             .p(u(5.))
             .rounded(u(10.))
             .border_1()
@@ -1068,7 +1105,7 @@ impl Render for Library {
             self.built_data = Some(data_key);
             self.built_view = None;
         }
-        let view_key = (self.category, self.filter, self.sort);
+        let view_key = (self.category, self.filter, self.sort, self.reversed);
         if self.built_view != Some(view_key) {
             let labels: Vec<String> = std::iter::once("All".to_string()).chain(self.shelves.iter().map(|c| c.name.clone())).collect();
             let at = self.category.and_then(|id| self.shelves.iter().position(|c| c.id == id)).map_or(0, |p| p + 1);
@@ -1081,13 +1118,21 @@ impl Render for Library {
                     Filter::Done => self.stats[i].caught_up,
                 })
                 .collect();
+            let latest = |i: usize| self.series[i].chapters.iter().filter_map(|c| c["dateUpload"].as_i64()).max().unwrap_or(0);
             match self.sort {
                 Sort::LastRead => {}
                 // Series from sources that give no dates go last
-                Sort::LatestChapter => shown.sort_by_cached_key(|&i| std::cmp::Reverse(self.series[i].chapters.iter().filter_map(|c| c["dateUpload"].as_i64()).max().unwrap_or(0))),
+                Sort::LatestChapter => shown.sort_by_cached_key(|&i| std::cmp::Reverse(latest(i))),
                 Sort::MostNew => shown.sort_by_key(|&i| std::cmp::Reverse(self.stats[i].unread)),
                 Sort::Unread => shown.sort_by_key(|&i| std::cmp::Reverse(self.stats[i].not_read)),
                 Sort::Title => shown.sort_by_cached_key(|&i| self.series[i].title().to_lowercase()),
+            }
+            if self.reversed {
+                shown.reverse();
+                // Undated series stay last either way
+                if self.sort == Sort::LatestChapter {
+                    shown.sort_by_cached_key(|&i| latest(i) <= 0);
+                }
             }
             self.shown = shown;
             self.built_view = Some(view_key);
