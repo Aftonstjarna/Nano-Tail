@@ -5,7 +5,7 @@ use crate::store::{Store, SyncStatus};
 use crate::{ACCENT, ACCENT_TEXT, BG, BORDER, FAINT, HOVER, LINE, MUTED, PANEL_BG, RULE, SURFACE, TEXT, fonts, heading, u};
 use gpui::{
     Animation, AnimationExt, AnyElement, AppContext, Context, DragMoveEvent, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, rgb,
+    ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, img, prelude::FluentBuilder, rgb,
     uniform_list,
 };
 use std::time::{Duration, Instant};
@@ -24,6 +24,8 @@ const PAGES: [(&str, &str, &str); 6] = [
     ("Accounts & sync", "Manage manga trackers, cross-device sync and library backups.", "同期"),
     ("Advanced", "Updates, Cloudflare checks and extension memory.", "詳細"),
 ];
+const OK: u32 = 0x6FBF73;
+const BUSY: u32 = 0xC9A24B;
 
 struct DraggedCategory(i64);
 
@@ -130,8 +132,9 @@ impl Settings {
             input
         };
         let cfg = store.read(cx).sync_config().clone();
-        let sync_host = field("Server, e.g. http://192.168.0.3:8282", &cfg.host, cx);
-        let sync_key = field("API key", &cfg.key, cx);
+        let sync_host = field("http://192.168.0.3:8282", &cfg.host, cx);
+        let sync_key = field("Enter API key", &cfg.key, cx);
+        sync_key.update(cx, |i, _| i.secret = true);
         let url = store.read(cx).solver_url().to_string();
         let solver = plain("Optional, e.g. http://192.168.0.5:8191", &url, cx);
         // The field has no change event, so save it whenever it redraws.
@@ -839,106 +842,97 @@ impl Render for Settings {
             .child(label("Extension memory", "How much memory extensions can use.").when(restart, |d| d.child(div().text_size(u(13.)).text_color(rgb(ACCENT_TEXT)).child("Restart Nano to apply"))))
             .child(div().flex_none().flex().gap(u(6.)).children(heap_chips));
 
-        let (sync_label, sync_failed) = match &self.store.read(cx).sync_status {
-            SyncStatus::Idle => (if self.store.read(cx).sync_config().key.is_empty() { "Not set up".to_string() } else { "Not synced yet".into() }, false),
-            SyncStatus::Syncing => ("Syncing…".into(), false),
-            SyncStatus::Done(at) => (format!("Synced {}", crate::store::ago(*at, crate::store::now_ms())), false),
-            SyncStatus::Failed(e) => (e.clone(), true),
+        let data = self.store.read(cx);
+        let (sync_label, sync_dot) = match &data.sync_status {
+            SyncStatus::Idle if data.sync_config().key.is_empty() => ("Not set up".to_string(), FAINT),
+            SyncStatus::Idle => ("Not synced yet".into(), FAINT),
+            SyncStatus::Syncing => ("Syncing…".into(), BUSY),
+            SyncStatus::Done(at) => (format!("Synced {}", crate::store::ago(*at, crate::store::now_ms())), OK),
+            SyncStatus::Failed(e) => (e.clone(), ACCENT),
         };
+        let hidden = self.sync_key.read(cx).secret;
+        let eye = div()
+            .id("sync-key-eye")
+            .flex_none()
+            .size(u(34.))
+            .rounded(u(8.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(HOVER)))
+            .child(gpui::svg().path(if hidden { "icons/eye.svg" } else { "icons/eye-off.svg" }).size(u(16.)).text_color(rgb(MUTED)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.sync_key.update(cx, |i, cx| {
+                    i.secret = !i.secret;
+                    cx.notify();
+                })
+            }));
+        let named = |name: &'static str| div().flex_1().min_w_0().flex().flex_col().gap(u(6.)).child(div().text_size(u(13.)).font_weight(FontWeight::MEDIUM).child(name));
         let sync = div()
             .w_full()
-            .py(u(14.))
-            .border_b_1()
-            .border_color(rgb(RULE))
+            .py(u(16.))
             .flex()
             .flex_col()
-            .gap(u(10.))
+            .gap(u(14.))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_4()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(u(4.))
-                            .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("SyncYomi"))
-                            .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(
-                                "Syncs library and progress. Use the same server and API key as on your phone.",
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .max_w(u(320.))
-                            .truncate()
-                            .font_family(crate::fonts::mono())
-                            .text_size(u(12.))
-                            .text_color(rgb(if sync_failed { ACCENT_TEXT } else { FAINT }))
-                            .child(sync_label),
-                    ),
+                    .gap(u(12.))
+                    .child(tile("icons/refresh.svg", 18.))
+                    .child(label("SyncYomi", "Syncs library and progress. Use the same server and API key as on your phone."))
+                    .child(status(sync_label, sync_dot)),
             )
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap(u(10.))
-                    .child(div().flex_1().min_w_0().child(self.sync_host.clone()))
-                    .child(div().w(u(300.)).child(self.sync_key.clone()))
-                    .child(small_button("sync-now", "Sync now", true).on_click(cx.listener(|this, _, _, cx| this.sync_now(cx)))),
+                    .items_end()
+                    .gap(u(12.))
+                    .child(named("Server URL").child(self.sync_host.clone()))
+                    .child(named("API key").child(div().flex().items_center().gap(u(6.)).child(div().flex_1().min_w_0().child(self.sync_key.clone())).child(eye)))
+                    .child(action("sync-now", "icons/refresh.svg", "Sync now", true).h(u(40.)).on_click(cx.listener(|this, _, _, cx| this.sync_now(cx)))),
             );
 
         let backup = div()
             .w_full()
             .py(u(14.))
-            .border_b_1()
-            .border_color(rgb(RULE))
             .flex()
             .items_center()
-            .gap_4()
+            .gap(u(12.))
+            .child(tile("icons/archive.svg", 18.))
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(u(4.))
-                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Backup"))
-                    .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(
-                        "Library, categories, progress and tracking as a Mihon .tachibk file.",
-                    ))
+                label("Backup", "Library, categories, progress and tracking as a Mihon .tachibk file.")
                     .when(!self.backup_note.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(ACCENT_TEXT)).child(self.backup_note.clone()))),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .gap(u(6.))
-                    .child(small_button("backup-export", "Export", false).on_click(cx.listener(|this, _, _, cx| this.export_backup(cx))))
-                    .child(small_button("backup-import", "Import", false).on_click(cx.listener(|this, _, _, cx| this.import_backup(cx)))),
-            );
+            .child(action("backup-export", "icons/upload.svg", "Export", false).on_click(cx.listener(|this, _, _, cx| this.export_backup(cx))))
+            .child(action("backup-import", "icons/download.svg", "Import", false).on_click(cx.listener(|this, _, _, cx| this.import_backup(cx))));
 
         let trackers = crate::track::TRACKERS.into_iter().filter(|t| crate::track::configured(*t)).map(|tracker| {
             let user = self.store.read(cx).login(tracker).map(|l| l.user.clone());
             let waiting = self.signing_in == Some(tracker);
-            let note = match &user {
-                Some(name) => format!("Signed in as {name}"),
-                None if waiting && crate::track::uses_password(tracker) => "Signing in…".into(),
-                None if waiting => "Waiting for the browser…".into(),
-                None => "Not signed in".into(),
+            let (note, dot) = match &user {
+                Some(name) => (format!("Signed in as {name}"), OK),
+                None if waiting && crate::track::uses_password(tracker) => ("Signing in…".into(), BUSY),
+                None if waiting => ("Waiting for the browser…".into(), BUSY),
+                None => ("Not signed in".to_string(), FAINT),
+            };
+            let (plain, colour) = crate::track::icons(tracker);
+            let logo = match &user {
+                Some(_) => img(colour).flex_none().size(u(34.)).rounded(u(8.)).into_any_element(),
+                // The plain art is black, so the SVGs are tinted grey here.
+                None if plain.ends_with(".svg") => tile(plain, 24.).into_any_element(),
+                None => img(plain).flex_none().size(u(34.)).rounded(u(8.)).into_any_element(),
             };
             let button = match user {
-                Some(_) => small_button(("tracker-out", tracker as usize), "Sign out", false).on_click(cx.listener(move |this, _, _, cx| {
+                Some(_) => action(("tracker-out", tracker as usize), "", "Sign out", false).on_click(cx.listener(move |this, _, _, cx| {
                     let old = this.store.read(cx).login(tracker).cloned();
                     this.store.update(cx, |s, cx| s.set_login(tracker, None, cx));
                     if let Some(login) = old {
                         std::thread::spawn(move || crate::track::revoke(tracker, &login));
                     }
                 })),
-                None => small_button(("tracker-in", tracker as usize), "Sign in", true).on_click(cx.listener(move |this, _, window, cx| {
+                None => action(("tracker-in", tracker as usize), "", "Sign in", false).on_click(cx.listener(move |this, _, window, cx| {
                     if crate::track::uses_password(tracker) {
                         this.login_open = Some(tracker);
                         this.track_note.clear();
@@ -969,30 +963,28 @@ impl Render for Settings {
                     })))
             });
             div()
-                .border_b_1()
-                .border_color(rgb(RULE))
+                .w_full()
                 .child(
                     div()
                         .py(u(12.))
                         .flex()
                         .items_center()
-                        .gap_4()
-                        .child(div().flex_1().min_w_0().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child(crate::track::name(tracker)))
-                        .child(div().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(FAINT)).child(note))
+                        .gap(u(12.))
+                        .child(logo)
+                        .child(label(crate::track::name(tracker), ""))
+                        .child(status(note, dot))
                         .child(button),
                 )
                 .children(form)
+                .into_any_element()
         });
+
         let tracking = div()
-            .w_full()
-            .pb(u(14.))
-            .border_b_1()
-            .border_color(rgb(RULE))
-            .children(trackers)
-            .when(!self.track_note.is_empty(), |d| d.child(div().pt(u(10.)).text_size(u(13.)).text_color(rgb(ACCENT_TEXT)).child(self.track_note.clone())))
-            .child(div().pt(u(10.)).text_size(u(13.)).text_color(rgb(MUTED)).child(
-                "Link a series from its page under Tracking. Chapters you read in Nano then count on your list there.",
-            ));
+            .flex()
+            .flex_col()
+            .gap(u(10.))
+            .child(card(trackers.collect()))
+            .when(!self.track_note.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(ACCENT_TEXT)).child(self.track_note.clone())));
 
         let solver = div()
             .w_full()
@@ -1023,7 +1015,11 @@ impl Render for Settings {
                 section("Downloads", "", many(vec![downloads, location, kind, badge])),
                 section("Storage", "", many(vec![storage, pages])),
             ],
-            4 => vec![tracking, sync, backup],
+            4 => vec![
+                section("Tracking services", "Link a series from its page under Tracking. Chapters you read in Nano then count on your list there.", tracking),
+                div().w_full().child(one(sync)),
+                div().w_full().child(one(backup)),
+            ],
             _ => crate::update::current()
                 .is_some()
                 .then(|| section("Updates", "", card(updates)))
@@ -1110,6 +1106,30 @@ fn section(title: &'static str, note: &'static str, body: gpui::Div) -> gpui::Di
         .child(div().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).child(title))
         .when(!note.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(note)));
     div().w_full().flex().flex_col().gap(u(10.)).child(head).child(body)
+}
+
+fn tile(icon: &'static str, size: f32) -> gpui::Div {
+    let icon = gpui::svg().path(icon).size(u(size)).text_color(rgb(MUTED));
+    div().flex_none().size(u(34.)).rounded(u(8.)).bg(rgb(SURFACE)).flex().items_center().justify_center().child(icon)
+}
+
+/// A dot and a few words saying where things stand.
+fn status(text: impl Into<SharedString>, dot: u32) -> gpui::Div {
+    div()
+        .min_w_0()
+        .max_w(u(320.))
+        .h(u(24.))
+        .px(u(10.))
+        .rounded(u(12.))
+        .border_1()
+        .border_color(rgb(LINE))
+        .flex()
+        .items_center()
+        .gap(u(6.))
+        .text_size(u(12.))
+        .text_color(rgb(MUTED))
+        .child(div().flex_none().size(u(6.)).rounded(u(3.)).bg(rgb(dot)))
+        .child(div().min_w_0().truncate().child(text.into()))
 }
 
 /// A squared-off button for doing something, unlike the round ones that pick a value.
