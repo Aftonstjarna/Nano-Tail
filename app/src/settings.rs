@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::cell::Cell;
 
 const PAD: f32 = 40.;
-const ROW_H: f32 = 52.;
+const ROW_H: f32 = 44.;
 const SLIDE_MS: u64 = 220;
 /// Each page's name, what it's for and its kanji.
 const PAGES: [(&str, &str, &str); 6] = [
@@ -38,6 +38,7 @@ impl Render for CategoryDragPreview {
             .px(u(12.))
             .flex()
             .items_center()
+            .gap(u(12.))
             .rounded(u(10.))
             .bg(rgb(SURFACE))
             .border_1()
@@ -46,6 +47,7 @@ impl Render for CategoryDragPreview {
             .font_family(fonts::sans())
             .text_size(u(14.))
             .text_color(rgb(TEXT))
+            .child(crate::sidebar::grip(1.))
             .child(self.0.clone())
             .with_animation(
                 "category-lift",
@@ -439,12 +441,14 @@ impl Render for Settings {
                 .size_full()
                 .flex()
                 .items_center()
-                .gap_4()
+                .gap(u(12.))
                 .border_b_1()
                 .border_color(rgb(RULE))
+                .text_size(u(14.))
                 .cursor(gpui::CursorStyle::OpenHand)
                 // The slot the held row came from stays open and faint
                 .when(held == Some(i), |d| d.opacity(0.3))
+                .child(crate::sidebar::grip(1.))
                 .child(div().flex_1().min_w_0().truncate().child(name))
                 .child(
                     small_button(("delete-category", id as usize), "Delete", false).on_click(cx.listener(move |this, _, _, cx| {

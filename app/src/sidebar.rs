@@ -85,14 +85,14 @@ impl Reflow {
     }
 }
 
-fn grip() -> impl IntoElement {
+pub(crate) fn grip(rest: f32) -> impl IntoElement {
     let dots = || div().flex().flex_col().gap(u(2.)).children((0..3).map(|_| div().size(u(2.)).rounded(u(1.)).bg(rgb(FAINT))));
     div()
         .flex_none()
         .flex()
         .gap(u(2.))
         .cursor(gpui::CursorStyle::OpenHand)
-        .opacity(0.35)
+        .opacity(rest)
         .group_hover("source-row", |s| s.opacity(1.))
         .child(dots())
         .child(dots())
@@ -229,7 +229,7 @@ impl Root {
                 let (pin, pkg) = (pins.contains(&s.pkg), s.pkg.clone());
                 item(SharedString::from(format!("side-{}", s.id)), short, name.clone(), on, narrow)
                     .group("source-row")
-                    .when(!narrow, |d| d.child(grip()))
+                    .when(!narrow, |d| d.child(grip(0.35)))
                     .on_drag(Dragged(grab, pin), move |_, _, _, cx| cx.new(|_| Tip(name.clone())))
                     .drag_over::<Dragged>(move |d, from, _, _| {
                         let at = |id: &str| line.iter().position(|i| i == id);
