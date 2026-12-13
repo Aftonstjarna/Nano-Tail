@@ -4,7 +4,7 @@ use crate::store::{Category, Progress, Series, Store, Track, category_id_from_or
 use gpui::{App, Entity};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -481,7 +481,7 @@ fn outgoing_since(
             )
         });
         // Only an explicit unread here clears a read from the phone.
-        let unread_here = s.marks.get(url) == Some(&false);
+        let unread_here = s.marks.get(url) == Some(&false) || (!read[i] && old.is_some_and(|o| o.marks.get(url) == Some(&true)));
         let send_read = (read[i] && !was_read) || (unread_here && was_read);
         let bookmarked = s.bookmarks.contains(url);
         let page_now = p.map_or(0, |p| p.page as i64);
@@ -617,8 +617,11 @@ fn incoming_from(
         None => return None,
     };
     let mut raw = raw.unwrap_or_default();
-    raw.update(m);
     let s = &mut series[ix];
+    let synced = if v1 { s.sync1.is_some() } else { s.sync.is_some() };
+    let had = |field| -> HashSet<String> { raw.chapters.iter().filter(|(_, c)| synced && c.bool(field) == Some(true)).map(|(url, _)| url.clone()).collect() };
+    let (had_read, had_bookmark) = (had(C_READ), had(C_BOOKMARK));
+    raw.update(m);
     if s.chapters.is_empty() {
         let mut list: Vec<&Msg> = raw.chapters.values().collect();
         list.sort_by_key(|c| c.int(C_ORDER));
@@ -650,7 +653,7 @@ fn incoming_from(
             at: h.int(H_READ_AT),
         }
     });
-    // Read flags and bookmarks from other devices. Absence never clears one, like the rest of sync.
+    // Mihon leaves false fields out.
     let visible = s.visible();
     let derived = s.read_flags(&visible);
     let mut read_by_url: HashMap<&str, bool> = HashMap::with_capacity(visible.len());
@@ -661,18 +664,19 @@ fn incoming_from(
     }
     for c in m.all(M_CHAPTERS).filter_map(Msg::parse) {
         let url = c.str(C_URL);
-        if c.bool(C_BOOKMARK) == Some(true) {
+        let (read, bookmark) = (c.bool(C_READ), c.bool(C_BOOKMARK));
+        if bookmark == Some(true) {
             s.bookmarks.insert(url.clone());
-        } else if c.bool(C_BOOKMARK) == Some(false) {
+        } else if bookmark == Some(false) || had_bookmark.contains(&url) {
             s.bookmarks.remove(&url);
         }
         let read_here = read_by_url.get(url.as_str()).copied();
-        match c.bool(C_READ) {
+        match read {
             Some(true) if read_here != Some(true) => {
                 s.marks.insert(url.clone(), true);
                 s.chapter_progress.remove(&url);
             }
-            Some(false) if s.marks.get(&url) == Some(&true) => {
+            None | Some(false) if s.marks.get(&url) == Some(&true) && (read.is_some() || had_read.contains(&url)) => {
                 s.marks.remove(&url);
                 s.chapter_progress.remove(&url);
             }
@@ -798,6 +802,14 @@ fn gzip(b: &[u8]) -> Result<Vec<u8>, String> {
     gz.finish().map_err(|e| e.to_string())
 }
 
+/// A merge and what it marks as sent.
+struct Upload {
+    body: Msg,
+    sent: Vec<Sent>,
+    categories: Vec<Category>,
+    deleted: Vec<i64>,
+}
+
 struct Reply {
     mangas: Vec<Msg>,
     categories: Vec<crate::store::Category>,
@@ -837,19 +849,23 @@ fn snapshot(cfg: &Config, cursor: i64) -> Result<Option<Reply>, String> {
     decode(bytes, cursor, false).map(Some)
 }
 
-fn merge(cfg: &Config, body: &Msg, full: bool) -> Result<Reply, String> {
+fn merge(cfg: &Config, body: &Msg, full: bool, deleted: &[i64]) -> Result<Reply, String> {
     let gz = gzip(&body.encode())?;
     let host = cfg.host.trim().trim_end_matches('/');
-    let mut res = ureq::post(format!("{host}/api/sync/v2/merge"))
+    let mut req = ureq::post(format!("{host}/api/sync/v2/merge"))
         .header("X-API-Token", cfg.key.trim())
         .header("X-Device-ID", &cfg.device_id)
         .header("X-Device-Name", "Nano")
         .header("X-Sync-Cursor", if full { "0".into() } else { cfg.cursor.to_string() })
         .header("X-Sync-Full", if full { "true" } else { "false" })
+        // Lets an empty list clear a series' categories.
+        .header("X-Sync-Known-Fields", "manga=1-17,19-536870911")
         .header("Content-Type", "application/octet-stream")
-        .header("Content-Encoding", "gzip")
-        .send(&gz[..])
-        .map_err(status_error)?;
+        .header("Content-Encoding", "gzip");
+    if !deleted.is_empty() {
+        req = req.header("X-Sync-Deleted-Categories", deleted.iter().map(i64::to_string).collect::<Vec<_>>().join(","));
+    }
+    let mut res = req.send(&gz[..]).map_err(status_error)?;
     let header = |k: &str| res.headers().get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
     let cursor = header("X-Sync-Cursor").and_then(|v| v.parse().ok()).ok_or("The server sent no sync cursor")?;
     let full_requested = header("X-Sync-Full-Requested").is_some_and(|v| v.eq_ignore_ascii_case("true"));
@@ -905,9 +921,9 @@ fn v1_put(cfg: &Config, body: &Msg, etag: &str) -> Result<Option<String>, String
 
 /// Keeps the old whole-library file in step too, if the server has one.
 async fn v1_pass(store: &Entity<Store>, cfg: &mut Config, cx: &mut gpui::AsyncApp) -> Result<usize, String> {
-    let dirty = store.read_with(cx, |s, _| s.sync_dirty_v1());
-    // With changes to send, fetch the file itself.
-    let etag = if dirty { String::new() } else { cfg.v1_etag.clone() };
+    let fetch = store.read_with(cx, |s, _| s.sync_dirty_v1() || !s.sync_dir().join("v1").exists());
+    // Changes or no copy yet, so fetch it.
+    let etag = if fetch { String::new() } else { cfg.v1_etag.clone() };
     let c = cfg.clone();
     enum V1Parsed {
         Skip,
@@ -930,8 +946,9 @@ async fn v1_pass(store: &Entity<Store>, cfg: &mut Config, cx: &mut gpui::AsyncAp
     let V1Parsed::Got { bytes, tag, remote, reply } = parsed else { return Ok(0) };
     let taken = store.update(cx, |s, cx| s.apply_v1(&reply, cx));
     cfg.v1_etag = tag.clone();
-    let (body, sent) = store.read_with(cx, |s, _| s.v1_outgoing(&remote));
-    if sent.is_empty() {
+    let (mut body, sent) = store.read_with(cx, |s, _| s.v1_outgoing(&remote));
+    let repaired = fill_library_ids(&mut body);
+    if sent.is_empty() && !repaired {
         store.update(cx, |s, cx| s.set_v1_etag(tag, cx));
         return Ok(taken);
     }
@@ -967,24 +984,31 @@ pub fn run(store: Entity<Store>, cx: &mut App) {
         let mut cfg = cfg;
         let result: Result<usize, String> = async {
             let mut taken = 0;
+            // No cursor means send everything.
+            let full = cfg.cursor == 0;
             let dirty = store.read_with(cx, |s, _| s.sync_dirty());
-            if cfg.cursor == 0 || !dirty {
+            if full || !dirty {
                 let (c, cursor) = (cfg.clone(), cfg.cursor);
                 if let Some(reply) = cx.background_executor().spawn(async move { snapshot(&c, cursor) }).await? {
                     cfg.cursor = reply.cursor;
-                    taken = store.update(cx, |s, cx| s.apply_sync(&reply, reply.cursor, cx));
+                    taken = store.update(cx, |s, cx| s.apply_sync(&reply, reply.cursor, None, cx));
                 }
             }
-            if store.read_with(cx, |s, _| s.sync_dirty()) {
-                let (body, sent, categories) = store.read_with(cx, |s, _| s.sync_outgoing());
-                let reply = cx.background_executor().spawn({ let cfg = cfg.clone(); async move { merge(&cfg, &body, false) } }).await?;
+            if full || store.read_with(cx, |s, _| s.sync_dirty()) {
+                let Upload { body, sent, categories, deleted } = store.read_with(cx, |s, _| s.sync_outgoing(full));
+                let reply = cx.background_executor().spawn({ let (cfg, deleted) = (cfg.clone(), deleted.clone()); async move { merge(&cfg, &body, full, &deleted) } }).await?;
                 taken += store.update(cx, |s, cx| {
                     s.mark_synced(sent, cx);
-                    s.take_categories(reply.categories.clone(), categories);
-                    s.apply_sync(&reply, if reply.full_requested { 0 } else { reply.cursor }, cx)
+                    s.categories_sent(&categories, &deleted);
+                    s.apply_sync(&reply, if reply.full_requested { 0 } else { reply.cursor }, Some(&categories), cx)
                 });
             }
-            Ok(taken + v1_pass(&store, &mut cfg, cx).await?)
+            // The old file can't fail the sync.
+            taken += v1_pass(&store, &mut cfg, cx).await.unwrap_or_else(|e| {
+                eprintln!("sync: old library file: {e}");
+                0
+            });
+            Ok(taken)
         }
         .await;
         if store.update(cx, |s, cx| s.finish_sync(result, cx)) {
@@ -1001,6 +1025,21 @@ fn put_sources(body: &mut Msg, sources: HashMap<String, String>) {
         src.set_int(2, id.parse::<u64>().unwrap_or(0) as i64);
         body.push(B_SOURCES, &src);
     }
+}
+
+/// The series as the server last had it.
+fn whole(raw: &Raw, s: &Series) -> Msg {
+    let mut m = raw.manga.clone();
+    for c in raw.chapters.values() {
+        m.push(M_CHAPTERS, c);
+    }
+    if let Some(p) = &s.progress {
+        let mut h = Msg::default();
+        h.set_str(H_URL, &p.chapter_url);
+        h.set_int(H_READ_AT, p.at);
+        m.push(M_HISTORY, &h);
+    }
+    m
 }
 
 fn category_msg(c: &crate::store::Category, version: i64) -> Msg {
@@ -1146,6 +1185,27 @@ pub struct Sent {
     raw: Raw,
 }
 
+fn fill_library_ids(body: &mut Msg) -> bool {
+    let mut filled = false;
+    for (n, v) in &mut body.0 {
+        let (&mut B_MANGA, Val::Bytes(b)) = (n, v) else { continue };
+        let Some(mut manga) = Msg::parse(b) else { continue };
+        let mut changed = false;
+        for (n, v) in &mut manga.0 {
+            let (&mut M_TRACKING, Val::Bytes(t)) = (n, v) else { continue };
+            let Some(mut track) = Msg::parse(t).filter(|t| t.get(T_LIBRARY_ID).is_none()) else { continue };
+            track.set_int(T_LIBRARY_ID, 0);
+            *t = track.encode();
+            changed = true;
+        }
+        if changed {
+            *b = manga.encode();
+            filled = true;
+        }
+    }
+    filled
+}
+
 /// The old file with our changes laid into it.
 fn v1_merge(series: &[Series], remote: &Msg, now: i64, categories: &[Category]) -> (Msg, Vec<Sent>) {
     let mut body = remote.clone();
@@ -1202,34 +1262,44 @@ fn v1_merge(series: &[Series], remote: &Msg, now: i64, categories: &[Category]) 
 impl Store {
     fn sync_dirty(&self) -> bool {
         let categories = self.categories();
-        self.categories_changed() || self.all_series().iter().any(|s| dirty(s, &categories))
+        self.categories_changed() || !self.deleted_category_uids().is_empty() || self.all_series().iter().any(|s| dirty(s, &categories))
     }
 
     fn sync_dir(&self) -> PathBuf {
         self.dir().join("sync")
     }
 
-    fn sync_outgoing(&self) -> (Msg, Vec<Sent>, bool) {
+    /// `full` includes unchanged series too.
+    fn sync_outgoing(&self, full: bool) -> Upload {
         let (now, dir) = (now_ms(), self.sync_dir());
         let mut body = Msg::default();
         let mut sent = vec![];
         let mut sources: HashMap<String, String> = HashMap::new();
         let categories = self.categories();
-        for s in self.all_series().iter().filter(|s| dirty(s, &categories)) {
+        for s in self.all_series() {
+            let changed = dirty(s, &categories);
+            if !changed && !full {
+                continue;
+            }
             let raw = s.sync.as_ref().and_then(|_| Raw::load(&dir, &s.source, s.url()));
-            let (m, raw) = outgoing(s, raw, now, &categories);
-            body.push(B_MANGA, &m);
+            let (m, raw) = match (changed, raw) {
+                (true, raw) => outgoing(s, raw, now, &categories),
+                (false, Some(raw)) => (Msg::default(), raw),
+                (false, None) => continue,
+            };
+            body.push(B_MANGA, &if full { whole(&raw, s) } else { m });
             sources.insert(s.source.clone(), s.source_name.clone());
-            sent.push(Sent { source: s.source.clone(), url: s.url().to_string(), snapshot: Snapshot::of(s, &categories), raw });
-        }
-        put_sources(&mut body, sources);
-        let categories = self.categories_changed();
-        if categories {
-            for c in self.categories() {
-                body.push(B_CATEGORIES, &category_msg(&c, c.version + 1));
+            if changed {
+                sent.push(Sent { source: s.source.clone(), url: s.url().to_string(), snapshot: Snapshot::of(s, &categories), raw });
             }
         }
-        (body, sent, categories)
+        put_sources(&mut body, sources);
+        // Category numbers refer to this list.
+        let changed = self.categories_changed();
+        for c in &categories {
+            body.push(B_CATEGORIES, &category_msg(c, c.version + changed as i64));
+        }
+        Upload { body, sent, categories, deleted: self.deleted_category_uids() }
     }
 
     fn sync_dirty_v1(&self) -> bool {
@@ -1242,6 +1312,10 @@ impl Store {
     }
 
     fn mark_synced_v1(&mut self, sent: Vec<Sent>, cx: &mut gpui::Context<Self>) {
+        let dir = self.sync_dir().join("v1");
+        for s in &sent {
+            s.raw.save(&dir, &s.source, &s.url);
+        }
         self.edit_series(cx, |series| {
             for x in sent {
                 if let Some(s) = series.iter_mut().find(|s| s.source == x.source && s.url() == x.url) {
@@ -1252,11 +1326,14 @@ impl Store {
     }
 
     fn apply_v1(&mut self, reply: &Reply, cx: &mut gpui::Context<Self>) -> usize {
+        let dir = self.sync_dir().join("v1");
         let mut taken = 0;
         let categories = self.categories();
         self.edit_series(cx, |series| {
             for m in &reply.mangas {
-                if merge_series(series, m, None, &reply.sources, true, &categories).is_some() {
+                let (source, url) = ((m.int(M_SOURCE) as u64).to_string(), m.str(M_URL));
+                if let Some((_, raw)) = merge_series(series, m, Raw::load(&dir, &source, &url), &reply.sources, true, &categories) {
+                    raw.save(&dir, &source, &url);
                     taken += 1;
                 }
             }
@@ -1278,8 +1355,11 @@ impl Store {
         });
     }
 
-    fn apply_sync(&mut self, reply: &Reply, cursor: i64, cx: &mut gpui::Context<Self>) -> usize {
-        self.take_categories(reply.categories.clone(), false);
+    fn apply_sync(&mut self, reply: &Reply, cursor: i64, sent: Option<&[Category]>, cx: &mut gpui::Context<Self>) -> usize {
+        // An empty server says nothing about deletions.
+        if reply.cursor != 0 {
+            self.take_categories(reply.categories.clone(), sent);
+        }
         let categories = self.categories();
         let dir = self.sync_dir();
         let mut taken = 0;
@@ -1318,6 +1398,121 @@ mod tests {
         let mut s = Series::new("7537715367149829912".into(), "Comix".into(), json!({ "url": "/m", "title": "T" }));
         s.chapters = Arc::new((0..4).rev().map(|i| json!({ "url": format!("/c{i}"), "name": format!("Ch.{i}") })).collect());
         s
+    }
+
+    #[test]
+    fn every_upload_carries_the_category_list() {
+        let dir = std::env::temp_dir().join(format!("nano-upload-categories-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cats = categories()[..3].to_vec();
+        let mut s = series();
+        s.in_library = true;
+        s.categories = vec![1];
+        s.sync = Some(Meta { sent: Snapshot::of(&s, &cats) });
+        // Only the series changed category
+        s.categories = vec![3];
+        std::fs::write(dir.join("library.json"), json!({ "series": [s], "categories": cats }).to_string()).unwrap();
+        let store = Store::load(dir.join("library.json"));
+        let body = store.sync_outgoing(false).body;
+        let manga = Msg::parse(body.all(B_MANGA).next().unwrap()).unwrap();
+        let sent: Vec<(i64, i64)> = body.all(B_CATEGORIES).filter_map(Msg::parse).map(|c| (c.int(CAT_ORDER), c.int(CAT_VERSION))).collect();
+        assert_eq!(manga.ints(M_CATEGORIES), [2]);
+        assert!(!store.categories_changed());
+        assert_eq!(sent, [(0, 1), (1, 1), (2, 1)], "all of them, at their own versions so the server keeps its copies");
+    }
+
+    #[test]
+    fn a_deleted_category_makes_a_sync_and_goes_up_by_its_uid() {
+        let dir = std::env::temp_dir().join(format!("nano-deleted-category-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("library.json"), json!({ "series": [], "categories": categories()[..1], "deleted_category_uids": [22] }).to_string()).unwrap();
+        let store = Store::load(dir.join("library.json"));
+        assert!(store.sync_dirty());
+        assert_eq!(store.sync_outgoing(false).deleted, [22]);
+    }
+
+    /// The headers `merge` sends.
+    fn merge_headers(full: bool, deleted: &[i64]) -> String {
+        use std::io::BufRead;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut reader = std::io::BufReader::new(conn.try_clone().unwrap());
+            let (mut head, mut length) = (String::new(), 0);
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
+                head.push_str(&line.to_lowercase());
+            }
+            std::io::copy(&mut reader.take(length), &mut std::io::sink()).unwrap();
+            conn.write_all(b"HTTP/1.1 200 OK\r\nX-Sync-Cursor: 7\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            head
+        });
+        let cfg = Config { host, key: "k".into(), device_id: "d".into(), ..Default::default() };
+        merge(&cfg, &Msg::default(), full, deleted).unwrap();
+        server.join().unwrap()
+    }
+
+    #[test]
+    fn a_merge_names_the_fields_it_knows_and_the_categories_deleted() {
+        let head = merge_headers(false, &[22, 33]);
+        assert!(head.contains("x-sync-deleted-categories: 22,33\r\n"), "{head}");
+        assert!(head.contains("x-sync-known-fields: manga=1-17,19-536870911\r\n"), "{head}");
+        assert!(head.contains("x-sync-full: false\r\n"), "{head}");
+        assert!(!merge_headers(false, &[]).contains("x-sync-deleted-categories"));
+    }
+
+    #[test]
+    fn a_full_merge_says_so_and_starts_from_the_beginning() {
+        let head = merge_headers(true, &[]);
+        assert!(head.contains("x-sync-full: true\r\n") && head.contains("x-sync-cursor: 0\r\n"), "{head}");
+    }
+
+    #[test]
+    fn a_full_upload_sends_the_series_the_server_may_have_lost_as_it_had_them() {
+        let dir = std::env::temp_dir().join(format!("nano-full-upload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cats = categories()[..1].to_vec();
+        let mut s = series();
+        s.in_library = true;
+        s.progress = Some(Progress { chapter_url: "/c1".into(), chapter_name: "Ch.1".into(), page: 2, pages: 9, at: 5000 });
+        s.sync = Some(Meta { sent: Snapshot::of(&s, &cats) });
+        // The server's copy
+        let mut raw = Raw { manga: new_manga(&s), chapters: HashMap::new() };
+        raw.manga.set_int(M_VERSION, 4);
+        for (url, read) in [("/c0", true), ("/c1", false)] {
+            let mut c = new_chapter(&json!({ "url": url, "name": url }), 0);
+            c.set_int(C_VERSION, 3);
+            c.set_int(C_READ, read as i64);
+            raw.chapters.insert(url.into(), c);
+        }
+        raw.save(&dir.join("sync"), &s.source, s.url());
+        std::fs::write(dir.join("library.json"), json!({ "series": [s], "categories": cats }).to_string()).unwrap();
+        let store = Store::load(dir.join("library.json"));
+
+        let delta = store.sync_outgoing(false);
+        assert_eq!(delta.body.all(B_MANGA).count(), 0, "nothing changed, so a normal sync sends nothing");
+
+        let full = store.sync_outgoing(true);
+        assert!(full.sent.is_empty(), "what was already marked as sent stays that way");
+        let manga = Msg::parse(full.body.all(B_MANGA).next().unwrap()).unwrap();
+        assert_eq!(manga.int(M_VERSION), 4);
+        let chapters: Vec<(String, i64)> = manga.all(M_CHAPTERS).filter_map(Msg::parse).map(|c| (c.str(C_URL), c.int(C_VERSION))).collect();
+        assert_eq!(chapters.len(), 2);
+        assert!(chapters.iter().all(|(_, v)| *v == 3), "at their own versions, so a server that has them newer keeps its own");
+        let history = Msg::parse(manga.all(M_HISTORY).next().unwrap()).unwrap();
+        assert_eq!((history.str(H_URL), history.int(H_READ_AT)), ("/c1".to_string(), 5000));
+        assert_eq!(full.body.all(B_CATEGORIES).count(), 1);
     }
 
     #[test]
@@ -1762,5 +1957,69 @@ mod tests {
         incoming(&mut list, &m, None, &HashMap::new(), false, &categories()).unwrap();
         assert_eq!(list[0].marks.get("/c1"), None);
         assert!(!list[0].chapter_progress.contains_key("/c1"));
+    }
+
+    fn one_chapter(read: bool, bookmark: bool) -> Msg {
+        let mut c = Msg::default();
+        c.set_str(C_URL, "/c1");
+        if read {
+            c.set_int(C_READ, 1);
+        }
+        if bookmark {
+            c.set_int(C_BOOKMARK, 1);
+        }
+        let mut m = new_manga(&series());
+        m.push(M_CHAPTERS, &c);
+        m
+    }
+
+    #[test]
+    fn unread_on_another_device_arrives_as_a_missing_flag() {
+        for v1 in [false, true] {
+            let mut list = vec![series()];
+            let (_, raw) = incoming_from(&mut list, &one_chapter(true, true), None, &HashMap::new(), false, v1, &categories()).unwrap();
+            assert_eq!(list[0].marks.get("/c1"), Some(&true));
+            incoming_from(&mut list, &one_chapter(false, false), Some(raw), &HashMap::new(), false, v1, &categories()).unwrap();
+            assert_eq!(list[0].marks.get("/c1"), None);
+            assert!(!list[0].bookmarks.contains("/c1"));
+        }
+    }
+
+    #[test]
+    fn a_read_the_server_never_had_survives() {
+        let mut s = series();
+        s.mark(&["/c1".into()], true);
+        let mut list = vec![s];
+        let (_, raw) = incoming(&mut list, &one_chapter(false, false), None, &HashMap::new(), false, &categories()).unwrap();
+        incoming(&mut list, &one_chapter(false, false), Some(raw), &HashMap::new(), false, &categories()).unwrap();
+        assert_eq!(list[0].marks.get("/c1"), Some(&true));
+    }
+
+    #[test]
+    fn a_library_id_the_server_dropped_is_put_back() {
+        let mut track = Msg::default();
+        track.set_int(T_SYNC_ID, 1);
+        let mut manga = Msg::default();
+        manga.push(M_TRACKING, &track);
+        let mut body = Msg::default();
+        body.push(B_MANGA, &manga);
+        assert!(fill_library_ids(&mut body));
+        let manga = Msg::parse(body.all(B_MANGA).next().unwrap()).unwrap();
+        let track = Msg::parse(manga.all(M_TRACKING).next().unwrap()).unwrap();
+        assert_eq!(track.get(T_LIBRARY_ID), Some(&Val::Varint(0)));
+        assert!(!fill_library_ids(&mut body));
+    }
+
+    #[test]
+    fn an_unread_taken_from_one_server_copy_goes_on_to_the_other() {
+        let mut s = series();
+        s.mark(&["/c1".into()], true);
+        let old = Snapshot::of(&s, &categories());
+        s.marks.remove("/c1");
+        let mut raw = Raw::default();
+        raw.update(&one_chapter(true, false));
+        let (out, _) = outgoing_since(&s, Some(&old), Some(raw), 1000, &categories());
+        let sent = out.all(M_CHAPTERS).filter_map(Msg::parse).find(|c| c.str(C_URL) == "/c1");
+        assert_eq!(sent.and_then(|c| c.bool(C_READ)), Some(false));
     }
 }
