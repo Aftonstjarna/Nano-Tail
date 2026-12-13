@@ -9,12 +9,13 @@
 </p>
 
 <p align="center">
-  <a href="https://discord.gg/BhgUAXHKzr"><img src="https://img.shields.io/badge/Discord-join%20the%20server-e85a3c?logo=discord&logoColor=white" alt="Discord"></a>
+  <a href="https://github.com/Aftonstjarna/Nano-Tail/releases"><img src="https://img.shields.io/badge/Releases-v0.4.0--beta.2-e85a3c" alt="Nano-Tail Releases"></a>
+  <a href="https://discord.gg/BhgUAXHKzr"><img src="https://img.shields.io/badge/Upstream%20Nano%20Discord-join%20the%20server-e85a3c?logo=discord&logoColor=white" alt="Upstream Nano Discord"></a>
 </p>
 
 Nano-Tail is a fork of [NanoYomi](https://github.com/SELECT-stupidity-FROM-discord/NanoYomi) adapted for desktop and large (15"+) touchscreen devices, inspired by [Animetail](https://github.com/Animetailapp/Animetail). It runs the same extensions as [Mihon](https://github.com/mihonapp/mihon) and Tachiyomi in a native Rust + [GPUI](https://www.gpui.rs) UI backed by a small JVM extension host.
 
-> **Branch layout:** `main` stays synced cleanly with upstream (`SELECT-stupidity-FROM-discord/NanoYomi`). Active Nano-Tail development is on the `ui-rewrite` branch.
+> **Branch layout:** `ui-rewrite` is the default branch for active Nano-Tail development. `main` stays synced cleanly as a mirror of upstream (`SELECT-stupidity-FROM-discord/NanoYomi`).
 
 > **Note:** AI coding assistance was used during development of Nano-Tail.
 
@@ -128,13 +129,18 @@ Desktop-only skips compared to Android (no equivalent needed on Linux/macOS/Wind
 
 ## Download
 
-Builds for macOS, Windows and Linux (x64 and ARM64) come from the Build workflow under the Actions tab (or local Flatpak builds). Each package bundles the extension host and a trimmed Java runtime, so you don't need to install Java separately.
+Pre-built installers and portable archives for macOS, Windows, and Linux (`x64` and `ARM64`) are published on the [Nano-Tail Releases](https://github.com/Aftonstjarna/Nano-Tail/releases) page:
+
+- **Latest pre-release:** [`v0.4.0-beta.2`](https://github.com/Aftonstjarna/Nano-Tail/releases/tag/v0.4.0-beta.2)
+- **Previous pre-release:** [`v0.4.0-beta.1`](https://github.com/Aftonstjarna/Nano-Tail/releases/tag/v0.4.0-beta.1)
+
+Each package bundles the extension host and a trimmed Java runtime, so you don't need to install Java separately.
 
 | Platform | File |
 |-------|-------|
 | macOS | `.dmg` (drag Nano-Tail to Applications) |
 | Windows | `.msi` (installs for your user without admin rights, with a Start menu entry and a desktop shortcut) |
-| Linux | `.flatpak` (`flatpak install nano-linux-x64.flatpak`) |
+| Linux | `.flatpak` (open with your software center such as Discover or GNOME Software, or see **Advanced Install** below) |
 
 The macOS app isn't signed yet. The first time, right-click it and choose Open, or run `xattr -cr /Applications/Nano.app`.
 
@@ -148,7 +154,35 @@ Each platform also has a portable download (`nano-<platform>-portable.zip`, or `
 * On Linux, the portable build uses the system's WebKitGTK 4.1 and GTK 3, and needs a distribution as new as Ubuntu 24.04. The drive must allow running programs.
 * On Windows it needs the WebView2 runtime, which Windows 10 and 11 normally include.
 
-## Building
+## Issues, Feature Requests and Contributing
+
+Bugs and feature requests specific to Nano-Tail can be filed in [GitHub Issues](https://github.com/Aftonstjarna/Nano-Tail/issues). General questions about upstream NanoYomi can go in the [upstream Nano Discord](https://discord.gg/BhgUAXHKzr) (that server is for upstream Nano, not Nano-Tail).
+
+## Disclaimer
+
+Nano-Tail isn't affiliated with Mihon, Tachiyomi, Animetail, or any extension repo. It doesn't host any content; extensions fetch it from third-party sites.
+
+## Credits
+
+* Forked from [NanoYomi](https://github.com/SELECT-stupidity-FROM-discord/NanoYomi) by `SELECT-stupidity-FROM-discord`.
+* UI direction, **Tidal Wave** / **Default** palettes, and feature inspiration from [Animetail](https://github.com/Animetailapp/Animetail) and [Mihon](https://github.com/mihonapp/mihon) (Apache-2.0).
+* Wayland `wl_touch` GPUI wiring adapted from `zed-industries/zed#64079` on top of [Chelys GPUI](https://github.com/Chelys-Bit-Perfect-Player/gpui).
+
+## License
+
+Nano-Tail (NanoYomi) is licensed under the [Mozilla Public License 2.0](./LICENSE).
+
+## Advanced Install
+
+### Linux Flatpak CLI
+
+```sh
+flatpak install nano-linux-x64.flatpak
+```
+
+Replace `x64` with `arm64` on ARM64 systems.
+
+### Building from Source
 
 Nano-Tail needs Rust (2024 edition) and JDK 17 or newer.
 
@@ -165,21 +199,3 @@ Environment variables:
 * `NANO_DATA`: directory where Nano-Tail stores its library, extensions, and caches.
 
 A build with a `portable.txt` file beside the binary (in `Contents/Resources` for a macOS app) stores them in a `data` folder instead.
-
-## Issues, Feature Requests and Contributing
-
-Bugs and feature requests specific to this fork can go in GitHub Issues here. General upstream questions are welcome on the [Nano Discord](https://discord.gg/BhgUAXHKzr).
-
-## Disclaimer
-
-Nano-Tail isn't affiliated with Mihon, Tachiyomi, Animetail, or any extension repo. It doesn't host any content; extensions fetch it from third-party sites.
-
-## Credits
-
-* Forked from [NanoYomi](https://github.com/SELECT-stupidity-FROM-discord/NanoYomi) by `SELECT-stupidity-FROM-discord`.
-* UI direction, **Tidal Wave** / **Default** palettes, and feature inspiration from [Animetail](https://github.com/Animetailapp/Animetail) and [Mihon](https://github.com/mihonapp/mihon) (Apache-2.0).
-* Wayland `wl_touch` GPUI wiring adapted from `zed-industries/zed#64079` on top of [Chelys GPUI](https://github.com/Chelys-Bit-Perfect-Player/gpui).
-
-## License
-
-Nano-Tail (NanoYomi) is licensed under the [Mozilla Public License 2.0](./LICENSE).
