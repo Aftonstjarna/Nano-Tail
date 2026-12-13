@@ -630,6 +630,30 @@ impl Render for Settings {
             .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(MUTED)).child("Series in a highlighted category are hidden wherever the options above hide NSFW, and the category's tab leaves the Library."))
             .child(div().flex().flex_wrap().gap(u(8.)).children(category_rows))
             .children(cat_list.is_empty().then(|| div().text_size(u(13.)).text_color(rgb(FAINT)).child("No categories yet.")));
+        let start_on = self.store.read(cx).prefs().start_on.clone();
+        let fixed = |value: &str, label: &str| (value.to_string(), label.to_string());
+        let start_chips: Vec<_> = std::iter::once(fixed("", "Library"))
+            .chain(cat_list.iter().map(|c| (c.id.to_string(), c.name.clone())))
+            .chain([fixed("updates", "Updates"), fixed("history", "History")])
+            .enumerate()
+            .map(|(i, (value, label))| {
+                let (on, store) = (start_on == value, self.store.clone());
+                small_button(("start-on", i), label, on).when(on, |d| d.border_color(rgb(crate::ACCENT))).on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.start_on = value.clone()))
+                })
+            })
+            .collect();
+        let startup = div()
+            .w_full()
+            .py(u(14.))
+            .border_t_1()
+            .border_b_1()
+            .border_color(rgb(RULE))
+            .flex()
+            .flex_col()
+            .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Open Nano on"))
+            .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(MUTED)).child("Where Nano starts the next time you open it."))
+            .child(div().flex().flex_wrap().gap(u(8.)).children(start_chips));
         let nsfw_note = div().pt(u(8.)).text_size(u(13.)).text_color(rgb(MUTED)).child("Based on the content warning each extension repo gives its extensions. A source the repo doesn't flag isn't hidden.");
         let prefs = self.store.read(cx).prefs();
         let current = (prefs.vertical_reader, prefs.right_to_left && !prefs.vertical_reader);
@@ -1150,6 +1174,8 @@ impl Render for Settings {
             .pt(u(28.))
             .pb(u(40.))
             .child(heading("Settings", ""))
+            .child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("STARTUP"))
+            .child(startup)
             .child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("READING"))
             .child(reading)
             .when(paged_mode, |d| d.child(page_layout))

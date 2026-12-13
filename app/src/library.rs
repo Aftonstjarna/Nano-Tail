@@ -286,7 +286,7 @@ impl Library {
         let layout_switch = Segmented::new(&["Grid", "List"], usize::from(as_list));
         Library {
             shelves: vec![],
-            category: None,
+            category: store.read(cx).prefs().start_on.parse().ok(),
             dial,
             dial_labels: None,
             filter_switch,

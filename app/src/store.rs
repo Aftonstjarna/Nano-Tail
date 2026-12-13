@@ -440,6 +440,9 @@ pub struct Prefs {
     /// No cover behind the series header.
     #[serde(default)]
     pub hide_cover_hero: bool,
+    /// Empty for the Library, else "updates", "history" or a category id.
+    #[serde(default)]
+    pub start_on: String,
     #[serde(default)]
     pub updates_off: bool,
     #[serde(default)]
@@ -1152,8 +1155,11 @@ impl Store {
                 }
             }
         }
-        // A new category can reuse the number, so it must not inherit the NSFW mark.
+        // A new category can reuse the number, so forget it here too
         self.data.prefs.nsfw_categories.retain(|i| *i != id);
+        if self.data.prefs.start_on == id.to_string() {
+            self.data.prefs.start_on.clear();
+        }
     }
 
     pub(crate) fn categories_changed(&self) -> bool {
@@ -1706,8 +1712,10 @@ mod tests {
         };
         store.data.categories = vec![cat("Reading", 1), cat("Spicy", 2)];
         store.data.prefs.nsfw_categories = vec![2];
+        store.data.prefs.start_on = "2".into();
         store.drop_category(2);
         assert!(store.data.prefs.nsfw_categories.is_empty());
+        assert!(store.data.prefs.start_on.is_empty());
         // The next category gets number 2 again and starts unmarked.
         let order = store
             .data

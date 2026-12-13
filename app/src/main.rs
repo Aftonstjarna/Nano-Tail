@@ -620,7 +620,12 @@ impl Root {
             cx.subscribe_in(&library, window, |this, _, ev: &Resume, window, cx| this.resume(ev, window, cx)),
             cx.subscribe_in(&library, window, |this, _, _: &GoBrowse, window, cx| this.show(Tab::Browse, window, cx)),
         ];
-        let tab = if demo().is_some() { Tab::Browse } else { Tab::Library };
+        let tab = match store.read(cx).prefs().start_on.as_str() {
+            _ if demo().is_some() => Tab::Browse,
+            "updates" => Tab::Updates,
+            "history" => Tab::History,
+            _ => Tab::Library,
+        };
         // NANO_TAB=library|browse|extensions|history|settings|search starts on that tab (for testing).
         let tab = match std::env::var("NANO_TAB").as_deref() {
             Ok("library") => Tab::Library,
@@ -631,6 +636,7 @@ impl Root {
             Ok("search") => Tab::Search,
             _ => tab,
         };
+        library.update(cx, |l, _| l.updates_page = tab == Tab::Updates);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let banner = cx.new(|cx| update::Banner::new(store.clone(), cx));
