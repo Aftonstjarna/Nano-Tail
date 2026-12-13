@@ -13,7 +13,7 @@
   <a href="https://discord.gg/BhgUAXHKzr"><img src="https://img.shields.io/badge/Upstream%20Nano%20Discord-join%20the%20server-e85a3c?logo=discord&logoColor=white" alt="Upstream Nano Discord"></a>
 </p>
 
-Nano-Tail is a fork of [NanoYomi](https://github.com/SELECT-stupidity-FROM-discord/NanoYomi) adapted for desktop and large (15"+) touchscreen devices, inspired by [Animetail](https://github.com/Animetailapp/Animetail). It runs the same extensions as [Mihon](https://github.com/mihonapp/mihon) and Tachiyomi in a native Rust + [GPUI](https://www.gpui.rs) UI backed by a small JVM extension host.
+Nano-Tail is a fork of [NanoYomi](https://github.com/SELECT-stupidity-FROM-discord/NanoYomi) adapted for desktop 7&15" touchscreen devices, inspired by [Animetail](https://github.com/Animetailapp/Animetail). It runs the same extensions as [Mihon](https://github.com/mihonapp/mihon) and Tachiyomi in a native Rust + [GPUI](https://www.gpui.rs) UI backed by a small JVM extension host.
 
 > **Branch layout:** `ui-rewrite` is the default branch for active Nano-Tail development. `main` stays synced cleanly as a mirror of upstream (`SELECT-stupidity-FROM-discord/NanoYomi`).
 
