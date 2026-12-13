@@ -1063,6 +1063,42 @@ impl Render for Settings {
                 .child(continue_chip("lib-continue-off", "Off", true, self.store.clone()))
                 .child(continue_chip("lib-continue-on", "On", false, self.store.clone())),
         );
+        let start_on = {
+            let data = self.store.read(cx);
+            match data.prefs().start_on.as_str() {
+                v if v.parse::<i64>().is_ok_and(|id| id == crate::store::ALL_CATEGORY || data.hides_category(id)) => String::new(),
+                v => v.to_string(),
+            }
+        };
+        let start_choices: Vec<(String, String)> = std::iter::once((String::new(), "Library".to_string()))
+            .chain(
+                all_cats
+                    .iter()
+                    .filter(|(order, _)| !self.store.read(cx).hides_category(*order))
+                    .map(|(order, name)| (order.to_string(), name.clone())),
+            )
+            .chain([
+                ("updates".to_string(), "Updates".to_string()),
+                ("history".to_string(), "History".to_string()),
+                ("sources".to_string(), "Sources".to_string()),
+            ])
+            .collect();
+        let start_chips: Vec<_> = start_choices
+            .into_iter()
+            .enumerate()
+            .map(|(i, (value, label))| {
+                let store = self.store.clone();
+                small_button(("start-on", i), label, start_on == value).on_click(move |_, _, cx| {
+                    let value = value.clone();
+                    store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.start_on = value.clone()))
+                })
+            })
+            .collect();
+        let start_on_row = row(
+            "Open Nano-Tail on",
+            "Screen or category shown when launching the app.".into(),
+            div().flex_wrap().children(start_chips),
+        );
         let interval = self.store.read(cx).prefs().library_update_interval_hours;
         let interval_chip = |id: &'static str, label: &'static str, value: i64, store: Entity<Store>| {
             small_button(id, label, interval == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.library_update_interval_hours = value)))
@@ -4499,6 +4535,7 @@ impl Render for Settings {
             filter_rows(
                 "Library display",
                 vec![
+                    ("open nano-tail on startup launch initial screen category library updates history sources", start_on_row.into_any_element()),
                     ("display mode grid list compact comfortable cover only", library_display_row.into_any_element()),
                     ("cover badges unread downloaded local language", library_badges_row.into_any_element()),
                     ("source buttons library header continue reading shortcuts", library_source_buttons_row.into_any_element()),

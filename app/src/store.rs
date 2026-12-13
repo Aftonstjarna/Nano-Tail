@@ -1701,6 +1701,9 @@ pub struct Prefs {
     /// Hides the Continue Reading bar at the top of the Library.
     #[serde(default)]
     pub hide_continue_reading: bool,
+    /// Initial screen or category id to open on launch (`""` = Library All).
+    #[serde(default)]
+    pub start_on: String,
     /// Pauses history, read marks, and tracker syncing across all sources.
     #[serde(default)]
     pub incognito: bool,
@@ -1890,6 +1893,7 @@ impl Default for Prefs {
             library_badges: Default::default(),
             library_source_buttons: false,
             hide_continue_reading: false,
+            start_on: String::new(),
             incognito: Default::default(),
             disabled_sources: Default::default(),
             disabled_repos: Default::default(),
@@ -4397,6 +4401,13 @@ fn apply_category_order_changes(
     if !removed.is_empty() && !prefs.category_tab_order.is_empty() {
         prefs.category_tab_order.retain(|o| !removed.contains(o));
     }
+    if let Ok(id) = prefs.start_on.parse::<i64>() {
+        if removed.contains(&id) {
+            prefs.start_on.clear();
+        } else if let Some(&mapped) = remap.get(&id) {
+            prefs.start_on = mapped.to_string();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -4416,6 +4427,7 @@ fn reordering_categories_remaps_series_and_prefs() {
     store.data.prefs.nsfw_categories = vec![2, DEFAULT_CATEGORY];
     store.data.prefs.category_sorts.insert(2, (LibrarySort::DateAdded, true));
     store.data.prefs.category_sorts.insert(DEFAULT_CATEGORY, (LibrarySort::Title, false));
+    store.data.prefs.start_on = "2".into();
 
     let remap = store.reorder_category_orders(2, 0);
     assert_eq!(remap.get(&2), Some(&0));
@@ -4429,6 +4441,9 @@ fn reordering_categories_remaps_series_and_prefs() {
     assert_eq!(store.data.prefs.nsfw_categories, [0, DEFAULT_CATEGORY]);
     assert_eq!(store.data.prefs.category_sorts.get(&0), Some(&(LibrarySort::DateAdded, true)));
     assert_eq!(store.data.prefs.category_sorts.get(&DEFAULT_CATEGORY), Some(&(LibrarySort::Title, false)));
+    assert_eq!(store.data.prefs.start_on, "0");
+    store.drop_category(0);
+    assert!(store.data.prefs.start_on.is_empty());
     assert!(store.categories_changed());
 }
 

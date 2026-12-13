@@ -364,6 +364,25 @@ fn compare_unread_chapters(a: usize, b: usize, asc: bool) -> std::cmp::Ordering 
     }
 }
 
+/// Orders two series by latest chapter timestamp (`0` = undated), keeping undated series
+/// last in both ascending and descending directions.
+fn compare_latest_chapter(a: i64, b: i64, asc: bool) -> std::cmp::Ordering {
+    match (a <= 0, b <= 0) {
+        (true, true) => std::cmp::Ordering::Equal,
+        (true, false) => std::cmp::Ordering::Greater,
+        (false, true) => std::cmp::Ordering::Less,
+        (false, false) => if asc { a.cmp(&b) } else { b.cmp(&a) },
+    }
+}
+
+fn category_header_counts(series: &[Series], stats: &[crate::store::Stats], category: Option<i64>) -> (usize, usize) {
+    series
+        .iter()
+        .zip(stats.iter())
+        .filter(|(s, _)| category.is_none_or(|c| crate::store::in_category(&s.categories, c)))
+        .fold((0, 0), |(count, unread), (_, st)| (count + 1, unread + st.unread))
+}
+
 /// The sort in force for the selected category. With categorized display on, a category's own
 /// sort wins and falls back to the global one when it has none set.
 fn effective_sort(p: &Prefs, category: Option<i64>) -> (LibrarySort, bool) {
@@ -654,7 +673,7 @@ pub struct Library {
     source_langs: Vec<String>,
     built_data: Option<(u64, bool)>,
     built_view: Option<(Option<i64>, LibrarySort, bool, i64, LibraryFilters, LibraryGroup, String)>,
-    unread_total: usize,
+    disk_seen: u64,
     fresh_total: usize,
     random_picks: usize,
     /// Multi-select mode over the visible library.
@@ -835,12 +854,22 @@ impl Library {
     pub fn new(store: Entity<Store>, registry: Entity<Registry>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
         let dial = gpui::AppContext::new(cx, crate::dial::Dial::new);
         let search = cx.new(|cx| crate::input::TextInput::new("Search library…", cx));
+        let downloads = crate::downloads::get(cx);
         let subs = vec![
+            cx.observe(&downloads, |this, _, cx| {
+                // Progress notifies often, so only redraw when files on disk changed.
+                if this.disk_seen != crate::downloads::disk_gen() {
+                    cx.notify();
+                }
+            }),
             cx.subscribe(&dial, |this, _, p: &crate::dial::Picked, cx| {
                 this.category = match this.tab_order.get(p.0).copied() {
                     Some(crate::store::ALL_CATEGORY) | None => None,
                     Some(order) => Some(order),
                 };
+                this.data_gen += 1;
+                this.shelf_anim = None;
+                this.shelf_scroll.set_offset(Default::default());
                 this.relayout = true;
                 cx.notify();
             }),
@@ -867,11 +896,18 @@ impl Library {
         // NANO_LIBRARY=list starts in the list view (for testing).
         let list_override = std::env::var("NANO_LIBRARY").as_deref() == Ok("list");
         let display_mode_seen = if list_override { LibraryDisplayMode::List } else { store.read(cx).prefs().library_display_mode };
+        let initial_category = store
+            .read(cx)
+            .prefs()
+            .start_on
+            .parse::<i64>()
+            .ok()
+            .filter(|&id| id != crate::store::ALL_CATEGORY);
         Library {
             shelves: vec![],
             tab_order: vec![],
             show_default: true,
-            category: None,
+            category: initial_category,
             cat_menu: None,
             cat_edit: None,
             dial,
@@ -928,7 +964,7 @@ impl Library {
             source_langs: vec![],
             built_data: None,
             built_view: None,
-            unread_total: 0,
+            disk_seen: 0,
             fresh_total: 0,
             random_picks: 0,
             selecting: false,
@@ -947,6 +983,10 @@ impl Library {
         } else {
             self.store.read(cx).prefs().library_display_mode
         }
+    }
+
+    pub fn refresh_downloads(&mut self) {
+        self.disk_seen = crate::downloads::disk_gen().wrapping_add(1);
     }
 
     /// Checks for new chapters, respecting the interval and update rules unless forced.
@@ -1059,10 +1099,14 @@ impl Library {
     fn item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         match self.items.get(ix).copied() {
             Some(Item::Heading) => {
-                let unread = self.unread_total;
+                let (series_count, unread) = category_header_counts(
+                    &self.series[..self.library_len],
+                    &self.stats[..self.library_len],
+                    self.category,
+                );
                 let note = match self.checking {
-                    Some((done, total)) => format!("{} SERIES · CHECKING {done}/{total}", self.library_len),
-                    None => format!("{} SERIES · {unread} UNREAD", self.library_len),
+                    Some((done, total)) => format!("{series_count} SERIES · CHECKING {done}/{total}"),
+                    None => format!("{series_count} SERIES · {unread} UNREAD"),
                 };
                 if self.updates_page {
                     let fresh = self.fresh_total;
@@ -1948,6 +1992,9 @@ impl Library {
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.category != order {
                     this.category = order;
+                    this.data_gen += 1;
+                    this.shelf_anim = None;
+                    this.shelf_scroll.set_offset(Default::default());
                     this.relayout = true;
                     cx.notify();
                 }
@@ -3271,6 +3318,11 @@ impl Render for Library {
         } else {
             None
         };
+        let disk = crate::downloads::disk_gen();
+        if self.disk_seen != disk {
+            self.disk_seen = disk;
+            self.data_gen += 1;
+        }
         let data_key = (self.data_gen, self.updates_page);
         if self.built_data != Some(data_key) {
             let store = self.store.read(cx);
@@ -3301,14 +3353,6 @@ impl Render for Library {
             }
             self.downloaded_counts = downloaded_counts;
             self.source_langs = source_langs;
-            self.unread_total = self.stats.iter().map(|st| st.unread).sum();
-            let reading: Vec<Series> = store.history().into_iter().filter(|s| !store.hides_series(crate::store::Area::History, s)).take(CONTINUE_READING_SIZE).cloned().map(|mut s| {
-                s.chapters = Arc::new(s.visible());
-                s.hidden_scanlators.clear();
-                s.scanlators_chosen = true;
-                s
-            }).collect();
-
             self.show_default = !store.hides_category(crate::store::DEFAULT_CATEGORY);
             self.shelves = store.categories().into_iter().filter(|c| !store.hides_category(c.order)).collect();
             self.tab_order = store
@@ -3329,6 +3373,20 @@ impl Render for Library {
             }) {
                 self.category = None;
             }
+            let reading: Vec<Series> = store
+                .history()
+                .into_iter()
+                .filter(|s| !store.hides_series(crate::store::Area::History, s))
+                .filter(|s| self.category.is_none_or(|o| crate::store::in_category(&s.categories, o)))
+                .take(CONTINUE_READING_SIZE)
+                .cloned()
+                .map(|mut s| {
+                    s.chapters = Arc::new(s.visible());
+                    s.hidden_scanlators.clear();
+                    s.scanlators_chosen = true;
+                    s
+                })
+                .collect();
             if self.updates_page {
                 let mut updates: Vec<(usize, usize, i64)> = self
                     .series
@@ -3409,11 +3467,13 @@ impl Render for Library {
                     }
                 }
                 LibrarySort::LatestChapter => {
-                    // Series from sources that give no dates go last.
-                    shown.sort_by_cached_key(|&i| self.series[i].chapters.iter().filter_map(|c| c["dateUpload"].as_i64()).max().unwrap_or(0));
-                    if !asc {
-                        shown.reverse();
-                    }
+                    // Series from sources that give no dates go last in both directions.
+                    let latest: Vec<i64> = self
+                        .series
+                        .iter()
+                        .map(|s| s.chapters.iter().filter_map(|c| c["dateUpload"].as_i64()).max().unwrap_or(0))
+                        .collect();
+                    shown.sort_by(|&a, &b| compare_latest_chapter(latest[a], latest[b], asc));
                 }
                 LibrarySort::MostNew => {
                     shown.sort_by_key(|&i| self.stats[i].unread);
@@ -4028,6 +4088,37 @@ mod tests {
             est_w <= 838.,
             "Touch7 library toolbar should fit in one line with expanded sidebar: {est_w}px"
         );
+    }
+
+    #[test]
+    fn latest_chapter_sort_keeps_undated_last_in_both_directions() {
+        let mut desc = vec![0i64, 100, 300, -1, 200];
+        desc.sort_by(|&a, &b| super::compare_latest_chapter(a, b, false));
+        assert_eq!(desc, vec![300, 200, 100, 0, -1]);
+
+        let mut asc = vec![0i64, 100, 300, -1, 200];
+        asc.sort_by(|&a, &b| super::compare_latest_chapter(a, b, true));
+        assert_eq!(asc, vec![100, 200, 300, 0, -1]);
+    }
+
+    #[test]
+    fn category_header_counts_scope_to_active_category() {
+        use crate::store::{DEFAULT_CATEGORY, Series, Stats};
+        let make = |url: &str, cats: Vec<i64>| {
+            let mut s = Series::new("1".into(), "S".into(), serde_json::json!({ "url": url }));
+            s.categories = cats;
+            s
+        };
+        let series = vec![make("/def", vec![]), make("/a", vec![0]), make("/ab", vec![0, 1])];
+        let stats = vec![
+            Stats { unread: 2, unread_chapters: 2, caught_up: false, read_fraction: None },
+            Stats { unread: 5, unread_chapters: 5, caught_up: false, read_fraction: None },
+            Stats { unread: 3, unread_chapters: 3, caught_up: false, read_fraction: None },
+        ];
+        assert_eq!(super::category_header_counts(&series, &stats, None), (3, 10));
+        assert_eq!(super::category_header_counts(&series, &stats, Some(DEFAULT_CATEGORY)), (1, 2));
+        assert_eq!(super::category_header_counts(&series, &stats, Some(0)), (2, 8));
+        assert_eq!(super::category_header_counts(&series, &stats, Some(1)), (1, 3));
     }
 }
 

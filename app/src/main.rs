@@ -935,7 +935,13 @@ impl Root {
             },
         ];
         sync::run(store.clone(), cx);
-        let tab = if demo().is_some() { Tab::Browse } else { Tab::Library };
+        let tab = match store.read(cx).prefs().start_on.as_str() {
+            _ if demo().is_some() => Tab::Browse,
+            "updates" => Tab::Updates,
+            "history" => Tab::History,
+            "sources" => Tab::Sources,
+            _ => Tab::Library,
+        };
         // NANO_TAB=library|sources|browse|extensions|history|settings|search starts on that tab (for testing).
         let tab = match std::env::var("NANO_TAB").as_deref() {
             Ok("library") => Tab::Library,
@@ -958,19 +964,10 @@ impl Root {
             }
         })
         .detach();
-        let settings = (tab == Tab::Settings).then(|| {
-            let (store, host) = (store.clone(), host_for_root.clone());
-            cx.new(|cx| settings::Settings::new(store, host, cx))
-        });
-        let catalog = (tab == Tab::Extensions).then(|| {
-            let (registry, store, cache) = (registry.clone(), store.clone(), cache.clone());
-            cx.new(|cx| Catalog::new(registry, store, cache, cx))
-        });
-        let history = (tab == Tab::History).then(|| {
-            let (store, registry, cache) = (store.clone(), registry.clone(), cache.clone());
-            cx.new(|cx| History::new(store, registry, cache, cx))
-        });
-        Root { cache, store, host: host_for_root, registry, tab, library, sources, browse, global, catalog, history, saved: None, settings, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, updates_count, focus, _subs: subs }
+        let mut root = Root { cache, store, host: host_for_root, registry, tab, library, sources, browse, global, catalog: None, history: None, saved: None, settings: None, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, updates_count, focus, _subs: subs };
+        // Initialize startup tabs via `show` so lazy tabs (History, Settings, Extensions) register their subscriptions.
+        root.show(tab, window, cx);
+        root
     }
 
     /// Remembers which sources the repos flag as 18+, or as mixing 18+ in, so they can be hidden.
@@ -1014,6 +1011,9 @@ impl Root {
         self.menu.update(cx, |m, cx| m.close(cx));
         self.library.update(cx, |l, cx| {
             l.updates_page = tab == Tab::Updates;
+            if tab == Tab::Library {
+                l.refresh_downloads();
+            }
             cx.notify();
         });
         self.close_manga(cx);
