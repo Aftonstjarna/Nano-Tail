@@ -8,12 +8,13 @@ use serde_json::{Value, json};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{OnceLock, RwLock};
 
 static DEFAULT: OnceLock<PathBuf> = OnceLock::new();
 static DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
 static CBZ: AtomicBool = AtomicBool::new(false);
+static DISK_GEN: AtomicU64 = AtomicU64::new(0);
 const TMP: &str = "_tmp";
 const SIDECAR: &str = "nano.json";
 
@@ -40,6 +41,12 @@ pub fn default_dir() -> Option<PathBuf> {
 pub fn apply(folder: &str, format: Format) {
     *DIR.write().unwrap() = if folder.is_empty() { default_dir() } else { Some(crate::portable::resolve(folder)) };
     CBZ.store(format == Format::Cbz, Ordering::Relaxed);
+    DISK_GEN.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Goes up when the chapters on disk may have changed.
+pub fn disk_gen() -> u64 {
+    DISK_GEN.load(Ordering::Relaxed)
 }
 
 pub fn dir() -> Option<PathBuf> {
@@ -189,6 +196,7 @@ pub fn delete(source: &Source, title: &str, chapter: &Value) {
         let _ = std::fs::remove_file(dir.join(format!("{name}.cbz")));
         let _ = std::fs::remove_file(dir.join(format!("{name}.zip")));
     }
+    DISK_GEN.fetch_add(1, Ordering::Relaxed);
 }
 
 /// A series with chapters on disk, as found by `scan`.
@@ -353,6 +361,7 @@ impl Downloads {
                         this.queue.retain(|j| j.url() != url);
                         this.states.remove(&url);
                         this.completed_gen += 1;
+                        DISK_GEN.fetch_add(1, Ordering::Relaxed);
                         this.last_completed = Some((job.source.id.clone(), job.title.clone(), chapter_name(&job.chapter)));
                     }
                     Err(_) if cancelled => {

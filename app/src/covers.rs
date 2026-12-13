@@ -186,6 +186,31 @@ impl Covers {
 
 /// Shows the title in display caps until the image loads. `badge` is the count in the corner.
 pub fn cover(image: Option<Arc<RenderImage>>, title: &str, w: f32, h: f32, badge: usize) -> AnyElement {
+    cover_with_downloads(image, title, w, h, badge, 0)
+}
+
+pub fn download_icon(color: u32) -> gpui::Svg {
+    gpui::svg().path("icons/downloaded.svg").flex_none().size(u(12.)).text_color(rgb(color))
+}
+
+fn pill() -> gpui::Div {
+    div()
+        .min_w(u(24.))
+        .h(u(24.))
+        .px(u(7.))
+        .rounded(u(12.))
+        .bg(rgb(BG))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(u(4.))
+        .font_family(crate::fonts::mono())
+        .text_size(u(12.))
+        .text_color(rgb(TEXT))
+}
+
+/// A cover that also counts downloaded chapters, left of the badge.
+pub fn cover_with_downloads(image: Option<Arc<RenderImage>>, title: &str, w: f32, h: f32, badge: usize, downloads: usize) -> AnyElement {
     div()
         .relative()
         .flex_none()
@@ -207,24 +232,16 @@ pub fn cover(image: Option<Arc<RenderImage>>, title: &str, w: f32, h: f32, badge
                     .child(SharedString::from(title.to_uppercase())),
             ),
         })
-        .when(badge > 0, |d| {
+        .when(badge > 0 || downloads > 0, |d| {
             d.child(
                 div()
                     .absolute()
                     .top(u(8.))
                     .right(u(8.))
-                    .min_w(u(24.))
-                    .h(u(24.))
-                    .px(u(7.))
-                    .rounded(u(12.))
-                    .bg(rgb(BG))
                     .flex()
-                    .items_center()
-                    .justify_center()
-                    .font_family(crate::fonts::mono())
-                    .text_size(u(12.))
-                    .text_color(rgb(TEXT))
-                    .child(badge.to_string()),
+                    .gap(u(4.))
+                    .children((downloads > 0).then(|| pill().child(download_icon(TEXT)).child(downloads.to_string())))
+                    .children((badge > 0).then(|| pill().child(badge.to_string()))),
             )
         })
         .into_any_element()

@@ -2,7 +2,7 @@
 
 use crate::u;
 use crate::browse::OpenManga;
-use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover, grid};
+use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover, cover_with_downloads, download_icon, grid};
 use crate::images::ImageCache;
 use crate::registry::Registry;
 use crate::store::{Series, Store, ago, now_ms};
@@ -150,6 +150,9 @@ pub struct Library {
     data_gen: u64,
     stats: Vec<crate::store::Stats>,
     built_data: Option<(u64, bool)>,
+    /// Downloaded chapter counts for the cards drawn so far.
+    on_disk: std::collections::HashMap<usize, usize>,
+    disk_seen: u64,
     built_view: Option<(Option<i64>, Filter, Sort, bool)>,
     unread_total: usize,
     fresh_total: usize,
@@ -259,7 +262,14 @@ pub(crate) fn shelf_arrow(
 impl Library {
     pub fn new(store: Entity<Store>, registry: Entity<Registry>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
         let dial = gpui::AppContext::new(cx, crate::dial::Dial::new);
+        let downloads = crate::downloads::get(cx);
         let subs = vec![
+            cx.observe(&downloads, |this, _, cx| {
+                // Progress notifies often, so only redraw for a change on disk
+                if this.disk_seen != crate::downloads::disk_gen() {
+                    cx.notify();
+                }
+            }),
             cx.subscribe(&dial, |this, _, p: &crate::dial::Picked, cx| {
                 this.category = if p.0 == 0 { None } else { this.shelves.get(p.0 - 1).map(|c| c.id) };
                 // Continue reading is rebuilt for the category, from its start
@@ -328,6 +338,8 @@ impl Library {
             data_gen: 0,
             stats: vec![],
             built_data: None,
+            on_disk: Default::default(),
+            disk_seen: 0,
             built_view: None,
             unread_total: 0,
             fresh_total: 0,
@@ -827,6 +839,8 @@ impl Library {
     fn line(&mut self, row: usize, cx: &mut Context<Self>) -> AnyElement {
         let i = self.shown[row];
         let image = self.cover_of(i, cx);
+        let badge_on = self.store.read(cx).prefs().download_badge;
+        let on_disk = self.downloads_of(i, cx);
         let s = &self.series[i];
         let chapter = s.progress.as_ref().map_or_else(|| format!("{} chapters", s.chapters.len()), |p| p.chapter_name.clone());
         let when = s.progress.as_ref().map_or(String::new(), |p| ago(p.at, now_ms()));
@@ -852,6 +866,10 @@ impl Library {
             )
             .child(div().w(u(160.)).flex_none().truncate().text_size(u(13.)).text_color(rgb(MUTED)).child(s.source_name.clone()))
             .child(div().w(u(110.)).flex_none().text_size(u(13.)).text_color(rgb(MUTED)).child(when))
+            .children(badge_on.then(|| {
+                let column = div().w(u(60.)).flex_none().flex().items_center().justify_end().gap(u(4.)).font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(MUTED));
+                column.when(on_disk > 0, |d| d.child(download_icon(MUTED)).child(on_disk.to_string()))
+            }))
             .child(
                 div()
                     .w(u(90.))
@@ -876,8 +894,22 @@ impl Library {
         }
     }
 
+    /// Downloaded chapters of a series, or 0 with the badge off.
+    fn downloads_of(&mut self, i: usize, cx: &App) -> usize {
+        if !self.store.read(cx).prefs().download_badge {
+            return 0;
+        }
+        // Read when first drawn, which is quick for a local folder
+        *self.on_disk.entry(i).or_insert_with(|| {
+            let s = &self.series[i];
+            let source = self.registry.read(cx).source_or_saved(&s.source, &s.source_name);
+            crate::downloads::downloaded(&source, s.title()).len()
+        })
+    }
+
     fn card(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let image = self.cover_of(i, cx);
+        let on_disk = self.downloads_of(i, cx);
         let (count, word) = self.count_of(i);
         let s = &self.series[i];
         let st = self.stats[i];
@@ -894,7 +926,7 @@ impl Library {
             .flex_col()
             .gap_2()
             .cursor_pointer()
-            .child(card_cover(cover(image, &title, self.card_w, self.card_w * CARD_H / CARD_W, count), st.read_fraction, st.caught_up))
+            .child(card_cover(cover_with_downloads(image, &title, self.card_w, self.card_w * CARD_H / CARD_W, count, on_disk), st.read_fraction, st.caught_up))
             .child(div().text_size(u(13.5)).font_weight(FontWeight::MEDIUM).truncate().child(title))
             .child(div().mt(u(-5.)).text_size(u(12.)).text_color(rgb(FAINT)).truncate().child(sub))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(i, ev.position, cx)))
@@ -1040,6 +1072,11 @@ impl Render for Library {
         let undo_count = self.store.read(cx).history_undo().len();
         self.undo_count = undo_count;
         let data_key = (self.data_gen, self.updates_page);
+        let disk = crate::downloads::disk_gen();
+        if self.disk_seen != disk || self.built_data != Some(data_key) {
+            self.disk_seen = disk;
+            self.on_disk.clear();
+        }
         if self.built_data != Some(data_key) {
             let store = self.store.read(cx);
             let area = if self.updates_page { crate::store::Area::Updates } else { crate::store::Area::Library };

@@ -466,6 +466,9 @@ pub struct Prefs {
     pub download_dir: String,
     #[serde(default)]
     pub download_format: crate::downloads::Format,
+    /// Show downloaded chapter counts on Library covers.
+    #[serde(default)]
+    pub download_badge: bool,
     /// Where NSFW sources are hidden.
     #[serde(default)]
     pub nsfw: Nsfw,

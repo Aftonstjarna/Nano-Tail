@@ -558,6 +558,16 @@ impl Render for Settings {
             "Pages is a folder of images, as Mihon keeps them. CBZ is one archive per chapter. Applies to new downloads, and both read the same.".into(),
             div().child(format_chip("format-pages", "Pages", crate::downloads::Format::Pages, self.store.clone())).child(format_chip("format-cbz", "CBZ", crate::downloads::Format::Cbz, self.store.clone())),
         );
+        let badge_on = self.store.read(cx).prefs().download_badge;
+        let badge_chip = |id: &'static str, label: &'static str, value: bool| {
+            let store = self.store.clone();
+            small_button(id, label, badge_on == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.download_badge = value)))
+        };
+        let badge = row(
+            "Download badge",
+            "Show how many chapters are downloaded on each Library cover.".into(),
+            div().child(badge_chip("badge-off", "Off", false)).child(badge_chip("badge-on", "On", true)),
+        );
         let nsfw = self.store.read(cx).prefs().nsfw;
         let toggle = |id: &'static str, title: &'static str, note: &'static str, on: bool, locked: bool, nested: bool, flip: fn(&mut crate::store::Nsfw), store: Entity<Store>| {
             let row = checkbox(id, title, note, on, locked, nested);
@@ -1192,6 +1202,7 @@ impl Render for Settings {
             .child(downloads)
             .child(location)
             .child(kind)
+            .child(badge)
             .child(div().pt(u(24.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child("NSFW"))
             .child(nsfw_rows)
             .child(nsfw_categories)
