@@ -683,19 +683,19 @@ impl MangaView {
                 this.cover_menu = None;
                 cx.notify();
             }));
-        Some(gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(u(8.)).child(menu)).with_priority(2).into_any_element())
+        Some(gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(u(8.)).child(menu)).with_priority(5).into_any_element())
     }
 
     pub fn close_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.cover_menu.take().is_some() {
+            cx.notify();
+            return true;
+        }
         if self.zoom.is_some() {
             self.close_cover(cx);
             return true;
         }
         if self.edit_info.take().is_some() {
-            cx.notify();
-            return true;
-        }
-        if self.cover_menu.take().is_some() {
             cx.notify();
             return true;
         }
@@ -1646,6 +1646,7 @@ impl MangaView {
     fn close_cover(&mut self, cx: &mut Context<Self>) {
         let Some(zoom) = self.zoom.as_mut().filter(|z| !z.closing) else { return };
         zoom.closing = true;
+        self.cover_menu = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(ZOOM_OUT).await;
@@ -1666,9 +1667,10 @@ impl MangaView {
         let zoom = self.zoom.as_ref()?;
         let view = crate::titlebar::viewport(window);
         let (vw, vh) = (f32::from(view.width), f32::from(view.height));
+        let bottom_room = f32::from(u(68.));
         let size = zoom.image.size(0);
         let aspect = u32::from(size.width) as f32 / u32::from(size.height).max(1) as f32;
-        let h = (vh * 0.86).min(vw * 0.9 / aspect);
+        let h = ((vh - bottom_room).max(120.) * 0.88).min(vw * 0.9 / aspect);
         let w = h * aspect;
         let (image, closing, thumb) = (zoom.image.clone(), zoom.closing, self.thumb_at.clone());
         let (name, time) = if closing { ("cover-out", ZOOM_OUT) } else { ("cover-in", ZOOM_IN) };
@@ -1680,6 +1682,13 @@ impl MangaView {
             .occlude()
             .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| this.close_cover(cx)))
+            .when(!closing, |d| {
+                d.on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.cover_menu = Some(ev.position);
+                    cx.notify();
+                }))
+            })
             .with_animation(name, Animation::new(time), move |d, t| {
                 // 0 is the small cover and 1 is fully open.
                 let open = if closing { 1. - gpui::ease_in_out(t) } else { gpui::ease_in_out(t) };
@@ -1688,7 +1697,7 @@ impl MangaView {
                 let cw = lerp(f32::from(from.size.width), w, open);
                 let ch = lerp(f32::from(from.size.height), h, open);
                 let x = lerp(f32::from(from.center().x), vw / 2., open) - cw / 2.;
-                let y = lerp(f32::from(from.center().y), vh / 2., open) - ch / 2.;
+                let y = lerp(f32::from(from.center().y), (vh - bottom_room) / 2., open) - ch / 2.;
                 d.bg(gpui::rgba((open * 225.) as u32)).child(
                     div()
                         .absolute()
@@ -1699,7 +1708,46 @@ impl MangaView {
                         .child(img(image.clone()).size_full().rounded(px(lerp(4., 10., open))).object_fit(ObjectFit::Cover)),
                 )
             });
-        Some(gpui::deferred(gpui::anchored().position(point(px(0.), px(0.))).child(overlay)).with_priority(4).into_any_element())
+        let save_btn = (!closing).then(|| {
+            let touch = crate::density() == crate::store::Density::Touch;
+            div()
+                .id("cover-zoom-save-wrap")
+                .absolute()
+                .bottom(u(16.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id("cover-zoom-save")
+                        .occlude()
+                        .h(u(if touch { 44. } else { 36. }))
+                        .px(u(if touch { 18. } else { 14. }))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(rgb(crate::theme().outline))
+                        .bg(crate::with_alpha(crate::theme().surface_container_high, 0xE6))
+                        .shadow_lg()
+                        .flex()
+                        .items_center()
+                        .gap(u(8.))
+                        .text_size(u(if touch { 14. } else { 13. }))
+                        .text_color(rgb(crate::theme().on_surface))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
+                        .child(gpui::svg().path("icons/download.svg").size(u(if touch { 17. } else { 15. })).text_color(rgb(crate::theme().on_surface)))
+                        .child("Save cover")
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.save_cover(cx);
+                        }))
+                        .with_animation("cover-save-in", Animation::new(ZOOM_IN), |d, t| d.opacity(t)),
+                )
+        });
+        let wrap = div().relative().w(view.width).h(view.height).child(overlay).children(save_btn);
+        Some(gpui::deferred(gpui::anchored().position(point(px(0.), px(0.))).child(wrap)).with_priority(4).into_any_element())
     }
 
     fn hero(&mut self, fade_bg: u32, cx: &mut Context<Self>) -> AnyElement {
@@ -2223,7 +2271,7 @@ impl Render for MangaView {
                     .text_color(rgb(crate::theme().on_surface))
                     .child(msg),
             )
-            .with_priority(3)
+            .with_priority(5)
         });
         let track_prompt = self.track_prompt.map(|ch| {
             let label = if (ch - ch.round()).abs() < 0.01 {
