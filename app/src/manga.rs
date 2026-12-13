@@ -46,6 +46,8 @@ pub struct MangaView {
     cache: Entity<ImageCache>,
     store: Entity<Store>,
     covers: Covers,
+    /// The cover and its blurred copy.
+    backdrop: Option<(Arc<gpui::RenderImage>, Arc<gpui::RenderImage>)>,
     pub manga: Value,
     chapters: Arc<Vec<Value>>,
     /// Shown from downloads alone, so only downloaded chapters list.
@@ -130,6 +132,7 @@ impl MangaView {
             (dl.completed_gen, dl.touches_series(&source.id, manga["title"].as_str().unwrap_or_default()))
         };
         let subs = vec![
+            cx.on_release(|this, cx| crate::drop_images(cx, None, this.backdrop.take().map(|(_, blurred)| blurred).into_iter().collect())),
             cx.observe(&store, |this, _, cx| this.changed(cx)),
             cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()),
             // The input only emits on Enter, and also notifies when just the cursor moves, so compare the text.
@@ -158,6 +161,7 @@ impl MangaView {
             cache,
             store,
             covers: Covers::default(),
+            backdrop: None,
             manga,
             chapters,
             hidden: if is_local { vec![] } else { saved.as_ref().map(|s| s.hidden()).unwrap_or_default() },
@@ -1036,6 +1040,17 @@ impl MangaView {
         div().flex_none().relative().child(button).when(self.menu, |d| d.child(below_button(panel, 0))).into_any_element()
     }
 
+    fn blurred_cover(&mut self, cover: Arc<gpui::RenderImage>, cx: &mut Context<Self>) -> Option<Arc<gpui::RenderImage>> {
+        if !self.backdrop.as_ref().is_some_and(|(from, _)| Arc::ptr_eq(from, &cover)) {
+            let blurred = crate::images::blurred(&cover)?;
+            if let Some((_, old)) = self.backdrop.replace((cover, blurred)) {
+                // Deferred so this window frees it too.
+                cx.defer(|cx| crate::drop_images(cx, None, vec![old]));
+            }
+        }
+        self.backdrop.as_ref().map(|(_, blurred)| blurred.clone())
+    }
+
     fn hero(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let url = self.manga["thumbnailUrl"].as_str().map(str::to_string);
         let fetch = self.source.installed.then(|| Fetch::Cover(self.source.clone()));
@@ -1085,6 +1100,7 @@ impl MangaView {
         let tags_open = self.tags_open;
         let title = self.text("title").unwrap_or_default();
         let has_chapters = !self.visible.is_empty();
+        let backdrop = cover.clone().and_then(|c| self.blurred_cover(c, cx));
 
         div()
             .relative()
@@ -1095,6 +1111,23 @@ impl MangaView {
             .px(u(PAD))
             .pt(u(22.))
             .pb(u(28.))
+            // The cover, fading into the panel.
+            .children(backdrop.map(|image| {
+                let fade = gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(gpui::rgba(crate::PANEL_BG << 8 | 0xD6), 0.),
+                    gpui::linear_color_stop(rgb(crate::PANEL_BG), 1.),
+                );
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(u(420.))
+                    .overflow_hidden()
+                    .child(img(image).size_full().object_fit(ObjectFit::Cover))
+                    .child(div().absolute().top_0().left_0().size_full().bg(fade))
+            }))
             .when(updating, |d| {
                 let bar = div().absolute().top_0().h_full().w(relative(0.3)).bg(rgb(ACCENT)).with_animation(
                     "update-sweep",
