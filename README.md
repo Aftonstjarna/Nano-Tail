@@ -105,7 +105,7 @@ Nano-Tail builds against [`Aftonstjarna/gpui`](https://github.com/Aftonstjarna/g
 
 **Why this cannot be done in app code alone & upstream status:**
 - On Wayland, a compositor only sends touchscreen events if the client binds `wl_touch` through `wl_seat::get_touch()`. GPUI already exposes `TouchDragEvent`, `PinchEvent`, `ScrollSource::Touch`, and `window.last_input_was_touch()`, so app-level touch handlers compile against upstream `Chelys` GPUI (`df270126`), yet remain unreachable at runtime on Wayland unless `gpui_linux` produces `PlatformInput::Touch`. GPUI's `TouchGestureRecognizer` also lacked a two-finger `Pinching` state for touchscreens.
-- Following the feedback on [NanoYomi PR #50](https://github.com/SELECT-stupidity-FROM-discord/NanoYomi/pull/50), the GPUI patch was split out cleanly onto `Aftonstjarna/gpui:wayland-touch` and opened upstream at [SELECT-stupidity-FROM-discord/nano-gpui#1](https://github.com/SELECT-stupidity-FROM-discord/nano-gpui/pull/1) (dropping the earlier extra `InteractiveElement::on_long_press` GPUI API because Nano's long-press menus work through GPUI's existing `LongPressEvent` path).
+- The GPUI patch is maintained on `Aftonstjarna/gpui:wayland-touch` and opened upstream at [SELECT-stupidity-FROM-discord/nano-gpui#1](https://github.com/SELECT-stupidity-FROM-discord/nano-gpui/pull/1).
 - Because `nano-gpui#1` is still open for review, `SELECT-stupidity-FROM-discord/nano-gpui` remains at `df270126`, so `app/Cargo.toml` in Nano-Tail continues to pin `Aftonstjarna/gpui` at `6fd6cb68`. Once `nano-gpui#1` merges, `app/Cargo.toml` can switch directly to `SELECT-stupidity-FROM-discord/nano-gpui` with zero app code changes.
 
 ## Animetail Parity Audit
