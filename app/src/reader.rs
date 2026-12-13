@@ -2006,11 +2006,10 @@ impl Reader {
         let height_pct = prefs.scrubber_height();
         let (vw, vh) = (f32::from(self.viewport.width), f32::from(self.viewport.height));
         let avail = (vh - f32::from(crate::u(72. + 112.))).max(f32::from(crate::u(120.)));
-        let (length, top_inset) = if vertical {
-            let len = (avail * (height_pct as f32 / 100.)).max(f32::from(crate::u(120.)));
-            (len, f32::from(crate::u(72.)) + (avail - len) / 2.)
+        let length = if vertical {
+            (avail * (height_pct as f32 / 100.)).max(f32::from(crate::u(120.)))
         } else {
-            ((vw * 0.6).min(f32::from(crate::u(640.))), 0.)
+            (vw * 0.6).min(f32::from(crate::u(640.)))
         };
         let step = dot_step(length, n);
         let flip = self.rtl && !vertical && self.mode == Mode::Paged;
@@ -2154,8 +2153,8 @@ impl Reader {
                 bar_h_opt,
             );
             if vertical {
-                let b = bar.absolute().top(px(top_inset) - pad);
-                if on_left { b.left(crate::u(vert_side)) } else { b.right(crate::u(vert_side)) }
+                let wrap = div().id("scrubber-wrap").absolute().top_0().bottom_0().py(crate::u(16.)).flex().items_center().child(bar);
+                if on_left { wrap.left(crate::u(vert_side)) } else { wrap.right(crate::u(vert_side)) }
             } else {
                 div().id("scrubber-wrap").absolute().bottom(crate::u(horiz_bottom)).left_0().right_0().flex().justify_center().child(bar)
             }
