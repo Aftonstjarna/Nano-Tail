@@ -5172,7 +5172,22 @@ impl Render for Reader {
         let paged = self.mode == Mode::Paged;
         let show_gap = !paged || self.double_page;
         let gap_label = if self.page_gap == 0 { "Gap".to_string() } else { format!("Gap {}", self.page_gap) };
-        let corner = |id: &'static str| div().id(id).absolute().bottom(crate::u(16.)).flex().flex_col().gap_1().font_family(crate::fonts::mono()).text_size(crate::u(12.)).text_color(rgb(crate::theme().on_surface_faint)).bg(crate::with_alpha(crate::theme().background, 0xB0)).px_2().py_1().rounded(crate::u(4.));
+        let corner_base = |id: &'static str| {
+            div()
+                .id(id)
+                .absolute()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .font_family(crate::fonts::mono())
+                .text_size(crate::u(12.))
+                .text_color(rgb(crate::theme().on_surface_faint))
+                .bg(crate::with_alpha(crate::theme().background, 0xB0))
+                .px_2()
+                .py_1()
+                .rounded(crate::u(4.))
+        };
+        let corner = |id: &'static str| corner_base(id).bottom(crate::u(16.));
         let hover = |this: &mut Self, hovered: &bool, _: &mut Window, cx: &mut Context<Self>| {
             if *hovered {
                 this.extend_chrome(cx)
@@ -5626,12 +5641,31 @@ impl Render for Reader {
         } else {
             None
         };
+        let series_title = self
+            .store
+            .read(cx)
+            .get(&self.source.id, self.manga["url"].as_str().unwrap_or_default())
+            .map(|s| s.title().to_string())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| self.manga["title"].as_str().unwrap_or_default().to_string());
         let root = root
+            .when(!series_title.is_empty(), |r| {
+                r.child(
+                    corner_base("title")
+                        .top(crate::u(16.))
+                        .left(crate::u(info_left))
+                        .max_w(crate::u(320.))
+                        .overflow_hidden()
+                        .on_hover(cx.listener(hover))
+                        .child(div().min_w_0().truncate().text_color(rgb(crate::theme().on_surface)).child(series_title)),
+                )
+            })
             .child(
                 corner("info")
                     .on_hover(cx.listener(hover))
                     .left(crate::u(info_left))
                     .max_w(crate::u(320.))
+                    .overflow_hidden()
                     .child(div().text_color(rgb(crate::theme().on_surface)).child(position))
                     .child(div().truncate().child(chapter))
                     .children(self.notice.clone().map(|n| div().text_color(rgb(crate::theme().primary_text)).child(n))),
