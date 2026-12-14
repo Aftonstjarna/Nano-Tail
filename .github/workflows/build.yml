@@ -1,30 +1,35 @@
-# Pushing a tag that starts with v builds Nano for every desktop platform and architecture, each with the extension
-# host and a trimmed Java runtime, and attaches the installers to that tag's GitHub release.
-# Linux ARM64 builds on a hosted arm runner (public repos only). Windows ARM64 is cross-compiled on x64, and the
-# Intel Mac build is cross-compiled on the ARM Mac.
+# Run by hand to release app/Cargo.toml's version
 name: Build
 
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  # Made once up front, so the builds don't race to create it.
-  release:
+  version:
     runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.read.outputs.tag }}
     steps:
-      - name: Create the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+      - uses: actions/checkout@v4
+      - id: read
+        run: |
+          [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::Releases are made from main"; exit 1; }
+          tag="v$(grep -m1 '^version' app/Cargo.toml | cut -d'"' -f2)"
+          if git ls-remote --exit-code origin "refs/tags/$tag" >/dev/null; then
+            echo "::error::$tag already exists, so bump the version in app/Cargo.toml"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
   build:
     name: ${{ matrix.name }}
-    needs: release
+    needs: version
     runs-on: ${{ matrix.os }}
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
     strategy:
       fail-fast: false
       matrix:
@@ -72,7 +77,7 @@ jobs:
       - name: Build app
         working-directory: app
         env:
-          NANO_VERSION: ${{ github.ref_name }}
+          NANO_VERSION: ${{ needs.version.outputs.tag }}
         run: cargo build --release --target ${{ matrix.target }}
 
       # The target's JDK is only a source of jmods for jlink, so it needn't run here.
@@ -119,7 +124,7 @@ jobs:
       - name: macOS app and dmg
         if: runner.os == 'macOS'
         run: |
-          version="${GITHUB_REF_NAME#v}"
+          version="${TAG#v}"
           c=dist/Nano.app/Contents
           mkdir -p "$c/MacOS" "$c/Resources" dist/Nano.iconset
           cp -R dist/nano/. "$c/MacOS/"
@@ -155,7 +160,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          version="${GITHUB_REF_NAME#v}"
+          version="${TAG#v}"
           version="${version%%[-+]*}"
           arch=x64; [[ "${{ matrix.target }}" == aarch64* ]] && arch=arm64
           dotnet tool install --global wix --version 5.0.2
@@ -184,20 +189,32 @@ jobs:
           flatpak build-bundle --arch=$arch --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo repo "nano-${{ matrix.name }}.flatpak" app.nano.Reader
           ls -lh nano-${{ matrix.name }}.flatpak
 
-      # Each installer goes up as-is, without a zip around it
-      - name: Upload to the release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" nano-${{ matrix.name }}.* --clobber --repo "$GITHUB_REPOSITORY"
-
-      # The same files marked as portable. Packed after the installers are up, so a failure here can't hold them back.
       - name: Portable archive
         shell: bash
         run: packaging/portable.sh ${{ matrix.name }}
 
-      - name: Upload the portable download
-        shell: bash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            nano-${{ matrix.name }}.*
+            nano-${{ matrix.name }}-portable.*
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" nano-${{ matrix.name }}-portable.* --clobber --repo "$GITHUB_REPOSITORY"
+          TAG: ${{ needs.version.outputs.tag }}
+        run: gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --generate-notes
