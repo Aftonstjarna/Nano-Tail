@@ -974,9 +974,26 @@ fn status_error(e: ureq::Error) -> String {
     }
 }
 
+fn sync_agent() -> ureq::Agent {
+    ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .timeout_connect(Some(std::time::Duration::from_secs(15)))
+            .timeout_global(Some(std::time::Duration::from_secs(120)))
+            .build(),
+    )
+}
+
+fn snapshot_request_cursor(cfg_cursor: i64, manual: bool, empty_local: bool) -> (i64, bool, bool) {
+    let full_upload = cfg_cursor == 0 || empty_local;
+    let snapshot_cursor = if full_upload || manual { 0 } else { cfg_cursor };
+    let had_cursor = cfg_cursor > 0 && !empty_local;
+    (snapshot_cursor, full_upload, had_cursor)
+}
+
 fn fetch_capabilities(cfg: &Config) -> Result<ServerCaps, String> {
     let host = cfg.host.trim().trim_end_matches('/');
-    let res = ureq::get(format!("{host}/api/sync/v2/capabilities"))
+    let res = sync_agent()
+        .get(format!("{host}/api/sync/v2/capabilities"))
         .header("X-API-Token", cfg.key.trim())
         .header("X-Device-ID", &cfg.device_id)
         .header("X-Device-Name", "Nano-Tail")
@@ -998,7 +1015,8 @@ fn fetch_capabilities(cfg: &Config) -> Result<ServerCaps, String> {
 /// The full library, or None if unchanged since `cursor`. Much faster than a merge.
 fn snapshot(cfg: &Config, cursor: i64) -> Result<Option<Reply>, String> {
     let host = cfg.host.trim().trim_end_matches('/');
-    let res = ureq::get(format!("{host}/api/sync/v2/snapshot"))
+    let res = sync_agent()
+        .get(format!("{host}/api/sync/v2/snapshot"))
         .header("X-API-Token", cfg.key.trim())
         .header("X-Device-ID", &cfg.device_id)
         .header("X-Device-Name", "Nano-Tail")
@@ -1046,7 +1064,8 @@ fn snapshot(cfg: &Config, cursor: i64) -> Result<Option<Reply>, String> {
 fn merge(cfg: &Config, body: &Msg, full: bool, deleted_categories: &[i64], known_fields: bool, sync_categories: bool) -> Result<Reply, String> {
     let gz = gzip(&body.encode())?;
     let host = cfg.host.trim().trim_end_matches('/');
-    let mut req = ureq::post(format!("{host}/api/sync/v2/merge"))
+    let mut req = sync_agent()
+        .post(format!("{host}/api/sync/v2/merge"))
         .header("X-API-Token", cfg.key.trim())
         .header("X-Device-ID", &cfg.device_id)
         .header("X-Device-Name", "Nano-Tail")
@@ -1083,7 +1102,8 @@ fn post_category_deletions(cfg: &Config, keys: &[String]) -> Result<usize, Strin
         .collect();
     let payload = serde_json::to_vec(&json!({ "items": items })).map_err(|e| e.to_string())?;
     let host = cfg.host.trim().trim_end_matches('/');
-    let res = ureq::post(format!("{host}/api/sync/v2/deletions"))
+    let res = sync_agent()
+        .post(format!("{host}/api/sync/v2/deletions"))
         .header("X-API-Token", cfg.key.trim())
         .header("X-Device-ID", &cfg.device_id)
         .header("X-Device-Name", "Nano-Tail")
@@ -1109,7 +1129,8 @@ enum V1Get {
 /// The old protocol keeps the whole library in one ETag-guarded file.
 fn v1_get(cfg: &Config, etag: &str) -> Result<V1Get, String> {
     let host = cfg.host.trim().trim_end_matches('/');
-    let mut req = ureq::get(format!("{host}/api/sync/content"))
+    let mut req = sync_agent()
+        .get(format!("{host}/api/sync/content"))
         .header("X-API-Token", cfg.key.trim())
         .header("X-Device-ID", &cfg.device_id)
         .header("X-Device-Name", "Nano-Tail");
@@ -1132,7 +1153,8 @@ fn v1_get(cfg: &Config, etag: &str) -> Result<V1Get, String> {
 fn v1_put(cfg: &Config, body: &Msg, etag: &str) -> Result<Option<String>, String> {
     let gz = gzip(&body.encode())?;
     let host = cfg.host.trim().trim_end_matches('/');
-    let res = ureq::put(format!("{host}/api/sync/content"))
+    let res = sync_agent()
+        .put(format!("{host}/api/sync/content"))
         .header("X-API-Token", cfg.key.trim())
         .header("X-Device-ID", &cfg.device_id)
         .header("X-Device-Name", "Nano-Tail")
@@ -1217,10 +1239,10 @@ fn format_sync_summary(s: &SyncSummary) -> String {
     }
 }
 
-/// Fallback sync for legacy pre-1.3 servers without `/api/sync/v2`.
-async fn v1_pass(store: &Entity<Store>, cfg: &mut Config, cx: &mut gpui::AsyncApp) -> Result<SyncSummary, String> {
+/// Fallback sync for legacy pre-1.3 servers without `/api/sync/v2`, and compatibility pass after v2.
+async fn v1_pass(store: &Entity<Store>, cfg: &mut Config, sync_categories: bool, cx: &mut gpui::AsyncApp) -> Result<SyncSummary, String> {
     let opts = cfg.options;
-    let fetch = store.read_with(cx, |s, _| s.sync_dirty_v1(opts) || !s.sync_dir().join("v1").exists());
+    let fetch = store.read_with(cx, |s, _| s.sync_dirty_v1(opts, sync_categories) || !s.sync_dir().join("v1").exists());
     // With changes to send or no copy of the file yet, fetch the file itself.
     let etag = if fetch { String::new() } else { cfg.v1_etag.clone() };
     let c = cfg.clone();
@@ -1245,14 +1267,14 @@ async fn v1_pass(store: &Entity<Store>, cfg: &mut Config, cx: &mut gpui::AsyncAp
             .await?
     };
     let V1Parsed::Got { bytes, tag, remote, reply } = parsed else { return Ok(SyncSummary::default()) };
-    let taken = store.update(cx, |s, cx| s.apply_v1(&reply, opts, cx));
+    let taken = store.update(cx, |s, cx| s.apply_v1(&reply, opts, sync_categories, cx));
     cfg.v1_etag = tag.clone();
-    let (mut body, sent, cats_changed, deleted_uids, deleted_names, cat_gen) = store.read_with(cx, |s, _| s.v1_outgoing(&remote, opts));
+    let (mut body, sent, cats_changed, deleted_uids, deleted_names, cat_gen) = store.read_with(cx, |s, _| s.v1_outgoing(&remote, opts, sync_categories));
     let repaired = fill_library_ids(&mut body);
     let sent_count = sent.len();
     if sent.is_empty()
         && !repaired
-        && !(opts.categories && (cats_changed || !deleted_uids.is_empty() || !deleted_names.is_empty()))
+        && !(sync_categories && (cats_changed || !deleted_uids.is_empty() || !deleted_names.is_empty()))
     {
         store.update(cx, |s, cx| s.set_v1_etag(tag, cx));
         return Ok(SyncSummary { pulled: taken, uploaded: 0, deleted_cats: 0 });
@@ -1274,13 +1296,13 @@ async fn v1_pass(store: &Entity<Store>, cfg: &mut Config, cx: &mut gpui::AsyncAp
     match put {
         Some(new_tag) => {
             uploaded = sent_count;
-            if opts.categories {
+            if sync_categories {
                 deleted_cats = deleted_uids.len() + deleted_names.len();
             }
             cfg.v1_etag = new_tag.clone();
             store.update(cx, |s, cx| {
                 s.mark_synced_v1(sent, cx);
-                if opts.categories && (cats_changed || !deleted_uids.is_empty() || !deleted_names.is_empty()) {
+                if sync_categories && (cats_changed || !deleted_uids.is_empty() || !deleted_names.is_empty()) {
                     s.ack_categories_synced(cat_gen, &deleted_uids, &deleted_names);
                 }
                 s.set_v1_etag(new_tag, cx);
@@ -1340,27 +1362,45 @@ fn run_inner(store: Entity<Store>, manual: bool, cx: &mut App) {
                     c
                 }
             };
+            let series_count = store.read_with(cx, |s, _| s.all_series().len());
+            let empty_local = series_count == 0;
+            let (snapshot_cursor, full, had_cursor) = snapshot_request_cursor(cfg.cursor, manual, empty_local);
+            let dirty = store.read_with(cx, |s, _| s.sync_dirty(opts));
+            crate::logs::push(
+                crate::logs::LogLevel::Info,
+                "sync",
+                format!("start manual={manual} cursor={} full={full} dirty={dirty} series={series_count}", cfg.cursor),
+            );
             if !caps.v2 {
                 crate::logs::push(crate::logs::LogLevel::Info, "sync", "using legacy v1 sync protocol");
-                return v1_pass(&store, &mut cfg, cx).await;
+                return v1_pass(&store, &mut cfg, opts.categories, cx).await;
             }
             let mut summary = SyncSummary::default();
-            let full = cfg.cursor == 0;
-            let dirty = store.read_with(cx, |s, _| s.sync_dirty(opts));
-            if full || !dirty {
+            if full || manual || !dirty {
                 store.update(cx, |s, cx| s.set_sync_stage("Pulling…", cx));
-                let (c, prev_cursor) = (cfg.clone(), cfg.cursor);
-                if let Some(reply) = cx.background_executor().spawn(async move { snapshot(&c, prev_cursor) }).await? {
-                    cfg.cursor = reply.cursor;
-                    summary.pulled += store.update(cx, |s, cx| {
-                        let prune = opts.categories && !reply.empty_server && prev_cursor > 0 && !s.categories_changed();
-                        s.apply_sync(&reply, reply.cursor, prune, opts, cx)
-                    });
-                    crate::logs::push(
-                        crate::logs::LogLevel::Info,
-                        "sync",
-                        format!("v2 snapshot cursor={} applied={} empty={}", reply.cursor, summary.pulled, reply.empty_server),
-                    );
+                let c = cfg.clone();
+                match cx.background_executor().spawn(async move { snapshot(&c, snapshot_cursor) }).await? {
+                    Some(reply) => {
+                        cfg.cursor = reply.cursor;
+                        let total = reply.mangas.len();
+                        let applied = store.update(cx, |s, cx| {
+                            let prune = opts.categories && !reply.empty_server && had_cursor && !s.categories_changed();
+                            s.apply_sync(&reply, reply.cursor, prune, opts, cx)
+                        });
+                        summary.pulled += applied;
+                        crate::logs::push(
+                            crate::logs::LogLevel::Info,
+                            "sync",
+                            format!("v2 snapshot cursor={} applied={applied} total={total} empty={}", reply.cursor, reply.empty_server),
+                        );
+                    }
+                    None => {
+                        crate::logs::push(
+                            crate::logs::LogLevel::Info,
+                            "sync",
+                            format!("v2 snapshot unchanged (304) cursor={snapshot_cursor}"),
+                        );
+                    }
                 }
             }
             if full || store.read_with(cx, |s, _| s.sync_dirty(opts)) {
@@ -1464,12 +1504,60 @@ fn run_inner(store: Entity<Store>, manual: bool, cx: &mut App) {
                     }
                 }
             }
+            match v1_pass(&store, &mut cfg, false, cx).await {
+                Ok(v1_sum) => {
+                    summary.pulled += v1_sum.pulled;
+                    summary.uploaded += v1_sum.uploaded;
+                    crate::logs::push(
+                        crate::logs::LogLevel::Info,
+                        "sync",
+                        format!("v1 pass pulled={} uploaded={}", v1_sum.pulled, v1_sum.uploaded),
+                    );
+                    if v1_sum.pulled > 0 && store.read_with(cx, |s, _| s.sync_dirty(opts)) {
+                        let (body, sent, deleted_uids, deleted_names, cat_gen) = store.read_with(cx, |s, _| s.sync_outgoing(false, opts));
+                        if !body.0.is_empty() || !deleted_uids.is_empty() || !deleted_names.is_empty() {
+                            store.update(cx, |s, cx| s.set_sync_stage("Uploading…", cx));
+                            let sent_count = sent.len();
+                            let v2_reply = cx
+                                .background_executor()
+                                .spawn({
+                                    let (cfg, deleted_uids) = (cfg.clone(), deleted_uids.clone());
+                                    let known_fields = caps.known_fields;
+                                    async move { merge(&cfg, &body, false, &deleted_uids, known_fields, opts.categories) }
+                                })
+                                .await?;
+                            summary.uploaded += sent_count;
+                            summary.pulled += store.update(cx, |s, cx| {
+                                s.mark_synced(sent, cx);
+                                if opts.categories {
+                                    s.ack_categories_synced(cat_gen, &deleted_uids, &deleted_names);
+                                }
+                                let prune = opts.categories && !v2_reply.empty_server && !s.categories_changed();
+                                let next_cursor = if v2_reply.full_requested { 0 } else { v2_reply.cursor };
+                                s.apply_sync(&v2_reply, next_cursor, prune, opts, cx)
+                            });
+                        }
+                    }
+                }
+                Err(e) => {
+                    crate::logs::push(
+                        crate::logs::LogLevel::Warn,
+                        "sync",
+                        format!("v1 pass skipped: {e}"),
+                    );
+                }
+            }
             Ok(summary)
         }
         .await;
         match &result {
             Ok(summary) => {
                 let msg = format_sync_summary(summary);
+                crate::logs::push(
+                    crate::logs::LogLevel::Info,
+                    "sync",
+                    format!("done: {msg} ({}ms)", started.elapsed().as_millis()),
+                );
                 cx.background_executor()
                     .spawn({
                         let cfg = cfg.clone();
@@ -1866,25 +1954,25 @@ impl Store {
         }
     }
 
-    fn sync_dirty_v1(&self, opts: SyncOptions) -> bool {
-        (opts.categories
+    fn sync_dirty_v1(&self, opts: SyncOptions, sync_categories: bool) -> bool {
+        (sync_categories
             && (self.categories_changed()
                 || !self.pending_deleted_category_uids().is_empty()
                 || !self.pending_deleted_category_names().is_empty()))
             || (opts.library_entries && self.all_series().iter().any(|s| dirty1(s, opts)))
     }
 
-    fn v1_outgoing(&self, remote: &Msg, opts: SyncOptions) -> (Msg, Vec<Sent>, bool, Vec<i64>, Vec<String>, u64) {
+    fn v1_outgoing(&self, remote: &Msg, opts: SyncOptions, sync_categories: bool) -> (Msg, Vec<Sent>, bool, Vec<i64>, Vec<String>, u64) {
         let (mut body, sent) = if opts.library_entries {
             v1_merge_with(self.all_series(), remote, now_ms(), opts)
         } else {
             (remote.clone(), vec![])
         };
-        let cats_changed = opts.categories && self.categories_changed();
-        let deleted_uids = if opts.categories { self.pending_deleted_category_uids() } else { vec![] };
-        let deleted_names = if opts.categories { self.pending_deleted_category_names() } else { vec![] };
+        let cats_changed = sync_categories && self.categories_changed();
+        let deleted_uids = if sync_categories { self.pending_deleted_category_uids() } else { vec![] };
+        let deleted_names = if sync_categories { self.pending_deleted_category_names() } else { vec![] };
         let cat_gen = self.categories_gen();
-        if opts.categories && (cats_changed || !sent.is_empty() || !deleted_uids.is_empty() || !deleted_names.is_empty()) {
+        if sync_categories && (cats_changed || !sent.is_empty() || !deleted_uids.is_empty() || !deleted_names.is_empty()) {
             body = body.without(&[B_CATEGORIES]);
             let modified = if cats_changed { now_ms() / 1000 } else { 0 };
             for c in self.categories() {
@@ -1908,8 +1996,8 @@ impl Store {
         });
     }
 
-    fn apply_v1(&mut self, reply: &Reply, opts: SyncOptions, cx: &mut gpui::Context<Self>) -> usize {
-        if opts.categories && !reply.categories.is_empty() {
+    fn apply_v1(&mut self, reply: &Reply, opts: SyncOptions, sync_categories: bool, cx: &mut gpui::Context<Self>) -> usize {
+        if sync_categories && !reply.categories.is_empty() {
             self.take_categories(reply.categories.clone(), false);
         }
         let mut taken = 0;
@@ -1917,9 +2005,7 @@ impl Store {
             let dir = self.sync_dir().join("v1");
             self.edit_series(cx, |series| {
                 for m in &reply.mangas {
-                    let (source, url) = ((m.int(M_SOURCE) as u64).to_string(), m.str(M_URL));
-                    if let Some((_, raw)) = merge_series(series, m, Raw::load(&dir, &source, &url), &reply.sources, true, opts) {
-                        raw.save(&dir, &source, &url);
+                    if apply_series_reply(series, m, &dir, &reply.sources, true, opts) {
                         taken += 1;
                     }
                 }
@@ -1959,11 +2045,7 @@ impl Store {
             let dir = self.sync_dir();
             self.edit_series(cx, |series| {
                 for m in &reply.mangas {
-                    let (source, url) = ((m.int(M_SOURCE) as u64).to_string(), m.str(M_URL));
-                    let known = series.iter().any(|s| s.source == source && s.url() == url);
-                    let raw = if known { Raw::load(&dir, &source, &url) } else { None };
-                    if let Some((_, raw)) = merge_series(series, m, raw, &reply.sources, false, opts) {
-                        raw.save(&dir, &source, &url);
+                    if apply_series_reply(series, m, &dir, &reply.sources, false, opts) {
                         taken += 1;
                     }
                 }
@@ -1972,6 +2054,31 @@ impl Store {
         self.set_sync_cursor(cursor, cx);
         taken
     }
+}
+
+fn apply_series_reply(
+    series: &mut Vec<Series>,
+    m: &Msg,
+    dir: &Path,
+    sources: &HashMap<String, String>,
+    v1: bool,
+    opts: SyncOptions,
+) -> bool {
+    let (source, url) = ((m.int(M_SOURCE) as u64).to_string(), m.str(M_URL));
+    let existing = series.iter().find(|s| s.source == source && s.url() == url);
+    let before_snap = existing.map(Snapshot::of);
+    let before_chapters_empty = existing.map(|s| s.chapters.is_empty());
+    let raw_missing = !Raw::path(dir, &source, &url).exists();
+    let raw = existing.and_then(|_| Raw::load(dir, &source, &url));
+    let Some((ix, raw)) = merge_series(series, m, raw, sources, v1, opts) else {
+        return false;
+    };
+    let changed = before_snap.as_ref() != Some(&Snapshot::of(&series[ix]))
+        || (before_chapters_empty == Some(true) && !series[ix].chapters.is_empty());
+    if changed || before_snap.is_none() || raw_missing {
+        raw.save(dir, &source, &url);
+    }
+    changed
 }
 
 #[cfg(test)]
@@ -2838,6 +2945,53 @@ mod tests {
         assert!(chapters.iter().all(|(_, v)| *v == 3), "at their own versions, so a server that has them newer keeps its own");
         let history = Msg::parse(manga.all(M_HISTORY).next().unwrap()).unwrap();
         assert_eq!((history.str(H_URL), history.int(H_READ_AT)), ("/c1".to_string(), 5000));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn snapshot_request_cursor_forces_full_pull_on_manual_or_empty_library() {
+        assert_eq!(snapshot_request_cursor(42, false, false), (42, false, true));
+        assert_eq!(snapshot_request_cursor(42, true, false), (0, false, true));
+        assert_eq!(snapshot_request_cursor(42, false, true), (0, true, false));
+        assert_eq!(snapshot_request_cursor(0, false, true), (0, true, false));
+    }
+
+    #[test]
+    fn reapplying_unchanged_snapshot_reports_zero_changes_and_applies_new_reads() {
+        let dir = std::env::temp_dir().join(format!("nano-sync-apply-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sync_dir = dir.join("sync");
+        let opts = SyncOptions::default();
+
+        let mut list = vec![];
+        let mut sources = HashMap::new();
+        sources.insert("7537715367149829912".to_string(), "Comix".to_string());
+
+        let mut remote = series();
+        remote.in_library = true;
+        remote.mark(&["/c0".into()], true);
+        let msg1 = outgoing(&remote, None, 1000).0;
+
+        assert!(apply_series_reply(&mut list, &msg1, &sync_dir, &sources, false, opts));
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].marks.get("/c0"), Some(&true));
+
+        // Re-applying identical state reports false (no new changes), even on manual cursor=0 pull.
+        assert!(!apply_series_reply(&mut list, &msg1, &sync_dir, &sources, false, opts));
+
+        // Removing the raw file still recreates it without inflating changed count.
+        let raw_path = Raw::path(&sync_dir, &remote.source, remote.url());
+        std::fs::remove_file(&raw_path).unwrap();
+        assert!(!apply_series_reply(&mut list, &msg1, &sync_dir, &sources, false, opts));
+        assert!(raw_path.exists());
+
+        // A new read on another chapter reports true and applies locally.
+        remote.mark(&["/c1".into()], true);
+        let msg2 = outgoing(&remote, None, 2000).0;
+        assert!(apply_series_reply(&mut list, &msg2, &sync_dir, &sources, false, opts));
+        assert_eq!(list[0].marks.get("/c1"), Some(&true));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
