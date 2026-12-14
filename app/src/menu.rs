@@ -376,7 +376,11 @@ impl SeriesMenu {
                 .w(width)
                 .child(measure(self.categories_list.clone()))
                 .child(div().id("category-list").track_scroll(&self.categories_scroll).max_h(u(280.)).overflow_y_scroll().children(categories))
-                .child(crate::manga::scrollbar(self.categories_scroll.clone()));
+                .child(crate::scrollbar::vertical(
+                    "series-menu-cats",
+                    crate::scrollbar::ScrollTarget::Handle(self.categories_scroll.clone()),
+                    gpui::px(0.),
+                ));
             gpui::deferred(gpui::anchored().position(gpui::point(x, row.origin.y - edge)).snap_to_window_with_margin(u(8.)).child(list)).with_priority(3)
         });
         let menu = panel()

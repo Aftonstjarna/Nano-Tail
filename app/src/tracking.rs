@@ -30,6 +30,7 @@ pub struct Tracking {
     covers: Covers,
     refresh_pending: usize,
     status: SharedString,
+    scroll: gpui::ScrollHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -93,6 +94,7 @@ impl Tracking {
             covers: Covers::default(),
             refresh_pending: 0,
             status: "".into(),
+            scroll: Default::default(),
             _subs: subs,
         };
         view.refresh_all(cx);
@@ -539,17 +541,28 @@ impl Render for Tracking {
             )
             .child(
                 div()
-                    .id("tracking-scroll")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .px(u(24.))
-                    .pb(u(24.))
-                    .when(!self.status.is_empty(), |d| d.child(div().py(u(8.)).text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(self.status.clone())))
-                    .when_some(error, |d, e| d.child(div().py(u(8.)).text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(e)))
-                    .children(sections)
-                    .child(div().pt(u(14.)).text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).child(
-                        "Chapters you read here update your list there. Tracking syncs with your phone through SyncYomi.",
+                    .relative()
+                    .child(
+                        div()
+                            .id("tracking-scroll")
+                            .track_scroll(&self.scroll)
+                            .size_full()
+                            .overflow_y_scroll()
+                            .px(u(24.))
+                            .pb(u(24.))
+                            .when(!self.status.is_empty(), |d| d.child(div().py(u(8.)).text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(self.status.clone())))
+                            .when_some(error, |d, e| d.child(div().py(u(8.)).text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(e)))
+                            .children(sections)
+                            .child(div().pt(u(14.)).text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).child(
+                                "Chapters you read here update your list there. Tracking syncs with your phone through SyncYomi.",
+                            )),
+                    )
+                    .child(crate::scrollbar::vertical(
+                        "tracking",
+                        crate::scrollbar::ScrollTarget::Handle(self.scroll.clone()),
+                        gpui::px(0.),
                     )),
             )
     }

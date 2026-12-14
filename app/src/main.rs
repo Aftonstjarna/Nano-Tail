@@ -222,7 +222,11 @@ pub const SLIDE: std::time::Duration = std::time::Duration::from_millis(240);
 
 struct Assets;
 
-const ICONS: [(&str, &[u8]); 38] = [
+const ICONS: [(&str, &[u8]); 42] = [
+    ("icons/archive.svg", include_bytes!("../assets/icons/archive.svg")),
+    ("icons/upload.svg", include_bytes!("../assets/icons/upload.svg")),
+    ("icons/eye.svg", include_bytes!("../assets/icons/eye.svg")),
+    ("icons/eye-off.svg", include_bytes!("../assets/icons/eye-off.svg")),
     ("icons/logo.png", include_bytes!("../assets/icons/logo.png")),
     ("icons/nav-library.svg", include_bytes!("../assets/icons/nav-library.svg")),
     ("icons/nav-updates.svg", include_bytes!("../assets/icons/nav-updates.svg")),
@@ -829,6 +833,7 @@ struct Root {
     /// Bumped each time the panel opens or closes, or the sidebar folds, so their slides start over.
     panel_moves: usize,
     sidebar_moves: usize,
+    side_scroll: gpui::ScrollHandle,
     pub(crate) updates_count: usize,
     focus: gpui::FocusHandle,
     _subs: Vec<Subscription>,
@@ -964,7 +969,7 @@ impl Root {
             }
         })
         .detach();
-        let mut root = Root { cache, store, host: host_for_root, registry, tab, library, sources, browse, global, catalog: None, history: None, saved: None, settings: None, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, updates_count, focus, _subs: subs };
+        let mut root = Root { cache, store, host: host_for_root, registry, tab, library, sources, browse, global, catalog: None, history: None, saved: None, settings: None, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, side_scroll: Default::default(), updates_count, focus, _subs: subs };
         // Initialize startup tabs via `show` so lazy tabs (History, Settings, Extensions) register their subscriptions.
         root.show(tab, window, cx);
         root

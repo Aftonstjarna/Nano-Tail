@@ -8,10 +8,10 @@ use crate::input::{InputEvent, TextInput};
 use crate::store::{ChapterProgress, Store, default_hidden, now_ms, scanlator_counts, visible_chapters};
 use crate::{Source, heading, pill};
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, AppContext, Bounds, Context, Corners, Entity, EventEmitter, FocusHandle, FontWeight, Hsla, InteractiveElement,
+    Animation, AnimationExt, AnyElement, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, ListAlignment, ListState, ObjectFit, ParentElement, Point, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, canvas, div, fill, img, list, point, prelude::FluentBuilder,
-    px, relative, rgb, size,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, canvas, div, img, list, point, prelude::FluentBuilder,
+    px, relative, rgb,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -96,6 +96,7 @@ pub struct MangaView {
     cat_menu: bool,
     cat_closed: Option<std::time::Instant>,
     cat_scroll: ScrollHandle,
+    scan_scroll: ScrollHandle,
     cat_focus: FocusHandle,
     cat_prev: Option<FocusHandle>,
     cat_typed: String,
@@ -227,6 +228,7 @@ impl MangaView {
             cat_menu: false,
             cat_closed: None,
             cat_scroll: ScrollHandle::new(),
+            scan_scroll: ScrollHandle::new(),
             cat_focus: cx.focus_handle(),
             cat_prev: None,
             cat_typed: String::new(),
@@ -955,9 +957,14 @@ impl MangaView {
                 }))
                 .into_any_element()
         }));
-        let bar = scrollbar(self.cat_scroll.clone());
+        let bar = crate::scrollbar::vertical(
+            "manga-cat-menu",
+            crate::scrollbar::ScrollTarget::Handle(self.cat_scroll.clone()),
+            px(0.),
+        );
         let panel = div()
             .id("categories-menu")
+            .relative()
             .track_focus(&self.cat_focus)
             .on_key_down(cx.listener(Self::on_cat_key))
             .occlude()
@@ -1594,6 +1601,7 @@ impl MangaView {
         }
         let panel = div()
             .id("scanlator-list")
+            .track_scroll(&self.scan_scroll)
             .w(u(280.))
             .max_h(u(360.))
             .overflow_y_scroll()
@@ -1610,7 +1618,21 @@ impl MangaView {
                 this.menu_closed = Some(std::time::Instant::now());
                 cx.notify();
             }));
-        div().flex_none().relative().child(button).when(self.menu, |d| d.child(below_button(panel, 0))).into_any_element()
+        div()
+            .flex_none()
+            .relative()
+            .child(button)
+            .when(self.menu, |d| {
+                d.child(below_button(
+                    div().relative().child(panel).child(crate::scrollbar::vertical(
+                        "manga-scanlator-menu",
+                        crate::scrollbar::ScrollTarget::Handle(self.scan_scroll.clone()),
+                        px(0.),
+                    )),
+                    0,
+                ))
+            })
+            .into_any_element()
     }
 
     fn blurred_cover(&mut self, cover: Arc<gpui::RenderImage>, cx: &mut Context<Self>) -> Option<Arc<gpui::RenderImage>> {
@@ -2120,25 +2142,6 @@ impl MangaView {
             })
             .into_any_element()
     }
-}
-
-/// A thin thumb along the right of a scrolling menu, drawn only when there is more to see
-pub(crate) fn scrollbar(scroll: ScrollHandle) -> impl IntoElement {
-    let thumb: Hsla = rgb(crate::theme().on_surface_faint).into();
-    canvas(|_, _, _| (), move |_, _, window, _| {
-        let (view, max) = (scroll.bounds(), scroll.max_offset().y);
-        if max <= px(0.) {
-            return;
-        }
-        let track = view.size.height - u(12.);
-        let len = (track * (view.size.height / (view.size.height + max))).max(u(24.));
-        let top = view.top() + u(6.) + (track - len) * (-scroll.offset().y / max).clamp(0., 1.);
-        let mut quad = fill(Bounds::new(point(view.right() - u(4.), top), size(u(3.), len)), thumb.opacity(0.6));
-        quad.corner_radii = Corners::all(u(1.5));
-        window.paint_quad(quad);
-    })
-    .absolute()
-    .size_full()
 }
 
 /// Hangs a menu under a 40px header button, lined up with its right edge and kept inside the window

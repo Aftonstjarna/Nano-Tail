@@ -5,14 +5,17 @@ use crate::store::{DohProvider, Store, SyncStatus};
 use crate::{fonts, heading, u};
 use gpui::{
     AppContext, Bounds, Context, DispatchPhase, Div, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, RenderImage,
-    StatefulInteractiveElement, Styled, TouchDragEvent, TouchPhase, Window, canvas, div, img,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, RenderImage, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, TouchDragEvent, TouchPhase, Window, canvas, div, img,
     prelude::FluentBuilder, relative, rgb, uniform_list,
 };
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
+
+const OK: u32 = 0x6FBF73;
+const BUSY: u32 = 0xC9A24B;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
@@ -73,6 +76,7 @@ pub struct Settings {
     bg_timer_enabled: Option<bool>,
     bg_service_note: String,
     scroll: gpui::ScrollHandle,
+    font_scroll: gpui::UniformListScrollHandle,
 }
 
 impl Settings {
@@ -93,8 +97,9 @@ impl Settings {
             input
         };
         let cfg = store.read(cx).sync_config().clone();
-        let sync_host = field("Server, e.g. http://192.168.0.3:8282", &cfg.host, cx);
-        let sync_key = field("API key", &cfg.key, cx);
+        let sync_host = field("http://192.168.0.3:8282", &cfg.host, cx);
+        let sync_key = field("Enter API key", &cfg.key, cx);
+        sync_key.update(cx, |i, _| i.secret = true);
         let url = store.read(cx).solver_url().to_string();
         let solver = plain("Optional, e.g. http://192.168.0.5:8191", &url, cx);
         // The field has no change event, so save it whenever it redraws.
@@ -233,6 +238,7 @@ impl Settings {
             bg_timer_enabled: crate::background::is_timer_enabled_native(),
             bg_service_note: String::new(),
             scroll: gpui::ScrollHandle::new(),
+            font_scroll: Default::default(),
         }
     }
 
@@ -3505,13 +3511,29 @@ impl Render for Settings {
                             .collect::<Vec<_>>()
                     }),
                 )
+                .track_scroll(&self.font_scroll)
                 .size_full();
                 div()
                     .flex()
                     .flex_col()
                     .gap(u(8.))
                     .child(self.font_search.clone())
-                    .child(div().w_full().h(u(280.)).p(u(6.)).rounded(u(10.)).border_1().border_color(rgb(crate::theme().outline)).child(rows))
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .h(u(280.))
+                            .p(u(6.))
+                            .rounded(u(10.))
+                            .border_1()
+                            .border_color(rgb(crate::theme().outline))
+                            .child(rows)
+                            .child(crate::scrollbar::vertical(
+                                "settings-fonts",
+                                crate::scrollbar::ScrollTarget::Uniform(self.font_scroll.clone()),
+                                gpui::px(0.),
+                            )),
+                    )
             });
             let note = open.then(|| self.font_failed.clone()).flatten().map(|(name, why)| {
                 let page = format!("https://fonts.google.com/specimen/{}", name.replace(' ', "+"));
@@ -3551,6 +3573,7 @@ impl Render for Settings {
                         .child(small_button(("font-slot", slot), "", open).child(current.clone().unwrap_or_else(|| default.to_string())).on_click(cx.listener(move |this, _, _, cx| {
                             this.font_open = if this.font_open == Some(slot) { None } else { Some(slot) };
                             if this.font_open.is_some() {
+                                this.font_scroll = Default::default();
                                 this.font_search.update(cx, |i, cx| {
                                     i.text.clear();
                                     cx.notify();
@@ -3602,7 +3625,7 @@ impl Render for Settings {
             .child(div().flex_none().flex().gap(u(6.)).children(heap_chips));
 
         let sync_opts = self.store.read(cx).sync_config().options;
-        let (sync_label, sync_failed) = match &self.store.read(cx).sync_status {
+        let (sync_label, sync_dot) = match &self.store.read(cx).sync_status {
             SyncStatus::Idle => (
                 if self.store.read(cx).sync_config().key.is_empty() {
                     "Not set up".to_string()
@@ -3611,11 +3634,11 @@ impl Render for Settings {
                 } else {
                     "Not synced yet".into()
                 },
-                false,
+                crate::theme().on_surface_faint,
             ),
-            SyncStatus::Syncing(stage) => ((*stage).into(), false),
-            SyncStatus::Done(at) => (format!("Synced {}", crate::store::ago(*at, crate::store::now_ms())), false),
-            SyncStatus::Failed(e) => (e.clone(), true),
+            SyncStatus::Syncing(stage) => ((*stage).into(), BUSY),
+            SyncStatus::Done(at) => (format!("Synced {}", crate::store::ago(*at, crate::store::now_ms())), OK),
+            SyncStatus::Failed(e) => (e.clone(), crate::theme().primary),
         };
         let sync_toggle = |id: &'static str, title: &'static str, note: &'static str, on: bool, locked: bool, nested: bool, flip: fn(&mut crate::sync::SyncOptions), store: Entity<Store>| {
             let row = checkbox(id, title, note, on, locked, nested);
@@ -3630,11 +3653,38 @@ impl Render for Settings {
             ("sync-opt-tracking", "Tracking", "Linked tracker entries", sync_opts.sync_tracking(), |o| o.tracking = !o.tracking),
             ("sync-opt-history", "History", "Last read timestamps and Continue reading", sync_opts.sync_history(), |o| o.history = !o.history),
         ];
-        let sync_btn = small_button("sync-now", "Sync now", true);
+        let sync_btn = icon_action("sync-now", "icons/refresh.svg", "Sync now", true);
         let sync_btn = if sync_opts.can_sync() {
             sync_btn.on_click(cx.listener(|this, _, _, cx| this.sync_now(cx)))
         } else {
             sync_btn.opacity(0.45).cursor_default()
+        };
+        let hidden = self.sync_key.read(cx).secret;
+        let eye = div()
+            .id("sync-key-eye")
+            .flex_none()
+            .size(u(34.))
+            .rounded(u(8.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
+            .child(gpui::svg().path(if hidden { "icons/eye.svg" } else { "icons/eye-off.svg" }).size(u(16.)).text_color(rgb(crate::theme().on_surface_variant)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.sync_key.update(cx, |i, cx| {
+                    i.secret = !i.secret;
+                    cx.notify();
+                })
+            }));
+        let named = |name: &'static str| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(u(6.))
+                .child(div().text_size(u(13.)).font_weight(FontWeight::MEDIUM).text_color(rgb(crate::theme().on_surface_variant)).child(name))
         };
         let sync = div()
             .w_full()
@@ -3644,12 +3694,13 @@ impl Render for Settings {
             .border_color(rgb(crate::theme().outline_variant))
             .flex()
             .flex_col()
-            .gap(u(10.))
+            .gap(u(14.))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_4()
+                    .gap(u(12.))
+                    .child(icon_tile("icons/refresh.svg", 18.))
                     .child(
                         div()
                             .flex_1()
@@ -3662,24 +3713,15 @@ impl Render for Settings {
                                 "Syncs library and progress. Use the same server and API key as on your phone.",
                             )),
                     )
-                    .child(
-                        div()
-                            .flex_none()
-                            .max_w(u(320.))
-                            .truncate()
-                            .font_family(crate::fonts::mono())
-                            .text_size(u(12.))
-                            .text_color(rgb(if sync_failed { crate::theme().primary_text } else { crate::theme().on_surface_faint }))
-                            .child(sync_label),
-                    ),
+                    .child(status_pill(sync_label, sync_dot)),
             )
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap(u(10.))
-                    .child(div().flex_1().min_w_0().child(self.sync_host.clone()))
-                    .child(div().w(u(300.)).child(self.sync_key.clone()))
+                    .items_end()
+                    .gap(u(12.))
+                    .child(named("Server URL").child(self.sync_host.clone()))
+                    .child(named("API key").child(div().flex().items_center().gap(u(6.)).child(div().flex_1().min_w_0().child(self.sync_key.clone())).child(eye)))
                     .child(sync_btn),
             )
             .child(
@@ -3722,7 +3764,8 @@ impl Render for Settings {
             .border_color(rgb(crate::theme().outline_variant))
             .flex()
             .items_center()
-            .gap_4()
+            .gap(u(12.))
+            .child(icon_tile("icons/archive.svg", 18.))
             .child(
                 div()
                     .flex_1()
@@ -3741,18 +3784,24 @@ impl Render for Settings {
                     .flex_none()
                     .flex()
                     .gap(u(6.))
-                    .child(small_button("backup-export", "Export", false).on_click(cx.listener(|this, _, _, cx| this.export_backup(cx))))
-                    .child(small_button("backup-import", "Import", false).on_click(cx.listener(|this, _, _, cx| this.import_backup(cx)))),
+                    .child(icon_action("backup-export", "icons/upload.svg", "Export", false).on_click(cx.listener(|this, _, _, cx| this.export_backup(cx))))
+                    .child(icon_action("backup-import", "icons/download.svg", "Import", false).on_click(cx.listener(|this, _, _, cx| this.import_backup(cx)))),
             );
 
         let trackers = crate::track::TRACKERS.into_iter().filter(|t| crate::track::configured(*t)).map(|tracker| {
             let user = self.store.read(cx).login(tracker).map(|l| l.user.clone());
             let waiting = self.signing_in == Some(tracker);
-            let note = match &user {
-                Some(name) => format!("Signed in as {name}"),
-                None if waiting && crate::track::uses_password(tracker) => "Signing in…".into(),
-                None if waiting => "Waiting for the browser…".into(),
-                None => "Not signed in".into(),
+            let (note, dot) = match &user {
+                Some(name) => (format!("Signed in as {name}"), OK),
+                None if waiting && crate::track::uses_password(tracker) => ("Signing in…".into(), BUSY),
+                None if waiting => ("Waiting for the browser…".into(), BUSY),
+                None => ("Not signed in".to_string(), crate::theme().on_surface_faint),
+            };
+            let (plain, colour) = crate::track::icons(tracker);
+            let logo = match &user {
+                Some(_) => img(colour).flex_none().size(u(34.)).rounded(u(8.)).into_any_element(),
+                None if plain.ends_with(".svg") => icon_tile(plain, 24.).into_any_element(),
+                None => img(plain).flex_none().size(u(34.)).rounded(u(8.)).into_any_element(),
             };
             let button = match user {
                 Some(_) => small_button(("tracker-out", tracker as usize), "Sign out", false).on_click(cx.listener(move |this, _, _, cx| {
@@ -3800,9 +3849,10 @@ impl Render for Settings {
                         .py(u(12.))
                         .flex()
                         .items_center()
-                        .gap_4()
+                        .gap(u(12.))
+                        .child(logo)
                         .child(div().flex_1().min_w_0().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child(crate::track::name(tracker)))
-                        .child(div().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).child(note))
+                        .child(status_pill(note, dot))
                         .child(button),
                 )
                 .children(form)
@@ -4730,6 +4780,68 @@ impl Render for Settings {
 
 fn section(title: &'static str) -> Div {
     div().pt(u(28.)).pb(u(10.)).text_size(u(14.)).font_weight(FontWeight::MEDIUM).text_color(rgb(crate::theme().body)).child(title)
+}
+
+fn icon_tile(icon: &'static str, size: f32) -> Div {
+    let icon = gpui::svg().path(icon).size(u(size)).text_color(rgb(crate::theme().on_surface_variant));
+    div()
+        .flex_none()
+        .size(u(34.))
+        .rounded(u(8.))
+        .bg(rgb(crate::theme().surface_container_highest))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon)
+}
+
+fn status_pill(text: impl Into<SharedString>, dot: u32) -> Div {
+    div()
+        .min_w_0()
+        .max_w(u(320.))
+        .h(u(24.))
+        .px(u(10.))
+        .rounded(u(12.))
+        .border_1()
+        .border_color(rgb(crate::theme().outline))
+        .flex()
+        .items_center()
+        .gap(u(6.))
+        .text_size(u(12.))
+        .text_color(rgb(crate::theme().on_surface_variant))
+        .child(div().flex_none().size(u(6.)).rounded(u(3.)).bg(rgb(dot)))
+        .child(div().min_w_0().truncate().child(text.into()))
+}
+
+fn icon_action(id: impl Into<gpui::ElementId>, icon: &'static str, text: &'static str, filled: bool) -> Stateful<Div> {
+    let ink = if filled { crate::theme().background } else { crate::theme().on_surface };
+    let h = crate::chip_height();
+    div()
+        .id(id)
+        .flex_none()
+        .h(u(h))
+        .px(u(14.))
+        .rounded(u(h * 0.5))
+        .flex()
+        .items_center()
+        .gap(u(8.))
+        .border_1()
+        .text_size(u(13.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(ink))
+        .cursor_pointer()
+        .map(|d| match filled {
+            true => d
+                .bg(rgb(crate::theme().primary))
+                .border_color(rgb(crate::theme().primary))
+                .hover(|s| s.bg(rgb(crate::theme().primary_text))),
+            false => d
+                .bg(rgb(crate::theme().surface_container))
+                .border_color(rgb(crate::theme().outline))
+                .hover(|s| s.bg(rgb(crate::theme().surface_container_highest))),
+        })
+        .when(!icon.is_empty(), |d| d.child(gpui::svg().path(icon).flex_none().size(u(15.)).text_color(rgb(ink))))
+        .child(text)
 }
 
 /// Saves a download setting and applies it to the queue straight away.

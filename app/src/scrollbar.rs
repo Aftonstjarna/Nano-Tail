@@ -116,9 +116,20 @@ pub fn vertical(id: &'static str, target: ScrollTarget, top_inset: Pixels) -> im
     let idle: Hsla = rgb(crate::theme().on_surface_faint).into();
     let active: Hsla = rgb(crate::theme().primary).into();
 
+    let t_prepaint = target.clone();
     canvas(
-        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |bounds, window, _| {
+            let (_, _, max_y) = t_prepaint.metrics();
+            (max_y > px(0.5)).then(|| window.insert_hitbox(bounds, HitboxBehavior::BlockMouseExceptScroll))
+        },
         move |bounds, hitbox, window, _| {
+            let Some(hitbox) = hitbox else {
+                if ACTIVE_DRAG.with(|a| a.get().is_some_and(|(cur, _)| cur == id)) {
+                    ACTIVE_DRAG.with(|a| a.set(None));
+                    target.drag_ended();
+                }
+                return;
+            };
             let (_, scroll_y, max_y) = target.metrics();
             let Some((track_top, track_h, thumb_top, thumb_h)) = thumb_geometry(
                 f32::from(bounds.origin.y),
@@ -173,21 +184,24 @@ pub fn vertical(id: &'static str, target: ScrollTarget, top_inset: Pixels) -> im
             });
 
             let t_move = target.clone();
+            let hb_move = hitbox.clone();
             window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
                 if phase != DispatchPhase::Capture {
                     return;
                 }
-                if let Some((cur, grab)) = ACTIVE_DRAG.with(|a| a.get())
-                    && cur == id
-                {
-                    if ev.pressed_button == Some(MouseButton::Left) {
-                        cx.stop_propagation();
-                        t_move.set_fraction(drag_fraction(f32::from(ev.position.y), grab, track_top, track_h, thumb_h));
-                        window.refresh();
-                    } else {
-                        ACTIVE_DRAG.with(|a| a.set(None));
-                        t_move.drag_ended();
+                match ACTIVE_DRAG.with(|a| a.get()) {
+                    Some((cur, grab)) if cur == id => {
+                        if ev.pressed_button == Some(MouseButton::Left) {
+                            cx.stop_propagation();
+                            t_move.set_fraction(drag_fraction(f32::from(ev.position.y), grab, track_top, track_h, thumb_h));
+                            window.refresh();
+                        } else {
+                            ACTIVE_DRAG.with(|a| a.set(None));
+                            t_move.drag_ended();
+                        }
                     }
+                    _ if hb_move.is_hovered(window) != hovered => window.refresh(),
+                    _ => {}
                 }
             });
 

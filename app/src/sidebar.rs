@@ -397,36 +397,47 @@ impl Root {
             .child(search)
             .child(
                 div()
-                    .id("sidebar-nav")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
+                    .relative()
                     .child(
                         div()
-                            .flex_none()
+                            .id("sidebar-nav")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.side_scroll)
                             .flex()
                             .flex_col()
-                            .gap(u(2.))
-                            .when(!narrow, |d| d.child(label("Reading", metrics.label_pb)))
-                            .child(nav(Tab::Library, "書庫", "icons/nav-library.svg", "Library", 0, cx))
-                            .child(nav(Tab::Updates, "新着", "icons/nav-updates.svg", "Updates", updates_badge, cx))
-                            .child(nav(Tab::History, "履歴", "icons/nav-history.svg", "History", 0, cx))
-                            .child(nav(Tab::Saved, "取得", "icons/nav-downloaded.svg", "Downloaded", 0, cx))
-                            .child(nav(Tab::Downloads, "保存", "icons/nav-downloads.svg", "Downloads", 0, cx)),
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(u(2.))
+                                    .when(!narrow, |d| d.child(label("Reading", metrics.label_pb)))
+                                    .child(nav(Tab::Library, "書庫", "icons/nav-library.svg", "Library", 0, cx))
+                                    .child(nav(Tab::Updates, "新着", "icons/nav-updates.svg", "Updates", updates_badge, cx))
+                                    .child(nav(Tab::History, "履歴", "icons/nav-history.svg", "History", 0, cx))
+                                    .child(nav(Tab::Saved, "取得", "icons/nav-downloaded.svg", "Downloaded", 0, cx))
+                                    .child(nav(Tab::Downloads, "保存", "icons/nav-downloads.svg", "Downloads", 0, cx)),
+                            )
+                            .child(div().flex_1().min_h(u(metrics.section_gap)))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(u(2.))
+                                    .child(nav(Tab::Sources, "出典", "icons/nav-sources.svg", "Sources", 0, cx))
+                                    .child(nav(Tab::Extensions, "拡張", "icons/nav-extensions.svg", "Extensions", 0, cx))
+                                    .child(nav(Tab::Settings, "設定", "icons/nav-settings.svg", "Settings", 0, cx)),
+                            ),
                     )
-                    .child(div().flex_1().min_h(u(metrics.section_gap)))
-                    .child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .flex_col()
-                            .gap(u(2.))
-                            .child(nav(Tab::Sources, "出典", "icons/nav-sources.svg", "Sources", 0, cx))
-                            .child(nav(Tab::Extensions, "拡張", "icons/nav-extensions.svg", "Extensions", 0, cx))
-                            .child(nav(Tab::Settings, "設定", "icons/nav-settings.svg", "Settings", 0, cx)),
-                    ),
+                    .child(crate::scrollbar::vertical(
+                        "sidebar-nav",
+                        crate::scrollbar::ScrollTarget::Handle(self.side_scroll.clone()),
+                        gpui::px(0.),
+                    )),
             )
             .child({
                 let incognito = self.store.read(cx).prefs().incognito;
