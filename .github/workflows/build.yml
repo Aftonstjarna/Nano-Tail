@@ -1,8 +1,9 @@
-# Run by hand to release app/Cargo.toml's version
+# Releases when run by hand, compiles on pull requests
 name: Build
 
 on:
   workflow_dispatch:
+  pull_request:
 
 permissions:
   contents: read
@@ -16,11 +17,13 @@ jobs:
       - uses: actions/checkout@v4
       - id: read
         run: |
-          [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::Releases are made from main"; exit 1; }
           tag="v$(grep -m1 '^version' app/Cargo.toml | cut -d'"' -f2)"
-          if git ls-remote --exit-code origin "refs/tags/$tag" >/dev/null; then
-            echo "::error::$tag already exists, so bump the version in app/Cargo.toml"
-            exit 1
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::Releases are made from main"; exit 1; }
+            if git ls-remote --exit-code origin "refs/tags/$tag" >/dev/null; then
+              echo "::error::$tag already exists, so bump the version in app/Cargo.toml"
+              exit 1
+            fi
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
@@ -30,6 +33,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       TAG: ${{ needs.version.outputs.tag }}
+      RELEASE: ${{ github.event_name == 'workflow_dispatch' }}
     strategy:
       fail-fast: false
       matrix:
@@ -70,18 +74,20 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             app/target
-          key: ${{ matrix.name }}-${{ hashFiles('app/Cargo.lock') }}
-          restore-keys: ${{ matrix.name }}-
+          key: ${{ matrix.name }}-${{ github.event_name }}-${{ hashFiles('app/Cargo.lock') }}
+          restore-keys: ${{ matrix.name }}-${{ github.event_name }}-
 
       # ring builds its C with clang for Windows ARM64, which the runner image ships.
       - name: Build app
         working-directory: app
         env:
           NANO_VERSION: ${{ needs.version.outputs.tag }}
-        run: cargo build --release --target ${{ matrix.target }}
+          CARGO_PROFILE_DEV_DEBUG: 0
+        run: cargo ${{ env.RELEASE == 'true' && 'build --release' || 'test --no-run' }} --target ${{ matrix.target }}
 
       # The target's JDK is only a source of jmods for jlink, so it needn't run here.
       - uses: actions/setup-java@v4
+        if: env.RELEASE == 'true'
         id: targetjdk
         with:
           distribution: microsoft
@@ -103,6 +109,7 @@ jobs:
       # The modules past jdeps' list are ones extensions reach at run time: java.desktop for Bitmap and Canvas,
       # EC for TLS, extra charsets, java.sql dates and locale data for date parsing.
       - name: Bundle
+        if: env.RELEASE == 'true'
         shell: bash
         run: |
           target_jdk="${{ steps.targetjdk.outputs.path }}"
@@ -122,7 +129,7 @@ jobs:
 
       # A .app wraps the binary, host and runtime, and a .dmg holds the app. It is ad-hoc signed, so Gatekeeper asks on first launch instead of calling it damaged.
       - name: macOS app and dmg
-        if: runner.os == 'macOS'
+        if: env.RELEASE == 'true' && runner.os == 'macOS'
         run: |
           version="${TAG#v}"
           c=dist/Nano.app/Contents
@@ -157,7 +164,7 @@ jobs:
 
       # A per-user .msi with no admin prompt and no wizard
       - name: Windows installer
-        if: runner.os == 'Windows'
+        if: env.RELEASE == 'true' && runner.os == 'Windows'
         shell: bash
         run: |
           version="${TAG#v}"
@@ -171,7 +178,7 @@ jobs:
 
       # The GNOME runtime carries WebKitGTK and the graphics libraries, so the bundle runs on any distro with Flatpak.
       - name: Flatpak
-        if: runner.os == 'Linux'
+        if: env.RELEASE == 'true' && runner.os == 'Linux'
         run: |
           arch=x86_64; [ "${{ matrix.jdk }}" = aarch64 ] && arch=aarch64
           sudo apt-get install -y flatpak flatpak-builder
@@ -190,10 +197,12 @@ jobs:
           ls -lh nano-${{ matrix.name }}.flatpak
 
       - name: Portable archive
+        if: env.RELEASE == 'true'
         shell: bash
         run: packaging/portable.sh ${{ matrix.name }}
 
       - uses: actions/upload-artifact@v4
+        if: env.RELEASE == 'true'
         with:
           name: ${{ matrix.name }}
           path: |
@@ -203,6 +212,7 @@ jobs:
           if-no-files-found: error
 
   publish:
+    if: github.event_name == 'workflow_dispatch'
     needs: [version, build]
     runs-on: ubuntu-24.04
     permissions:
