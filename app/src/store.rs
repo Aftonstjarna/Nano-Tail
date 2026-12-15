@@ -111,6 +111,9 @@ pub struct Category {
     pub uid: i64,
     #[serde(default)]
     pub version: i64,
+    /// Seconds, 0 until first sent. Phones drop a new category without it.
+    #[serde(default)]
+    pub modified: i64,
 }
 
 pub(crate) fn category_id_from_order(categories: &[Category], order: i64) -> Option<i64> {
@@ -1117,7 +1120,7 @@ impl Store {
         let order = self.data.categories.iter().map(|c| c.order).max().map_or(1, |o| o + 1);
         // Mihon gives each category a random uid for sync to match on.
         let uid = (now_ms() ^ (std::process::id() as i64) << 20).abs();
-        self.data.categories.push(Category { id, name: name.into(), order, flags: 0, uid, version: 1 });
+        self.data.categories.push(Category { id, name: name.into(), order, flags: 0, uid, version: 1, modified: 0 });
         self.data.categories_changed = true;
         self.save_soon(cx);
         cx.notify();
@@ -1252,7 +1255,8 @@ impl Store {
     /// Categories from a backup file, sent on the next sync.
     pub(crate) fn restore_categories(&mut self, categories: Vec<Category>) {
         if !categories.is_empty() {
-            self.adopt(categories);
+            // An old stamp would have the phone drop them again.
+            self.adopt(categories.into_iter().map(|c| Category { modified: 0, ..c }).collect());
             self.data.categories_changed = true;
         }
     }
@@ -1662,6 +1666,7 @@ mod tests {
             flags: 0,
             uid,
             version: 1,
+            modified: 1,
         };
 
         store.data.categories = vec![
@@ -1712,6 +1717,7 @@ mod tests {
             flags: 0,
             uid: order,
             version: 1,
+            modified: 1,
         };
         store.data.categories = vec![cat("Reading", 1), cat("Spicy", 2)];
         store.data.prefs.nsfw_categories = vec![2];
@@ -1731,7 +1737,7 @@ mod tests {
     }
 
     fn cat(id: i64, name: &str, order: i64, uid: i64, version: i64) -> Category {
-        Category { id, name: name.into(), order, flags: 0, uid, version }
+        Category { id, name: name.into(), order, flags: 0, uid, version, modified: 1 }
     }
 
     fn two_categories() -> Store {
@@ -2296,6 +2302,7 @@ fn old_json_category_orders_are_migrated_to_ids() {
                 flags: 0,
                 uid: 0,
                 version: 1,
+                modified: 1,
             },
             Category {
                 id: 0,
@@ -2304,6 +2311,7 @@ fn old_json_category_orders_are_migrated_to_ids() {
                 flags: 0,
                 uid: 2,
                 version: 1,
+                modified: 1,
             },
         ],
         prefs: Prefs {
