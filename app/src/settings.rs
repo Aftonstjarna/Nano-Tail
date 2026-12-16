@@ -1089,7 +1089,7 @@ fn label(title: impl Into<SharedString>, note: impl Into<SharedString>) -> gpui:
     let note: SharedString = note.into();
     div()
         .flex_1()
-        .min_w_0()
+        .min_w(u(120.))
         .flex()
         .flex_col()
         .gap(u(4.))

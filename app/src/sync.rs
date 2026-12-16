@@ -293,6 +293,7 @@ const CAT_ORDER: u32 = 2;
 const CAT_FLAGS: u32 = 100;
 const CAT_VERSION: u32 = 601;
 const CAT_UID: u32 = 602;
+const CAT_MODIFIED: u32 = 603;
 const M_CATEGORIES: u32 = 17;
 const B_SOURCES: u32 = 101;
 const M_SOURCE: u32 = 1;
@@ -776,7 +777,7 @@ fn reply_from(backup: &Msg, cursor: i64, full_requested: bool) -> Reply {
     let categories = backup
         .all(B_CATEGORIES)
         .filter_map(Msg::parse)
-        .map(|c| crate::store::Category { id: 0, name: c.str(CAT_NAME), order: c.int(CAT_ORDER), flags: c.int(CAT_FLAGS), uid: c.int(CAT_UID), version: c.int(CAT_VERSION) })
+        .map(|c| crate::store::Category { id: 0, name: c.str(CAT_NAME), order: c.int(CAT_ORDER), flags: c.int(CAT_FLAGS), uid: c.int(CAT_UID), version: c.int(CAT_VERSION), modified: c.int(CAT_MODIFIED) })
         .filter(|c| !c.name.is_empty())
         .collect();
     Reply { mangas, categories, sources, cursor, full_requested }
@@ -987,8 +988,10 @@ pub fn run(store: Entity<Store>, cx: &mut App) {
             // No cursor means send everything.
             let full = cfg.cursor == 0;
             let dirty = store.read_with(cx, |s, _| s.sync_dirty());
-            if full || !dirty {
-                let (c, cursor) = (cfg.clone(), cfg.cursor);
+            // Stamping re-sends categories, so start from the server's current copies.
+            let unstamped = store.read_with(cx, |s, _| s.categories().iter().any(|c| c.modified == 0));
+            if full || !dirty || unstamped {
+                let (c, cursor) = (cfg.clone(), if unstamped { 0 } else { cfg.cursor });
                 if let Some(reply) = cx.background_executor().spawn(async move { snapshot(&c, cursor) }).await? {
                     cfg.cursor = reply.cursor;
                     taken = store.update(cx, |s, cx| s.apply_sync(&reply, reply.cursor, None, cx));
@@ -1051,6 +1054,9 @@ fn category_msg(c: &crate::store::Category, version: i64) -> Msg {
     }
     m.set_int(CAT_VERSION, version);
     m.set_int(CAT_UID, c.uid);
+    if c.modified != 0 {
+        m.set_int(CAT_MODIFIED, c.modified);
+    }
     m
 }
 
@@ -1262,7 +1268,7 @@ fn v1_merge(series: &[Series], remote: &Msg, now: i64, categories: &[Category]) 
 impl Store {
     fn sync_dirty(&self) -> bool {
         let categories = self.categories();
-        self.categories_changed() || !self.deleted_category_uids().is_empty() || self.all_series().iter().any(|s| dirty(s, &categories))
+        self.categories_changed() || !self.deleted_category_uids().is_empty() || categories.iter().any(|c| c.modified == 0) || self.all_series().iter().any(|s| dirty(s, &categories))
     }
 
     fn sync_dir(&self) -> PathBuf {
@@ -1276,14 +1282,22 @@ impl Store {
         let mut sent = vec![];
         let mut sources: HashMap<String, String> = HashMap::new();
         let categories = self.categories();
+        let unstamped: Vec<i64> = categories.iter().filter(|c| c.modified == 0).map(|c| c.id).collect();
         for s in self.all_series() {
-            let changed = dirty(s, &categories);
+            // A version tie keeps the phone's copy, so these go up again.
+            let again = s.categories.iter().any(|id| unstamped.contains(id));
+            let changed = again || dirty(s, &categories);
             if !changed && !full {
                 continue;
             }
             let raw = s.sync.as_ref().and_then(|_| Raw::load(&dir, &s.source, s.url()));
             let (m, raw) = match (changed, raw) {
-                (true, raw) => outgoing(s, raw, now, &categories),
+                (true, raw) if !again => outgoing(s, raw, now, &categories),
+                (true, raw) => {
+                    // Forgetting the sent orders counts its categories as changed.
+                    let old = s.sync.as_ref().map(|m| Snapshot { category_orders: vec![], ..m.sent.clone() });
+                    outgoing_since(s, old.as_ref(), raw, now, &categories)
+                }
                 (false, Some(raw)) => (Msg::default(), raw),
                 (false, None) => continue,
             };
@@ -1297,7 +1311,10 @@ impl Store {
         // Category numbers refer to this list.
         let changed = self.categories_changed();
         for c in &categories {
-            body.push(B_CATEGORIES, &category_msg(c, c.version + changed as i64));
+            // A first stamp needs a newer version or the server keeps its copy.
+            let new = c.modified == 0;
+            let stamped = Category { modified: if new { now / 1000 } else { c.modified }, ..c.clone() };
+            body.push(B_CATEGORIES, &category_msg(&stamped, c.version + (changed || new) as i64));
         }
         Upload { body, sent, categories, deleted: self.deleted_category_uids() }
     }
@@ -1391,6 +1408,7 @@ mod tests {
             flags: 0,
             uid: n,
             version: 1,
+            modified: 1,
         }).collect()
     }
 
@@ -1420,6 +1438,37 @@ mod tests {
         assert_eq!(manga.ints(M_CATEGORIES), [2]);
         assert!(!store.categories_changed());
         assert_eq!(sent, [(0, 1), (1, 1), (2, 1)], "all of them, at their own versions so the server keeps its copies");
+    }
+
+    #[test]
+    fn a_category_made_here_is_stamped_and_its_series_go_up_again() {
+        let dir = std::env::temp_dir().join(format!("nano-stamp-category-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Already uploaded without a stamp, so the phone dropped it
+        let cats = vec![Category { modified: 0, ..categories()[1].clone() }];
+        let mut s = series();
+        s.in_library = true;
+        s.categories = vec![2];
+        s.sync = Some(Meta { sent: Snapshot::of(&s, &cats) });
+        std::fs::write(dir.join("library.json"), json!({ "series": [s], "categories": cats }).to_string()).unwrap();
+        let mut store = Store::load(dir.join("library.json"));
+        let mut server = new_manga(&s);
+        server.set_int(M_VERSION, 5);
+        Raw { manga: server, ..Default::default() }.save(&store.sync_dir(), &s.source, s.url());
+
+        let phone_synced = now_ms() - 60_000;
+        assert!(store.sync_dirty());
+        let body = store.sync_outgoing(false).body;
+        let cat = Msg::parse(body.all(B_CATEGORIES).next().unwrap()).unwrap();
+        // TachiyomiSY only adds a category newer than its last sync
+        assert!(cat.int(CAT_MODIFIED) * 1000 > phone_synced);
+        assert_eq!(cat.int(CAT_VERSION), 2);
+        let manga = Msg::parse(body.all(B_MANGA).next().unwrap()).unwrap();
+        assert_eq!((manga.ints(M_CATEGORIES), manga.int(M_VERSION)), (vec![1], 6));
+
+        store.take_categories(reply_from(&body, 1, false).categories, Some(&cats));
+        assert_eq!(store.categories()[0].modified, cat.int(CAT_MODIFIED), "kept, so it isn't stamped twice");
     }
 
     #[test]
