@@ -894,7 +894,14 @@ fn reply_from(backup: &Msg, cursor: i64, full_requested: bool) -> Reply {
     let categories = backup
         .all(B_CATEGORIES)
         .filter_map(Msg::parse)
-        .map(|c| crate::store::Category { name: c.str(CAT_NAME), order: c.int(CAT_ORDER), flags: c.int(CAT_FLAGS), uid: c.int(CAT_UID), version: c.int(CAT_VERSION) })
+        .map(|c| crate::store::Category {
+            name: c.str(CAT_NAME),
+            order: c.int(CAT_ORDER),
+            flags: c.int(CAT_FLAGS),
+            uid: c.int(CAT_UID),
+            version: c.int(CAT_VERSION),
+            modified: c.int(CAT_MODIFIED),
+        })
         .filter(|c| !c.name.is_empty())
         .collect();
     let mut deleted_category_uids = Vec::new();
@@ -1303,6 +1310,7 @@ async fn v1_pass(store: &Entity<Store>, cfg: &mut Config, sync_categories: bool,
             store.update(cx, |s, cx| {
                 s.mark_synced_v1(sent, cx);
                 if sync_categories && (cats_changed || !deleted_uids.is_empty() || !deleted_names.is_empty()) {
+                    s.stamp_unstamped_categories(now_ms() / 1000);
                     s.ack_categories_synced(cat_gen, &deleted_uids, &deleted_names);
                 }
                 s.set_v1_etag(new_tag, cx);
@@ -1366,25 +1374,27 @@ fn run_inner(store: Entity<Store>, manual: bool, cx: &mut App) {
             let empty_local = series_count == 0;
             let (snapshot_cursor, full, had_cursor) = snapshot_request_cursor(cfg.cursor, manual, empty_local);
             let dirty = store.read_with(cx, |s, _| s.sync_dirty(opts));
+            let unstamped = opts.categories && store.read_with(cx, |s, _| s.categories().iter().any(|c| c.modified == 0));
             crate::logs::push(
                 crate::logs::LogLevel::Info,
                 "sync",
-                format!("start manual={manual} cursor={} full={full} dirty={dirty} series={series_count}", cfg.cursor),
+                format!("start manual={manual} cursor={} full={full} dirty={dirty} unstamped={unstamped} series={series_count}", cfg.cursor),
             );
             if !caps.v2 {
                 crate::logs::push(crate::logs::LogLevel::Info, "sync", "using legacy v1 sync protocol");
                 return v1_pass(&store, &mut cfg, opts.categories, cx).await;
             }
             let mut summary = SyncSummary::default();
-            if full || manual || !dirty {
+            if full || manual || !dirty || unstamped {
                 store.update(cx, |s, cx| s.set_sync_stage("Pulling…", cx));
                 let c = cfg.clone();
-                match cx.background_executor().spawn(async move { snapshot(&c, snapshot_cursor) }).await? {
+                let req_cursor = if unstamped { 0 } else { snapshot_cursor };
+                match cx.background_executor().spawn(async move { snapshot(&c, req_cursor) }).await? {
                     Some(reply) => {
                         cfg.cursor = reply.cursor;
                         let total = reply.mangas.len();
                         let applied = store.update(cx, |s, cx| {
-                            let prune = opts.categories && !reply.empty_server && had_cursor && !s.categories_changed();
+                            let prune = opts.categories && !reply.empty_server && had_cursor && !s.categories_changed() && !unstamped;
                             s.apply_sync(&reply, reply.cursor, prune, opts, cx)
                         });
                         summary.pulled += applied;
@@ -1398,7 +1408,7 @@ fn run_inner(store: Entity<Store>, manual: bool, cx: &mut App) {
                         crate::logs::push(
                             crate::logs::LogLevel::Info,
                             "sync",
-                            format!("v2 snapshot unchanged (304) cursor={snapshot_cursor}"),
+                            format!("v2 snapshot unchanged (304) cursor={req_cursor}"),
                         );
                     }
                 }
@@ -1639,17 +1649,17 @@ fn put_sources(body: &mut Msg, sources: HashMap<String, String>) {
     }
 }
 
-fn category_msg(c: &crate::store::Category, modified_at: i64) -> Msg {
+fn category_msg(c: &crate::store::Category, version: i64) -> Msg {
     let mut m = Msg::default();
     m.set_str(CAT_NAME, &c.name);
     m.set_int(CAT_ORDER, c.order);
     if c.flags != 0 {
         m.set_int(CAT_FLAGS, c.flags);
     }
-    m.set_int(CAT_VERSION, c.version);
+    m.set_int(CAT_VERSION, version);
     m.set_int(CAT_UID, c.uid);
-    if modified_at > 0 {
-        m.set_int(CAT_MODIFIED, modified_at);
+    if c.modified != 0 {
+        m.set_int(CAT_MODIFIED, c.modified);
     }
     m
 }
@@ -1748,7 +1758,7 @@ impl Store {
         }
         put_sources(&mut body, sources);
         for c in self.categories() {
-            body.push(B_CATEGORIES, &category_msg(&c, 0));
+            body.push(B_CATEGORIES, &category_msg(&c, c.version));
         }
         Ok((gzip(&body.encode())?, count))
     }
@@ -1884,7 +1894,8 @@ impl Store {
         (opts.categories
             && (self.categories_changed()
                 || !self.pending_deleted_category_uids().is_empty()
-                || !self.pending_deleted_category_names().is_empty()))
+                || !self.pending_deleted_category_names().is_empty()
+                || self.categories().iter().any(|c| c.modified == 0)))
             || (opts.library_entries && self.all_series().iter().any(|s| dirty(s, opts)))
     }
 
@@ -1896,20 +1907,33 @@ impl Store {
         let (now, dir) = (now_ms(), self.sync_dir());
         let mut body = Msg::default();
         let mut sent = vec![];
+        let categories = self.categories();
+        let unstamped: Vec<i64> = if opts.categories {
+            categories.iter().filter(|c| c.modified == 0).map(|c| c.order).collect()
+        } else {
+            vec![]
+        };
         if opts.library_entries {
             let mut sources: HashMap<String, String> = HashMap::new();
-            for s in self.all_series().iter().filter(|s| {
+            for s in self.all_series() {
+                // A version tie keeps the phone's copy, so forgetting sent categories forces M_VERSION to bump.
+                let again = opts.categories && s.categories.iter().any(|o| unstamped.contains(o));
+                let changed = again || dirty(s, opts);
                 if full {
-                    !s.url().is_empty() && (s.in_library || s.progress.is_some() || dirty(s, opts))
-                } else {
-                    dirty(s, opts)
+                    if s.url().is_empty() || !(s.in_library || s.progress.is_some() || changed) {
+                        continue;
+                    }
+                } else if !changed {
+                    continue;
                 }
-            }) {
-                let is_dirty = dirty(s, opts);
                 let raw = s.sync.as_ref().and_then(|_| Raw::load(&dir, &s.source, s.url()));
                 let old = s.sync.as_ref().map(|x| &x.sent);
-                let (mut m, raw) = match (is_dirty, raw) {
-                    (true, raw) => outgoing_with(s, raw, now, opts),
+                let (mut m, raw) = match (changed, raw) {
+                    (true, raw) if !again => outgoing_with(s, raw, now, opts),
+                    (true, raw) => {
+                        let old_for_again = s.sync.as_ref().map(|x| Snapshot { categories: vec![], ..x.sent.clone() });
+                        outgoing_since_with(s, old_for_again.as_ref(), raw, now, opts)
+                    }
                     (false, Some(raw)) => (Msg::default(), raw),
                     (false, None) => continue,
                 };
@@ -1924,7 +1948,7 @@ impl Store {
                 }
                 body.push(B_MANGA, &m);
                 sources.insert(s.source.clone(), s.source_name.clone());
-                if is_dirty {
+                if changed {
                     sent.push(Sent {
                         source: s.source.clone(),
                         url: s.url().to_string(),
@@ -1942,10 +1966,15 @@ impl Store {
             let cats_changed = self.categories_changed();
             // SyncYomi maps BackupManga.categories (orders) to category UIDs using the BackupCategories
             // present in the same upload, so send all live categories whenever any manga or category is pushed.
-            if !sent.is_empty() || cats_changed || !deleted_uids.is_empty() || !deleted_names.is_empty() || full {
-                let modified = if cats_changed { now / 1000 } else { 0 };
-                for c in self.categories() {
-                    body.push(B_CATEGORIES, &category_msg(&c, modified));
+            if !sent.is_empty() || cats_changed || !unstamped.is_empty() || !deleted_uids.is_empty() || !deleted_names.is_empty() || full {
+                for c in &categories {
+                    // A first stamp needs a newer version or the server keeps its unstamped copy.
+                    let new = c.modified == 0;
+                    let stamped = crate::store::Category {
+                        modified: if new || cats_changed { now / 1000 } else { c.modified },
+                        ..c.clone()
+                    };
+                    body.push(B_CATEGORIES, &category_msg(&stamped, c.version + new as i64));
                 }
             }
             (body, sent, deleted_uids, deleted_names, cat_gen)
@@ -1958,7 +1987,8 @@ impl Store {
         (sync_categories
             && (self.categories_changed()
                 || !self.pending_deleted_category_uids().is_empty()
-                || !self.pending_deleted_category_names().is_empty()))
+                || !self.pending_deleted_category_names().is_empty()
+                || self.categories().iter().any(|c| c.modified == 0)))
             || (opts.library_entries && self.all_series().iter().any(|s| dirty1(s, opts)))
     }
 
@@ -1968,18 +1998,25 @@ impl Store {
         } else {
             (remote.clone(), vec![])
         };
+        let categories = self.categories();
         let cats_changed = sync_categories && self.categories_changed();
+        let has_unstamped = sync_categories && categories.iter().any(|c| c.modified == 0);
         let deleted_uids = if sync_categories { self.pending_deleted_category_uids() } else { vec![] };
         let deleted_names = if sync_categories { self.pending_deleted_category_names() } else { vec![] };
         let cat_gen = self.categories_gen();
-        if sync_categories && (cats_changed || !sent.is_empty() || !deleted_uids.is_empty() || !deleted_names.is_empty()) {
+        if sync_categories && (cats_changed || has_unstamped || !sent.is_empty() || !deleted_uids.is_empty() || !deleted_names.is_empty()) {
             body = body.without(&[B_CATEGORIES]);
-            let modified = if cats_changed { now_ms() / 1000 } else { 0 };
-            for c in self.categories() {
-                body.push(B_CATEGORIES, &category_msg(&c, modified));
+            let now_secs = now_ms() / 1000;
+            for c in &categories {
+                let new = c.modified == 0;
+                let stamped = crate::store::Category {
+                    modified: if new || cats_changed { now_secs } else { c.modified },
+                    ..c.clone()
+                };
+                body.push(B_CATEGORIES, &category_msg(&stamped, c.version + new as i64));
             }
         }
-        (body, sent, cats_changed, deleted_uids, deleted_names, cat_gen)
+        (body, sent, cats_changed || has_unstamped, deleted_uids, deleted_names, cat_gen)
     }
 
     fn mark_synced_v1(&mut self, sent: Vec<Sent>, cx: &mut gpui::Context<Self>) {
@@ -2619,9 +2656,9 @@ mod tests {
     #[test]
     fn unmatched_deleted_category_keys_returns_only_still_present_deleted_uids() {
         let categories = vec![
-            crate::store::Category { name: "Keeping Up".into(), order: 0, flags: 4, uid: 100, version: 14 },
-            crate::store::Category { name: "To-Read Ongoing".into(), order: 6, flags: 28, uid: 11399073268519161, version: 0 },
-            crate::store::Category { name: "To-Read Ongoing".into(), order: 7, flags: 28, uid: 11399073268519161, version: 0 },
+            crate::store::Category { name: "Keeping Up".into(), order: 0, flags: 4, uid: 100, version: 14, modified: 1 },
+            crate::store::Category { name: "To-Read Ongoing".into(), order: 6, flags: 28, uid: 11399073268519161, version: 0, modified: 1 },
+            crate::store::Category { name: "To-Read Ongoing".into(), order: 7, flags: 28, uid: 11399073268519161, version: 0, modified: 1 },
         ];
         // UID 999 was already removed by the server; 11399073268519161 came back live under a name: key.
         let keys = unmatched_deleted_category_keys(&categories, &[999, 11399073268519161]);
@@ -2632,8 +2669,8 @@ mod tests {
     fn sync_outgoing_always_includes_categories_when_manga_or_categories_change() {
         let mut store = Store::load(std::env::temp_dir().join("nano-no-such-sync-cats.json"));
         let cats = vec![
-            crate::store::Category { name: "Reading".into(), order: 0, flags: 0, uid: 101, version: 1 },
-            crate::store::Category { name: "Done".into(), order: 1, flags: 0, uid: 102, version: 1 },
+            crate::store::Category { name: "Reading".into(), order: 0, flags: 0, uid: 101, version: 1, modified: 1 },
+            crate::store::Category { name: "Done".into(), order: 1, flags: 0, uid: 102, version: 1, modified: 1 },
         ];
         store.take_categories(cats, false);
         let mut s = series();
@@ -2651,7 +2688,7 @@ mod tests {
         assert!(deleted_names.is_empty());
         let sent_cats: Vec<Msg> = body.all(B_CATEGORIES).filter_map(Msg::parse).collect();
         assert_eq!(sent_cats.len(), 2, "must include live categories so server maps order ints to UIDs");
-        assert_eq!(sent_cats[0].int(CAT_MODIFIED), 0);
+        assert_eq!(sent_cats[0].int(CAT_MODIFIED), 1);
 
         // Reorder and delete a category: versions bump and deleted UID queues for X-Sync-Deleted-Categories.
         assert!(!store.reorder_category_orders(1, 0).is_empty());
@@ -2671,6 +2708,38 @@ mod tests {
     }
 
     #[test]
+    fn a_category_made_here_is_stamped_and_its_series_go_up_again() {
+        let dir = std::env::temp_dir().join(format!("nano-stamp-category-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Already uploaded without a stamp, so the phone dropped it
+        let cats = vec![crate::store::Category { name: "Reading".into(), order: 1, flags: 0, uid: 101, version: 1, modified: 0 }];
+        let mut s = series();
+        s.in_library = true;
+        s.categories = vec![1];
+        s.sync = Some(Meta { sent: Snapshot::of(&s) });
+        std::fs::write(dir.join("library.json"), json!({ "series": [s], "categories": cats }).to_string()).unwrap();
+        let mut store = Store::load(dir.join("library.json"));
+        let mut server = new_manga(&s);
+        server.set_int(M_VERSION, 5);
+        Raw { manga: server, ..Default::default() }.save(&store.sync_dir(), &s.source, s.url());
+
+        let phone_synced = now_ms() - 60_000;
+        assert!(store.sync_dirty(SyncOptions::default()));
+        let (body, _, _, _, _) = store.sync_outgoing(false, SyncOptions::default());
+        let cat = Msg::parse(body.all(B_CATEGORIES).next().unwrap()).unwrap();
+        // TachiyomiSY only adds a category newer than its last sync
+        assert!(cat.int(CAT_MODIFIED) * 1000 > phone_synced);
+        assert_eq!(cat.int(CAT_VERSION), 2);
+        let manga = Msg::parse(body.all(B_MANGA).next().unwrap()).unwrap();
+        assert_eq!((manga.ints(M_CATEGORIES), manga.int(M_VERSION)), (vec![1], 6));
+
+        store.take_categories(reply_from(&body, 1, false).categories, false);
+        assert_eq!(store.categories()[0].modified, cat.int(CAT_MODIFIED), "kept, so it isn't stamped twice");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn legacy_config_defaults_all_sync_options_enabled() {
         let cfg: Config = serde_json::from_str(r#"{"host":"http://h","key":"k","cursor":4}"#).unwrap();
         assert_eq!(cfg.options, SyncOptions::default());
@@ -2683,7 +2752,7 @@ mod tests {
     #[test]
     fn excluding_categories_skips_category_upload_and_incoming_changes() {
         let mut store = Store::load(std::env::temp_dir().join("nano-no-such-sync-excl-cats.json"));
-        let cats = vec![crate::store::Category { name: "Reading".into(), order: 0, flags: 0, uid: 101, version: 1 }];
+        let cats = vec![crate::store::Category { name: "Reading".into(), order: 0, flags: 0, uid: 101, version: 1, modified: 1 }];
         store.take_categories(cats, false);
         let mut s = series();
         s.in_library = true;
@@ -2816,7 +2885,7 @@ mod tests {
         assert!(!cats_only.sync_history());
         assert!(!store.sync_dirty(cats_only), "library changes alone do not dirty when library_entries is off");
 
-        store.take_categories(vec![crate::store::Category { name: "Reading".into(), order: 0, flags: 0, uid: 101, version: 1 }], false);
+        store.take_categories(vec![crate::store::Category { name: "Reading".into(), order: 0, flags: 0, uid: 101, version: 1, modified: 1 }], false);
         store.drop_category(0);
         assert!(store.sync_dirty(cats_only), "category deletions still dirty when categories is enabled");
 
@@ -2827,7 +2896,7 @@ mod tests {
         assert!(deleted_names.is_empty());
 
         // Deleting a uid=0 category exposes its exact name in deleted_names and keeps sync_dirty true.
-        store.take_categories(vec![crate::store::Category { name: "To-Read Ongoing".into(), order: 1, flags: 0, uid: 0, version: 0 }], false);
+        store.take_categories(vec![crate::store::Category { name: "To-Read Ongoing".into(), order: 1, flags: 0, uid: 0, version: 0, modified: 1 }], false);
         store.drop_category(1);
         assert!(store.sync_dirty(cats_only));
         let (_, _, _, zero_names, _) = store.sync_outgoing(false, cats_only);

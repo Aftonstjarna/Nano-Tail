@@ -4047,8 +4047,9 @@ impl Reader {
             (Mode::Paged, "left") => self.turn(-self.forward(), window, cx),
             (Mode::Paged, "space" | "pagedown" | "down") => self.turn(1, window, cx),
             (Mode::Paged, "pageup" | "up") => self.turn(-1, window, cx),
-            (Mode::Vertical, "left") => self.prev_chapter(cx),
-            (Mode::Vertical, "right") => self.next_chapter(cx),
+            // A held key repeats, and each repeat would open another chapter
+            (Mode::Vertical, "left") if !ev.is_held => self.prev_chapter(cx),
+            (Mode::Vertical, "right") if !ev.is_held => self.next_chapter(cx),
             (Mode::Vertical, "down") => self.glide_by(KEY_STEP, cx),
             (Mode::Vertical, "up") => self.glide_by(-KEY_STEP, cx),
             (Mode::Vertical, "space" | "pagedown") => self.glide_by(screen, cx),

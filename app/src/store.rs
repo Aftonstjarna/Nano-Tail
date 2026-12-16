@@ -292,6 +292,9 @@ pub struct Category {
     pub uid: i64,
     #[serde(default)]
     pub version: i64,
+    /// Seconds, 0 until first sent. Phones drop a new category without it.
+    #[serde(default)]
+    pub modified: i64,
 }
 
 /// Sentinel key for the built-in Default (uncategorized) category in local preferences
@@ -2766,7 +2769,7 @@ impl Store {
         // Mihon gives each category a non-zero random uid for sync to match on.
         let uid = (now_ms() ^ ((std::process::id() as i64) << 20)).abs().max(1);
         self.data.deleted_categories.retain(|n| !n.eq_ignore_ascii_case(name));
-        self.data.categories.push(Category { name: name.into(), order, flags: 0, uid, version: 1 });
+        self.data.categories.push(Category { name: name.into(), order, flags: 0, uid, version: 1, modified: 0 });
         self.data.categories_changed = true;
         self.categories_gen += 1;
         self.save_soon(cx);
@@ -3152,10 +3155,19 @@ fn dedup_category_orders(categories: &mut [Category]) -> bool {
         }
     }
 
+    pub(crate) fn stamp_unstamped_categories(&mut self, modified: i64) {
+        for c in &mut self.data.categories {
+            if c.modified == 0 {
+                c.modified = modified;
+            }
+        }
+    }
+
     /// Categories from a backup file, sent on the next sync.
     pub(crate) fn restore_categories(&mut self, categories: Vec<Category>) {
         if !categories.is_empty() {
-            self.take_categories(categories, false);
+            // An old stamp would have the phone drop them again.
+            self.take_categories(categories.into_iter().map(|c| Category { modified: 0, ..c }).collect(), false);
             self.data.categories_changed = true;
             self.categories_gen += 1;
         }
@@ -3694,7 +3706,7 @@ mod tests {
     #[test]
     fn server_categories_take_over_their_numbers() {
         let mut store = Store::load(std::env::temp_dir().join("nano-no-such-library.json"));
-        let cat = |name: &str, order: i64| Category { name: name.into(), order, flags: 0, uid: order, version: 1 };
+        let cat = |name: &str, order: i64| Category { name: name.into(), order, flags: 0, uid: order, version: 1, modified: 1 };
         store.data.categories = vec![cat("Reading", 1), cat("Plan", 2)];
         let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
         s.categories = vec![2]; // in Plan
@@ -3719,6 +3731,7 @@ mod tests {
             flags: 0,
             uid: order,
             version: 1,
+            modified: 1,
         };
         store.data.categories = vec![cat("Reading", 1), cat("Spicy", 2)];
         store.data.prefs.nsfw_categories = vec![2];
@@ -3744,6 +3757,7 @@ mod tests {
             flags: 0,
             uid: order,
             version: 1,
+            modified: 1,
         };
         store.data.categories = vec![cat("Reading", 1), cat("Plan", 2)];
         assert!(store.set_category_name(1, "Later"));
@@ -4419,9 +4433,9 @@ fn apply_category_order_changes(
 fn reordering_categories_remaps_series_and_prefs() {
     let mut store = Store::load(std::env::temp_dir().join("nano-no-such-reorder.json"));
     store.data.categories = vec![
-        Category { name: "Alpha".into(), order: 0, flags: 0, uid: 1, version: 1 },
-        Category { name: "Beta".into(), order: 1, flags: 0, uid: 2, version: 1 },
-        Category { name: "Gamma".into(), order: 2, flags: 0, uid: 3, version: 1 },
+        Category { name: "Alpha".into(), order: 0, flags: 0, uid: 1, version: 1, modified: 1 },
+        Category { name: "Beta".into(), order: 1, flags: 0, uid: 2, version: 1, modified: 1 },
+        Category { name: "Gamma".into(), order: 2, flags: 0, uid: 3, version: 1, modified: 1 },
     ];
     let mut s_alpha = Series::new("s".into(), "S".into(), serde_json::json!({ "url": "/a" }));
     s_alpha.categories = vec![0];
@@ -4456,9 +4470,9 @@ fn reordering_categories_remaps_series_and_prefs() {
 fn reordering_builtin_all_and_default_tabs_keeps_sync_clean_and_survives_custom_sync() {
     let mut store = Store::load(std::env::temp_dir().join("nano-no-such-tab-order.json"));
     store.data.categories = vec![
-        Category { name: "Alpha".into(), order: 0, flags: 0, uid: 1, version: 1 },
-        Category { name: "Beta".into(), order: 1, flags: 0, uid: 2, version: 1 },
-        Category { name: "Gamma".into(), order: 2, flags: 0, uid: 3, version: 1 },
+        Category { name: "Alpha".into(), order: 0, flags: 0, uid: 1, version: 1, modified: 1 },
+        Category { name: "Beta".into(), order: 1, flags: 0, uid: 2, version: 1, modified: 1 },
+        Category { name: "Gamma".into(), order: 2, flags: 0, uid: 3, version: 1, modified: 1 },
     ];
     let mut s_gamma = Series::new("s".into(), "S".into(), serde_json::json!({ "url": "/g" }));
     s_gamma.categories = vec![2];
@@ -4490,9 +4504,9 @@ fn reordering_builtin_all_and_default_tabs_keeps_sync_clean_and_survives_custom_
     // Server sync reordering custom categories keeps All/Default in their chosen slots.
     store.take_categories(
         vec![
-            Category { name: "Beta".into(), order: 0, flags: 0, uid: 2, version: 3 },
-            Category { name: "Alpha".into(), order: 1, flags: 0, uid: 1, version: 3 },
-            Category { name: "Gamma".into(), order: 2, flags: 0, uid: 3, version: 3 },
+            Category { name: "Beta".into(), order: 0, flags: 0, uid: 2, version: 3, modified: 1 },
+            Category { name: "Alpha".into(), order: 1, flags: 0, uid: 1, version: 3, modified: 1 },
+            Category { name: "Gamma".into(), order: 2, flags: 0, uid: 3, version: 3, modified: 1 },
         ],
         true,
     );
@@ -4507,9 +4521,9 @@ fn reordering_builtin_all_and_default_tabs_keeps_sync_clean_and_survives_custom_
 #[test]
 fn take_categories_renames_by_uid_reorders_without_dirtying_and_prunes_deleted() {
     let mut store = Store::load(std::env::temp_dir().join("nano-no-such-take-cats.json"));
-    let alpha = Category { name: "Alpha".into(), order: 0, flags: 0, uid: 1001, version: 1 };
-    let beta = Category { name: "Beta".into(), order: 1, flags: 0, uid: 1002, version: 1 };
-    let doomed = Category { name: "Doomed".into(), order: 2, flags: 0, uid: 1003, version: 1 };
+    let alpha = Category { name: "Alpha".into(), order: 0, flags: 0, uid: 1001, version: 1, modified: 1 };
+    let beta = Category { name: "Beta".into(), order: 1, flags: 0, uid: 1002, version: 1, modified: 1 };
+    let doomed = Category { name: "Doomed".into(), order: 2, flags: 0, uid: 1003, version: 1, modified: 1 };
     store.data.categories = vec![alpha, beta, doomed];
 
     let mut s = Series::new("s".into(), "S".into(), serde_json::json!({ "url": "/a" }));
@@ -4525,8 +4539,8 @@ fn take_categories_renames_by_uid_reorders_without_dirtying_and_prunes_deleted()
     store.data.series = vec![s];
 
     // Server renamed Alpha -> Reading (uid 1001, moved to order 1), swapped Beta -> order 0, deleted Doomed.
-    let srv_beta = Category { name: "Beta".into(), order: 0, flags: 0, uid: 1002, version: 2 };
-    let srv_reading = Category { name: "Reading".into(), order: 1, flags: 0, uid: 1001, version: 2 };
+    let srv_beta = Category { name: "Beta".into(), order: 0, flags: 0, uid: 1002, version: 2, modified: 1 };
+    let srv_reading = Category { name: "Reading".into(), order: 1, flags: 0, uid: 1001, version: 2, modified: 1 };
     store.take_categories(vec![srv_beta, srv_reading], true);
 
     assert!(!store.categories_changed(), "adopting server reorders/renames must not flag local dirty");
@@ -4541,10 +4555,10 @@ fn take_categories_renames_by_uid_reorders_without_dirtying_and_prunes_deleted()
 fn take_categories_deduplicates_duplicate_orders_idempotently() {
     let mut store = Store::load(std::env::temp_dir().join("nano-no-such-dedup-take.json"));
     let server = vec![
-        Category { name: "Keeping Up".into(), order: 0, flags: 0, uid: 100, version: 12 },
-        Category { name: "To-Read Ongoing".into(), order: 2, flags: 0, uid: 0, version: 0 },
-        Category { name: "FM".into(), order: 2, flags: 0, uid: 200, version: 12 },
-        Category { name: "Comics".into(), order: 3, flags: 0, uid: 300, version: 12 },
+        Category { name: "Keeping Up".into(), order: 0, flags: 0, uid: 100, version: 12, modified: 1 },
+        Category { name: "To-Read Ongoing".into(), order: 2, flags: 0, uid: 0, version: 0, modified: 1 },
+        Category { name: "FM".into(), order: 2, flags: 0, uid: 200, version: 12, modified: 1 },
+        Category { name: "Comics".into(), order: 3, flags: 0, uid: 300, version: 12, modified: 1 },
     ];
     store.take_categories(server.clone(), true);
     let ordered: Vec<(String, i64)> = store.categories().into_iter().map(|c| (c.name, c.order)).collect();
@@ -4581,10 +4595,10 @@ fn store_load_repairs_duplicate_category_orders_without_moving_winning_series() 
 
     let mut data = Data::default();
     data.categories = vec![
-        Category { name: "Keeping Up".into(), order: 0, flags: 0, uid: 100, version: 12 },
-        Category { name: "To-Read Ongoing".into(), order: 2, flags: 0, uid: 0, version: 0 },
-        Category { name: "FM".into(), order: 2, flags: 0, uid: 200, version: 12 },
-        Category { name: "Comics".into(), order: 3, flags: 0, uid: 300, version: 12 },
+        Category { name: "Keeping Up".into(), order: 0, flags: 0, uid: 100, version: 12, modified: 1 },
+        Category { name: "To-Read Ongoing".into(), order: 2, flags: 0, uid: 0, version: 0, modified: 1 },
+        Category { name: "FM".into(), order: 2, flags: 0, uid: 200, version: 12, modified: 1 },
+        Category { name: "Comics".into(), order: 3, flags: 0, uid: 300, version: 12, modified: 1 },
     ];
     let mut s = Series::new("s".into(), "S".into(), serde_json::json!({ "url": "/fm" }));
     s.in_library = true;
@@ -4619,8 +4633,8 @@ fn store_load_repairs_duplicate_category_orders_without_moving_winning_series() 
 fn drop_category_zero_uid_preserves_case_and_partial_ack_keeps_concurrent_deletes() {
     let mut store = Store::load(std::env::temp_dir().join("nano-no-such-zero-uid-del.json"));
     store.data.categories = vec![
-        Category { name: "To-Read Ongoing".into(), order: 0, flags: 0, uid: 0, version: 0 },
-        Category { name: "Reading".into(), order: 1, flags: 0, uid: 101, version: 1 },
+        Category { name: "To-Read Ongoing".into(), order: 0, flags: 0, uid: 0, version: 0, modified: 1 },
+        Category { name: "Reading".into(), order: 1, flags: 0, uid: 101, version: 1, modified: 1 },
     ];
     store.drop_category(0);
     assert_eq!(store.pending_deleted_category_names(), vec!["To-Read Ongoing".to_string()]);
@@ -4629,7 +4643,7 @@ fn drop_category_zero_uid_preserves_case_and_partial_ack_keeps_concurrent_delete
     let gen1 = store.categories_gen();
     let acked_names = store.pending_deleted_category_names();
     // Simulate a second uid=0 category deleted concurrently before ack returns.
-    store.data.categories.push(Category { name: "On Hold".into(), order: 2, flags: 0, uid: 0, version: 0 });
+    store.data.categories.push(Category { name: "On Hold".into(), order: 2, flags: 0, uid: 0, version: 0, modified: 1 });
     store.drop_category(2);
     store.ack_categories_synced(gen1, &[], &acked_names);
 
@@ -4642,8 +4656,8 @@ fn drop_category_zero_uid_preserves_case_and_partial_ack_keeps_concurrent_delete
 fn drop_categories_by_name_removes_case_insensitively_and_cleans_series_and_prefs() {
     let mut store = Store::load(std::env::temp_dir().join("nano-no-such-drop-by-name.json"));
     store.data.categories = vec![
-        Category { name: "To-Read Ongoing".into(), order: 2, flags: 0, uid: 0, version: 0 },
-        Category { name: "FM".into(), order: 3, flags: 0, uid: 200, version: 1 },
+        Category { name: "To-Read Ongoing".into(), order: 2, flags: 0, uid: 0, version: 0, modified: 1 },
+        Category { name: "FM".into(), order: 3, flags: 0, uid: 200, version: 1, modified: 1 },
     ];
     store.data.deleted_categories = vec!["To-Read Ongoing".into(), "Keep Pending".into()];
     let mut s = Series::new("s".into(), "S".into(), serde_json::json!({ "url": "/a" }));

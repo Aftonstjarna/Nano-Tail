@@ -4069,7 +4069,7 @@ mod tests {
             s.categories = cats;
             s
         };
-        let cat = |order: i64, name: &str| Category { name: name.into(), order, flags: 0, uid: 0, version: 0 };
+        let cat = |order: i64, name: &str| Category { name: name.into(), order, flags: 0, uid: 0, version: 0, modified: 0 };
         let series = vec![
             make("/def", vec![]),
             make("/a", vec![0]),

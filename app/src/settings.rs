@@ -601,7 +601,7 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(120.))
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -635,7 +635,7 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(120.))
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -729,7 +729,7 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(120.))
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -754,7 +754,7 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(120.))
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -805,7 +805,7 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(120.))
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -828,7 +828,7 @@ impl Render for Settings {
                 .flex()
                 .items_center()
                 .gap_4()
-                .child(div().flex_1().min_w_0().flex().flex_col().gap(u(4.)).child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child(title)).child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(note)))
+                .child(div().flex_1().min_w(u(120.)).flex().flex_col().gap(u(4.)).child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child(title)).child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(note)))
                 .child(controls.flex_none().flex().gap(u(6.)))
         };
         let location = row(
@@ -1013,7 +1013,7 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(120.))
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -1293,7 +1293,7 @@ impl Render for Settings {
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(u(120.))
                             .flex()
                             .flex_col()
                             .gap(u(4.))
@@ -1391,7 +1391,7 @@ impl Render for Settings {
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(u(120.))
                             .flex()
                             .flex_col()
                             .gap(u(4.))
@@ -1420,7 +1420,7 @@ impl Render for Settings {
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(u(120.))
                             .flex()
                             .flex_col()
                             .gap(u(4.))
@@ -1530,7 +1530,7 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(120.))
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -2076,7 +2076,7 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(120.))
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -2119,7 +2119,7 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(120.))
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -2175,7 +2175,7 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(120.))
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -2203,7 +2203,7 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(120.))
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -2233,7 +2233,7 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(120.))
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -2277,7 +2277,7 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(120.))
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -2310,7 +2310,7 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(120.))
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -2348,7 +2348,7 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(120.))
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -2373,7 +2373,7 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(120.))
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -2412,7 +2412,7 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(120.))
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -2458,7 +2458,7 @@ impl Render for Settings {
                 .child(
                     div()
                         .flex_1()
-                        .min_w_0()
+                        .min_w(u(120.))
                         .flex()
                         .flex_col()
                         .gap(u(4.))
@@ -2616,7 +2616,7 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(120.))
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -2656,7 +2656,7 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(120.))
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -2675,7 +2675,7 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(120.))
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -3279,7 +3279,7 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(120.))
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -3377,7 +3377,7 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(120.))
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -3426,7 +3426,7 @@ impl Render for Settings {
                         .child(
                             div()
                                 .flex_1()
-                                .min_w_0()
+                                .min_w(u(120.))
                                 .flex()
                                 .flex_col()
                                 .gap(u(4.))
@@ -3612,7 +3612,7 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(120.))
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -3704,7 +3704,7 @@ impl Render for Settings {
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(u(120.))
                             .flex()
                             .flex_col()
                             .gap(u(4.))
@@ -3769,7 +3769,7 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(120.))
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -3872,7 +3872,7 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(120.))
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -3895,7 +3895,7 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(120.))
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -3926,7 +3926,7 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(120.))
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -3949,7 +3949,7 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(120.))
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -4008,7 +4008,7 @@ impl Render for Settings {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(120.))
                     .flex()
                     .flex_col()
                     .gap(u(4.))
@@ -4065,7 +4065,7 @@ impl Render for Settings {
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(u(120.))
                             .flex()
                             .flex_col()
                             .gap(u(4.))
@@ -4093,7 +4093,7 @@ impl Render for Settings {
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_w_0()
+                                    .min_w(u(120.))
                                     .flex()
                                     .flex_col()
                                     .gap(u(4.))
@@ -4121,7 +4121,7 @@ impl Render for Settings {
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(u(120.))
                             .flex()
                             .flex_col()
                             .gap(u(4.))
@@ -4168,7 +4168,7 @@ impl Render for Settings {
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_w_0()
+                                    .min_w(u(120.))
                                     .flex()
                                     .flex_col()
                                     .gap(u(4.))
@@ -4205,7 +4205,7 @@ impl Render for Settings {
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_w_0()
+                                    .min_w(u(120.))
                                     .flex()
                                     .flex_col()
                                     .gap(u(4.))
@@ -4243,7 +4243,7 @@ impl Render for Settings {
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(u(120.))
                             .flex()
                             .flex_col()
                             .gap(u(4.))
@@ -4271,7 +4271,7 @@ impl Render for Settings {
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(u(120.))
                             .flex()
                             .flex_col()
                             .gap(u(4.))
@@ -4303,7 +4303,7 @@ impl Render for Settings {
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(u(120.))
                             .flex()
                             .flex_col()
                             .gap(u(4.))
@@ -4334,7 +4334,7 @@ impl Render for Settings {
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(u(120.))
                             .flex()
                             .flex_col()
                             .gap(u(4.))
@@ -4404,7 +4404,7 @@ impl Render for Settings {
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(u(120.))
                             .flex()
                             .flex_col()
                             .gap(u(4.))
@@ -4432,7 +4432,7 @@ impl Render for Settings {
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_w_0()
+                                    .min_w(u(120.))
                                     .flex()
                                     .flex_col()
                                     .gap(u(4.))
