@@ -6,19 +6,20 @@ use crate::page_cache;
 use crate::store::{Progress, Store, now_ms};
 use crate::{BG, FAINT, HOVER, LINE, MUTED, SURFACE, Source, TEXT, drop_images, pill};
 use gpui::{
-    AnyElement, Bounds, Context, DispatchPhase, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
+    Animation, AnimationExt, AnyElement, Bounds, Context, DispatchPhase, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
     KeyDownEvent, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Pixels, Point, Render, ScrollEvent, ScrollStrategy, SharedString, Size, StatefulInteractiveElement, Styled,
     UniformListScrollHandle, Window, canvas, div, img, list, point, prelude::FluentBuilder, px, relative, rgb, rgba,
-    uniform_list,
+    uniform_list, LineCap, PathBuilder, PathStyle, StrokeOptions,
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 /// Webtoons read better as a column than stretched across a wide window.
@@ -28,6 +29,13 @@ const WHEEL_STEP: f32 = 80.;
 const ZOOM_MIN: f32 = 0.5;
 const ZOOM_MAX: f32 = 3.;
 const ZOOM_STEP: f32 = 0.25;
+/// How long one page may take before it's given up on.
+const PAGE_TIMEOUT: Duration = Duration::from_secs(45);
+/// How many pages download at once.
+const PARALLEL: usize = 3;
+const RETRY_AFTER: Duration = Duration::from_secs(3);
+/// Held until the host reports progress.
+const NO_PROGRESS: u8 = u8::MAX;
 pub const PAGE_GAPS: [(u32, &str); 4] = [(0, "None"), (8, "Small"), (16, "Medium"), (24, "Large")];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -63,6 +71,10 @@ pub struct Reader {
     failed: HashSet<usize>,
     /// Pages already fetched since the reader last moved
     fetched: HashSet<usize>,
+    /// Pages already retried once since the reader last moved.
+    retried: HashSet<usize>,
+    /// Percent of each requested page that has arrived.
+    loading: HashMap<usize, Arc<AtomicU8>>,
     /// Bumped on chapter or mode change so late results get dropped.
     generation: u64,
     viewport: Size<Pixels>,
@@ -134,6 +146,8 @@ impl Reader {
             inflight: HashSet::new(),
             failed: HashSet::new(),
             fetched: HashSet::new(),
+            retried: HashSet::new(),
+            loading: HashMap::new(),
             generation: 0,
             viewport: crate::titlebar::viewport(window),
             scale: window.scale_factor(),
@@ -299,6 +313,7 @@ impl Reader {
         self.page = 0;
         self.stale.clear();
         self.inflight.clear();
+        self.loading.clear();
         self.generation += 1;
         self.glide = 0.;
         self.strip.reset(0);
@@ -523,6 +538,7 @@ impl Reader {
         self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.vertical_reader = vertical));
         self.stale.clear();
         self.inflight.clear();
+        self.loading.clear();
         self.generation += 1;
         self.glide = 0.;
         if !self.pages.is_empty() {
@@ -549,21 +565,23 @@ impl Reader {
 
         self.failed.clear();
         self.fetched.clear();
+        self.retried.clear();
         self.load_next(cx);
     }
 
-    /// One page at a time, current first. Comix drives a hidden browser per page and thrashes if asked for several.
+    /// Fills the download slots, current page first.
     fn load_next(&mut self, cx: &mut Context<Self>) {
         let len = self.pages.len();
-        if len == 0 || !self.inflight.is_empty() {
+        if len == 0 {
             return;
         }
         let (behind, ahead) = self.window();
         let lo = self.page.saturating_sub(behind);
         let hi = (self.page + ahead).min(len - 1);
-        // Only the page on screen is fetched twice, so pages pushing each other out can't loop forever
-        let skip = |i: usize| self.failed.contains(&i) || (i != self.page && self.fetched.contains(&i));
-        if let Some(i) = next_fetch(self.cache.read(cx), self.page, lo..=hi, |i| self.key(i), |i| !skip(i), &self.stale) {
+        while self.inflight.len() < PARALLEL {
+            // Only the page on screen is fetched twice, so pages pushing each other out can't loop forever
+            let skip = |i: usize| self.failed.contains(&i) || self.inflight.contains(&i) || (i != self.page && self.fetched.contains(&i));
+            let Some(i) = next_fetch(self.cache.read(cx), self.page, lo..=hi, |i| self.key(i), |i| !skip(i), &self.stale) else { break };
             self.inflight.insert(i);
             self.fetched.insert(i);
             self.fetch_page(i, cx);
@@ -605,6 +623,8 @@ impl Reader {
             Mode::Vertical => (self.column_width() * self.scale * self.decoded_zoom, 0.),
         };
         let generation = self.generation;
+        let slot = Arc::new(AtomicU8::new(NO_PROGRESS));
+        self.loading.insert(i, slot.clone());
         cx.spawn(async move |this, cx| {
             let result: Result<Picture, String> = async {
                 let cache_key = page.to_string();
@@ -617,7 +637,11 @@ impl Reader {
                 let bytes = match cached {
                     Some(bytes) => bytes,
                     None => {
-                        let path = source.call(cx, "download", json!({ "page": page })).await?;
+                        let timer = cx.background_executor().timer(PAGE_TIMEOUT);
+                        let token = source.host.watch(slot);
+                        let path = within(timer, source.call(cx, "download", json!({ "page": page, "progress": token }))).await;
+                        source.host.unwatch(token);
+                        let path = path?;
                         let path = PathBuf::from(path.as_str().ok_or("no file from host")?);
                         let k = cache_key.clone();
                         cx.background_executor()
@@ -674,6 +698,9 @@ impl Reader {
                         } else {
                             eprintln!("page {i}: {e}");
                         }
+                        if this.retried.insert(i) {
+                            this.retry_later(i, cx);
+                        }
                     }
                 }
                 this.load_next(cx);
@@ -681,6 +708,36 @@ impl Reader {
             });
         })
         .detach();
+    }
+
+    /// Tries a failed page once more shortly after.
+    fn retry_later(&mut self, i: usize, cx: &mut Context<Self>) {
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(RETRY_AFTER).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.generation == generation && this.failed.remove(&i) {
+                    this.fetched.remove(&i);
+                    this.load_next(cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Retry on the person's say-so. Gives up on requests in flight when every slot is taken.
+    fn retry_page(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.failed.remove(&i);
+        self.fetched.remove(&i);
+        if self.inflight.len() >= PARALLEL {
+            self.inflight.clear();
+            self.fetched.clear();
+            self.generation += 1;
+        }
+        self.status = "Loading page…".into();
+        self.load_next(cx);
+        cx.notify();
     }
 
     pub fn release_all(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
@@ -928,15 +985,27 @@ impl Reader {
         }
         let body = match self.cache.update(cx, |c, _| c.get(&self.key(ix))) {
             Some(picture) => picture_element(&picture, col).into_any_element(),
-            None => div()
-                .w(px(col))
-                .h(px(col * 1.42))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(rgb(MUTED))
-                .child(format!("Page {}", ix + 1))
-                .into_any_element(),
+            None => {
+                let failed = self.failed.contains(&ix);
+                let slot = self.inflight.contains(&ix).then(|| self.loading.get(&ix).cloned()).flatten();
+                div()
+                    .w(px(col))
+                    .h(px(col * 1.42))
+                    .flex()
+                    .flex_col()
+                    .gap(crate::u(12.))
+                    .items_center()
+                    .justify_center()
+                    .text_color(rgb(MUTED))
+                    .child(if failed { div().child(format!("Couldn't load page {}", ix + 1)).into_any_element() } else { spinner(ix, slot) })
+                    .when(failed, |d| {
+                        d.child(div().id(("retry-page", ix)).child(pill("retry", "Retry", false).on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.retry_page(ix, cx)
+                        }))))
+                    })
+                    .into_any_element()
+            }
         };
         let gap = if ix + 1 < self.pages.len() { self.page_gap as f32 * self.zoom } else { 0. };
         div()
@@ -1020,6 +1089,58 @@ fn next_fetch(
         .chain(*window.start()..page)
         .filter(|&i| !full || i == page || i == page + 1)
         .find(|&i| allowed(i) && (stale.contains(&i) || !cache.contains(&key(i))))
+}
+
+/// A ring that spins, then fills as the page arrives, with its number below.
+fn spinner(ix: usize, slot: Option<Arc<AtomicU8>>) -> AnyElement {
+    let ring = div()
+        .flex_none()
+        .size(crate::u(40.))
+        .with_animation(("page-spinner", ix), Animation::new(Duration::from_millis(900)).repeat(), move |d, t| {
+            let pct = slot.as_ref().map_or(NO_PROGRESS, |s| s.load(Ordering::Relaxed));
+            d.child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        let width = f32::from(crate::u(3.));
+                        let r = f32::from(bounds.size.width) / 2. - width / 2.;
+                        let top = -std::f32::consts::FRAC_PI_2;
+                        arc(window, bounds.center(), r, width, top, std::f32::consts::TAU, LINE);
+                        let (from, sweep) = match pct {
+                            NO_PROGRESS => (top + std::f32::consts::TAU * t, std::f32::consts::FRAC_PI_2),
+                            p => (top, std::f32::consts::TAU * f32::from(p.max(3)) / 100.),
+                        };
+                        arc(window, bounds.center(), r, width, from, sweep, MUTED);
+                    },
+                )
+                .size_full(),
+            )
+        });
+    div().flex().flex_col().items_center().gap(crate::u(12.)).child(ring).child(format!("Page {}", ix + 1)).into_any_element()
+}
+
+/// Strokes `sweep` radians of a circle from angle `from`, clockwise.
+fn arc(window: &mut Window, center: Point<Pixels>, r: f32, width: f32, from: f32, sweep: f32, color: u32) {
+    let at = |a: f32| point(center.x + px(r * a.cos()), center.y + px(r * a.sin()));
+    let mut path = PathBuilder::stroke(px(width)).with_style(PathStyle::Stroke(StrokeOptions { line_width: width, line_cap: LineCap::Round, ..Default::default() }));
+    path.move_to(at(from));
+    // One arc command can't draw a full circle, so go in quarters.
+    let steps = (sweep / std::f32::consts::FRAC_PI_2).ceil().max(1.) as usize;
+    for k in 1..=steps {
+        path.arc_to(point(px(r), px(r)), px(0.), false, true, at(from + sweep * k as f32 / steps as f32));
+    }
+    if let Ok(path) = path.build() {
+        window.paint_path(path, rgb(color));
+    }
+}
+
+/// Gives up on `work` once `limit` is up.
+async fn within<T>(limit: impl Future<Output = ()>, work: impl Future<Output = Result<T, String>>) -> Result<T, String> {
+    futures::pin_mut!(work, limit);
+    match futures::future::select(work, limit).await {
+        futures::future::Either::Left((result, _)) => result,
+        futures::future::Either::Right(_) => Err("Took too long to load".into()),
+    }
 }
 
 fn is_wide((w, h): (u32, u32)) -> bool {
@@ -1169,14 +1290,24 @@ impl Render for Reader {
                             .child(div().relative().flex_none().left(px(self.pan.x)).top(px(self.pan.y)).child(picture_element(&picture, width)))
                             .into_any_element()
                     }
-                    _ => div()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(rgb(MUTED))
-                        .child(self.status.clone())
-                        .into_any_element(),
+                    _ => {
+                        let page = self.page;
+                        let failed = self.failed.contains(&page);
+                        let slot = self.inflight.contains(&page).then(|| self.loading.get(&page).cloned()).flatten();
+                        div()
+                            .size_full()
+                            .flex()
+                            .flex_col()
+                            .gap(crate::u(16.))
+                            .items_center()
+                            .justify_center()
+                            .text_color(rgb(MUTED))
+                            .child(if len > 0 && !failed { spinner(page, slot) } else { div().child(self.status.clone()).into_any_element() })
+                            .when(len > 0 && failed, |d| {
+                                d.child(pill("retry", "Retry", false).on_click(cx.listener(move |this, _, _, cx| this.retry_page(page, cx))))
+                            })
+                            .into_any_element()
+                    }
                 }
             }
             Mode::Vertical if len == 0 => div()
@@ -1416,6 +1547,15 @@ impl Render for Reader {
 #[cfg(test)]
 mod tests {
     use gpui::{px, size};
+
+    #[test]
+    fn a_stuck_request_is_given_up_on() {
+        use futures::future::{pending, ready};
+        let stuck = futures::executor::block_on(super::within(ready(()), pending::<Result<u8, String>>()));
+        assert_eq!(stuck, Err("Took too long to load".into()));
+        let done = futures::executor::block_on(super::within(pending::<()>(), ready(Ok::<u8, String>(7))));
+        assert_eq!(done, Ok(7));
+    }
 
     #[test]
     fn start_page_resets_unstarted_unread_mark_but_resumes_in_progress() {

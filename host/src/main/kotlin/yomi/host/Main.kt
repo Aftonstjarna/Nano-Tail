@@ -186,9 +186,26 @@ class Host {
                     src.hostImageRequest(page)
                 } ?: GET(str("url"), src.headers)
                 val file = File.createTempFile("img", ".bin", downloadsDir())
+                val token = req["progress"]?.jsonPrimitive?.long
                 try {
                     src.client.newCall(request).awaitSuccess().use { res ->
-                        file.sink().buffer().use { it.writeAll(res.body.source()) }
+                        val total = res.body.contentLength()
+                        val body = res.body.source()
+                        file.sink().buffer().use { out ->
+                            val chunk = okio.Buffer()
+                            var done = 0L
+                            var shown = -1
+                            while (body.read(chunk, 65536) >= 0) {
+                                done += chunk.size
+                                out.write(chunk, chunk.size)
+                                // Without a length there's no percent.
+                                val pct = if (token != null && total > 0) (done * 100 / total).toInt().coerceAtMost(100) else -1
+                                if (pct != shown && pct >= 0) {
+                                    shown = pct
+                                    Protocol.send("""{"progress":$token,"pct":$pct}""")
+                                }
+                            }
+                        }
                     }
                 } catch (e: Throwable) {
                     file.delete()
