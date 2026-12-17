@@ -24,6 +24,8 @@ Nano is a free and open source manga reader for the desktop. It runs the same ex
 | **Extensions** | **Settings** |
 | ![Extensions](./.github/readme-images/extensions.jpg) | ![Settings](./.github/readme-images/settings.jpg) |
 
+![Downloaded](./.github/readme-images/downloaded.jpg)
+
 ## Features
 
 * Runs Mihon and Tachiyomi extensions from any repo you add. Nano ships no repo, and only runs extensions signed with the key it saved when you added the repo.
@@ -45,6 +47,19 @@ Builds for macOS, Windows and Linux (x64 and ARM64) come from the Build workflow
 | Linux | `.flatpak` (`flatpak install nano-linux-x64.flatpak`) |
 
 The macOS app isn't signed yet. The first time, right-click it and choose Open, or run `xattr -cr /Applications/Nano.app`.
+
+### Flatpak on Linux
+
+Nano is also on [FlatPark](https://flatpark.org/apps/app.nano.Reader/), a community Flatpak repository. Add the repository once, then install:
+
+```sh
+flatpak --user remote-add --if-not-exists flatpark https://dl.flatpark.org/flatpark.flatpakrepo
+flatpak --user install flatpark app.nano.Reader
+```
+
+Or download the [`.flatpakref`](https://dl.flatpark.org/app.nano.Reader.flatpakref) and open it with your software installer.
+
+Thank you to the FlatPark team for listing Nano.
 
 ### Portable
 
