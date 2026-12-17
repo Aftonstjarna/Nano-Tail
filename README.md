@@ -48,6 +48,19 @@ Builds for macOS, Windows and Linux (x64 and ARM64) come from the Build workflow
 
 The macOS app isn't signed yet. The first time, right-click it and choose Open, or run `xattr -cr /Applications/Nano.app`.
 
+### Flatpak on Linux
+
+Nano is also on [FlatPark](https://flatpark.org/apps/app.nano.Reader/), a community Flatpak repository. Add the repository once, then install:
+
+```sh
+flatpak --user remote-add --if-not-exists flatpark https://dl.flatpark.org/flatpark.flatpakrepo
+flatpak --user install flatpark app.nano.Reader
+```
+
+Or download the [`.flatpakref`](https://dl.flatpark.org/app.nano.Reader.flatpakref) and open it with your software installer.
+
+Thank you to the FlatPark team for listing Nano.
+
 ### Portable
 
 Each platform also has a portable download (`nano-<platform>-portable.zip`, or `.tar.gz` on Linux). Unpack it anywhere, such as a USB drive. Your library, settings, extensions and downloads stay in a `data` folder inside it, so the whole folder can be moved. To update, move your `data` folder into the new copy.
