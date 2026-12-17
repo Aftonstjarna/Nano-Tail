@@ -24,6 +24,8 @@ Nano is a free and open source manga reader for the desktop. It runs the same ex
 | **Extensions** | **Settings** |
 | ![Extensions](./.github/readme-images/extensions.jpg) | ![Settings](./.github/readme-images/settings.jpg) |
 
+![Downloaded](./.github/readme-images/downloaded.jpg)
+
 ## Features
 
 * Runs Mihon and Tachiyomi extensions from any repo you add. Nano ships no repo, and only runs extensions signed with the key it saved when you added the repo.
