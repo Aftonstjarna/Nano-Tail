@@ -185,7 +185,7 @@ jobs:
           # Ubuntu 24.04 blocks the user namespaces bubblewrap needs.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user -y --noninteractive --arch=$arch flathub org.gnome.Platform//49 org.gnome.Sdk//49
+          flatpak install --user -y --noninteractive --arch=$arch flathub org.gnome.Platform//51 org.gnome.Sdk//51
           mkdir stage && cp -a dist/nano stage/ && cp -a packaging stage/
           flatpak-builder --user --arch=$arch --force-clean --disable-rofiles-fuse --repo=repo build packaging/flatpak.yml
           # Every library the binary needs must resolve inside the runtime, or it won't start for users.
