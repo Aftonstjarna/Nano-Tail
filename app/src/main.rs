@@ -1027,7 +1027,7 @@ fn main() {
 
         let bounds = Bounds::centered(None, size(px(1280.), px(860.)), cx);
         let (titlebar, decorations) = titlebar::options();
-        cx.open_window(
+        let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(titlebar),
@@ -1035,8 +1035,14 @@ fn main() {
                 ..Default::default()
             },
             |window, cx| cx.new(|cx| Root::new(host, data_dir, first, window, cx)),
-        )
-        .expect("open window");
+        );
+        cx.spawn(async move |cx| {
+            if let Err(e) = opened.await {
+                eprintln!("open window: {e}");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
         cx.activate(true);
     });
 }

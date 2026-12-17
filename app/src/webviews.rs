@@ -157,7 +157,7 @@ pub fn start(cx: &mut App, host: Arc<Host>) {
                                     })
                                 },
                             )
-                        });
+                        }).await;
                         // Opening a window, even a hidden one, can steal focus. Give it back.
                         let _ = cx.update(|cx| {
                             let main = cx.windows().into_iter().find(|w| w.downcast::<WebViewHost>().is_none());
