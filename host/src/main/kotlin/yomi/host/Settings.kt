@@ -93,5 +93,6 @@ fun setSetting(source: Source, key: String, value: JsonElement): JsonElement {
         else -> edit.putString(key, newValue.toString())
     }
     edit.apply()
-    return JsonPrimitive(true)
+    // The screen is built fresh, so each option's enabled state now reflects what was just saved.
+    return buildJsonObject { put("enabled", buildJsonObject { screen(source).forEach { p -> p.key?.let { put(it, p.hostEnabled()) } } }) }
 }
