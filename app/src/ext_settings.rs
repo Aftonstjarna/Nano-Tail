@@ -125,6 +125,9 @@ impl ExtSettings {
         cx.spawn(async move |this, cx| {
             let result = source.call(cx, "setSetting", json!({ "key": key, "value": value })).await;
             let _ = this.update(cx, |this, cx| {
+                if let Ok(reply) = &result {
+                    apply_enabled(&mut this.prefs, reply);
+                }
                 this.status = match result {
                     Ok(Value::Bool(false)) => "The extension didn't accept that value.".into(),
                     Ok(_) => "".into(),
@@ -216,7 +219,7 @@ impl ExtSettings {
             .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
             .when(!summary.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(summary)))
             .when_some(p["message"].as_str().filter(|_| kind == "text"), |d, m| d.child(div().text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).child(m.to_string())))
-            .when(!enabled, |d| d.child(div().text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).child("The extension hasn't loaded these options yet. Browse the source once, then come back.")))
+            .when(!enabled, |d| d.child(div().text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).child("Not available yet. Another option may need to be on first, or browse the source once so the extension can load it.")))
             .when(enabled, |d| d.child(control))
             .into_any_element()
     }
@@ -470,9 +473,29 @@ impl Render for ExtSettings {
     }
 }
 
+/// A saved option can switch others on or off, so take their new state from the host's reply.
+fn apply_enabled(prefs: &mut [Value], reply: &Value) {
+    let Some(flags) = reply["enabled"].as_object() else { return };
+    for p in prefs {
+        if let Some(on) = p["key"].as_str().and_then(|k| flags.get(k)) {
+            p["enabled"] = on.clone();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::source_picker_labels;
+    use super::{apply_enabled, source_picker_labels};
+    use serde_json::json;
+
+    #[test]
+    fn a_saved_option_updates_the_enabled_state_of_the_others() {
+        let mut prefs = vec![json!({ "key": "merge", "value": true, "enabled": true }), json!({ "key": "official", "enabled": false })];
+        apply_enabled(&mut prefs, &json!({ "enabled": { "merge": true, "official": true } }));
+        assert_eq!(prefs[1]["enabled"], true);
+        apply_enabled(&mut prefs, &json!(true));
+        assert_eq!(prefs[1]["enabled"], true);
+    }
 
     #[test]
     fn picker_labels_distinguish_split_instances_and_languages() {

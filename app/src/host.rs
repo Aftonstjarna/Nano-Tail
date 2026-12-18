@@ -7,7 +7,7 @@ use std::fmt;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone)]
@@ -28,12 +28,15 @@ impl fmt::Display for HostError {
 
 type Reply = Result<Value, HostError>;
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Reply>>>>;
+type Watched = Arc<Mutex<HashMap<u64, Arc<AtomicU8>>>>;
 
 pub struct Host {
     stdin: Mutex<ChildStdin>,
     /// Requests from extensions that drive a WebView.
     webview_requests: Mutex<Option<futures::channel::mpsc::UnboundedReceiver<Value>>>,
     pending: Pending,
+    /// Where each download's percent goes.
+    watched: Watched,
     next_id: AtomicU64,
     child: Mutex<Child>,
 }
@@ -78,8 +81,10 @@ impl Host {
         let stdout = child.stdout.take().expect("piped stdout");
         let stdin = child.stdin.take().expect("piped stdin");
         let pending: Pending = Arc::default();
+        let watched: Watched = Arc::default();
 
         let reader_pending = pending.clone();
+        let reader_watched = watched.clone();
         let (wv_tx, wv_rx) = futures::channel::mpsc::unbounded();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
@@ -87,6 +92,12 @@ impl Host {
                 let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
                 if msg.get("wv").is_some() {
                     let _ = wv_tx.unbounded_send(msg);
+                    continue;
+                }
+                if let Some(token) = msg["progress"].as_u64() {
+                    if let Some(slot) = reader_watched.lock().unwrap().get(&token) {
+                        slot.store(msg["pct"].as_u64().unwrap_or(0).min(100) as u8, Ordering::Relaxed);
+                    }
                     continue;
                 }
                 let Some(id) = msg["id"].as_u64() else { continue };
@@ -106,6 +117,7 @@ impl Host {
             stdin: Mutex::new(stdin),
             webview_requests: Mutex::new(Some(wv_rx)),
             pending,
+            watched,
             next_id: AtomicU64::new(1),
             child: Mutex::new(child),
         }))
@@ -127,6 +139,17 @@ impl Host {
             return Err(HostError::Failed(format!("extension host is not running: {e}")));
         }
         rx.await.unwrap_or_else(|_| Err(HostError::Failed("extension host dropped the request".into())))
+    }
+
+    /// Send the token as the request's "progress" to get its download's percent in `slot`.
+    pub fn watch(&self, slot: Arc<AtomicU8>) -> u64 {
+        let token = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.watched.lock().unwrap().insert(token, slot);
+        token
+    }
+
+    pub fn unwatch(&self, token: u64) {
+        self.watched.lock().unwrap().remove(&token);
     }
 
     /// Only the first caller gets the stream.
