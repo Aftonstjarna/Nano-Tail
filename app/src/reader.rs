@@ -923,10 +923,6 @@ impl Reader {
     }
 
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // macOS leaves full screen on any Escape the app doesn't claim
-        if ev.keystroke.key == "escape" {
-            cx.stop_propagation();
-        }
         let screen = f32::from(self.viewport.height) * 0.85;
         match (self.mode, ev.keystroke.key.as_str()) {
             (_, "=" | "+") => self.set_zoom(self.zoom + ZOOM_STEP, cx),
@@ -952,8 +948,10 @@ impl Reader {
             (Mode::Vertical, "up") => self.glide_by(-KEY_STEP, cx),
             (Mode::Vertical, "space" | "pagedown") => self.glide_by(screen, cx),
             (Mode::Vertical, "pageup") => self.glide_by(-screen, cx),
-            _ => {}
+            _ => return,
         }
+        // macOS can deliver an unclaimed key again, and leaves full screen on an unclaimed Escape
+        cx.stop_propagation();
     }
 
     fn strip_item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {

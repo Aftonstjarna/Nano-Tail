@@ -45,10 +45,13 @@ pub struct Check {
     _sub: Subscription,
 }
 
-#[cfg(target_os = "linux")]
 impl Drop for Check {
     fn drop(&mut self) {
+        #[cfg(target_os = "linux")]
         crate::webviews::native::close(&self.webview);
+        // Destroying a view that has the keyboard leaves macOS delivering each unused key up to three times
+        #[cfg(not(target_os = "linux"))]
+        let _ = self.webview.focus_parent();
     }
 }
 
