@@ -484,6 +484,20 @@ pub(crate) mod native {
         static COMPILING_RULE: Cell<bool> = const { Cell::new(false) };
     }
 
+    // A separate script world shares the page's DOM, and the page can't see what runs in it.
+    pub fn read_page(wv: &WebView, js: &str, done: impl Fn(String) + 'static) {
+        let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+        let handler = block2::RcBlock::new(move |value: *mut objc2::runtime::AnyObject, _: *mut NSError| {
+            let text = unsafe { value.as_ref() }.and_then(|v| v.downcast_ref::<NSString>()).map(|s| s.to_string());
+            done(text.unwrap_or_else(|| "null".into()));
+        });
+        let js = NSString::from_str(&format!("JSON.stringify(\n{js}\n)"));
+        unsafe {
+            let world = objc2_web_kit::WKContentWorld::defaultClientWorld(mtm);
+            wv.webview().evaluateJavaScript_inFrame_inContentWorld_completionHandler(&js, None, &world, Some(&handler));
+        }
+    }
+
     pub fn prepare_image_blocker() {
         let already = BLOCK_IMAGES_RULE.with(|c| c.borrow().is_some()) || COMPILING_RULE.with(|c| c.get());
         if already {
@@ -1106,6 +1120,14 @@ fn origin_check(rules: &[String]) -> String {
         })
         .collect();
     if checks.is_empty() { "false".into() } else { checks.join(" || ") }
+}
+
+/// Runs `js`, an expression, unseen by the page's scripts, since Cloudflare asks forever once it sees a read.
+pub fn read_page(wv: &wry::WebView, js: &str, done: impl Fn(String) + Send + 'static) {
+    #[cfg(target_os = "macos")]
+    native::read_page(wv, js, done);
+    #[cfg(not(target_os = "macos"))]
+    let _ = wv.evaluate_script_with_callback(js, done);
 }
 
 /// With NANO_WV_DEBUG set, logs a message with seconds since the first one, to see gaps between requests.
