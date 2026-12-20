@@ -310,6 +310,7 @@ fn write_jar(jar: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 fn finish(pkg: &str, jar: &Path, key: &str, data_dir: &Path) -> Result<PathBuf, String> {
+    let _ = std::fs::remove_file(jar.with_extension("removed"));
     std::fs::write(jar.with_extension("key"), key).map_err(|e| e.to_string())?;
     for (p, other) in installed(data_dir) {
         if p == pkg && other != jar {
@@ -320,7 +321,12 @@ fn finish(pkg: &str, jar: &Path, key: &str, data_dir: &Path) -> Result<PathBuf, 
 }
 
 fn remove(jar: &Path) {
-    let _ = std::fs::remove_file(jar);
+    // Windows can't delete a jar the host has open, so it's marked here and swept at the next start
+    if std::fs::remove_file(jar).is_err() && jar.exists() {
+        let _ = std::fs::write(jar.with_extension("removed"), "");
+    } else {
+        let _ = std::fs::remove_file(jar.with_extension("removed"));
+    }
     let _ = std::fs::remove_file(jar.with_extension("key"));
     let _ = std::fs::remove_file(jar.with_extension("icon"));
 }
@@ -347,8 +353,26 @@ pub fn uninstall(pkg: &str, data_dir: &Path) {
     }
 }
 
-/// Installed jars, named `<package>-<version>.jar`.
+/// Installed jars, leaving out the ones waiting to be deleted.
 pub fn installed(data_dir: &Path) -> Vec<(String, PathBuf)> {
+    jars(data_dir).into_iter().filter(|(_, jar)| !jar.with_extension("removed").exists()).collect()
+}
+
+/// Deletes what couldn't be while the host had it open, so only call this before anything is loaded.
+pub fn sweep(data_dir: &Path) {
+    let all = jars(data_dir);
+    let keyed = |jar: &Path| jar.with_extension("key").exists();
+    for (pkg, jar) in &all {
+        // Older builds lost the key but not the jar, which is only certain when another version has one
+        let left_behind = !keyed(jar) && all.iter().any(|(p, other)| p == pkg && keyed(other));
+        if left_behind || jar.with_extension("removed").exists() {
+            remove(jar);
+        }
+    }
+}
+
+/// Every jar on disk, named `<package>-<version>.jar`.
+fn jars(data_dir: &Path) -> Vec<(String, PathBuf)> {
     let Ok(entries) = std::fs::read_dir(dir(data_dir)) else { return vec![] };
     let mut list: Vec<_> = entries
         .flatten()
@@ -522,6 +546,27 @@ mod tests {
         assert!(list[1].nsfw && !list[0].nsfw && list[0].mixed && !list[1].mixed);
         assert_eq!(package_of("eu.kanade.tachiyomi.extension.all.mangadex-1.6.4.jar").unwrap(), "eu.kanade.tachiyomi.extension.all.mangadex");
         assert_eq!(package_of("x.part"), None);
+    }
+
+    #[test]
+    fn sweeps_jars_that_could_not_be_deleted() {
+        let data = std::env::temp_dir().join(format!("nano-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(dir(&data)).unwrap();
+        let file = |name: &str| dir(&data).join(name);
+        for name in ["gone-1.jar", "gone-1.removed", "old-1.jar", "old-2.jar", "old-2.key", "legacy-1.jar"] {
+            std::fs::write(file(name), "").unwrap();
+        }
+        let names = || installed(&data).into_iter().map(|(_, j)| j.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(names(), ["legacy-1.jar", "old-1.jar", "old-2.jar"]);
+        sweep(&data);
+        assert_eq!(names(), ["legacy-1.jar", "old-2.jar"]);
+        assert!(!file("gone-1.jar").exists() && !file("gone-1.removed").exists() && !file("old-1.jar").exists());
+        // A directory can't be removed as a file, which stands in for a locked jar
+        std::fs::create_dir(file("held-1.jar")).unwrap();
+        uninstall("held", &data);
+        assert!(file("held-1.removed").exists() && !names().contains(&"held-1.jar".to_string()));
+        std::fs::remove_dir_all(&data).unwrap();
     }
 
     #[test]
