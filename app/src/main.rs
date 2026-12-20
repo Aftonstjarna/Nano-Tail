@@ -355,6 +355,8 @@ fn readable(e: &str) -> String {
     if line.contains("HTTP error 429") {
         return "The site is limiting requests right now. Wait a minute, then try again.".into();
     }
+    // The host joins every cause with arrows, and the first says enough.
+    let line = line.split(" <- ").next().unwrap_or(line);
     match line.split_once(": ") {
         Some((class, msg)) if class.ends_with("Exception") && !class.contains(' ') => msg.into(),
         _ => line.into(),
@@ -497,6 +499,7 @@ mod tests {
         assert_eq!(super::readable("eu.kanade.tachiyomi.network.HttpException: HTTP error 503\n\tat x"), "HTTP error 503");
         assert!(super::readable("eu.kanade.tachiyomi.network.HttpException: HTTP error 429").starts_with("The site is limiting"));
         assert_eq!(super::readable("Verification was cancelled"), "Verification was cancelled");
+        assert_eq!(super::readable("java.io.IOException: no luck <- java.io.IOException: no luck"), "no luck");
     }
 
     #[test]
@@ -1030,7 +1033,7 @@ fn main() {
 
         let bounds = Bounds::centered(None, size(px(1280.), px(860.)), cx);
         let (titlebar, decorations) = titlebar::options();
-        cx.open_window(
+        let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(titlebar),
@@ -1038,8 +1041,14 @@ fn main() {
                 ..Default::default()
             },
             |window, cx| cx.new(|cx| Root::new(host, data_dir, first, window, cx)),
-        )
-        .expect("open window");
+        );
+        cx.spawn(async move |cx| {
+            if let Err(e) = opened.await {
+                eprintln!("open window: {e}");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
         cx.activate(true);
     });
 }

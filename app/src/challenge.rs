@@ -284,7 +284,7 @@ impl Check {
                             }
                         });
                     }
-                    this.webview.evaluate_script_with_callback(PAGE_PASSED_JS, move |r| {
+                    crate::webviews::read_page(&this.webview, PAGE_PASSED_JS, move |r| {
                         if r == "true" {
                             p.store(true, Ordering::Relaxed);
                         }
@@ -360,7 +360,7 @@ impl Check {
                         cx.notify();
                     }
                     let answer = answer.clone();
-                    let _ = this.webview.evaluate_script_with_callback(WIDGET_JS, move |r| {
+                    crate::webviews::read_page(&this.webview, WIDGET_JS, move |r| {
                         *answer.lock().unwrap() = Some(serde_json::from_str(&r).ok().flatten());
                     });
                 });
@@ -376,6 +376,8 @@ impl Check {
     fn found(&mut self, found: Option<Vec<f32>>, cx: &mut Context<Self>) {
         // The page answers in its own pixels, before the zoom.
         let widget = found.as_deref().and_then(|f| <[f32; 4]>::try_from(f).ok()).map(|r| r.map(|v| v * ZOOM));
+        // It drops out of the page while Cloudflare verifies, so the crop stays where it was.
+        let widget = widget.or(self.widget);
         // No widget at all means the page is reloading, so a solved one stays solved.
         let solved = found.map_or(self.solved, |f| f.is_empty());
         if (widget, solved) == (self.widget, self.solved) {
@@ -458,7 +460,7 @@ impl Render for Check {
                         .occlude()
                         .absolute()
                         .inset_0()
-                        .bg(gpui::rgba(0x0000008C))
+                        .bg(gpui::rgba(0x000000CC))
                         .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
                         .into_any_element();
                 }
