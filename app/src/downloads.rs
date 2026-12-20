@@ -110,7 +110,7 @@ fn chapter_names(dir: &Path) -> HashSet<String> {
         .collect()
 }
 
-fn is_archive(p: &Path) -> bool {
+pub fn is_archive(p: &Path) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "cbz" | "zip"))
 }
 
@@ -131,14 +131,14 @@ pub fn local_pages(source: &Source, title: &str, chapter: &Value) -> Option<Vec<
     images_in(&dir)
 }
 
-fn images_in(dir: &Path) -> Option<Vec<PathBuf>> {
+pub fn images_in(dir: &Path) -> Option<Vec<PathBuf>> {
     let mut pages: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| is_image(p)).collect();
     pages.sort_by(|a, b| natural(&a.to_string_lossy(), &b.to_string_lossy()));
     (!pages.is_empty()).then_some(pages)
 }
 
 /// Case-blind order that reads digit runs as numbers, so 2 comes before 10
-fn natural(a: &str, b: &str) -> std::cmp::Ordering {
+pub fn natural(a: &str, b: &str) -> std::cmp::Ordering {
     let key = |s: &str| -> Vec<(u8, usize, Vec<u8>)> {
         let lower = s.to_lowercase();
         let runs = lower.as_bytes().chunk_by(|a, b| a.is_ascii_digit() && b.is_ascii_digit());
@@ -154,7 +154,7 @@ fn natural(a: &str, b: &str) -> std::cmp::Ordering {
     key(a).cmp(&key(b)).then_with(|| a.cmp(b))
 }
 
-fn is_image(p: &Path) -> bool {
+pub fn is_image(p: &Path) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "png" | "webp" | "gif" | "avif" | "jxl" | "heif"))
 }
 
@@ -218,6 +218,8 @@ pub fn delete(source: &Source, title: &str, chapter: &Value) {
 
 /// A series with chapters on disk, as found by `scan`.
 pub struct Found {
+    /// The series folder
+    pub dir: PathBuf,
     pub source_dir: String,
     pub title: String,
     pub names: HashSet<String>,
@@ -236,7 +238,7 @@ pub fn scan() -> Vec<Found> {
         .filter_map(|(source, series)| {
             let names = chapter_names(&series);
             let saved: Value = std::fs::read(series.join(SIDECAR)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-            (!names.is_empty()).then(|| Found { source_dir: name(&source), title: saved["manga"]["title"].as_str().map_or_else(|| name(&series), str::to_string), names, saved })
+            (!names.is_empty()).then(|| Found { dir: series.clone(), source_dir: name(&source), title: saved["manga"]["title"].as_str().map_or_else(|| name(&series), str::to_string), names, saved })
         })
         .collect();
     found.sort_by_key(|f| f.title.to_lowercase());

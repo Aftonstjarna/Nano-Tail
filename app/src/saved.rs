@@ -1,7 +1,7 @@
 //! Everything downloaded, as covers: only series with chapters on disk, and only those chapters inside.
 
 use crate::migrate::chapter_number;
-use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover, grid};
+use crate::covers::{CARD_H, CARD_W, Covers, Fetch, Folder, cover, earliest_chapter, grid, local_key};
 use crate::images::ImageCache;
 use crate::registry::Registry;
 use crate::store::Store;
@@ -21,6 +21,7 @@ struct Row {
     source: Source,
     manga: Value,
     chapters: Vec<Value>,
+    folder: Folder,
 }
 
 pub struct Saved {
@@ -60,9 +61,9 @@ impl Saved {
     /// Looks at the disk again, off the main thread.
     pub fn rescan(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let found = cx.background_executor().spawn(async { crate::downloads::scan() }).await;
+            let found = cx.background_executor().spawn(async { crate::downloads::scan().into_iter().map(|f| (local_key(&f.dir), f)).collect::<Vec<_>>() }).await;
             let _ = this.update(cx, |this, cx| {
-                this.rows = found.into_iter().map(|f| this.resolve(f, cx)).collect();
+                this.rows = found.into_iter().map(|(key, f)| this.resolve(f, key, cx)).collect();
                 this.scanned = true;
                 cx.notify();
             });
@@ -71,7 +72,7 @@ impl Saved {
     }
 
     /// Pairs a folder on disk with its source and series details: from the files' own record, else the library's, else just the folder names.
-    fn resolve(&self, found: crate::downloads::Found, cx: &Context<Self>) -> Row {
+    fn resolve(&self, found: crate::downloads::Found, local_key: String, cx: &Context<Self>) -> Row {
         let registry = self.registry.read(cx);
         let store = self.store.read(cx);
         let title = found.title.as_str();
@@ -102,16 +103,18 @@ impl Saved {
         rest.sort();
         chapters.extend(rest.into_iter().map(|n| json!({ "name": n, "url": format!("local:{}/{}/{}", found.source_dir, title, n), "scanlator": "" })));
         newest_first(&mut chapters, &listed);
-        Row { source, manga, chapters }
+        let folder = Folder { chapter: earliest_chapter(&chapters), dir: found.dir, key: local_key };
+        Row { source, manga, chapters, folder }
     }
 
     fn card(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let row = &self.rows[i];
         let how = row.source.installed.then(|| Fetch::Cover(row.source.clone()));
-        let url = row.manga["thumbnailUrl"].as_str().map(str::to_string);
+        let url = row.manga["thumbnailUrl"].as_str().filter(|u| !u.is_empty()).map(str::to_string);
         let title = row.manga["title"].as_str().unwrap_or_default().to_string();
         let count = row.chapters.len();
-        let image = self.covers.get(&self.cache, how, url.as_deref(), |s: &mut Saved| &mut s.covers, cx);
+        let field: fn(&mut Saved) -> &mut Covers = |s| &mut s.covers;
+        let image = self.covers.get_or_borrow(&self.cache, how, url.as_deref(), Some(&row.folder), field, cx);
         let w = self.card_w;
         div()
             .id(("saved", i))
