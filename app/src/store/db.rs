@@ -202,6 +202,7 @@ fn settings(d: &Data) -> Settings {
             ("vertical_reader", flag(p.vertical_reader)),
             ("right_to_left", flag(p.right_to_left)),
             ("double_page", flag(p.double_page)),
+            ("shift_pages", flag(p.shift_pages)),
             ("page_gap", int(p.page_gap as i64)),
             ("sidebar_collapsed", flag(p.sidebar_collapsed)),
             ("auto_download", flag(p.auto_download)),
@@ -292,6 +293,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.vertical_reader = on("vertical_reader", p.vertical_reader);
     p.right_to_left = on("right_to_left", p.right_to_left);
     p.double_page = on("double_page", p.double_page);
+    p.shift_pages = on("shift_pages", p.shift_pages);
     p.page_gap = num("page_gap", p.page_gap as i64).max(0) as u32;
     p.sidebar_collapsed = on("sidebar_collapsed", p.sidebar_collapsed);
     p.auto_download = on("auto_download", p.auto_download);
@@ -908,6 +910,7 @@ mod tests {
                 vertical_reader: true,
                 right_to_left: true,
                 double_page: true,
+                shift_pages: true,
                 page_gap: 16,
                 sidebar_collapsed: true,
                 auto_download: true,
@@ -1056,6 +1059,7 @@ mod tests {
         expected.prefs.pinned.clear();
         expected.deleted_category_uids.clear();
         expected.prefs.double_page = false;
+        expected.prefs.shift_pages = false;
         expected.prefs.page_gap = 0;
         expected.prefs.hide_cover_hero = false;
         expected.prefs.start_on.clear();
