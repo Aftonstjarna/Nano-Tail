@@ -3,7 +3,7 @@
 
 use crate::scrollbar;
 use crate::u;
-use crate::covers::{Covers, Fetch};
+use crate::covers::{Covers, Fetch, Folder, earliest_chapter, local_key};
 use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput, ime_hook};
 use crate::store::{ChapterProgress, Store, default_hidden, now_ms, scanlator_counts, visible_chapters};
@@ -60,6 +60,8 @@ pub struct MangaView {
     covers: Covers,
     /// The cover and its blurred copy.
     backdrop: Option<(Arc<gpui::RenderImage>, Arc<gpui::RenderImage>)>,
+    /// Set for a series opened from Downloaded, which can borrow its cover from disk
+    folder: Option<Folder>,
     zoom: Option<Zoom>,
     /// Where the small cover is on screen.
     thumb_at: std::rc::Rc<std::cell::Cell<Bounds<gpui::Pixels>>>,
@@ -180,7 +182,10 @@ impl MangaView {
         let chapters = local.map(Arc::new).or_else(|| saved.as_ref().map(|s| s.chapters.clone())).unwrap_or_default();
         let groups = scanlator_counts(&chapters);
         let desc_blocks = manga["description"].as_str().filter(|t| !t.trim().is_empty()).map(crate::rich::parse).unwrap_or_default();
+        let title = manga["title"].as_str().unwrap_or_default();
+        let folder = is_local.then(|| crate::downloads::series_dir(&source, title)).flatten().map(|dir| Folder { key: local_key(&dir), chapter: earliest_chapter(&chapters), dir });
         let mut view = MangaView {
+            folder,
             source,
             cache,
             store,
@@ -1169,7 +1174,7 @@ impl MangaView {
     fn hero(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let url = self.manga["thumbnailUrl"].as_str().map(str::to_string);
         let fetch = self.source.installed.then(|| Fetch::Cover(self.source.clone()));
-        let cover = self.covers.get(&self.cache, fetch, url.as_deref(), |m: &mut MangaView| &mut m.covers, cx);
+        let cover = self.covers.get_or_borrow(&self.cache, fetch, url.as_deref(), self.folder.as_ref(), |m: &mut MangaView| &mut m.covers, cx);
         let (has_saved, in_library, tracked, resume) = {
             let store = self.store.read(cx);
             match store.get(&self.source.id, self.url()) {
