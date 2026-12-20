@@ -8,6 +8,7 @@ use gpui::{App, AppContext, Context, IntoElement, Render, Styled, Window, div, p
 use gpui::{Bounds, WindowBounds, WindowHandle, WindowOptions};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// More than this means an extension is leaking views.
@@ -106,7 +107,7 @@ const BOOTSTRAP: &str = r#"(() => {
 
 pub struct WebViewHost {
     host: Arc<Host>,
-    views: HashMap<i64, wry::WebView>,
+    views: HashMap<i64, Rc<wry::WebView>>,
     /// The view shown to the user (a captcha to tap), if any. The window is only visible then.
     presented: Option<i64>,
 }
@@ -174,7 +175,14 @@ pub fn start(cx: &mut App, host: Arc<Host>) {
                         }
                     }
                 };
-                handle.update(cx, |this, window, _| this.handle(msg, Some(window))).unwrap_or(false)
+                let shown_done = handle.update(cx, |this, window, _| this.handle(msg, Some(window))).unwrap_or(false);
+                // The view is shown inside the app's window instead of this one.
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let shown = handle.update(cx, |this, _, _| this.shown()).ok().flatten();
+                    cx.update(|cx| crate::challenge::sync_extension(cx, shown));
+                }
+                shown_done
             };
             if shown_done {
                 // A captcha window just closed, so put the user back in the app's window.
@@ -190,6 +198,14 @@ pub fn start(cx: &mut App, host: Arc<Host>) {
     .detach();
 }
 
+/// The user clicked away from a view shown inside the app.
+#[cfg(not(target_os = "linux"))]
+pub fn cancel_shown(cx: &mut App) {
+    let Some(window) = cx.windows().into_iter().find_map(|w| w.downcast::<WebViewHost>()) else { return };
+    let _ = window.update(cx, |this, _, _| this.cancel_presented());
+    crate::challenge::sync_extension(cx, None);
+}
+
 pub fn is_webview_window(cx: &App, id: gpui::WindowId) -> bool {
     cx.windows().iter().any(|w| w.window_id() == id && w.downcast::<WebViewHost>().is_some())
 }
@@ -199,6 +215,12 @@ impl WebViewHost {
         fields["wvEvent"] = kind.into();
         fields["view"] = view.into();
         self.host.notify(&fields);
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn shown(&self) -> Option<(i64, Rc<wry::WebView>, Arc<Host>)> {
+        let id = self.presented?;
+        Some((id, self.views.get(&id)?.clone(), self.host.clone()))
     }
 
     fn cancel_presented(&mut self) {
@@ -211,10 +233,6 @@ impl WebViewHost {
     fn hide_window(&self) {
         #[cfg(target_os = "linux")]
         for wv in self.views.values() {
-            native::hide_window(wv);
-        }
-        #[cfg(not(target_os = "linux"))]
-        if let Some(wv) = self.views.values().next() {
             native::hide_window(wv);
         }
         for wv in self.views.values() {
@@ -238,7 +256,7 @@ impl WebViewHost {
                     if self.views.is_empty() && self.presented.is_none() {
                         native::hide_window(&wv);
                     }
-                    self.views.insert(view, wv);
+                    self.views.insert(view, Rc::new(wv));
                 }
                 Err(e) => {
                     eprintln!("webview {view}: {e}");
@@ -289,27 +307,34 @@ impl WebViewHost {
             return true;
         }
         if op == "present" {
-            let Some(wv) = self.views.get(&view) else { return false };
-            for (id, other) in &self.views {
-                let _ = other.set_visible(*id == view);
+            #[cfg(not(target_os = "linux"))]
+            if self.views.contains_key(&view) {
+                self.presented = Some(view);
             }
-            if let Some(window) = window.as_deref_mut() {
-                if let Ok(b) = wv.bounds() {
-                    let s = b.size.to_logical::<f64>(window.scale_factor() as f64);
-                    window.resize(size(px(s.width as f32), px(s.height as f32)));
-                }
-                window.set_window_title("Verify to continue");
-            }
-            native::show_window(wv);
             #[cfg(target_os = "linux")]
             {
-                let host = self.host.clone();
-                native::present(wv, "Verify to continue", move || host.notify(&json!({ "wvEvent": "presentClosed", "view": view })));
+                let Some(wv) = self.views.get(&view) else { return false };
+                for (id, other) in &self.views {
+                    let _ = other.set_visible(*id == view);
+                }
+                if let Some(window) = window.as_deref_mut() {
+                    if let Ok(b) = wv.bounds() {
+                        let s = b.size.to_logical::<f64>(window.scale_factor() as f64);
+                        window.resize(size(px(s.width as f32), px(s.height as f32)));
+                    }
+                    window.set_window_title("Verify to continue");
+                }
+                native::show_window(wv);
+                #[cfg(target_os = "linux")]
+                {
+                    let host = self.host.clone();
+                    native::present(wv, "Verify to continue", move || host.notify(&json!({ "wvEvent": "presentClosed", "view": view })));
+                }
+                if let Some(window) = window {
+                    window.activate_window();
+                }
+                self.presented = Some(view);
             }
-            if let Some(window) = window {
-                window.activate_window();
-            }
-            self.presented = Some(view);
             return false;
         }
         let Some(wv) = self.views.get(&view) else { return false };
@@ -440,13 +465,14 @@ impl WebViewHost {
 pub(crate) mod native {
     use objc2::MainThreadOnly;
     use objc2::rc::Retained;
-    use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
-    use objc2_foundation::{NSError, NSPoint, NSString, NSURL};
+    use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSView};
+    use objc2_foundation::{NSError, NSPoint, NSRect, NSSize, NSString, NSURL};
     use objc2_web_kit::{
         WKContentRuleList, WKContentRuleListStore, WKInactiveSchedulingPolicy, WKUserContentController,
         WKUserScript, WKUserScriptInjectionTime,
     };
     use std::cell::{Cell, RefCell};
+    use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use wry::{WebView, WebViewExtMacOS};
 
     const BLOCK_IMAGES_JSON: &str =
@@ -456,6 +482,20 @@ pub(crate) mod native {
         static BLOCK_IMAGES_RULE: RefCell<Option<Retained<WKContentRuleList>>> = const { RefCell::new(None) };
         static PENDING_CONTROLLERS: RefCell<Vec<Retained<WKUserContentController>>> = const { RefCell::new(Vec::new()) };
         static COMPILING_RULE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    // A separate script world shares the page's DOM, and the page can't see what runs in it.
+    pub fn read_page(wv: &WebView, js: &str, done: impl Fn(String) + 'static) {
+        let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+        let handler = block2::RcBlock::new(move |value: *mut objc2::runtime::AnyObject, _: *mut NSError| {
+            let text = unsafe { value.as_ref() }.and_then(|v| v.downcast_ref::<NSString>()).map(|s| s.to_string());
+            done(text.unwrap_or_else(|| "null".into()));
+        });
+        let js = NSString::from_str(&format!("JSON.stringify(\n{js}\n)"));
+        unsafe {
+            let world = objc2_web_kit::WKContentWorld::defaultClientWorld(mtm);
+            wv.webview().evaluateJavaScript_inFrame_inContentWorld_completionHandler(&js, None, &world, Some(&handler));
+        }
     }
 
     pub fn prepare_image_blocker() {
@@ -511,6 +551,59 @@ pub(crate) mod native {
 
     pub fn cleanup(_view: i64) {}
 
+    /// A box in the app's window around a web view, so only that part of its page shows and takes clicks.
+    pub struct Crop {
+        frame: Retained<NSView>,
+        app: Retained<NSView>,
+        /// Where the view came from, to put it back.
+        home: Retained<NSView>,
+        was: NSRect,
+        page: Retained<NSView>,
+    }
+
+    impl Crop {
+        pub fn new(wv: &WebView, window: &impl HasWindowHandle) -> Option<Self> {
+            let mtm = objc2::MainThreadMarker::new()?;
+            let RawWindowHandle::AppKit(handle) = window.window_handle().ok()?.as_raw() else { return None };
+            let app = unsafe { Retained::retain(handle.ns_view.as_ptr().cast::<NSView>()) }?;
+            let page: Retained<NSView> = Retained::into_super(Retained::into_super(wv.webview()));
+            let home = unsafe { page.superview() }?;
+            let was = page.frame();
+            let frame = NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO);
+            frame.setClipsToBounds(true);
+            app.addSubview(&frame);
+            frame.addSubview(&page);
+            Some(Self { frame, app, home, was, page })
+        }
+
+        pub fn give_keys_back(&self) {
+            if let Some(window) = self.app.window() {
+                window.makeFirstResponder(Some(&self.app));
+            }
+        }
+
+        /// Shows `frame` of the window, with the page's top left `offset` points above and left of it.
+        pub fn place(&self, wv: &WebView, frame: [f32; 4], offset: (f32, f32), page: (f32, f32)) {
+            let [x, y, width, height] = frame.map(f64::from);
+            let y = if self.app.isFlipped() { y } else { self.app.frame().size.height - y - height };
+            self.frame.setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(width, height)));
+            let _ = wv.set_bounds(wry::Rect {
+                position: wry::dpi::LogicalPosition::new(-offset.0, -offset.1).into(),
+                size: wry::dpi::LogicalSize::new(page.0, page.1).into(),
+            });
+        }
+    }
+
+    impl Drop for Crop {
+        fn drop(&mut self) {
+            self.home.addSubview(&self.page);
+            self.page.setFrame(self.was);
+            // An empty box left behind would still swallow clicks.
+            self.frame.removeFromSuperview();
+            self.give_keys_back();
+        }
+    }
+
     pub fn set_user_agent(wv: &WebView, ua: &str) {
         unsafe { wv.webview().setCustomUserAgent(Some(&NSString::from_str(ua))) };
     }
@@ -532,13 +625,6 @@ pub(crate) mod native {
             w.setAlphaValue(0.);
             w.setIgnoresMouseEvents(true);
             w.orderBack(None);
-        }
-    }
-
-    pub fn show_window(wv: &WebView) {
-        if let Some(w) = wv.webview().window() {
-            w.setAlphaValue(1.);
-            w.setIgnoresMouseEvents(false);
         }
     }
 
@@ -583,8 +669,10 @@ pub(crate) mod native {
         let wk = wv.webview();
         let Some(ns_window) = wk.window() else { return };
         // Window coordinates start at the bottom.
-        let frame = wk.frame();
-        let point = NSPoint::new(frame.origin.x + x, frame.origin.y + frame.size.height - y);
+        let zoom = unsafe { wk.pageZoom() };
+        let (x, y) = (x * zoom, y * zoom);
+        let y = if wk.isFlipped() { y } else { wk.bounds().size.height - y };
+        let point = wk.convertPoint_toView(NSPoint::new(x, y), None);
         let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
             kind,
             point,
@@ -614,10 +702,14 @@ pub(crate) mod native {
     use std::sync::{Arc, LazyLock, Mutex};
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
     use webview2_com::{CallDevToolsProtocolMethodCompletedHandler, WebResourceRequestedEventHandler};
-    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
     use windows::Win32::UI::Shell::SHCreateMemStream;
     use windows::Win32::UI::WindowsAndMessaging::*;
     use windows::core::{HSTRING, Interface, w};
+    use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use wry::{WebView, WebViewExtWindows};
 
     static BLOCK_IMAGES: LazyLock<Mutex<HashMap<i64, Arc<AtomicBool>>>> = LazyLock::new(Mutex::default);
@@ -626,6 +718,63 @@ pub(crate) mod native {
     fn is_kind(args: &ICoreWebView2WebResourceRequestedEventArgs, kind: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> bool {
         let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
         unsafe { args.ResourceContext(&mut context) }.is_ok() && context == kind
+    }
+
+    /// Clips a web view in the app's window, so only part of its page shows and takes clicks.
+    pub struct Crop {
+        view: HWND,
+        app: HWND,
+        /// Where the view came from, to put it back.
+        home: HWND,
+        was: RECT,
+        controller: ICoreWebView2Controller,
+    }
+
+    impl Crop {
+        pub fn new(wv: &WebView, window: &impl HasWindowHandle) -> Option<Self> {
+            let RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw() else { return None };
+            let app = HWND(handle.hwnd.get() as *mut _);
+            let controller = wv.controller();
+            let mut view = HWND::default();
+            unsafe { controller.ParentWindow(&mut view) }.ok()?;
+            let home = unsafe { GetParent(view) }.ok()?;
+            let mut was = RECT::default();
+            unsafe { GetClientRect(view, &mut was) }.ok()?;
+            unsafe { SetParent(view, Some(app)) }.ok()?;
+            Some(Self { view, app, home, was, controller })
+        }
+
+        pub fn give_keys_back(&self) {
+            let _ = unsafe { SetFocus(Some(self.app)) };
+        }
+
+        /// Shows `frame` of the window, with the page's top left `offset` points above and left of it.
+        pub fn place(&self, wv: &WebView, frame: [f32; 4], offset: (f32, f32), page: (f32, f32)) {
+            let [x, y, width, height] = frame;
+            let _ = wv.set_bounds(wry::Rect {
+                position: wry::dpi::LogicalPosition::new(x - offset.0, y - offset.1).into(),
+                size: wry::dpi::LogicalSize::new(page.0, page.1).into(),
+            });
+            // The region is in real pixels from the view's own corner.
+            let scale = unsafe { GetDpiForWindow(self.view) } as f32 / 96.;
+            let px = |v: f32| (v * scale).round() as i32;
+            unsafe {
+                let region = CreateRectRgn(px(offset.0), px(offset.1), px(offset.0 + width), px(offset.1 + height));
+                SetWindowRgn(self.view, Some(region), true);
+            }
+        }
+    }
+
+    impl Drop for Crop {
+        fn drop(&mut self) {
+            unsafe {
+                SetWindowRgn(self.view, None, false);
+                let _ = SetParent(self.view, Some(self.home));
+                let _ = SetWindowPos(self.view, None, 0, 0, self.was.right, self.was.bottom, SWP_NOZORDER | SWP_NOACTIVATE);
+                let _ = self.controller.SetBounds(self.was);
+            }
+            self.give_keys_back();
+        }
     }
 
     pub fn prepare_image_blocker() {}
@@ -729,21 +878,6 @@ pub(crate) mod native {
             let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (style | WS_EX_TOOLWINDOW.0 as isize | WS_EX_NOACTIVATE.0 as isize) & !(WS_EX_APPWINDOW.0 as isize));
             let _ = SetWindowPos(hwnd, Some(HWND_BOTTOM), -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        }
-    }
-
-    /// Back in the taskbar, centred on the main screen.
-    pub fn show_window(wv: &WebView) {
-        let hwnd = root(wv);
-        unsafe {
-            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (style & !(WS_EX_TOOLWINDOW.0 as isize | WS_EX_NOACTIVATE.0 as isize)) | WS_EX_APPWINDOW.0 as isize);
-            let mut r = Default::default();
-            let _ = GetWindowRect(hwnd, &mut r);
-            let (w, h) = (r.right - r.left, r.bottom - r.top);
-            let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-            let _ = SetWindowPos(hwnd, Some(HWND_TOP), (sw - w) / 2, (sh - h) / 2, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW);
-            let _ = SetForegroundWindow(hwnd);
         }
     }
 
@@ -986,6 +1120,14 @@ fn origin_check(rules: &[String]) -> String {
         })
         .collect();
     if checks.is_empty() { "false".into() } else { checks.join(" || ") }
+}
+
+/// Runs `js`, an expression, unseen by the page's scripts, since Cloudflare asks forever once it sees a read.
+pub fn read_page(wv: &wry::WebView, js: &str, done: impl Fn(String) + Send + 'static) {
+    #[cfg(target_os = "macos")]
+    native::read_page(wv, js, done);
+    #[cfg(not(target_os = "macos"))]
+    let _ = wv.evaluate_script_with_callback(js, done);
 }
 
 /// With NANO_WV_DEBUG set, logs a message with seconds since the first one, to see gaps between requests.
