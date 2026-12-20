@@ -637,6 +637,15 @@ impl Render for Settings {
             "Show one page or two pages side by side in paged mode. Press D in the reader to toggle.",
             div().child(layout_chip("layout-single", "Single", false, self.store.clone())).child(layout_chip("layout-double", "Double", true, self.store.clone())),
         );
+        let shifted = prefs.shift_pages;
+        let shift_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
+            small_button(id, label, shifted == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.shift_pages = value)))
+        };
+        let page_offset = row(
+            "Page offset",
+            "Show the first page alone in double mode, which moves every pair after it by one. Press O in the reader to toggle.",
+            div().child(shift_chip("offset-off", "Off", false, self.store.clone())).child(shift_chip("offset-on", "On", true, self.store.clone())),
+        );
         let gap = prefs.page_gap;
         let gap_chips: Vec<_> = crate::reader::PAGE_GAPS
             .into_iter()
@@ -1003,7 +1012,7 @@ impl Render for Settings {
         let many = |rows: Vec<gpui::Div>| card(rows.into_iter().map(IntoElement::into_any_element).collect());
         let sections: Vec<gpui::Div> = match self.page {
             0 => {
-                let paged = [Some(reading), paged_mode.then_some(page_layout), Some(page_spacing)];
+                let paged = [Some(reading), paged_mode.then_some(page_layout), (paged_mode && double).then_some(page_offset), Some(page_spacing)];
                 vec![section("Pages", "", many(paged.into_iter().flatten().collect())), section("Screen", "", one(fullscreen))]
             }
             1 => vec![

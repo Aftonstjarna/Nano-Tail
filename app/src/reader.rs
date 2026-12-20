@@ -63,6 +63,8 @@ pub struct Reader {
     rtl: bool,
     /// Paged mode shows two portrait pages side by side when available.
     double_page: bool,
+    /// Double mode shows the first page alone, which moves every pair after it by one.
+    shift_pages: bool,
     /// Space in px between side-by-side pages (double mode) and stacked pages (vertical mode).
     page_gap: u32,
     strip: ListState,
@@ -128,6 +130,7 @@ impl Reader {
         let mode = if vertical { Mode::Vertical } else { Mode::Paged };
         let rtl = store.read(cx).prefs().right_to_left;
         let double_page = store.read(cx).prefs().double_page;
+        let shift_pages = store.read(cx).prefs().shift_pages;
         let page_gap = store.read(cx).prefs().page_gap;
         let mut this = Reader {
             source,
@@ -141,6 +144,7 @@ impl Reader {
             mode,
             rtl,
             double_page,
+            shift_pages,
             page_gap,
             strip: ListState::new(0, ListAlignment::Top, px(1500.)),
             inflight: HashSet::new(),
@@ -346,7 +350,12 @@ impl Reader {
                         if this.pages.is_empty() {
                             this.status = "This chapter has no pages".into();
                         } else {
-                            this.page = start.min(this.pages.len() - 1);
+                            // Turning back into a chapter lands on the same pair as reading forward
+                            this.page = if start == usize::MAX && this.mode == Mode::Paged && this.double_page {
+                                last_lead(this.pages.len(), this.shift_pages)
+                            } else {
+                                start.min(this.pages.len() - 1)
+                            };
                             this.strip.reset(this.pages.len() + 1);
                             if this.page > 0 {
                                 this.strip.scroll_to(ListOffset { item_ix: this.page, offset_in_item: px(0.) });
@@ -427,7 +436,7 @@ impl Reader {
         self.mode == Mode::Paged
             && self.double_page
             && self.page + 1 < self.pages.len()
-            && can_pair(self.page_size(self.page, cx), self.page_size(self.page + 1, cx))
+            && leads_pair(self.page, self.shift_pages, self.page_size(self.page, cx), self.page_size(self.page + 1, cx))
     }
 
     fn last_visible(&self, cx: &Context<Self>) -> usize {
@@ -480,7 +489,7 @@ impl Reader {
             } else {
                 let prev = self.page_size(self.page - 1, cx);
                 let prev2 = self.page.checked_sub(2).and_then(|i| self.page_size(i, cx));
-                self.page = double_step_back(self.page, prev, prev2);
+                self.page = double_step_back(self.page, self.shift_pages, prev, prev2);
                 self.status = "Loading page…".into();
                 self.sync(Some(window), cx);
                 cx.notify();
@@ -494,6 +503,20 @@ impl Reader {
         }
         self.double_page = double;
         self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.double_page = double));
+        self.sync(Some(window), cx);
+        cx.notify();
+    }
+
+    /// Moves the pairing by one page, or moves it back.
+    fn toggle_shift(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on = !self.shift_pages;
+        let paired = self.showing_pair(cx);
+        self.shift_pages = on;
+        self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.shift_pages = on));
+        // A wide spread is always alone and a loading page may be one, so both stay put
+        if self.page_size(self.page, cx).is_some_and(|s| !is_wide(s)) {
+            self.page = shifted_page(self.page, on, paired, self.pages.len());
+        }
         self.sync(Some(window), cx);
         cx.notify();
     }
@@ -935,6 +958,7 @@ impl Reader {
             (_, "f") => window.toggle_fullscreen(),
             (_, "b") => self.open_in_browser(cx),
             (Mode::Paged, "d") => self.set_double_page(!self.double_page, window, cx),
+            (Mode::Paged, "o") if self.double_page => self.toggle_shift(window, cx),
             (Mode::Paged, "right") if ev.keystroke.modifiers.shift => self.step_single(self.forward(), window, cx),
             (Mode::Paged, "left") if ev.keystroke.modifiers.shift => self.step_single(-self.forward(), window, cx),
             (Mode::Paged, "right") => self.go(self.forward(), window, cx),
@@ -1150,11 +1174,33 @@ fn can_pair(first: Option<(u32, u32)>, second: Option<(u32, u32)>) -> bool {
     matches!((first, second), (Some(a), Some(b)) if !is_wide(a) && !is_wide(b))
 }
 
+/// Whether page `i` shows beside the one after it in double-page mode.
+fn leads_pair(i: usize, shifted: bool, first: Option<(u32, u32)>, second: Option<(u32, u32)>) -> bool {
+    !(shifted && i == 0) && can_pair(first, second)
+}
+
+/// The page to show after the shift is switched, given whether a pair was showing.
+fn shifted_page(page: usize, shifted: bool, paired: bool, len: usize) -> usize {
+    if page == 0 {
+        0
+    } else if shifted && paired && page + 1 < len {
+        page + 1
+    } else {
+        page - 1
+    }
+}
+
+/// The page that turning back into a chapter opens on, assuming it has no wide spreads.
+fn last_lead(len: usize, shifted: bool) -> usize {
+    let (last, first) = (len.saturating_sub(1), usize::from(shifted));
+    if last > first && (last - first) % 2 == 1 { last - 1 } else { last }
+}
+
 /// Which page turning backward lands on in double-page mode, without skipping a solo wide spread.
-fn double_step_back(page: usize, prev: Option<(u32, u32)>, prev2: Option<(u32, u32)>) -> usize {
+fn double_step_back(page: usize, shifted: bool, prev: Option<(u32, u32)>, prev2: Option<(u32, u32)>) -> usize {
     if page <= 1 {
         0
-    } else if can_pair(prev2, prev) {
+    } else if leads_pair(page - 2, shifted, prev2, prev) {
         page - 2
     } else {
         page - 1
@@ -1337,7 +1383,7 @@ impl Render for Reader {
             format!("p.{} / {}", self.page + 1, len)
         };
         let keys = match self.mode {
-            Mode::Paged if self.double_page => "← → turn · + − zoom · D double · G gap · V mode · F fullscreen · B browser · esc close",
+            Mode::Paged if self.double_page => "← → turn · + − zoom · D double · O offset · G gap · V mode · F fullscreen · B browser · esc close",
             Mode::Paged => "← → turn · + − zoom · D double · V mode · F fullscreen · B browser · esc close",
             Mode::Vertical => "↑ ↓ scroll · ← → chapter · + − zoom · G gap · V mode · F fullscreen · B browser · esc close",
         };
@@ -1514,6 +1560,12 @@ impl Render for Reader {
                                     cx.stop_propagation();
                                     this.set_double_page(true, window, cx)
                                 })))
+                                .when(self.double_page, |d| {
+                                    d.child(mode_button("shift", "Offset", self.shift_pages).on_click(cx.listener(|this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.toggle_shift(window, cx)
+                                    })))
+                                })
                         })
                         .when(show_gap, |d| {
                             d.when(!paged, |d| d.child(div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(LINE))))
@@ -1643,13 +1695,13 @@ mod tests {
         assert!(!super::can_pair(portrait, None));
 
         // Stepping backward skips two portrait pages, or lands on a solo wide spread.
-        assert_eq!(super::double_step_back(4, portrait, portrait), 2);
-        assert_eq!(super::double_step_back(3, wide, portrait), 2);
-        assert_eq!(super::double_step_back(3, portrait, wide), 2);
-        assert_eq!(super::double_step_back(1, portrait, None), 0);
+        assert_eq!(super::double_step_back(4, false, portrait, portrait), 2);
+        assert_eq!(super::double_step_back(3, false, wide, portrait), 2);
+        assert_eq!(super::double_step_back(3, false, portrait, wide), 2);
+        assert_eq!(super::double_step_back(1, false, portrait, None), 0);
         // A page that isn't decoded yet could be wide, so only one page back.
-        assert_eq!(super::double_step_back(4, None, portrait), 3);
-        assert_eq!(super::double_step_back(4, portrait, None), 3);
+        assert_eq!(super::double_step_back(4, false, None, portrait), 3);
+        assert_eq!(super::double_step_back(4, false, portrait, None), 3);
 
         // Height-constrained pair on a wide window: both share full height.
         let (lw, rw, h) = super::fit_pair((1000, 1500), (1000, 1500), 0., size(px(1440.), px(900.)));
@@ -1668,5 +1720,40 @@ mod tests {
         assert_eq!(super::next_page_gap(8), 16);
         assert_eq!(super::next_page_gap(16), 24);
         assert_eq!(super::next_page_gap(24), 0);
+    }
+
+    #[test]
+    fn shifting_pairs_moves_every_spread_by_one_page() {
+        let portrait = Some((1000, 1500));
+        // The pages that lead each spread when reading a chapter from the start
+        let spreads = |len: usize, shifted: bool| {
+            let mut leads = vec![0];
+            loop {
+                let i = leads[leads.len() - 1];
+                let size = |i: usize| portrait.filter(|_| i < len);
+                let next = i + if super::leads_pair(i, shifted, size(i), size(i + 1)) { 2 } else { 1 };
+                if next >= len {
+                    return leads;
+                }
+                leads.push(next);
+            }
+        };
+        assert_eq!(spreads(6, false), [0, 2, 4]);
+        assert_eq!(spreads(6, true), [0, 1, 3, 5]);
+
+        // Stepping back and turning back into the chapter land on the same spreads
+        for (len, shifted) in [(1, false), (1, true), (2, false), (2, true), (6, false), (6, true), (7, false), (7, true)] {
+            let leads = spreads(len, shifted);
+            assert_eq!(super::last_lead(len, shifted), leads[leads.len() - 1], "{len} pages, shifted {shifted}");
+            for step in leads.windows(2) {
+                assert_eq!(super::double_step_back(step[1], shifted, portrait, portrait.filter(|_| step[1] >= 2)), step[0]);
+            }
+        }
+
+        // Switching it on moves a pair forward a page, and switching it off moves back
+        assert_eq!(super::shifted_page(4, true, true, 10), 5);
+        assert_eq!(super::shifted_page(5, false, true, 10), 4);
+        assert_eq!(super::shifted_page(9, true, false, 10), 8);
+        assert_eq!(super::shifted_page(0, true, true, 10), 0);
     }
 }
