@@ -1,10 +1,11 @@
 //! A category picker: the pill opens a drawer beside it with the options on a dial, and the one you pick flies back into the pill.
 
+use crate::input::{TextInput, ime_hook};
 use crate::{BODY, FAINT, HOVER, LINE, MUTED, SURFACE, TEXT, u};
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Animation, AnimationExt, Context, EventEmitter, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, ScrollDelta,
-    ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Task, Window, deferred, div, ease_out_quint, rgb,
+    Animation, AnimationExt, AppContext, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, ScrollDelta,
+    ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, deferred, div, ease_out_quint, rgb,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -29,6 +30,8 @@ pub struct Dial {
     opens: usize,
     spun: f32,
     query: String,
+    typed: Entity<TextInput>,
+    _typed: Subscription,
     focus: FocusHandle,
     closed_at: Option<Instant>,
     pill_w: Rc<Cell<f32>>,
@@ -62,7 +65,18 @@ const LEAVE: Duration = Duration::from_millis(320);
 
 impl Dial {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        Dial { labels: vec![], selected: 0, phase: Phase::Closed, at: 0, from: 0., moves: 0, opens: 0, spun: 0., query: String::new(), focus: cx.focus_handle(), closed_at: None, pill_w: Rc::default(), label_w: Rc::default(), drawer_x: 0., drawer_w: 0., _leave: None }
+        let focus = cx.focus_handle();
+        let typed = cx.new(|cx| TextInput::unseen(focus.clone(), cx));
+        let _typed = cx.observe(&typed, |this: &mut Self, typed, cx| {
+            let query = typed.read(cx).text.clone();
+            if query != this.query {
+                this.query = query;
+                (this.at, this.from) = (0, 0.);
+                this.moves += 1;
+            }
+            cx.notify();
+        });
+        Dial { labels: vec![], selected: 0, phase: Phase::Closed, at: 0, from: 0., moves: 0, opens: 0, spun: 0., query: String::new(), typed, _typed, focus, closed_at: None, pill_w: Rc::default(), label_w: Rc::default(), drawer_x: 0., drawer_w: 0., _leave: None }
     }
 
     /// Only takes `at` when the options changed, so a pick still flying isn't undone.
@@ -90,6 +104,7 @@ impl Dial {
 
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.query.clear();
+        self.typed.update(cx, |t, cx| t.clear(cx));
         self.at = self.selected;
         self.from = self.at as f32;
         self.spun = 0.;
@@ -132,27 +147,21 @@ impl Dial {
         cx.notify();
     }
 
-    fn on_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
-        match k.key.as_str() {
-            "escape" if !self.query.is_empty() => self.query.clear(),
-            "escape" => {
-                cx.stop_propagation();
-                return self.leave(None, cx);
-            }
-            "enter" => return self.leave(Some(self.at), cx),
-            "up" => return self.turn(-1, cx),
-            "down" => return self.turn(1, cx),
-            "backspace" => _ = self.query.pop(),
-            _ => match &k.key_char {
-                Some(c) if !k.modifiers.platform && !k.modifiers.control && !c.chars().any(char::is_control) => self.query.push_str(c),
-                _ => return,
-            },
+        let paste = k.key == "v" && (k.modifiers.platform || k.modifiers.control);
+        if paste || k.key == "backspace" || self.typed.read(cx).is_composing() {
+            return self.typed.update(cx, |t, cx| t.on_key(ev, window, cx));
         }
-        (self.at, self.from) = (0, 0.);
-        self.moves += 1;
+        match k.key.as_str() {
+            "escape" if !self.query.is_empty() => self.typed.update(cx, |t, cx| t.clear(cx)),
+            "escape" => self.leave(None, cx),
+            "enter" => self.leave(Some(self.at), cx),
+            "up" => self.turn(-1, cx),
+            "down" => self.turn(1, cx),
+            _ => return,
+        }
         cx.stop_propagation();
-        cx.notify();
     }
 
     fn drawer(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
@@ -233,7 +242,8 @@ impl Dial {
                         .when(up, |d| d.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI)))),
                 )
         };
-        let query = self.query.clone();
+        let typed = self.typed.read(cx).composed();
+        let hook = matches!(self.phase, Phase::Open).then(|| ime_hook(self.typed.clone()));
         let search = div()
             .h(u(SEARCH_H))
             .px(u(10.))
@@ -243,11 +253,11 @@ impl Dial {
             .border_b_1()
             .border_color(rgb(crate::RULE))
             .child(gpui::svg().path("icons/search.svg").flex_none().size(u(13.)).text_color(rgb(FAINT)))
-            .child(if query.is_empty() {
+            .child(div().relative().flex_1().min_w_0().children(hook).child(if self.query.is_empty() {
                 div().text_size(u(12.5)).text_color(rgb(FAINT)).child("Type to search")
             } else {
-                div().flex().items_center().text_size(u(13.)).text_color(rgb(TEXT)).child(query).child(div().ml(u(1.)).w(u(1.5)).h(u(15.)).bg(rgb(crate::ACCENT)))
-            });
+                div().flex().items_center().text_size(u(13.)).text_color(rgb(TEXT)).child(typed).child(div().ml(u(1.)).w(u(1.5)).h(u(15.)).bg(rgb(crate::ACCENT)))
+            }));
         div()
             .id("dial-drawer")
             .track_focus(&self.focus)

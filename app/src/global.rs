@@ -65,10 +65,7 @@ impl GlobalSearch {
         if query.is_empty() {
             return;
         }
-        self.input.update(cx, |i, cx| {
-            i.text = query.clone();
-            cx.notify();
-        });
+        self.input.update(cx, |i, cx| i.set_text(query.clone(), cx));
         self.query = query.clone();
         self.generation += 1;
         let generation = self.generation;

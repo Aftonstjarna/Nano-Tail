@@ -169,8 +169,8 @@ impl Tracking {
             self.chapters.insert(tracker, (input, text.clone()));
         }
         let Some((input, synced)) = self.chapters.get_mut(&tracker) else { return };
-        if input.read(cx).text == *synced && *synced != text {
-            input.update(cx, |i, _| i.text = text.clone());
+        if !input.read(cx).is_composing() && input.read(cx).text == *synced && *synced != text {
+            input.update(cx, |i, cx| i.set_text(text.clone(), cx));
             *synced = text;
         }
     }
@@ -182,7 +182,7 @@ impl Tracking {
             self.change(t, |t| t.last_read = n as f32, cx);
         }
         let text = n.to_string();
-        input.update(cx, |i, _| i.text = text.clone());
+        input.update(cx, |i, cx| i.set_text(text.clone(), cx));
         if let Some(b) = self.chapters.get_mut(&tracker) {
             b.1 = text;
         }
@@ -212,8 +212,8 @@ impl Tracking {
             i.numeric = !decimal;
             i.decimal = decimal;
         });
-        if input.read(cx).text == *synced && *synced != text {
-            input.update(cx, |i, _| i.text = text.clone());
+        if !input.read(cx).is_composing() && input.read(cx).text == *synced && *synced != text {
+            input.update(cx, |i, cx| i.set_text(text.clone(), cx));
             *synced = text;
         }
     }
@@ -234,7 +234,7 @@ impl Tracking {
             self.change(t, |t| t.score = score, cx);
         }
         let text = scale.format_range(score);
-        input.update(cx, |i, _| i.text = text.clone());
+        input.update(cx, |i, cx| i.set_text(text.clone(), cx));
         if let Some(b) = self.scores.get_mut(&tracker) {
             b.1 = text;
         }
@@ -415,7 +415,7 @@ impl Render for Tracking {
                         .child(format!("Find on {}", track::name(tracker)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let title = this.title.clone();
-                            this.query.update(cx, |i, _| i.text = title);
+                            this.query.update(cx, |i, cx| i.set_text(title, cx));
                             this.search(tracker, cx)
                         }))
                         .into_any_element()
