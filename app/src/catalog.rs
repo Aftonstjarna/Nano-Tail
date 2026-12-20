@@ -405,7 +405,8 @@ impl Catalog {
             self.store.update(cx, |s, cx| s.set_sites(&e.pkg, on, cx));
         }
         if !installed {
-            self.registry.update(cx, |r, cx| r.install(e.clone(), cx));
+            let (lang, store) = (self.lang.clone(), self.store.clone());
+            self.registry.update(cx, |r, cx| r.install_in(e.clone(), lang, store, cx));
         }
     }
 
