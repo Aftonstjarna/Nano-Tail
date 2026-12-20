@@ -2,7 +2,7 @@
 //! A downloaded series with no working cover borrows one from its own folder.
 
 use crate::u;
-use crate::downloads::{chapter_name, images_in, is_archive, is_image};
+use crate::downloads::{chapter_name, images_in, is_archive, is_image, natural};
 use crate::images::{self, ImageCache, Picture};
 use crate::migrate::chapter_number;
 use crate::{BG, SURFACE, Source, TEXT, drop_images};
@@ -11,7 +11,6 @@ use gpui::{
     StyledImage, div, img, prelude::FluentBuilder, relative, rgb,
 };
 use serde_json::{Value, json};
-use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::io::Read;
@@ -103,23 +102,6 @@ pub async fn load_cover(source: &Source, cx: &mut gpui::AsyncApp, url: &str) -> 
 pub async fn load_full(cx: &mut gpui::AsyncApp, url: &str) -> Option<Picture> {
     let path = cache_path(url)?;
     cx.background_executor().spawn(async move { images::decode_bytes(std::fs::read(path).ok()?, images::fit(1600, 2400)).await.ok() }).await
-}
-
-/// Compares names with runs of digits read as numbers, so "2" sorts before "10"
-fn natural(a: &str, b: &str) -> Ordering {
-    let key = |s: &str| -> Vec<(u8, usize, Vec<u8>)> {
-        let lower = s.to_lowercase();
-        let runs = lower.as_bytes().chunk_by(|a, b| a.is_ascii_digit() && b.is_ascii_digit());
-        runs.map(|run| {
-            if !run[0].is_ascii_digit() {
-                return (run[0], 0, vec![]);
-            }
-            let digits: Vec<u8> = run.iter().copied().skip_while(|&d| d == b'0').collect();
-            (b'0', digits.len(), digits)
-        })
-        .collect()
-    };
-    key(a).cmp(&key(b)).then_with(|| a.cmp(b))
 }
 
 /// The folder or archive name of the lowest numbered chapter, by name among ties and unnumbered ones
