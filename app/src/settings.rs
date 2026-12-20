@@ -141,6 +141,9 @@ impl Settings {
         let solver = plain("Optional, e.g. http://192.168.0.5:8191", &url, cx);
         // The field has no change event, so save it whenever it redraws.
         cx.observe(&solver, |this, input, cx| {
+            if input.read(cx).is_composing() {
+                return;
+            }
             let url = input.read(cx).text.clone();
             this.store.update(cx, |s, cx| s.set_solver_url(&url, cx));
         })
@@ -161,10 +164,7 @@ impl Settings {
     fn add_category(&mut self, cx: &mut Context<Self>) {
         let name = self.new_category.read(cx).text.clone();
         self.store.update(cx, |s, cx| s.add_category(&name, cx));
-        self.new_category.update(cx, |i, cx| {
-            i.text.clear();
-            cx.notify();
-        });
+        self.new_category.update(cx, |i, cx| i.clear(cx));
         crate::sync::run(self.store.clone(), cx);
     }
 
@@ -207,7 +207,7 @@ impl Settings {
                         this.store.update(cx, |s, cx| s.set_login(tracker, Some(login), cx));
                         this.login_open = None;
                         for input in [&this.login_user, &this.login_pass] {
-                            input.update(cx, |i, _| i.text.clear());
+                            input.update(cx, |i, cx| i.clear(cx));
                         }
                         String::new()
                     }
@@ -820,10 +820,7 @@ impl Render for Settings {
                             this.font_open = if this.font_open == Some(slot) { None } else { Some(slot) };
                             if this.font_open.is_some() {
                                 this.font_scroll = Default::default();
-                                this.font_search.update(cx, |i, cx| {
-                                    i.text.clear();
-                                    cx.notify();
-                                });
+                                this.font_search.update(cx, |i, cx| i.clear(cx));
                                 this.scan_fonts(cx);
                             }
                             cx.notify();

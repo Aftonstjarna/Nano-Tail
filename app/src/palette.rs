@@ -24,8 +24,9 @@ struct Entry {
 pub struct Palette {
     scroll: gpui::ScrollHandle,
     input: Entity<TextInput>,
+    last_query: String,
     selected: usize,
-    _sub: Subscription,
+    _subs: Vec<Subscription>,
 }
 
 impl Root {
@@ -37,7 +38,16 @@ impl Root {
         });
         input.update(cx, |i, cx| i.focus(window, cx));
         let sub = cx.subscribe_in(&input, window, |this, _, _: &InputEvent, window, cx| this.pick(None, window, cx));
-        self.palette = Some(Palette { scroll: Default::default(), input, selected: 0, _sub: sub });
+        let obs = cx.observe(&input, |this, input, cx| {
+            let Some(p) = this.palette.as_mut() else { return };
+            let query = input.read(cx).text.clone();
+            if query != p.last_query {
+                p.last_query = query;
+                p.selected = 0;
+                cx.notify();
+            }
+        });
+        self.palette = Some(Palette { scroll: Default::default(), input, last_query: String::new(), selected: 0, _subs: vec![sub, obs] });
         cx.notify();
     }
 
@@ -121,7 +131,7 @@ impl Root {
                 self.show(Tab::Browse, window, cx);
                 let search = self.browse.read(cx).search.clone();
                 search.update(cx, |s, cx| {
-                    s.text = query;
+                    s.set_text(query, cx);
                     cx.emit(InputEvent::Submit);
                 });
             }
@@ -173,15 +183,14 @@ impl Root {
                 .on_click(cx.listener(|this, _, window, cx| this.close_palette(window, cx)))
                 .capture_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, window, cx| {
                     let Some(p) = this.palette.as_mut() else { return };
+                    if p.input.read(cx).is_composing() {
+                        return;
+                    }
                     match ev.keystroke.key.as_str() {
                         "escape" => this.close_palette(window, cx),
                         "down" => p.selected = selected + 1,
                         "up" => p.selected = selected.saturating_sub(1),
-                        _ => {
-                            // Typing changes the list, so start from the top again.
-                            p.selected = 0;
-                            return cx.notify();
-                        }
+                        _ => return,
                     }
                     cx.stop_propagation();
                     cx.notify();

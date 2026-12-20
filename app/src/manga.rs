@@ -5,7 +5,7 @@ use crate::scrollbar;
 use crate::u;
 use crate::covers::{Covers, Fetch};
 use crate::images::ImageCache;
-use crate::input::{InputEvent, TextInput};
+use crate::input::{InputEvent, TextInput, ime_hook};
 use crate::store::{ChapterProgress, Store, default_hidden, now_ms, scanlator_counts, visible_chapters};
 use crate::{ACCENT, ACCENT_TEXT, BODY, FAINT, HOVER, LINE, MUTED, RULE, SURFACE, Source, TEXT, heading, pill};
 use gpui::{
@@ -101,8 +101,9 @@ pub struct MangaView {
     scan_scroll: ScrollHandle,
     cat_focus: FocusHandle,
     cat_prev: Option<FocusHandle>,
-    cat_typed: String,
-    cat_typed_at: Option<std::time::Instant>,
+    cat_typed: Entity<TextInput>,
+    /// Forgets what was typed after a pause
+    cat_forget: Option<gpui::Task<()>>,
     /// The chapter whose actions menu is open, and where.
     row_menu: Option<(usize, gpui::Point<gpui::Pixels>)>,
     /// The trackers drawer, over the panel while open.
@@ -147,7 +148,10 @@ impl MangaView {
             let dl = downloads.read(cx);
             (dl.completed_gen, dl.touches_series(&source.id, manga["title"].as_str().unwrap_or_default()))
         };
+        let cat_focus = cx.focus_handle();
+        let cat_typed = cx.new(|cx| TextInput::unseen(cat_focus.clone(), cx));
         let subs = vec![
+            cx.observe(&cat_typed, Self::on_cat_typed),
             cx.on_release(|this, cx| {
                 let backdrop = this.backdrop.take().map(|(_, blurred)| blurred);
                 let large = this.zoom.take().filter(|z| z.full).map(|z| z.image);
@@ -210,10 +214,10 @@ impl MangaView {
             cat_closed: None,
             cat_scroll: ScrollHandle::new(),
             scan_scroll: ScrollHandle::new(),
-            cat_focus: cx.focus_handle(),
+            cat_focus,
             cat_prev: None,
-            cat_typed: String::new(),
-            cat_typed_at: None,
+            cat_typed,
+            cat_forget: None,
             downloaded,
             tracking: None,
             status: status.into(),
@@ -458,7 +462,7 @@ impl MangaView {
     fn open_cats(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cat_menu = true;
         self.cat_prev = window.focused(cx);
-        self.cat_typed.clear();
+        self.cat_typed.update(cx, |t, cx| t.clear(cx));
         self.cat_scroll.set_offset(Point::default());
         window.focus(&self.cat_focus, cx);
         cx.notify();
@@ -478,33 +482,34 @@ impl MangaView {
 
     fn on_cat_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
-        if k.key == "escape" {
+        let erase = k.key == "backspace" && !(k.modifiers.platform || k.modifiers.control || k.modifiers.alt);
+        if erase || self.cat_typed.read(cx).is_composing() {
+            self.cat_typed.update(cx, |t, cx| t.on_key(ev, window, cx));
+        } else if k.key == "escape" {
             self.close_cats(window, cx);
             cx.stop_propagation();
-            return;
         }
-        if k.modifiers.platform || k.modifiers.control || k.modifiers.alt {
-            return;
-        }
-        if self.cat_typed_at.is_none_or(|t| t.elapsed() > std::time::Duration::from_millis(1500)) {
-            self.cat_typed.clear();
-        }
-        match (k.key.as_str(), &k.key_char) {
-            ("backspace", _) => {
-                self.cat_typed.pop();
-            }
-            (_, Some(ch)) if !ch.chars().any(char::is_control) => self.cat_typed.push_str(&ch.to_lowercase()),
-            _ => return,
-        }
-        self.cat_typed_at = Some(std::time::Instant::now());
-        if !self.cat_typed.is_empty() {
-            let at = self.store.read(cx).categories().iter().position(|c| c.name.to_lowercase().starts_with(&self.cat_typed));
-            if let Some(i) = at {
-                self.cat_scroll.scroll_to_top_of_item(i);
-            }
-        }
-        cx.stop_propagation();
+    }
+
+    /// Scrolls to the category being typed
+    fn on_cat_typed(&mut self, typed: Entity<TextInput>, cx: &mut Context<Self>) {
+        let needle = typed.read(cx).text.to_lowercase();
+        self.cat_forget = None;
         cx.notify();
+        if needle.is_empty() {
+            return;
+        }
+        if let Some(i) = self.store.read(cx).categories().iter().position(|c| c.name.to_lowercase().starts_with(&needle)) {
+            self.cat_scroll.scroll_to_top_of_item(i);
+        }
+        self.cat_forget = Some(cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+            typed.update(cx, |t, cx| {
+                if !t.is_composing() {
+                    t.clear(cx);
+                }
+            });
+        }));
     }
 
     /// An icon per tracker, opening the linked entry, or else a search for the title
@@ -614,6 +619,10 @@ impl MangaView {
         });
         let empty = self.store.read(cx).categories().is_empty();
         let bar = scrollbar(self.cat_scroll.clone());
+        let typed = self.cat_typed.read(cx);
+        let preview = typed
+            .is_composing()
+            .then(|| typed.composed().px(u(10.)).py(u(6.)).border_b_1().border_color(rgb(RULE)).text_size(u(12.5)).text_color(rgb(TEXT)));
         let panel = div()
             .id("categories-menu")
             .track_focus(&self.cat_focus)
@@ -625,6 +634,8 @@ impl MangaView {
             .border_color(rgb(LINE))
             .bg(rgb(SURFACE))
             .shadow_lg()
+            .child(div().absolute().top_0().left(u(10.)).right_0().h(u(28.)).child(ime_hook(self.cat_typed.clone())))
+            .children(preview)
             .child(
                 div()
                     .id("categories-scroll")

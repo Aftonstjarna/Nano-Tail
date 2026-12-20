@@ -160,10 +160,7 @@ impl Browse {
 
     /// Opens a source already searching, as See all does from the search of every source
     pub fn search_for(&mut self, id: &str, query: String, cx: &mut Context<Self>) {
-        self.search.update(cx, |s, cx| {
-            s.clear(cx);
-            s.text = query.clone();
-        });
+        self.search.update(cx, |s, cx| s.set_text(query.clone(), cx));
         self.query = query;
         self.source = self.registry.read(cx).source(id);
         self.load_filters(cx);
