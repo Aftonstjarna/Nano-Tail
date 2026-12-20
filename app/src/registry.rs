@@ -58,6 +58,7 @@ impl Registry {
             let prepared: Vec<(String, PathBuf, String, String, Option<String>)> = cx
                 .background_executor()
                 .spawn(async move {
+                    extensions::sweep(&dir);
                     extensions::installed(&dir)
                         .into_iter()
                         .map(|(pkg, jar)| {
