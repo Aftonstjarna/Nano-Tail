@@ -579,6 +579,8 @@ struct Root {
     /// A site check or sign-in shown over the window.
     check: Option<Entity<challenge::Check>>,
     check_sub: Option<Subscription>,
+    /// An extension's view that wants a tap, by its view id.
+    ext_check: Option<(i64, Entity<challenge::Check>, Subscription)>,
     banner: Entity<update::Banner>,
     /// The series panel that's sliding shut, kept until it's out of sight.
     closing: Option<Entity<MangaView>>,
@@ -654,7 +656,7 @@ impl Root {
             }
         })
         .detach();
-        let mut root = Root { cache, store, registry, tab, library, browse, global, catalog: None, history: None, saved: None, settings: None, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, pin_menu: None, side_moves: Default::default(), side_scroll: Default::default(), icons: Default::default(), focus, _subs: subs };
+        let mut root = Root { cache, store, registry, tab, library, browse, global, catalog: None, history: None, saved: None, settings: None, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, ext_check: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, pin_menu: None, side_moves: Default::default(), side_scroll: Default::default(), icons: Default::default(), focus, _subs: subs };
         // Start the same way tabs switch, so each screen's events are heard
         root.show(tab, window, cx);
         root
@@ -853,7 +855,7 @@ impl Root {
         window.set_rem_size(u(16.));
         let root = div().relative().size_full().flex().bg(rgb(BG)).text_color(rgb(TEXT)).font_family(fonts::sans()).text_size(u(14.));
         if let Some((reader, _)) = &self.reader {
-            return root.child(reader.clone()).children(self.check.clone());
+            return root.child(reader.clone()).children(self.check.clone()).children(self.ext_check.as_ref().map(|c| c.1.clone()));
         }
         let screen: AnyElement = match self.tab {
             _ if self.migrate.is_some() => self.migrate.as_ref().unwrap().0.clone().into_any_element(),
@@ -924,7 +926,8 @@ impl Root {
             .child(self.menu.clone())
             .children(self.palette(cx))
             .children(self.check.clone())
-            .children(self.check.as_ref().is_none_or(|c| !c.read(cx).is_open()).then(|| self.banner.clone()))
+            .children(self.ext_check.as_ref().map(|c| c.1.clone()))
+            .children((!self.check.iter().chain(self.ext_check.iter().map(|c| &c.1)).any(|c| c.read(cx).is_open())).then(|| self.banner.clone()))
     }
 }
 

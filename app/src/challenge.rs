@@ -9,6 +9,7 @@ use gpui::{
     App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Render, Size,
     StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, WindowHandle, div, px, rgb,
 };
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -18,6 +19,32 @@ const PAGE_PASSED_JS: &str = r#"(() => {
     || !!document.querySelector('#challenge-form, #challenge-running, #challenge-stage, #cf-challenge-running, [name="cf-turnstile-response"]');
   return document.readyState === 'complete' && !challenge && !!document.body && document.body.innerText.trim().length > 0;
 })()"#;
+
+/// The checkbox as [left, top, width, height], or [] once it's solved.
+#[cfg(not(target_os = "linux"))]
+const WIDGET_JS: &str = r#"(() => {
+  const input = document.querySelector('[name="cf-turnstile-response"]');
+  if (input?.value) return [];
+  const box = input?.parentElement;
+  if (!box) return null;
+  let r = box.getBoundingClientRect();
+  if (r.width < 100 || r.height < 60) return null;
+  if (r.top < 0 || r.left < 0 || r.bottom > innerHeight || r.right > innerWidth) {
+    box.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+    r = box.getBoundingClientRect();
+  }
+  // Its frame is hidden from us, so trim a wide box to size.
+  const style = getComputedStyle(box);
+  const centred = /center|end|right/.test(style.justifyContent + ' ' + style.textAlign);
+  const compact = r.height > 100;
+  const width = centred ? r.width : Math.min(r.width, compact ? 150 : 300);
+  const height = centred ? r.height : Math.min(r.height, compact ? 140 : 65);
+  return [r.left, r.top, width, height].map(Math.round);
+})()"#;
+
+/// The checkbox alone is small enough to miss, so checks are zoomed in.
+#[cfg(not(target_os = "linux"))]
+const ZOOM: f32 = 1.5;
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 /// Most checks pass on their own by now. After this the window shows so you can click.
@@ -29,10 +56,17 @@ const PILL_AFTER: Duration = Duration::from_secs(2);
 enum Mode {
     Check(oneshot::Sender<bool>),
     SignIn,
+    /// An extension's own view, borrowed while it wants a tap.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    Extension,
 }
 
 pub struct Check {
-    webview: wry::WebView,
+    // Dropped before the view, so it can put the view back first.
+    #[cfg(not(target_os = "linux"))]
+    crop: Option<crate::webviews::native::Crop>,
+    webview: Rc<wry::WebView>,
+    extension: bool,
     title: &'static str,
     shown: bool,
     waiting: bool,
@@ -42,6 +76,10 @@ pub struct Check {
     /// Set when the user closes the panel's own window.
     #[cfg(target_os = "linux")]
     closed: Arc<std::sync::atomic::AtomicBool>,
+    /// The checkbox to crop to, once the page has one.
+    widget: Option<[f32; 4]>,
+    /// Ticked, so it hides while the page finishes.
+    solved: bool,
     _sub: Subscription,
 }
 
@@ -52,6 +90,10 @@ impl Drop for Check {
         // Destroying a view that has the keyboard leaves macOS delivering each unused key up to three times
         #[cfg(not(target_os = "linux"))]
         let _ = self.webview.focus_parent();
+        // A borrowed view goes back the way it came.
+        if self.extension {
+            let _ = self.webview.zoom(1.);
+        }
     }
 }
 
@@ -101,23 +143,48 @@ fn open(cx: &mut App, host: Arc<Host>, url: String, user_agent: String, title: &
         };
         let root_weak = cx.weak_entity();
         let store = root.store.clone();
-        let check = cx.new(|cx| Check::new(webview, host, url, user_agent, title, mode, root_weak, store, window, cx));
+        let check = cx.new(|cx| Check::new(Rc::new(webview), host, url, user_agent, title, mode, root_weak, store, window, cx));
         root.check_sub = Some(cx.observe(&check, |_, _, cx| cx.notify()));
         root.check = Some(check);
         cx.notify();
     });
 }
 
+/// Shows the extension view that wants a tap, or takes it down.
+#[cfg(not(target_os = "linux"))]
+pub fn sync_extension(cx: &mut App, shown: Option<(i64, Rc<wry::WebView>, Arc<Host>)>) {
+    let Some(main) = main_window(cx) else { return };
+    let _ = main.update(cx, |root, window, cx| {
+        if root.ext_check.as_ref().map(|c| c.0) == shown.as_ref().map(|s| s.0) {
+            return;
+        }
+        root.ext_check = shown.map(|(id, webview, host)| {
+            let (root_weak, store) = (cx.weak_entity(), root.store.clone());
+            let check = cx.new(|cx| Check::new(webview, host, String::new(), String::new(), "Verify to continue", Mode::Extension, root_weak, store, window, cx));
+            let sub = cx.observe(&check, |_, _, cx| cx.notify());
+            (id, check, sub)
+        });
+        cx.notify();
+    });
+}
+
 impl Check {
     pub fn is_open(&self) -> bool {
-        self.shown
+        self.shown && !self.solved
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn new(webview: wry::WebView, host: Arc<Host>, url: String, user_agent: String, title: &'static str, mode: Mode, root: WeakEntity<crate::Root>, store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(webview: Rc<wry::WebView>, host: Arc<Host>, url: String, user_agent: String, title: &'static str, mode: Mode, root: WeakEntity<crate::Root>, store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Kept drawn off to the side so the page runs at full speed.
         crate::webviews::native::keep_running_hidden(&webview);
+        #[cfg(not(target_os = "linux"))]
+        let crop = crate::webviews::native::Crop::new(&webview, window);
         let sign_in = matches!(mode, Mode::SignIn);
+        let extension = matches!(mode, Mode::Extension);
+        #[cfg(not(target_os = "linux"))]
+        if !sign_in && crop.is_some() {
+            let _ = webview.zoom(ZOOM.into());
+        }
         let site = url.split("//").nth(1).and_then(|r| r.split('/').next()).unwrap_or(&url).to_string();
         let close_root = root.clone();
         #[cfg(target_os = "linux")]
@@ -125,10 +192,14 @@ impl Check {
         #[cfg(target_os = "linux")]
         let watch_closed = closed.clone();
 
-        cx.spawn_in(window, async move |this, cx| {
+        // An extension watches its own page, so there are no cookies to wait for.
+        let cookies = cx.spawn_in(window, async move |this, cx| {
+            if extension {
+                return;
+            }
             let mut tx = match mode {
                 Mode::Check(tx) => Some(tx),
-                Mode::SignIn => None,
+                _ => None,
             };
             // A stale clearance would look like an instant solve, so clear it and reload.
             let mut stale: Option<Vec<String>> = None;
@@ -244,11 +315,112 @@ impl Check {
             if !signed_in_agent.is_empty() {
                 let _ = host.call("setUserAgent", serde_json::json!({ "url": url, "userAgent": signed_in_agent })).await;
             }
-        })
-        .detach();
+        });
+        cookies.detach();
+
+        #[cfg(not(target_os = "linux"))]
+        if !sign_in {
+            Self::watch_widget(window, cx);
+        }
 
         let sub = cx.observe(&store, |_, _, cx| cx.notify());
-        Check { webview, title, shown: sign_in, waiting: false, site, root, store, #[cfg(target_os = "linux")] closed, _sub: sub }
+        Check {
+            webview,
+            extension,
+            title,
+            shown: sign_in,
+            waiting: false,
+            site,
+            root,
+            store,
+            #[cfg(target_os = "linux")]
+            closed,
+            #[cfg(not(target_os = "linux"))]
+            crop,
+            widget: None,
+            solved: false,
+            _sub: sub,
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn watch_widget(window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = Arc::new(std::sync::Mutex::new(None::<Option<Vec<f32>>>));
+            let started = std::time::Instant::now();
+            loop {
+                cx.background_executor().timer(Duration::from_millis(250)).await;
+                let open = this.update(cx, |this: &mut Check, cx| {
+                    if let Some(found) = answer.lock().unwrap().take() {
+                        this.found(found, cx);
+                    }
+                    // Waits a moment for the checkbox before falling back to the whole page.
+                    if this.extension && !this.shown && (this.widget.is_some() || started.elapsed() > Duration::from_secs(2)) {
+                        this.shown = true;
+                        cx.notify();
+                    }
+                    let answer = answer.clone();
+                    let _ = this.webview.evaluate_script_with_callback(WIDGET_JS, move |r| {
+                        *answer.lock().unwrap() = Some(serde_json::from_str(&r).ok().flatten());
+                    });
+                });
+                if open.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn found(&mut self, found: Option<Vec<f32>>, cx: &mut Context<Self>) {
+        // The page answers in its own pixels, before the zoom.
+        let widget = found.as_deref().and_then(|f| <[f32; 4]>::try_from(f).ok()).map(|r| r.map(|v| v * ZOOM));
+        // No widget at all means the page is reloading, so a solved one stays solved.
+        let solved = found.map_or(self.solved, |f| f.is_empty());
+        if (widget, solved) == (self.widget, self.solved) {
+            return;
+        }
+        if solved && !self.solved {
+            if let Some(crop) = &self.crop {
+                crop.give_keys_back();
+            }
+        }
+        (self.widget, self.solved) = (widget, solved);
+        cx.notify();
+    }
+
+    /// The checkbox to show on its own, if cropping works here.
+    fn cropped(&self) -> Option<[f32; 4]> {
+        #[cfg(not(target_os = "linux"))]
+        if self.crop.is_none() {
+            return None;
+        }
+        self.widget
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        #[cfg(not(target_os = "linux"))]
+        if self.extension {
+            cx.defer(crate::webviews::cancel_shown);
+            return;
+        }
+        let _ = self.root.update(cx, |r, cx| {
+            r.check = None;
+            cx.notify();
+        });
+    }
+
+    /// Shows `frame` of the window, with the page's top left `offset` points above and left of it.
+    fn place(&self, frame: [f32; 4], offset: (f32, f32), page: (f32, f32)) {
+        let [x, y, w, h] = frame;
+        #[cfg(not(target_os = "linux"))]
+        if let Some(crop) = &self.crop {
+            crop.place(&self.webview, frame, offset, page);
+            return;
+        }
+        let _ = (w, h, offset);
+        let _ = self.webview.set_bounds(bounds(x, y, page.0, page.1));
     }
 }
 
@@ -271,12 +443,31 @@ impl Render for Check {
             let closed = self.closed.clone();
             crate::webviews::native::present(&self.webview, self.title, move || closed.store(true, Ordering::Relaxed));
         }
-        if self.shown {
-            let _ = self.webview.set_bounds(bounds(left + x, top + y + head, w, h - head));
+        let page = (w, h - head);
+        let cropped = self.cropped();
+        if self.shown && !self.solved {
+            match cropped {
+                Some([ax, ay, aw, ah]) => {
+                    let view = crate::titlebar::viewport(window);
+                    let box_x = left + (f32::from(view.width) - aw) / 2.;
+                    let box_y = top + (f32::from(view.height) - ah) / 2.;
+                    self.place([box_x.round(), box_y.round(), aw, ah], (ax, ay), page);
+                    // Only a dim behind it, and a click there closes it.
+                    return div()
+                        .id("check-outside")
+                        .occlude()
+                        .absolute()
+                        .inset_0()
+                        .bg(gpui::rgba(0x0000008C))
+                        .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
+                        .into_any_element();
+                }
+                None => self.place([left + x, top + y + head, w, h - head], (0., 0.), page),
+            }
         } else {
             // Off to the side at full size so the page lays out normally.
-            let _ = self.webview.set_bounds(bounds(-10000., 0., w, h - head));
-            if !self.waiting {
+            self.place([-10000., 0., w, h - head], (0., 0.), page);
+            if !self.waiting || self.solved {
                 return div().into_any_element();
             }
             return div()
@@ -334,12 +525,7 @@ impl Render for Check {
                             .border_b_1()
                             .border_color(rgb(RULE))
                             .child(div().flex_1().min_w_0().truncate().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(TEXT)).child(self.title))
-                            .child(small_button("check-close", "Close", false).on_click(cx.listener(|this, _, _, cx| {
-                                let _ = this.root.update(cx, |r, cx| {
-                                    r.check = None;
-                                    cx.notify();
-                                });
-                            }))),
+                            .child(small_button("check-close", "Close", false).on_click(cx.listener(|this, _, _, cx| this.close(cx)))),
                     ),
             )
             .into_any_element()
