@@ -203,6 +203,24 @@ impl Series {
         }
     }
 
+    /// The visible chapters, plus hidden ones whose number no visible chapter has, so the filter can't pass them off as read.
+    pub fn counted(&self) -> Vec<Value> {
+        let hidden = self.hidden();
+        let key = |c: &Value| crate::migrate::chapter_number(c).map(|n| (n * 1000.).round() as i64);
+        let mut keep: Vec<bool> = self.chapters.iter().map(|c| !hidden.iter().any(|h| h == scanlator(c))).collect();
+        let mut numbers: std::collections::HashSet<i64> = self.chapters.iter().zip(&keep).filter(|(_, k)| **k).filter_map(|(c, _)| key(c)).collect();
+        let flags = self.read_flags(&self.chapters);
+        // Among hidden releases of one number, a read one stands for it
+        for read in [true, false] {
+            for (i, c) in self.chapters.iter().enumerate() {
+                if !keep[i] && flags[i] == read && key(c).is_some_and(|n| numbers.insert(n)) {
+                    keep[i] = true;
+                }
+            }
+        }
+        self.chapters.iter().zip(keep).filter(|(_, k)| *k).map(|(c, _)| c.clone()).collect()
+    }
+
     pub fn reading_index(&self) -> Option<usize> {
         let p = self.progress.as_ref()?;
         self.visible().iter().position(|c| c["url"] == p.chapter_url.as_str())
@@ -212,7 +230,7 @@ impl Series {
     #[cfg(test)]
     pub fn read_fraction(&self) -> Option<f32> {
         let p = self.progress.as_ref()?;
-        let list = self.visible();
+        let list = self.counted();
         let total = list.len();
         if total == 0 {
             return None;
@@ -251,12 +269,17 @@ impl Series {
 
     #[cfg(test)]
     pub fn caught_up(&self) -> bool {
-        let list = self.visible();
+        let list = self.counted();
         (self.progress.is_some() || !self.marks.is_empty()) && !list.is_empty() && self.read_flags(&list).iter().all(|r| *r)
     }
 
     pub fn unread(&self) -> usize {
-        self.new_flags(&self.visible()).iter().filter(|n| **n).count()
+        self.new_flags(&self.counted()).iter().filter(|n| **n).count()
+    }
+
+    /// What the library shows for this series.
+    pub fn stats(&self) -> Stats {
+        self.stats_of(&self.counted())
     }
 
     /// Single-pass unread, caught-up, and progress fraction over an already-filtered slice.
@@ -1951,11 +1974,39 @@ mod tests {
     }
 
     #[test]
+    fn a_number_only_a_hidden_group_has_stays_unread() {
+        let ch = |url: &str, g: &str, n: f64| json!({ "url": url, "scanlator": g, "chapterNumber": n });
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
+        s.chapters = Arc::new(vec![ch("/b2", "B", 2.), ch("/a2", "A", 2.), ch("/a1", "A", 1.), ch("/b1", "B", 1.)]);
+        s.hidden_scanlators = vec!["B".into()];
+        s.scanlators_chosen = true;
+        s.mark(&["/a1".into(), "/a2".into()], true);
+
+        // Hidden releases of numbers already read add nothing
+        assert!(s.stats().caught_up);
+        assert_eq!(s.unread(), 0);
+
+        // Chapter 3 is only out from the hidden group, twice over
+        let mut list = vec![ch("/b3", "B", 3.), ch("/c3", "C", 3.)];
+        list.extend(s.chapters.iter().cloned());
+        s.chapters = Arc::new(list);
+        s.hidden_scanlators.push("C".into());
+        assert_eq!(s.stats(), Stats { unread: 1, not_read: 1, caught_up: false, read_fraction: None });
+        assert_eq!(s.unread(), 1);
+        assert_eq!(s.visible().len(), 2);
+
+        // Reading either release of it is enough
+        s.mark(&["/c3".into()], true);
+        assert!(s.stats().caught_up);
+        assert_eq!(s.unread(), 0);
+    }
+
+    #[test]
     fn stats_of_matches_individual_methods() {
         let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
         let assert_parity = |s: &Series| {
             let mut copy = s.clone();
-            copy.chapters = Arc::new(s.visible());
+            copy.chapters = Arc::new(s.counted());
             copy.hidden_scanlators.clear();
             copy.scanlators_chosen = true;
             assert_eq!(
