@@ -343,7 +343,7 @@ pub async fn call(host: &Arc<Host>, cx: &mut AsyncApp, op: &str, params: Value) 
     call_raw(host, cx, op, params).await.map_err(|e| readable(&e))
 }
 
-/// Shown when a site wants a sign-in or its own check. Browse offers to open the site on this text.
+/// Shown when a site wants a sign-in or its own check. Browse and the series page offer to open the site.
 pub const NEEDS_SITE: &str = "The site wants you signed in or checked first. Open it, finish there, then try again.";
 
 /// Host errors arrive as Java exceptions with a stack trace. Keep the message.
