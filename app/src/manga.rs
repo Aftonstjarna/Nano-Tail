@@ -90,6 +90,8 @@ pub struct MangaView {
     items: Vec<Item>,
     status: SharedString,
     updating: bool,
+    /// The last update didn't load, so the site may want a sign-in.
+    failed: bool,
     /// Read state of each chapter in `visible`, and the bookmarked urls, from the saved record.
     read: Vec<bool>,
     partial: Vec<Option<ChapterProgress>>,
@@ -237,6 +239,7 @@ impl MangaView {
             dl_closed: None,
             link_fills: Default::default(),
             updating: false,
+            failed: false,
             _subs: subs,
         };
         view.update(cx);
@@ -251,6 +254,7 @@ impl MangaView {
         let request = json!({ "manga": saved.as_ref().unwrap_or(&self.manga), "chapters": &*self.chapters });
         let source = self.source.clone();
         self.updating = true;
+        self.failed = false;
         self.status = if self.chapters.is_empty() { "loading chapters…".into() } else { "".into() };
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -277,10 +281,24 @@ impl MangaView {
                             cx.emit(MangaEvent::Read { chapters: this.chapters.clone(), index: last, page });
                         }
                     }
-                    Err(e) => this.status = e.into(),
+                    Err(e) => {
+                        this.status = e.into();
+                        this.failed = true;
+                    }
                 }
                 cx.notify();
             });
+        })
+        .detach();
+    }
+
+    /// Opens the source's site in the app to sign in, then loads the series again.
+    fn open_site(&mut self, cx: &mut Context<Self>) {
+        let closed = crate::challenge::browse(cx, &self.source);
+        cx.spawn(async move |this, cx| {
+            if closed.await.is_ok() {
+                let _ = this.update(cx, |this, cx| this.update(cx));
+            }
         })
         .detach();
     }
@@ -1413,6 +1431,9 @@ impl MangaView {
                                 )
                             })
                             .when(installed && has_saved, |d| d.child(pill("migrate", "Migrate", false).on_click(cx.listener(|_, _, _, cx| cx.emit(MangaEvent::Migrate)))))
+                            .when(self.failed && !self.source.base_url.is_empty(), |d| {
+                                d.child(pill("open-site", "Open the site", false).on_click(cx.listener(|this, _, _, cx| this.open_site(cx))))
+                            })
                             .when(self.source.installed && !self.local, |d| {
                                 d.child(pill("browser", "Open in browser", false).on_click(cx.listener(|this, _, _, cx| this.open_in_browser(cx))))
                             }),

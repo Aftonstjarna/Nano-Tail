@@ -55,7 +55,7 @@ const PILL_AFTER: Duration = Duration::from_secs(2);
 /// A check closes itself when passed, a sign-in waits for you to close it.
 enum Mode {
     Check(oneshot::Sender<bool>),
-    SignIn,
+    SignIn(oneshot::Sender<()>),
     /// An extension's own view, borrowed while it wants a tap.
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     Extension,
@@ -116,9 +116,13 @@ pub fn solve(cx: &mut App, host: Arc<Host>, url: String, user_agent: String) -> 
     rx
 }
 
-/// Opens the site to sign in. Its cookies go to the host when the panel closes.
-pub fn browse(cx: &mut App, host: Arc<Host>, url: String, user_agent: String) {
-    open(cx, host, url, user_agent, "Sign in, then close this", Mode::SignIn);
+/// Opens the site to sign in. Resolves once the panel is closed and its cookies are with the host.
+pub fn browse(cx: &mut App, source: &crate::Source) -> oneshot::Receiver<()> {
+    let (tx, rx) = oneshot::channel();
+    let (host, url) = (source.host.clone(), source.base_url.clone());
+    // Callers are click handlers, and the window can't be updated again until theirs returns.
+    cx.defer(move |cx| open(cx, host, url, browser_user_agent(String::new()), "Sign in, then close this", Mode::SignIn(tx)));
+    rx
 }
 
 fn open(cx: &mut App, host: Arc<Host>, url: String, user_agent: String, title: &'static str, mode: Mode) {
@@ -179,7 +183,7 @@ impl Check {
         crate::webviews::native::keep_running_hidden(&webview);
         #[cfg(not(target_os = "linux"))]
         let crop = crate::webviews::native::Crop::new(&webview, window);
-        let sign_in = matches!(mode, Mode::SignIn);
+        let sign_in = matches!(mode, Mode::SignIn(_));
         let extension = matches!(mode, Mode::Extension);
         #[cfg(not(target_os = "linux"))]
         if !sign_in && crop.is_some() {
@@ -197,9 +201,10 @@ impl Check {
             if extension {
                 return;
             }
-            let mut tx = match mode {
-                Mode::Check(tx) => Some(tx),
-                _ => None,
+            let (mut tx, signed_in) = match mode {
+                Mode::Check(tx) => (Some(tx), None),
+                Mode::SignIn(done) => (None, Some(done)),
+                Mode::Extension => (None, None),
             };
             // A stale clearance would look like an instant solve, so clear it and reload.
             let mut stale: Option<Vec<String>> = None;
@@ -314,6 +319,9 @@ impl Check {
             let signed_in_agent = agent.lock().unwrap().clone();
             if !signed_in_agent.is_empty() {
                 let _ = host.call("setUserAgent", serde_json::json!({ "url": url, "userAgent": signed_in_agent })).await;
+            }
+            if let Some(done) = signed_in {
+                let _ = done.send(());
             }
         });
         cookies.detach();
