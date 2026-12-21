@@ -1045,17 +1045,34 @@ impl Render for Settings {
                 .child(badge_chip("lib-badge-local", "Local", badges.local, |b| b.local = !b.local, self.store.clone()))
                 .child(badge_chip("lib-badge-language", "Language", badges.language, |b| b.language = !b.language, self.store.clone())),
         );
-        let source_buttons_on = self.store.read(cx).prefs().library_source_buttons;
-        let source_buttons_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
-            small_button(id, label, source_buttons_on == value)
-                .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.library_source_buttons = value)))
+        let (source_buttons_on, source_buttons_pinned_only) = {
+            let p = self.store.read(cx).prefs();
+            (p.library_source_buttons, p.library_source_buttons_pinned_only)
+        };
+        let source_buttons_chip = |id: &'static str, label: &'static str, on: bool, pinned_only: bool, store: Entity<Store>| {
+            let active = if !on {
+                !source_buttons_on
+            } else {
+                source_buttons_on && source_buttons_pinned_only == pinned_only
+            };
+            small_button(id, label, active).on_click(move |_, _, cx| {
+                store.update(cx, |s, cx| {
+                    s.edit_prefs(cx, |p| {
+                        p.library_source_buttons = on;
+                        if on {
+                            p.library_source_buttons_pinned_only = pinned_only;
+                        }
+                    })
+                })
+            })
         };
         let library_source_buttons_row = row(
             "Source buttons in Library",
             "Show quick source buttons above Continue Reading beside the series and unread count.".into(),
             div()
-                .child(source_buttons_chip("lib-source-btns-off", "Off", false, self.store.clone()))
-                .child(source_buttons_chip("lib-source-btns-on", "On", true, self.store.clone())),
+                .child(source_buttons_chip("lib-source-btns-off", "Off", false, false, self.store.clone()))
+                .child(source_buttons_chip("lib-source-btns-all", "All", true, false, self.store.clone()))
+                .child(source_buttons_chip("lib-source-btns-pinned", "Pinned", true, true, self.store.clone())),
         );
         let hide_komga_name = self.store.read(cx).prefs().hide_komga_source_name;
         let hide_komga_chip = |id: &'static str, label: &'static str, hide: bool, store: Entity<Store>| {
@@ -4600,7 +4617,7 @@ impl Render for Settings {
                     ("open nano-tail on startup launch initial screen category library updates history sources", start_on_row.into_any_element()),
                     ("display mode grid list compact comfortable cover only", library_display_row.into_any_element()),
                     ("cover badges unread downloaded local language", library_badges_row.into_any_element()),
-                    ("source buttons library header continue reading shortcuts", library_source_buttons_row.into_any_element()),
+                    ("source buttons library header continue reading shortcuts pinned only all", library_source_buttons_row.into_any_element()),
                     ("hide komga source name prefix custom names", hide_komga_row.into_any_element()),
                     ("continue reading bar shelf hide show recent library", continue_reading_row.into_any_element()),
                 ],

@@ -545,6 +545,7 @@ fn settings(d: &Data) -> Settings {
             ("library_badges.local", flag(p.library_badges.local)),
             ("library_badges.language", flag(p.library_badges.language)),
             ("library_source_buttons", flag(p.library_source_buttons)),
+            ("library_source_buttons_pinned_only", flag(p.library_source_buttons_pinned_only)),
             ("hide_continue_reading", flag(p.hide_continue_reading)),
             ("migrate_skip_chapters", flag(p.migrate_skip_chapters)),
             ("migrate_skip_categories", flag(p.migrate_skip_categories)),
@@ -936,6 +937,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.library_badges.local = on("library_badges.local", p.library_badges.local);
     p.library_badges.language = on("library_badges.language", p.library_badges.language);
     p.library_source_buttons = on("library_source_buttons", p.library_source_buttons);
+    p.library_source_buttons_pinned_only = on("library_source_buttons_pinned_only", p.library_source_buttons_pinned_only);
     p.hide_continue_reading = on("hide_continue_reading", p.hide_continue_reading);
     p.start_on = txt("start_on", &p.start_on);
     p.hide_komga_source_name = on("hide_komga_source_name", p.hide_komga_source_name);
@@ -1836,6 +1838,7 @@ mod tests {
                     language: true,
                 },
                 library_source_buttons: true,
+                library_source_buttons_pinned_only: true,
                 hide_continue_reading: true,
                 start_on: "history".into(),
                 hide_komga_source_name: true,
@@ -2082,6 +2085,7 @@ mod tests {
         expected.prefs.long_tap_menu = true;
         expected.prefs.export_dir.clear();
         expected.prefs.library_source_buttons = false;
+        expected.prefs.library_source_buttons_pinned_only = false;
         expected.prefs.hide_continue_reading = false;
         expected.prefs.start_on.clear();
         expected.prefs.hide_komga_source_name = false;

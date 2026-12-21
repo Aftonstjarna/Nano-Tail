@@ -1701,6 +1701,9 @@ pub struct Prefs {
     /// Shows quick source buttons in the Library header beside the series and unread count.
     #[serde(default)]
     pub library_source_buttons: bool,
+    /// Limits Library header source buttons to pinned sources when `library_source_buttons` is enabled.
+    #[serde(default)]
+    pub library_source_buttons_pinned_only: bool,
     /// Hides the Continue Reading bar at the top of the Library.
     #[serde(default)]
     pub hide_continue_reading: bool,
@@ -1898,6 +1901,7 @@ impl Default for Prefs {
             library_display_mode: Default::default(),
             library_badges: Default::default(),
             library_source_buttons: false,
+            library_source_buttons_pinned_only: false,
             hide_continue_reading: false,
             start_on: String::new(),
             hide_komga_source_name: false,

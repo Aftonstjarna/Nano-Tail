@@ -1116,13 +1116,16 @@ impl Library {
                     };
                     return div().px(u(crate::page_pad())).pt(u(32.)).child(heading("Updates", note)).into_any_element();
                 }
-                let show_sources = self.store.read(cx).prefs().library_source_buttons;
-                let hide_komga = self.store.read(cx).prefs().hide_komga_source_name;
+                let (show_sources, pinned_only, hide_komga) = {
+                    let p = self.store.read(cx).prefs();
+                    (p.library_source_buttons, p.library_source_buttons_pinned_only, p.hide_komga_source_name)
+                };
                 let source_buttons: Vec<AnyElement> = if show_sources {
                     let (sources, icon_map) = {
                         let registry = self.registry.read(cx);
                         let store = self.store.read(cx);
-                        (registry.browsable(store), crate::sources::icon_urls(registry))
+                        let filtered = filter_library_source_buttons(registry.browsable(store), &store.prefs().pinned, pinned_only);
+                        (filtered, crate::sources::icon_urls(registry))
                     };
                     let touch = crate::density().is_touch();
                     sources
@@ -3296,9 +3299,13 @@ impl Render for Library {
         let source_buttons_key = {
             let s = self.store.read(cx);
             let show = !self.updates_page && s.prefs().library_source_buttons;
+            let pinned_only = s.prefs().library_source_buttons_pinned_only;
             let hide_komga = s.prefs().hide_komga_source_name;
             let ids = if show {
-                self.registry.read(cx).browsable(s).into_iter().map(|src| src.id).collect()
+                filter_library_source_buttons(self.registry.read(cx).browsable(s), &s.prefs().pinned, pinned_only)
+                    .into_iter()
+                    .map(|src| src.id)
+                    .collect()
             } else {
                 vec![]
             };
@@ -4127,6 +4134,44 @@ mod tests {
         assert_eq!(super::category_header_counts(&series, &stats, Some(0)), (2, 8));
         assert_eq!(super::category_header_counts(&series, &stats, Some(1)), (1, 3));
     }
+
+    #[test]
+    fn filter_library_source_buttons_respects_pinned_only_and_excludes_local() {
+        let mk = |id: &str, pkg: &str| crate::registry::SourceInfo {
+            id: id.into(),
+            name: id.into(),
+            lang: "en".into(),
+            pkg: pkg.into(),
+            supports_latest: false,
+            base_url: String::new(),
+        };
+        let list = || vec![
+            mk(crate::local::ID, ""),
+            mk("s1", "pkg.one"),
+            mk("s2", "pkg.two"),
+            mk("s3", "pkg.one"),
+        ];
+        let ids = |v: Vec<crate::registry::SourceInfo>| v.into_iter().map(|s| s.id).collect::<Vec<_>>();
+
+        assert_eq!(ids(super::filter_library_source_buttons(list(), &["pkg.one".into()], false)), vec![crate::local::ID, "s1", "s2", "s3"]);
+        assert_eq!(ids(super::filter_library_source_buttons(list(), &["pkg.one".into()], true)), vec!["s1", "s3"]);
+        assert!(super::filter_library_source_buttons(list(), &[], true).is_empty());
+    }
+}
+
+/// Filters browsable sources for the Library header shortcut bar.
+fn filter_library_source_buttons(
+    sources: Vec<crate::registry::SourceInfo>,
+    pinned_pkgs: &[String],
+    pinned_only: bool,
+) -> Vec<crate::registry::SourceInfo> {
+    if !pinned_only {
+        return sources;
+    }
+    sources
+        .into_iter()
+        .filter(|s| s.id != crate::local::ID && pinned_pkgs.contains(&s.pkg))
+        .collect()
 }
 
 /// Maps a series selection across a `series`/`shown` rebuild by `(source, url)`, keeping only series still in `shown`.
