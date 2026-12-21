@@ -117,7 +117,7 @@ pub const SLIDE: std::time::Duration = std::time::Duration::from_millis(240);
 
 struct Assets;
 
-const ICONS: [(&str, &[u8]); 28] = [
+const ICONS: [(&str, &[u8]); 27] = [
     ("icons/archive.svg", include_bytes!("../assets/icons/archive.svg")),
     ("icons/upload.svg", include_bytes!("../assets/icons/upload.svg")),
     ("icons/eye.svg", include_bytes!("../assets/icons/eye.svg")),
@@ -134,7 +134,6 @@ const ICONS: [(&str, &[u8]); 28] = [
     ("icons/tracker-myanimelist.svg", include_bytes!("../assets/icons/tracker-myanimelist.svg")),
     ("icons/pin.svg", include_bytes!("../assets/icons/pin.svg")),
     ("icons/refresh.svg", include_bytes!("../assets/icons/refresh.svg")),
-    ("icons/incognito.svg", include_bytes!("../assets/icons/incognito.svg")),
     ("icons/search.svg", include_bytes!("../assets/icons/search.svg")),
     ("icons/chevron.svg", include_bytes!("../assets/icons/chevron.svg")),
     ("icons/bookmark.svg", include_bytes!("../assets/icons/bookmark.svg")),

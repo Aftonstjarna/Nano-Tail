@@ -515,29 +515,6 @@ impl Render for Browse {
                                 cx.notify();
                             }))),
                         )
-                    }).when(self.source.is_some(), |d| {
-                        let on = self.store.read(cx).prefs().incognito;
-                        let icon = gpui::svg().path("icons/incognito.svg").size(u(18.)).text_color(rgb(if on { BG } else { MUTED }));
-                        d.child(
-                            div()
-                                .id("incognito")
-                                .flex_none()
-                                .size(u(42.))
-                                .rounded(u(21.))
-                                .border_1()
-                                .border_color(rgb(if on { TEXT } else { LINE }))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .when(on, |d| d.bg(rgb(TEXT)))
-                                .when(!on, |d| d.hover(|s| s.bg(rgb(HOVER))))
-                                .child(icon)
-                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(if on { "Incognito is on".into() } else { "Incognito is off".into() })).into())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.incognito = !p.incognito));
-                                })),
-                        )
                     }))
                     .child(div().w(u(300.)).max_w_full().child(self.search.clone())),
             )

@@ -338,6 +338,12 @@ impl Root {
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
             );
 
+        let incognito_on = self.store.read(cx).prefs().incognito;
+        let incognito = item("side-incognito", ja("匿名", incognito_on, narrow), "Incognito".into(), incognito_on, narrow)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.incognito = !p.incognito));
+                cx.notify();
+            }));
         let (from, to) = if narrow { (WIDE, NARROW) } else { (NARROW, WIDE) };
         // The first frame starts settled, so launching doesn't play the slide.
         let from = if self.sidebar_moves == 0 { to } else { from };
@@ -388,6 +394,13 @@ impl Root {
                     .child(nav(Tab::Downloads, "保存", "Downloads", cx))
                     .child(nav(Tab::Extensions, "拡張", "Extensions", cx))
                     .child(nav(Tab::Settings, "設定", "Settings", cx)),
+            )
+            .child(
+                div()
+                    .pt(u(8.))
+                    .border_t_1()
+                    .border_color(rgb(RULE))
+                    .child(incognito),
             )
             .children(sync.map(|(color, text)| {
                 div()
