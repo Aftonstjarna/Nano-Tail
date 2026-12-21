@@ -65,6 +65,7 @@ pub struct Browse {
     filters_open: bool,
     filters_scroll: gpui::ScrollHandle,
     _subs: Vec<Subscription>,
+    focus: gpui::FocusHandle,
 }
 
 impl EventEmitter<OpenManga> for Browse {}
@@ -73,6 +74,7 @@ impl Browse {
     pub fn new(registry: Entity<Registry>, store: Entity<Store>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| TextInput::new("Search this source…", cx));
         let listing_switch = Segmented::new(&["Popular", "Latest"], 0);
+        let focus = cx.focus_handle();
         let subs = vec![
             cx.subscribe(&search, |this, input, _: &InputEvent, cx| {
                 this.query = input.read(cx).text.trim().to_string();
@@ -90,6 +92,7 @@ impl Browse {
             store,
             cache,
             search,
+            focus,
             listing_switch,
             listings: vec![Listing::Popular, Listing::Latest],
             source: None,
@@ -467,10 +470,25 @@ impl Render for Browse {
             .child(div().text_color(rgb(MUTED)).child(hint));
 
         div()
+            .id("browse")
+            .track_focus(&self.focus)
             .size_full()
             .relative()
             .flex()
             .flex_col()
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                if !this.focus.is_focused(window) {
+                    return;
+                }
+                if matches!(ev.keystroke.key.as_str(), "i" | "ه")
+                    && !ev.keystroke.modifiers.control
+                    && !ev.keystroke.modifiers.platform
+                {
+                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.incognito = !p.incognito));
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .child(
                 div()
                     .px(u(PAD))
@@ -496,6 +514,29 @@ impl Render for Browse {
                                 this.filters_open = !this.filters_open;
                                 cx.notify();
                             }))),
+                        )
+                    }).when(self.source.is_some(), |d| {
+                        let on = self.store.read(cx).prefs().incognito;
+                        let icon = gpui::svg().path("icons/incognito.svg").size(u(18.)).text_color(rgb(if on { BG } else { MUTED }));
+                        d.child(
+                            div()
+                                .id("incognito")
+                                .flex_none()
+                                .size(u(42.))
+                                .rounded(u(21.))
+                                .border_1()
+                                .border_color(rgb(if on { TEXT } else { LINE }))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .when(on, |d| d.bg(rgb(TEXT)))
+                                .when(!on, |d| d.hover(|s| s.bg(rgb(HOVER))))
+                                .child(icon)
+                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(if on { "Incognito is on".into() } else { "Incognito is off".into() })).into())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.incognito = !p.incognito));
+                                })),
                         )
                     }))
                     .child(div().w(u(300.)).max_w_full().child(self.search.clone())),

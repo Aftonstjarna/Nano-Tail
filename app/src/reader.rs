@@ -613,6 +613,9 @@ impl Reader {
 
     /// Saving the position also puts the series in History.
     fn save_progress(&mut self, cx: &mut Context<Self>) {
+        if self.store.read(cx).prefs().incognito {
+            return;
+        }
         let ch = &self.chapters[self.chapter];
         let finished = !self.pages.is_empty() && self.last_visible(cx) + 1 >= self.pages.len();
         let progress = Progress {
@@ -648,6 +651,7 @@ impl Reader {
         let generation = self.generation;
         let slot = Arc::new(AtomicU8::new(NO_PROGRESS));
         self.loading.insert(i, slot.clone());
+        let incognito = self.store.read(cx).prefs().incognito;
         cx.spawn(async move |this, cx| {
             let result: Result<Picture, String> = async {
                 let cache_key = page.to_string();
@@ -669,7 +673,7 @@ impl Reader {
                         let k = cache_key.clone();
                         cx.background_executor()
                             .spawn(async move {
-                                let kept = page_cache::put(&k, path.clone());
+                                let kept = if incognito { path.clone() } else { page_cache::put(&k, path.clone()) };
                                 let bytes = std::fs::read(&kept).map_err(|e| format!("{}: {e}", kept.display()));
                                 if kept == path {
                                     let _ = std::fs::remove_file(&path); // not cached, so don't leave it behind
@@ -957,6 +961,10 @@ impl Reader {
             (_, "g") if self.mode == Mode::Vertical || self.double_page => self.cycle_page_gap(cx),
             (_, "f") => window.toggle_fullscreen(),
             (_, "b") => self.open_in_browser(cx),
+            (_, "i" | "I" | "ه") => {
+                self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.incognito = !p.incognito));
+                cx.notify();
+            }
             (Mode::Paged, "d") => self.set_double_page(!self.double_page, window, cx),
             (Mode::Paged, "o") if self.double_page => self.toggle_shift(window, cx),
             (Mode::Paged, "right") if ev.keystroke.modifiers.shift => self.step_single(self.forward(), window, cx),
@@ -1383,9 +1391,9 @@ impl Render for Reader {
             format!("p.{} / {}", self.page + 1, len)
         };
         let keys = match self.mode {
-            Mode::Paged if self.double_page => "← → turn · + − zoom · D double · O offset · G gap · V mode · F fullscreen · B browser · esc close",
-            Mode::Paged => "← → turn · + − zoom · D double · V mode · F fullscreen · B browser · esc close",
-            Mode::Vertical => "↑ ↓ scroll · ← → chapter · + − zoom · G gap · V mode · F fullscreen · B browser · esc close",
+            Mode::Paged if self.double_page => "← → turn · + − zoom · D double · O offset · G gap · V mode · F fullscreen · B browser · I incognito · esc close",
+            Mode::Paged => "← → turn · + − zoom · D double · V mode · F fullscreen · B browser · I incognito · esc close",
+            Mode::Vertical => "↑ ↓ scroll · ← → chapter · + − zoom · G gap · V mode · F fullscreen · B browser · I incognito · esc close",
         };
         let entity = cx.entity().downgrade();
         let wheel = canvas(|_, _, _| (), move |bounds, _, window, _| {
@@ -1463,6 +1471,24 @@ impl Render for Reader {
                 .when(!on, |d| d.text_color(rgb(MUTED)).hover(|s| s.bg(rgb(HOVER))))
                 .child(label)
         };
+        if self.store.read(cx).prefs().incognito {
+            root = root.child(
+                div()
+                    .absolute()
+                    .top(crate::u(18.))
+                    .right(crate::u(24.))
+                    .px_2()
+                    .py_1()
+                    .rounded(crate::u(6.))
+                    .bg(rgba(0x0D0C0BB0))
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .font_family(crate::fonts::mono())
+                    .text_size(crate::u(11.))
+                    .text_color(rgb(MUTED))
+                    .child("Incognito"),
+            );
+        }
         if !self.chrome && !self.scrubbing && !self.chapter_menu {
             return root;
         }
