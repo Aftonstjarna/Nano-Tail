@@ -28,23 +28,24 @@ Nano is a free and open source manga reader for the desktop. It runs the same ex
 
 ## Features
 
-* Runs Mihon and Tachiyomi extensions from any repo you add. Nano ships no repo, and only runs extensions signed with the key it saved when you added the repo.
+* Runs Mihon and Tachiyomi extensions from any repo you add. Nano ships no repo, and only runs a repo's extensions if they're signed with the key it saved when you added it. You can also install a jar from your computer at your own risk.
 * A library with unread counts, the latest chapters and your history.
-* Left to right, right to left and vertical reading, with a page scrubber and chapter list.
+* Left to right, right to left and vertical reading, one page or two side by side, with a page scrubber and chapter list.
+* Chapter downloads for reading offline, as image folders or CBZ.
 * Per-series scanlator filters and migration to another source.
 * Cloudflare checks passed in a built-in web engine.
-* Mihon `.tachibk` backup and restore, [SyncYomi](https://github.com/syncyomi/syncyomi) sync, and MyAnimeList, AniList, Kitsu and MangaUpdates tracking.
+* Mihon `.tachibk` backup and restore, [SyncYomi](https://github.com/syncyomi/syncyomi) sync, and MyAnimeList, AniList, Kitsu, MangaUpdates and MangaBaka tracking.
 * Bounded memory use, and a bundled Java runtime so there is nothing else to install.
 
 ## Download
 
-Builds for macOS, Windows and Linux (x64 and ARM64) come from the Build workflow under the Actions tab. Each one includes the extension host and a small Java runtime, so you don't need to install Java.
+Get Nano for macOS, Windows and Linux (x64 and ARM64) from the [latest release](https://github.com/SELECT-stupidity-FROM-discord/NanoYomi/releases/latest). Each one includes the extension host and a small Java runtime, so you don't need to install Java.
 
 | Platform | File |
 |-------|-------|
 | macOS | `.dmg` (drag Nano to Applications) |
 | Windows | `.msi` (installs for your user without admin rights, with a Start menu entry and a desktop shortcut) |
-| Linux | `.flatpak` (`flatpak install nano-linux-x64.flatpak`) |
+| Linux | `.flatpak` (`flatpak install nano-linux-x64.flatpak`, or `arm64`) |
 
 The macOS app isn't signed yet. The first time, right-click it and choose Open, or run `xattr -cr /Applications/Nano.app`.
 
@@ -73,7 +74,7 @@ Each platform also has a portable download (`nano-<platform>-portable.zip`, or `
 
 ## Building
 
-Nano needs Rust (2024 edition) and JDK 17 or newer.
+Nano needs Rust (2024 edition) and JDK 17 or newer, plus [NASM](https://www.nasm.us) on an x86-64 machine. Linux also needs the packages in the "Linux packages" step of `.github/workflows/build.yml`.
 
 ```sh
 # The extension host
@@ -89,11 +90,11 @@ Environment variables:
 
 A build with a `portable.txt` file beside the binary (in `Contents/Resources` for a macOS app) keeps them in a `data` folder instead.
 
-macOS is the most complete platform. On Windows the built-in web engine (WebView2) handles Cloudflare checks and extensions that drive a hidden WebView. On Linux the app builds and plain extensions work, but the hidden-WebView calls are not wired up yet.
+The built-in web engine (WebKit on macOS, WebView2 on Windows, WebKitGTK on Linux) handles Cloudflare checks and extensions that use a hidden WebView. On Linux, checks open in their own window.
 
 ## Issues, Feature Requests and Contributing
 
-Questions and quick bug reports are welcome on [Discord](https://discord.gg/BhgUAXHKzr). Anything that needs tracking belongs in a GitHub issue.
+Questions and quick bug reports are welcome on [Discord](https://discord.gg/BhgUAXHKzr). Anything that needs tracking belongs in a GitHub issue. To work on Nano itself, start with the [contributing guide](./CONTRIBUTING.md).
 
 <details><summary>Issues</summary>
 
