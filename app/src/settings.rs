@@ -675,7 +675,7 @@ impl Render for Settings {
         };
         let incognito = row(
             "Incognito mode",
-            "Pause reading history, progress updates. Press I in the reader to toggle.",
+            "Reading isn't saved to history, progress or trackers. Turns off when Nano closes.",
             div().child(incog_chip("incog-off", "Off", false, self.store.clone())).child(incog_chip("incog-on", "On", true, self.store.clone())),
         );
         let no_hero = self.store.read(cx).prefs().hide_cover_hero;

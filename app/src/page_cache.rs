@@ -7,6 +7,8 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static DIR: OnceLock<PathBuf> = OnceLock::new();
+static INCOGNITO_DIR: OnceLock<PathBuf> = OnceLock::new();
+static INCOGNITO_SESSION: AtomicU64 = AtomicU64::new(0);
 static CAP_BYTES: AtomicU64 = AtomicU64::new(1024 * 1024 * 1024);
 
 pub const CAPS_MB: [u32; 4] = [256, 512, 1024, 2048];
@@ -18,8 +20,22 @@ fn now() -> i64 {
 
 /// Opens the cache folder. Pages already in it from before the database are indexed by when they were last read.
 pub fn set_dir(dir: PathBuf) {
+    let incog = dir.with_file_name("pages-incognito");
+    let _ = std::fs::remove_dir_all(&incog);
+    let _ = INCOGNITO_DIR.set(incog);
     let _ = crate::cache_db::with(|c| adopt(c, &dir));
     let _ = DIR.set(dir);
+}
+
+pub fn incognito_session() -> u64 {
+    INCOGNITO_SESSION.load(Ordering::SeqCst)
+}
+
+pub fn clear_incognito() {
+    INCOGNITO_SESSION.fetch_add(1, Ordering::SeqCst);
+    if let Some(dir) = INCOGNITO_DIR.get() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 fn adopt(conn: &Connection, dir: &Path) -> rusqlite::Result<()> {
@@ -63,6 +79,38 @@ fn path(key: &str) -> Option<PathBuf> {
     DIR.get().map(|d| d.join(format!("{:016x}", id(key))))
 }
 
+fn incognito_path(key: &str) -> Option<PathBuf> {
+    INCOGNITO_DIR.get().map(|d| d.join(format!("{:016x}", id(key))))
+}
+
+pub fn get_incognito(key: &str) -> Option<Vec<u8>> {
+    if let Some(p) = incognito_path(key)
+        && let Ok(bytes) = std::fs::read(p)
+    {
+        return Some(bytes);
+    }
+    // Look in the normal cache without touching its last-read timestamp.
+    std::fs::read(path(key)?).ok()
+}
+
+pub fn put_incognito(key: &str, downloaded: PathBuf, session: u64) -> PathBuf {
+    if session != incognito_session() {
+        return downloaded;
+    }
+    let Some(target) = incognito_path(key) else { return downloaded };
+    let dir = target.parent().unwrap();
+    let moved = std::fs::create_dir_all(dir)
+        .and_then(|_| std::fs::rename(&downloaded, &target).or_else(|_| std::fs::copy(&downloaded, &target).map(|_| ())));
+    if moved.is_err() {
+        return downloaded;
+    }
+    let _ = std::fs::remove_file(&downloaded);
+    if session != incognito_session() {
+        let _ = std::fs::remove_file(&target);
+    }
+    target
+}
+
 /// Notes a page as read now, adding it if the database hadn't heard of it.
 fn touch(conn: &Connection, id: u64, size: u64) -> rusqlite::Result<usize> {
     conn.execute("INSERT INTO pages(id, size, used) VALUES(?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET size = excluded.size, used = excluded.used", params![id as i64, size as i64, now()])
@@ -91,6 +139,9 @@ pub fn put(key: &str, downloaded: PathBuf) -> PathBuf {
 
 /// For entries that turned out not to be images.
 pub fn remove(key: &str) {
+    if let Some(p) = incognito_path(key) {
+        let _ = std::fs::remove_file(p);
+    }
     if let Some(p) = path(key) {
         let _ = std::fs::remove_file(p);
         crate::cache_db::with(|c| c.execute("DELETE FROM pages WHERE id = ?1", params![id(key) as i64]));

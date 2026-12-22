@@ -112,6 +112,12 @@ pub struct Reader {
 
 impl EventEmitter<ReaderEvent> for Reader {}
 
+impl Drop for Reader {
+    fn drop(&mut self) {
+        page_cache::clear_incognito();
+    }
+}
+
 impl Reader {
     pub fn new(
         source: Source,
@@ -652,6 +658,7 @@ impl Reader {
         let slot = Arc::new(AtomicU8::new(NO_PROGRESS));
         self.loading.insert(i, slot.clone());
         let incognito = self.store.read(cx).prefs().incognito;
+        let session = page_cache::incognito_session();
         cx.spawn(async move |this, cx| {
             let result: Result<Picture, String> = async {
                 let cache_key = page.to_string();
@@ -659,7 +666,7 @@ impl Reader {
                 let local = page["local"].as_str().map(PathBuf::from);
                 let cached = cx.background_executor().spawn(async move { match local {
                     Some(file) => std::fs::read(file).ok(),
-                    None => page_cache::get(&k),
+                    None => if incognito { page_cache::get_incognito(&k) } else { page_cache::get(&k) },
                 } }).await;
                 let bytes = match cached {
                     Some(bytes) => bytes,
@@ -673,7 +680,7 @@ impl Reader {
                         let k = cache_key.clone();
                         cx.background_executor()
                             .spawn(async move {
-                                let kept = if incognito { path.clone() } else { page_cache::put(&k, path.clone()) };
+                                let kept = if incognito { page_cache::put_incognito(&k, path.clone(), session) } else { page_cache::put(&k, path.clone()) };
                                 let bytes = std::fs::read(&kept).map_err(|e| format!("{}: {e}", kept.display()));
                                 if kept == path {
                                     let _ = std::fs::remove_file(&path); // not cached, so don't leave it behind
@@ -961,10 +968,6 @@ impl Reader {
             (_, "g") if self.mode == Mode::Vertical || self.double_page => self.cycle_page_gap(cx),
             (_, "f") => window.toggle_fullscreen(),
             (_, "b") => self.open_in_browser(cx),
-            (_, "i" | "I" | "ه") => {
-                self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.incognito = !p.incognito));
-                cx.notify();
-            }
             (Mode::Paged, "d") => self.set_double_page(!self.double_page, window, cx),
             (Mode::Paged, "o") if self.double_page => self.toggle_shift(window, cx),
             (Mode::Paged, "right") if ev.keystroke.modifiers.shift => self.step_single(self.forward(), window, cx),
@@ -1391,9 +1394,9 @@ impl Render for Reader {
             format!("p.{} / {}", self.page + 1, len)
         };
         let keys = match self.mode {
-            Mode::Paged if self.double_page => "← → turn · + − zoom · D double · O offset · G gap · V mode · F fullscreen · B browser · I incognito · esc close",
-            Mode::Paged => "← → turn · + − zoom · D double · V mode · F fullscreen · B browser · I incognito · esc close",
-            Mode::Vertical => "↑ ↓ scroll · ← → chapter · + − zoom · G gap · V mode · F fullscreen · B browser · I incognito · esc close",
+            Mode::Paged if self.double_page => "← → turn · + − zoom · D double · O offset · G gap · V mode · F fullscreen · B browser · esc close",
+            Mode::Paged => "← → turn · + − zoom · D double · V mode · F fullscreen · B browser · esc close",
+            Mode::Vertical => "↑ ↓ scroll · ← → chapter · + − zoom · G gap · V mode · F fullscreen · B browser · esc close",
         };
         let entity = cx.entity().downgrade();
         let wheel = canvas(|_, _, _| (), move |bounds, _, window, _| {

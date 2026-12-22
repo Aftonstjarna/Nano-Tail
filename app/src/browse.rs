@@ -65,7 +65,6 @@ pub struct Browse {
     filters_open: bool,
     filters_scroll: gpui::ScrollHandle,
     _subs: Vec<Subscription>,
-    focus: gpui::FocusHandle,
 }
 
 impl EventEmitter<OpenManga> for Browse {}
@@ -74,7 +73,6 @@ impl Browse {
     pub fn new(registry: Entity<Registry>, store: Entity<Store>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| TextInput::new("Search this source…", cx));
         let listing_switch = Segmented::new(&["Popular", "Latest"], 0);
-        let focus = cx.focus_handle();
         let subs = vec![
             cx.subscribe(&search, |this, input, _: &InputEvent, cx| {
                 this.query = input.read(cx).text.trim().to_string();
@@ -92,7 +90,6 @@ impl Browse {
             store,
             cache,
             search,
-            focus,
             listing_switch,
             listings: vec![Listing::Popular, Listing::Latest],
             source: None,
@@ -470,25 +467,10 @@ impl Render for Browse {
             .child(div().text_color(rgb(MUTED)).child(hint));
 
         div()
-            .id("browse")
-            .track_focus(&self.focus)
             .size_full()
             .relative()
             .flex()
             .flex_col()
-            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
-                if !this.focus.is_focused(window) {
-                    return;
-                }
-                if matches!(ev.keystroke.key.as_str(), "i" | "ه")
-                    && !ev.keystroke.modifiers.control
-                    && !ev.keystroke.modifiers.platform
-                {
-                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.incognito = !p.incognito));
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
             .child(
                 div()
                     .px(u(PAD))
