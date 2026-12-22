@@ -419,6 +419,7 @@ impl Root {
         let (from, to) = if narrow { (WIDE, NARROW) } else { (NARROW, WIDE) };
         // The first frame starts settled, so launching doesn't play the slide.
         let from = if self.sidebar_moves == 0 { to } else { from };
+        set_sidebar_width(to);
         crate::theme::side(div(), false)
             .flex_none()
             .overflow_hidden()
@@ -491,7 +492,6 @@ impl Root {
             .children(pin_menu)
             .with_animation(("sidebar", self.sidebar_moves), Animation::new(SLIDE).with_easing(gpui::ease_out_quint()), move |d, t| {
                 let w = from + (to - from) * t;
-                set_sidebar_width(w);
                 d.w(u(w))
             })
     }

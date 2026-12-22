@@ -23,6 +23,7 @@ mod menu;
 mod migrate;
 mod page_cache;
 mod palette;
+mod place;
 mod portable;
 mod reader;
 mod registry;
@@ -92,10 +93,10 @@ fn set_sidebar_width(w: f32) {
     SIDEBAR.store(w.to_bits(), Ordering::Relaxed);
 }
 
-/// The series panel's width right now, which changes while it slides.
+/// The series panel's width once it stops sliding
 static PANEL: AtomicU32 = AtomicU32::new(0);
 
-/// The window's width minus the sidebar and the series panel, as they are this frame, for sizing grids.
+/// The page width after a slide, so grids reflow once
 pub fn content_width(window: &Window) -> f32 {
     let panel = f32::from_bits(PANEL.load(Ordering::Relaxed));
     let gaps = if theme::floating() { theme::MARGIN * (1. + panel / manga::PANEL) } else { 0. };
@@ -877,6 +878,7 @@ impl Root {
         let view = self.manga.as_ref().map(|(m, _)| m.clone()).or_else(|| self.closing.clone()).filter(|_| self.migrate.is_none());
         let panel = view.map(|view| {
             let (from, to) = if open { (0., manga::PANEL) } else { (manga::PANEL, 0.) };
+            PANEL.store(to.to_bits(), Ordering::Relaxed);
             theme::side(div(), true)
                 .flex_none()
                 .relative()
@@ -886,13 +888,14 @@ impl Root {
                 .when(theme::floating(), |d| d.child(theme::corners()))
                 .with_animation(("panel", self.panel_moves), Animation::new(SLIDE).with_easing(gpui::ease_out_quint()), move |d, t| {
                     let w = from + (to - from) * t;
-                    PANEL.store(w.to_bits(), Ordering::Relaxed);
                     d.w(u(w)).when(theme::floating(), |d| d.mr(u(theme::MARGIN * w / manga::PANEL)))
                 })
         });
         if panel.is_none() {
             PANEL.store(0f32.to_bits(), Ordering::Relaxed);
         }
+        let sidebar = self.sidebar(cx).into_any_element();
+        let room = px(content_width(window));
         root.track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &ShowLibrary, window, cx| this.show(Tab::Library, window, cx)))
             .on_action(cx.listener(|this, _: &ShowBrowse, window, cx| this.show(Tab::Browse, window, cx)))
@@ -904,7 +907,7 @@ impl Root {
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_by(0.1, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_by(-0.1, cx)))
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom_by(1. - zoom(), cx)))
-            .child(self.sidebar(cx))
+            .child(sidebar)
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
                 if ev.keystroke.key != "escape" {
                     return;
@@ -922,7 +925,7 @@ impl Root {
                     }
                 }
             }))
-            .child(div().flex_1().min_w_0().h_full().child(screen))
+            .child(div().flex_1().min_w_0().h_full().child(div().h_full().w(room).child(screen)))
             .children(panel)
             .child(self.menu.clone())
             .children(self.palette(cx))

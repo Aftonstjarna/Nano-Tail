@@ -6,6 +6,7 @@ use crate::images::ImageCache;
 use crate::registry::Registry;
 use crate::store::Store;
 use crate::{FAINT, MUTED, Source, heading, u};
+use crate::scrollbar::line;
 use crate::theme::rgb;
 use gpui::{
     UniformListScrollHandle,
@@ -28,6 +29,7 @@ struct Row {
 pub struct Saved {
     /// Held here so the position survives the reader covering this screen
     grid: UniformListScrollHandle,
+    place: crate::place::Place,
     store: Entity<Store>,
     registry: Entity<Registry>,
     cache: Entity<ImageCache>,
@@ -54,7 +56,7 @@ impl Saved {
     pub fn new(store: Entity<Store>, registry: Entity<Registry>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
         let downloads = crate::downloads::get(cx);
         let subs = vec![cx.observe(&downloads, |this, _, cx| this.rescan(cx)), cx.observe(&store, |_, _, cx| cx.notify())];
-        let mut this = Saved { grid: UniformListScrollHandle::new(), store, registry, cache, covers: Covers::default(), rows: vec![], shown: vec![], scanned: false, cols: 1, card_w: CARD_W, _subs: subs };
+        let mut this = Saved { grid: UniformListScrollHandle::new(), place: Default::default(), store, registry, cache, covers: Covers::default(), rows: vec![], shown: vec![], scanned: false, cols: 1, card_w: CARD_W, _subs: subs };
         this.rescan(cx);
         this
     }
@@ -132,6 +134,9 @@ impl Saved {
             .child(div().text_size(u(13.5)).font_weight(FontWeight::SEMIBOLD).truncate().child(title))
             .child(div().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(FAINT)).truncate().child(format!("{count} {}", if count == 1 { "chapter" } else { "chapters" })))
             .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(k) = this.shown.iter().position(|&s| s == i) {
+                    this.place.opened(k);
+                }
                 let row = &this.rows[i];
                 cx.emit(OpenSaved { source: row.source.clone(), manga: row.manga.clone(), chapters: row.chapters.clone() });
             }))
@@ -141,14 +146,19 @@ impl Saved {
 
 impl Render for Saved {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        (self.cols, self.card_w) = grid(crate::content_width(window), PAD, GAP, CARD_W);
+        let (cols, card_w) = grid(crate::content_width(window), PAD, GAP, CARD_W);
         let store = self.store.read(cx);
         self.shown = (0..self.rows.len()).filter(|&i| {
             let row = &self.rows[i];
             let saved = store.get(&row.source.id, row.manga["url"].as_str().unwrap_or_default());
             !(store.hides(crate::store::Area::Downloaded, &row.source.id) || saved.is_some_and(|s| store.hides_series(crate::store::Area::Downloaded, s)))
         }).collect();
-        let (count, cols) = (self.shown.len(), self.cols);
+        self.cols = cols;
+        let count = self.shown.len();
+        // A reflow needs this before rows are drawn
+        let tall = crate::place::row(card_w, u(12.) + line(13.5) + line(12.));
+        self.place.keep(&self.grid, cols, tall, count, window);
+        self.card_w = card_w;
         let chapters: usize = self.shown.iter().map(|&i| self.rows[i].chapters.len()).sum();
         div()
             .size_full()
@@ -164,7 +174,7 @@ impl Render for Saved {
                         range
                             .map(|row| {
                                 let cards: Vec<AnyElement> = (row * cols..((row + 1) * cols).min(this.shown.len())).map(|k| this.card(this.shown[k], cx)).collect();
-                                div().flex().gap(u(GAP)).px(u(PAD)).py(u(GAP / 2.)).children(cards)
+                                div().h(tall).flex().gap(u(GAP)).px(u(PAD)).py(u(GAP / 2.)).children(cards)
                             })
                             .collect::<Vec<_>>()
                     }),

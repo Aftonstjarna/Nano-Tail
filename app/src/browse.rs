@@ -10,6 +10,7 @@ use crate::segmented::Segmented;
 use crate::registry::Registry;
 use crate::store::Store;
 use crate::{HOVER, LINE, MUTED, SURFACE, Source, TEXT, heading};
+use crate::scrollbar::line;
 use crate::theme::rgb;
 use gpui::{
     UniformListScrollHandle,
@@ -21,7 +22,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::ops::Range;
 
-const GAP: f32 = 24.;
+pub(crate) const GAP: f32 = 24.;
 const PAD: f32 = 40.;
 
 pub struct OpenManga {
@@ -39,6 +40,7 @@ enum Listing {
 pub struct Browse {
     /// Held here so the position survives the reader covering this screen
     grid: UniformListScrollHandle,
+    place: crate::place::Place,
     registry: Entity<Registry>,
     store: Entity<Store>,
     cache: Entity<ImageCache>,
@@ -87,6 +89,7 @@ impl Browse {
         Browse {
             filters_scroll: Default::default(),
             grid: UniformListScrollHandle::new(),
+            place: Default::default(),
             registry,
             store,
             cache,
@@ -231,6 +234,7 @@ impl Browse {
         self.generation += 1;
         self.mangas.clear();
         self.grid = UniformListScrollHandle::new(); // new results start at the top
+        self.place = Default::default();
         self.page = 0;
         self.has_next = false;
         self.loading = false;
@@ -322,6 +326,7 @@ impl Browse {
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(source) = this.source.clone() {
+                    this.place.opened(i);
                     cx.emit(OpenManga { source, manga: this.mangas[i].clone() });
                 }
             }))
@@ -350,6 +355,9 @@ impl Render for Browse {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = crate::content_width(window);
         let (cols, card_w) = grid(width, PAD, GAP, CARD_W);
+        // A reflow needs this before rows are drawn
+        let tall = crate::place::row(card_w, window.rem_size() * 0.5 + line(13.5));
+        self.place.keep(&self.grid, cols, tall, self.mangas.len(), window);
         self.card_w = card_w;
         let rows = self.mangas.len().div_ceil(cols);
         let registry = self.registry.read(cx);
@@ -546,7 +554,7 @@ impl Render for Browse {
                                 let start = row * cols;
                                 let end = (start + cols).min(this.mangas.len());
                                 let cards: Vec<_> = (start..end).map(|i| this.card(i, cx)).collect();
-                                div().flex().gap(u(GAP)).px(u(PAD)).py(u(GAP / 2.)).children(cards)
+                                div().h(tall).flex().gap(u(GAP)).px(u(PAD)).py(u(GAP / 2.)).children(cards)
                             })
                             .collect::<Vec<_>>()
                     }),

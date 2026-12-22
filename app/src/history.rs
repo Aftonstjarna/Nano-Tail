@@ -8,6 +8,7 @@ use crate::library::Resume;
 use crate::registry::Registry;
 use crate::store::{Series, Store, ago, now_ms};
 use crate::{FAINT, MUTED, heading};
+use crate::scrollbar::line;
 use crate::theme::rgb;
 use gpui::{
     UniformListScrollHandle,
@@ -24,6 +25,7 @@ const GAP: f32 = 24.;
 pub struct History {
     /// Held here so the position survives the reader covering this screen
     grid: UniformListScrollHandle,
+    place: crate::place::Place,
     store: Entity<Store>,
     registry: Entity<Registry>,
     cache: Entity<ImageCache>,
@@ -45,7 +47,7 @@ impl History {
             this.data_gen += 1;
             cx.notify();
         });
-        History { grid: UniformListScrollHandle::new(), store, registry, cache, covers: Covers::default(), rows: vec![], cols: 1, card_w: CARD_W, data_gen: 0, built: None, _sub: sub }
+        History { grid: UniformListScrollHandle::new(), place: Default::default(), store, registry, cache, covers: Covers::default(), rows: vec![], cols: 1, card_w: CARD_W, data_gen: 0, built: None, _sub: sub }
     }
 
     fn card(&mut self, i: usize, now: i64, cx: &mut Context<Self>) -> AnyElement {
@@ -97,6 +99,7 @@ impl History {
                     .truncate()
                     .child(s.title().to_string())
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        this.place.opened(i);
                         let s = &this.rows[i];
                         let source = this.registry.read(cx).source_or_saved(&s.source, &s.source_name);
                         cx.emit(OpenManga { source, manga: s.manga.clone() });
@@ -146,8 +149,13 @@ impl Render for History {
                 .collect();
             self.built = Some(self.data_gen);
         }
-        (self.cols, self.card_w) = grid(crate::content_width(window), PAD, GAP, CARD_W);
-        let (count, cols) = (self.rows.len(), self.cols);
+        let (cols, card_w) = grid(crate::content_width(window), PAD, GAP, CARD_W);
+        self.cols = cols;
+        let count = self.rows.len();
+        // A reflow needs this before rows are drawn
+        let tall = crate::place::row(card_w, u(16.) + line(13.5) + line(13.) + line(12.));
+        self.place.keep(&self.grid, cols, tall, count, window);
+        self.card_w = card_w;
         div()
             .size_full()
             .flex()
@@ -195,7 +203,7 @@ impl Render for History {
                             .map(|row| {
                                 let cards: Vec<AnyElement> =
                                     (row * cols..((row + 1) * cols).min(this.rows.len())).map(|i| this.card(i, now, cx)).collect();
-                                div().flex().gap(u(GAP)).px(u(PAD)).py(u(GAP / 2.)).children(cards)
+                                div().h(tall).flex().gap(u(GAP)).px(u(PAD)).py(u(GAP / 2.)).children(cards)
                             })
                             .collect::<Vec<_>>()
                     }),

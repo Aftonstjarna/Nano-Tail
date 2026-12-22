@@ -11,7 +11,7 @@ use crate::theme::rgb;
 use gpui::{AnimationExt, App, ClickEvent, Div, MouseButton, MouseDownEvent, Pixels, Point, Task, px};
 use crate::{ACCENT, ACCENT_TEXT, FAINT, LINE, MUTED, RULE, SURFACE, Source, TEXT, heading, pill};
 use gpui::{
-    AnyElement, Context, Entity, EventEmitter, SharedString, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState,
+    AnyElement, Context, Entity, EventEmitter, SharedString, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListOffset, ListState,
     ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div, list,
     prelude::FluentBuilder, relative, ScrollHandle, point
 };
@@ -97,6 +97,47 @@ struct Drop {
     chapters: Vec<usize>,
 }
 
+/// What to keep in view when the columns change
+struct Held {
+    top: ListOffset,
+    /// The top row's first series, unless the heading shows
+    first: Option<Spot>,
+    opened: Option<Spot>,
+    /// Back at this width, you get the exact spot
+    width: f32,
+}
+
+#[derive(Clone, Copy)]
+enum Spot {
+    Day(usize),
+    Card(usize),
+}
+
+impl Item {
+    fn cards(self, cols: usize) -> std::ops::Range<usize> {
+        match self {
+            Item::Row(r) => r * cols..(r + 1) * cols,
+            Item::Line(i) => i..i + 1,
+            Item::Drops(a, b) => a..b,
+            _ => 0..0,
+        }
+    }
+
+    fn spot(self, cols: usize) -> Option<Spot> {
+        match self {
+            Item::Day(i) => Some(Spot::Day(i)),
+            _ => self.cards(cols).next().map(Spot::Card),
+        }
+    }
+
+    fn holds(self, spot: Spot, cols: usize) -> bool {
+        match spot {
+            Spot::Day(d) => matches!(self, Item::Day(i) if i == d),
+            Spot::Card(c) => self.cards(cols).contains(&c),
+        }
+    }
+}
+
 pub struct Library {
     /// The same data drives the Updates page, so new chapters are only checked once.
     pub updates_page: bool,
@@ -111,6 +152,10 @@ pub struct Library {
     /// The average row, a guess for rows not drawn yet
     tall: Pixels,
     items: Vec<Item>,
+    held: Option<Held>,
+    /// Anywhere else means you scrolled
+    rest: Option<ListOffset>,
+    settle: u8,
     cols: usize,
     card_w: f32,
     width: f32,
@@ -314,6 +359,9 @@ impl Library {
             tall: gpui::px(0.),
             list: ListState::new(0, ListAlignment::Top, u(800.)),
             items: vec![],
+            held: None,
+            rest: None,
+            settle: 0,
             cols: 1,
             card_w: CARD_W,
             width: 0.,
@@ -415,7 +463,19 @@ impl Library {
         cx.emit(Resume { source, manga: s.manga.clone(), chapters: s.chapters.clone(), index, page });
     }
 
+    /// Remembers the top row and the opened card
+    fn hold(&mut self, opened: Option<usize>) {
+        let top = self.list.logical_scroll_top();
+        let bottom = self.list.viewport_bounds().bottom();
+        let seen = (top.item_ix..self.items.len()).take_while(|&ix| self.list.bounds_for_item(ix).is_some_and(|b| b.top() < bottom));
+        let is = |k: usize, ix: usize| if self.updates_page { self.drops.get(k).is_some_and(|d| d.series == ix) } else { self.shown.get(k) == Some(&ix) };
+        let opened = opened.and_then(|s| seen.flat_map(|ix| self.items[ix].cards(self.cols)).find(|&k| is(k, s))).map(Spot::Card);
+        self.held = Some(Held { top, first: self.items.get(top.item_ix).and_then(|i| i.spot(self.cols)), opened, width: self.width });
+        self.rest = Some(top);
+    }
+
     fn open(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.hold(Some(ix));
         let s = &self.series[ix];
         let source = self.registry.read(cx).source_or_saved(&s.source, &s.source_name);
         cx.emit(OpenManga { source, manga: s.manga.clone() });
@@ -476,7 +536,7 @@ impl Library {
                 let start = row * self.cols;
                 let end = (start + self.cols).min(self.shown.len());
                 let cards: Vec<AnyElement> = (start..end).map(|i| self.card(self.shown[i], cx)).collect();
-                div().flex().gap(u(GAP)).px(u(PAD)).pt(u(24.)).children(cards).into_any_element()
+                div().h(self.tall).flex().gap(u(GAP)).px(u(PAD)).pt(u(24.)).children(cards).into_any_element()
             }
             Some(Item::Day(i)) => {
                 let day = &self.drops[i].day;
@@ -1070,7 +1130,18 @@ impl Render for Library {
             self.list.remeasure();
         }
         let width = crate::content_width(window);
-        let (was_width, was_cols) = (self.width, self.cols);
+        if self.settle == 0 && self.held.is_some() {
+            let now = self.list.logical_scroll_top();
+            if *self.rest.get_or_insert(now) != now {
+                self.held = None;
+            }
+        }
+        if self.width != width && self.width > 0. {
+            if self.held.is_none() {
+                self.hold(None);
+            }
+            self.settle = crate::place::SETTLE;
+        }
         self.width = width;
         (self.cols, self.card_w) = grid(width, PAD, GAP, CARD_W);
         let undo_count = self.store.read(cx).history_undo().len();
@@ -1251,6 +1322,7 @@ impl Render for Library {
         };
         if self.page_seen != self.updates_page {
             self.page_seen = self.updates_page;
+            self.held = None;
             self.list.reset_with_uniform_height(items.len(), tall);
             self.kept = keep;
         }
@@ -1264,7 +1336,6 @@ impl Render for Library {
         let old = self.list.item_count();
         if self.relayout || items.len() != old {
             self.relayout = false;
-            let top = self.list.logical_scroll_top();
             if keep == self.kept && keep <= old {
                 self.list.splice(keep..old, items.len() - keep);
                 self.list.clone().with_uniform_item_height(tall);
@@ -1272,19 +1343,27 @@ impl Render for Library {
                 self.list.reset_with_uniform_height(items.len(), tall);
             }
             self.kept = keep;
-            // A new width reflows the rows, so go back to the row holding the same series
-            if was_width != width && was_width > 0. {
-                let mut item_ix = top.item_ix;
-                if !self.updates_page && !self.as_list && item_ix > keep {
-                    item_ix = keep + (item_ix - keep) * was_cols / self.cols;
-                }
-                self.list.scroll_to(gpui::ListOffset { item_ix, offset_in_item: top.offset_in_item });
-            }
         }
         if (tall - self.tall).abs() > gpui::px(1.) {
             crate::scrollbar::guess_rows(&self.list, keep, tall);
         }
         self.tall = tall;
+        // Rows reflow, so go back to the same series
+        if let Some(held) = self.held.as_ref().filter(|_| self.settle > 0) {
+            // Then just enough to show the opened card
+            let first_pass = self.settle == crate::place::SETTLE;
+            let find = |spot: Spot| items.iter().position(|i| i.holds(spot, self.cols));
+            if first_pass {
+                let item_ix = held.first.and_then(find).unwrap_or(held.top.item_ix);
+                self.list.scroll_to(ListOffset { item_ix, ..held.top });
+            }
+            if let Some(ix) = held.opened.filter(|_| held.width != width).and_then(find) {
+                self.list.scroll_to_reveal_item(ix);
+            }
+            window.request_animation_frame();
+            self.rest = None;
+        }
+        self.settle = self.settle.saturating_sub(1);
         self.items = items;
 
         let this = cx.entity();
