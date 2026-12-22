@@ -679,7 +679,15 @@ impl Render for Settings {
             "Reading isn't saved to history, progress or trackers. Turns off when Nano closes.",
             div().child(incog_chip("incog-off", "Off", false, self.store.clone())).child(incog_chip("incog-on", "On", true, self.store.clone())),
         );
-        let theme = crate::theme::find(&self.store.read(cx).prefs().theme).id;
+        let (theme, floating) = (crate::theme::find(&self.store.read(cx).prefs().theme).id, self.store.read(cx).prefs().floating);
+        let design_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
+            small_button(id, label, floating == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.floating = value)))
+        };
+        let design = row(
+            "Sidebar and series panel",
+            "Floating makes them rounded cards with space around them.",
+            div().child(design_chip("design-normal", "Normal", false, self.store.clone())).child(design_chip("design-floating", "Floating", true, self.store.clone())),
+        );
         // The menu, gaps and padding take the rest
         let room = (crate::content_width(window) / crate::zoom() - 200. - 32. - PAD * 2.).min(PAGE) - 32.;
         let across = (room / 146.).clamp(2., 5.) as u16;
@@ -687,7 +695,7 @@ impl Render for Settings {
             let store = self.store.clone();
             let tiles = crate::theme::THEMES.iter().filter(move |t| t.light == light).map(move |t| {
                 let store = store.clone();
-                theme_tile(t, t.id == theme).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.theme = t.id.into())))
+                theme_tile(t, floating, t.id == theme).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.theme = t.id.into())))
             });
             // The ring around a chosen one hangs over the edges
             div().mx(u(-6.)).py(u(10.)).grid().grid_cols(across).gap(u(8.)).children(tiles)
@@ -1040,6 +1048,7 @@ impl Render for Settings {
                 ]
             }
             1 => vec![
+                section("Design", "", one(design)),
                 section("Dark themes", "", one(themes(false))),
                 section("Light themes", "The reader stays dark in these.", one(themes(true))),
                 section("Series page", "", one(series_page)),
@@ -1161,9 +1170,9 @@ fn tile(icon: &'static str, size: f32) -> gpui::Div {
 }
 
 /// A small drawing of the app in this theme
-fn theme_tile(t: &'static crate::theme::Theme, on: bool) -> Stateful<gpui::Div> {
+fn theme_tile(t: &'static crate::theme::Theme, floating: bool, on: bool) -> Stateful<gpui::Div> {
     use crate::theme::{ACCENT_TEXT, BAR, BG, FAINT, LINE, NAV, PANEL_BG, RULE, SEL, SURFACE, TEXT};
-    let colors = t.colors();
+    let colors = t.colors(floating);
     let c = move |name: u32| gpui::rgb(colors[name as usize]);
     let line = move |w: f32, name: u32| div().w(u(w)).h(u(4.)).rounded(u(2.)).bg(c(name));
     let cover = move |i: usize| {
@@ -1178,9 +1187,7 @@ fn theme_tile(t: &'static crate::theme::Theme, on: bool) -> Stateful<gpui::Div> 
         .flex_col()
         .gap(u(6.))
         .bg(c(PANEL_BG))
-        .rounded_l(u(6.))
-        .border_r_1()
-        .border_color(c(RULE))
+        .map(|d| if floating { d.m(u(5.)).mr_0().rounded(u(5.)) } else { d.rounded_l(u(6.)).border_r_1().border_color(c(RULE)) })
         .child(line(10., ACCENT_TEXT))
         .child(div().h(u(9.)).rounded(u(3.)).bg(c(NAV)))
         .child(line(20., FAINT))

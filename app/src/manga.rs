@@ -1265,7 +1265,7 @@ impl MangaView {
                     .w_full()
                     .h(u(420.))
                     .overflow_hidden()
-                    .child(img(image).size_full().object_fit(ObjectFit::Cover))
+                    .child(img(image).size_full().object_fit(ObjectFit::Cover).when(crate::theme::floating(), |d| d.rounded_t(u(crate::theme::ROUND))))
                     // A light page shows more of the cover
                     .when(light, |d| d.child(div().absolute().top_0().left_0().w_full().h(u(147.)).bg(crate::theme::alpha(crate::PANEL_BG, 0x80))))
                     .child(div().absolute().bottom_0().left_0().w_full().h(u(if light { 273. } else { 420. })).bg(fade))

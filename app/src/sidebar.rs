@@ -422,6 +422,7 @@ impl Root {
         crate::theme::side(div(), false)
             .flex_none()
             .overflow_hidden()
+            .when(crate::theme::floating(), |d| d.ml(u(crate::theme::MARGIN)))
             .flex()
             .flex_col()
             .gap(u(18.))

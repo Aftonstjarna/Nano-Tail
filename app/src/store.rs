@@ -598,6 +598,9 @@ pub struct Prefs {
     /// Empty for Nano's own colours
     #[serde(default)]
     pub theme: String,
+    /// The sidebar and series panel float as cards
+    #[serde(default)]
+    pub floating: bool,
     /// off again on next launch
     #[serde(skip)]
     pub incognito: bool,

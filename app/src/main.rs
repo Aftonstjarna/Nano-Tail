@@ -97,7 +97,9 @@ static PANEL: AtomicU32 = AtomicU32::new(0);
 
 /// The window's width minus the sidebar and the series panel, as they are this frame, for sizing grids.
 pub fn content_width(window: &Window) -> f32 {
-    let taken = f32::from_bits(SIDEBAR.load(Ordering::Relaxed)) + f32::from_bits(PANEL.load(Ordering::Relaxed));
+    let panel = f32::from_bits(PANEL.load(Ordering::Relaxed));
+    let gaps = if theme::floating() { theme::MARGIN * (1. + panel / manga::PANEL) } else { 0. };
+    let taken = f32::from_bits(SIDEBAR.load(Ordering::Relaxed)) + panel + gaps;
     f32::from(titlebar::viewport(window).width) - taken * zoom()
 }
 
@@ -849,7 +851,7 @@ impl Render for Root {
 impl Root {
     fn set_theme(&self, cx: &App) {
         let prefs = self.store.read(cx).prefs();
-        theme::set(&prefs.theme, self.reader.is_some());
+        theme::set(&prefs.theme, prefs.floating, self.reader.is_some());
     }
 
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
@@ -881,10 +883,11 @@ impl Root {
                 .overflow_hidden()
                 // A fixed width pinned to the right, so it slides in whole instead of rewrapping.
                 .child(div().absolute().top_0().bottom_0().right_0().w(u(manga::PANEL)).child(view))
+                .when(theme::floating(), |d| d.child(theme::corners()))
                 .with_animation(("panel", self.panel_moves), Animation::new(SLIDE).with_easing(gpui::ease_out_quint()), move |d, t| {
                     let w = from + (to - from) * t;
                     PANEL.store(w.to_bits(), Ordering::Relaxed);
-                    d.w(u(w))
+                    d.w(u(w)).when(theme::floating(), |d| d.mr(u(theme::MARGIN * w / manga::PANEL)))
                 })
         });
         if panel.is_none() {
