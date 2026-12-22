@@ -13,8 +13,11 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.read.outputs.tag }}
+      code: ${{ steps.changes.outputs.code }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - id: read
         run: |
           tag="v$(grep -m1 '^version' app/Cargo.toml | cut -d'"' -f2)"
@@ -26,10 +29,20 @@ jobs:
             fi
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      # A pull request that only touches docs skips the builds
+      - id: changes
+        run: |
+          code=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+            if [ -n "$files" ] && ! grep -qvE '\.md$|^\.github/readme-images/' <<< "$files"; then code=false; fi
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
 
   build:
     name: ${{ matrix.name }}
     needs: version
+    if: needs.version.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
     env:
       TAG: ${{ needs.version.outputs.tag }}
@@ -210,6 +223,21 @@ jobs:
             nano-${{ matrix.name }}-portable.*
           compression-level: 0
           if-no-files-found: error
+
+  # The one check main requires
+  all-builds:
+    if: always()
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          VERSION: ${{ needs.version.result }}
+          CODE: ${{ needs.version.outputs.code }}
+          BUILD: ${{ needs.build.result }}
+        run: |
+          echo "version $VERSION, code $CODE, build $BUILD"
+          [ "$VERSION" = success ]
+          [ "$BUILD" = success ] || { [ "$CODE" = false ] && [ "$BUILD" = skipped ]; }
 
   publish:
     if: github.event_name == 'workflow_dispatch'
