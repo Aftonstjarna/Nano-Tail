@@ -21,7 +21,6 @@ const PAGE_PASSED_JS: &str = r#"(() => {
 })()"#;
 
 /// The checkbox as [left, top, width, height], or [] once it's solved.
-#[cfg(not(target_os = "linux"))]
 const WIDGET_JS: &str = r#"(() => {
   const input = document.querySelector('[name="cf-turnstile-response"]');
   if (input?.value) return [];
@@ -43,7 +42,6 @@ const WIDGET_JS: &str = r#"(() => {
 })()"#;
 
 /// The checkbox alone is small enough to miss, so checks are zoomed in.
-#[cfg(not(target_os = "linux"))]
 const ZOOM: f32 = 1.5;
 
 const TIMEOUT: Duration = Duration::from_secs(120);
@@ -76,6 +74,9 @@ pub struct Check {
     /// Set when the user closes the panel's own window.
     #[cfg(target_os = "linux")]
     closed: Arc<std::sync::atomic::AtomicBool>,
+    /// The checkbox as last drawn. Its web view stays offscreen.
+    #[cfg(target_os = "linux")]
+    picture: Option<Arc<gpui::RenderImage>>,
     /// The checkbox to crop to, once the page has one.
     widget: Option<[f32; 4]>,
     /// Ticked, so it hides while the page finishes.
@@ -185,8 +186,11 @@ impl Check {
         let crop = crate::webviews::native::Crop::new(&webview, window);
         let sign_in = matches!(mode, Mode::SignIn(_));
         let extension = matches!(mode, Mode::Extension);
+        #[cfg(target_os = "linux")]
+        let can_crop = true;
         #[cfg(not(target_os = "linux"))]
-        if !sign_in && crop.is_some() {
+        let can_crop = crop.is_some();
+        if !sign_in && can_crop {
             let _ = webview.zoom(ZOOM.into());
         }
         let site = url.split("//").nth(1).and_then(|r| r.split('/').next()).unwrap_or(&url).to_string();
@@ -326,9 +330,10 @@ impl Check {
         });
         cookies.detach();
 
-        #[cfg(not(target_os = "linux"))]
         if !sign_in {
             Self::watch_widget(window, cx);
+            #[cfg(target_os = "linux")]
+            Self::draw_widget(crate::webviews::native::watch_drawing(&webview), window, cx);
         }
 
         let sub = cx.observe(&store, |_, _, cx| cx.notify());
@@ -345,13 +350,71 @@ impl Check {
             closed,
             #[cfg(not(target_os = "linux"))]
             crop,
+            #[cfg(target_os = "linux")]
+            picture: None,
             widget: None,
             solved: false,
             _sub: sub,
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
+    /// Copies the checkbox into the app's window whenever it changes.
+    #[cfg(target_os = "linux")]
+    fn draw_widget(drawn: Rc<std::cell::Cell<bool>>, window: &mut Window, cx: &mut Context<Self>) {
+        cx.on_release(|this, cx| crate::drop_images(cx, None, this.picture.take().into_iter().collect())).detach();
+        cx.spawn_in(window, async move |this, cx| {
+            let mut last = None;
+            loop {
+                cx.background_executor().timer(Duration::from_millis(33)).await;
+                let open = this.update_in(cx, |this: &mut Check, window, cx| {
+                    let Some(widget) = this.widget.filter(|_| this.shown && !this.solved) else { return };
+                    if !drawn.replace(false) && last == Some(widget) {
+                        return;
+                    }
+                    // None while the page has its own window.
+                    let Some(picture) = crate::webviews::native::picture(&this.webview, widget) else {
+                        drawn.set(true);
+                        return;
+                    };
+                    last = Some(widget);
+                    let old = this.picture.replace(picture);
+                    crate::drop_images(cx, Some(window), old.into_iter().collect());
+                    cx.notify();
+                });
+                if open.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The checkbox's picture, which passes the mouse on to the page.
+    #[cfg(target_os = "linux")]
+    fn drawn_widget(&self, at: (f32, f32), origin: (f32, f32), [ax, ay, aw, ah]: [f32; 4], cx: &mut Context<Self>) -> impl IntoElement {
+        let send = move |this: &Self, action: i64, p: gpui::Point<Pixels>| {
+            let (x, y) = (f32::from(p.x) - at.0 + ax, f32::from(p.y) - at.1 + ay);
+            crate::webviews::native::touch(&this.webview, action, x.into(), y.into());
+        };
+        div()
+            .id("check-widget")
+            .occlude()
+            .absolute()
+            .left(px(at.0 - origin.0))
+            .top(px(at.1 - origin.1))
+            .w(px(aw))
+            .h(px(ah))
+            .cursor_pointer()
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                send(this, 0, e.position);
+            }))
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(move |this, e: &gpui::MouseUpEvent, _, _| send(this, 1, e.position)))
+            .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(move |this, e: &gpui::MouseUpEvent, _, _| send(this, 1, e.position)))
+            .on_mouse_move(cx.listener(move |this, e: &gpui::MouseMoveEvent, _, _| send(this, if e.dragging() { 2 } else { 3 }, e.position)))
+            .children(self.picture.clone().map(|p| gpui::img(p).size_full()))
+    }
+
     fn watch_widget(window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
             let answer = Arc::new(std::sync::Mutex::new(None::<Option<Vec<f32>>>));
@@ -380,7 +443,6 @@ impl Check {
         .detach();
     }
 
-    #[cfg(not(target_os = "linux"))]
     fn found(&mut self, found: Option<Vec<f32>>, cx: &mut Context<Self>) {
         // The page answers in its own pixels, before the zoom.
         let widget = found.as_deref().and_then(|f| <[f32; 4]>::try_from(f).ok()).map(|r| r.map(|v| v * ZOOM));
@@ -391,6 +453,7 @@ impl Check {
         if (widget, solved) == (self.widget, self.solved) {
             return;
         }
+        #[cfg(not(target_os = "linux"))]
         if solved && !self.solved {
             if let Some(crop) = &self.crop {
                 crop.give_keys_back();
@@ -448,8 +511,11 @@ impl Render for Check {
         let (x, y, w, h) = panel(crate::titlebar::viewport(window));
         let (left, top) = crate::titlebar::origin(window);
         let head = f32::from(u(56.));
+        // Without a checkbox it still needs a window.
         #[cfg(target_os = "linux")]
-        if self.shown {
+        if !self.shown || self.solved || self.widget.is_some() {
+            crate::webviews::native::hide_window(&self.webview);
+        } else {
             let closed = self.closed.clone();
             crate::webviews::native::present(&self.webview, self.title, move || closed.store(true, Ordering::Relaxed));
         }
@@ -463,14 +529,16 @@ impl Render for Check {
                     let box_y = top + (f32::from(view.height) - ah) / 2.;
                     self.place([box_x.round(), box_y.round(), aw, ah], (ax, ay), page);
                     // Only a dim behind it, and a click there closes it.
-                    return div()
+                    let outside = div()
                         .id("check-outside")
                         .occlude()
                         .absolute()
                         .inset_0()
                         .bg(gpui::rgba(0x000000CC))
-                        .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
-                        .into_any_element();
+                        .on_click(cx.listener(|this, _, _, cx| this.close(cx)));
+                    #[cfg(target_os = "linux")]
+                    let outside = outside.child(self.drawn_widget((box_x.round(), box_y.round()), (left, top), [ax, ay, aw, ah], cx));
+                    return outside.into_any_element();
                 }
                 None => self.place([left + x, top + y + head, w, h - head], (0., 0.), page),
             }

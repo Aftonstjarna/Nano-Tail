@@ -942,7 +942,10 @@ pub(crate) mod native {
 pub(crate) mod native {
     use gpui::App;
     use gtk::prelude::*;
-    use std::cell::RefCell;
+    use javascriptcore::ValueExt;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    use std::sync::Arc;
     use webkit2gtk::{SettingsExt, URIResponseExt, UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebResourceExt, WebViewExt};
     use wry::{WebView, WebViewBuilderExtUnix, WebViewExtUnix};
 
@@ -989,6 +992,45 @@ pub(crate) mod native {
             });
         }
         Ok(wv)
+    }
+
+    /// Runs in a world of its own, so the page can't see it.
+    pub fn read_page(wv: &WebView, js: &str, done: impl Fn(String) + 'static) {
+        wv.webview().run_javascript_in_world(js, "nano", None::<&gtk::gio::Cancellable>, move |result| {
+            let json = result.ok().and_then(|r| r.js_value()).and_then(|v| v.to_json(0));
+            done(json.map_or_else(|| "null".into(), |j| j.to_string()));
+        });
+    }
+
+    /// Set each time the offscreen page draws something new.
+    pub fn watch_drawing(wv: &WebView) -> Rc<Cell<bool>> {
+        let drawn = Rc::new(Cell::new(true));
+        if let Some(window) = window(wv) {
+            let drawn = drawn.clone();
+            window.connect_damage_event(move |_, _| {
+                drawn.set(true);
+                false
+            });
+        }
+        drawn
+    }
+
+    /// Part of the offscreen page as [left, top, width, height], ready for GPUI to draw.
+    pub fn picture(wv: &WebView, part: [f32; 4]) -> Option<Arc<gpui::RenderImage>> {
+        let page = wv.webview().toplevel()?.downcast::<gtk::OffscreenWindow>().ok()?.surface()?;
+        let scale = page.device_scale().0;
+        let [x, y, w, h] = part.map(f64::from);
+        let (width, height) = ((w * scale).ceil() as i32, (h * scale).ceil() as i32);
+        let copy = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, width, height).ok()?;
+        let draw = gtk::cairo::Context::new(&copy).ok()?;
+        draw.scale(scale, scale);
+        draw.set_source_surface(&page, -x, -y).ok()?;
+        draw.paint().ok()?;
+        drop(draw);
+        // Cairo's BGRA is what GPUI wants.
+        let pixels = copy.take_data().ok()?.to_vec();
+        let frame = image::RgbaImage::from_raw(width as u32, height as u32, pixels)?;
+        Some(Arc::new(gpui::RenderImage::new(vec![image::Frame::new(frame)])))
     }
 
     fn window(wv: &WebView) -> Option<gtk::Window> {
@@ -1087,7 +1129,7 @@ pub(crate) mod native {
         }
     }
 
-    /// action is 0 down, 1 up, 2 move. (x, y) are CSS pixels from the top-left. GDK events reach the page as trusted mouse events.
+    /// action is 0 down, 1 up, 2 drag, 3 move. (x, y) are CSS pixels from the top-left. GDK events reach the page as trusted mouse events.
     pub fn touch(wv: &WebView, action: i64, x: f64, y: f64) {
         use glib::translate::{ToGlibPtr, ToGlibPtrMut};
         let widget = wv.webview();
@@ -1097,12 +1139,12 @@ pub(crate) mod native {
         let steps: &[gtk::gdk::EventType] = match action {
             0 => &[gtk::gdk::EventType::MotionNotify, gtk::gdk::EventType::ButtonPress],
             1 => &[gtk::gdk::EventType::ButtonRelease],
-            2 => &[gtk::gdk::EventType::MotionNotify],
+            2 | 3 => &[gtk::gdk::EventType::MotionNotify],
             _ => return,
         };
         for kind in steps {
             let mut event = gtk::gdk::Event::new(*kind);
-            let held = if action == 0 && *kind == gtk::gdk::EventType::MotionNotify { 0 } else { gtk::gdk::ModifierType::BUTTON1_MASK.bits() };
+            let held = if action == 3 || (action == 0 && *kind == gtk::gdk::EventType::MotionNotify) { 0 } else { gtk::gdk::ModifierType::BUTTON1_MASK.bits() };
             unsafe {
                 let raw: *mut gtk::gdk::ffi::GdkEvent = event.to_glib_none_mut().0;
                 // Button and motion events share their leading fields.
@@ -1156,9 +1198,9 @@ fn origin_check(rules: &[String]) -> String {
 
 /// Runs `js`, an expression, unseen by the page's scripts, since Cloudflare asks forever once it sees a read.
 pub fn read_page(wv: &wry::WebView, js: &str, done: impl Fn(String) + Send + 'static) {
-    #[cfg(target_os = "macos")]
+    #[cfg(not(windows))]
     native::read_page(wv, js, done);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
     let _ = wv.evaluate_script_with_callback(js, done);
 }
 
