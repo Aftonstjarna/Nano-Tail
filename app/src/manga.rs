@@ -6,7 +6,7 @@ use crate::u;
 use crate::covers::{Covers, Fetch, Folder, earliest_chapter, local_key};
 use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput, ime_hook};
-use crate::store::{ChapterProgress, Store, default_hidden, now_ms, scanlator_counts, visible_chapters};
+use crate::store::{ChapterProgress, Store, default_visible, now_ms, scanlator_counts, visible_chapters};
 use crate::{ACCENT, ACCENT_TEXT, BODY, FAINT, HOVER, LINE, MUTED, RULE, SURFACE, Source, TEXT, heading, pill};
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, FontWeight, InteractiveElement,
@@ -197,7 +197,7 @@ impl MangaView {
             thumb_at: Default::default(),
             manga,
             chapters,
-            hidden: if is_local { vec![] } else { saved.as_ref().map(|s| s.hidden()).unwrap_or_default() },
+            hidden: if is_local { vec![] } else { saved.as_ref().map(|s| s.hidden_scanlators.clone()).unwrap_or_default() },
             chosen: is_local || saved.as_ref().is_some_and(|s| s.scanlators_chosen),
             tags_open: false,
             desc_open: false,
@@ -267,10 +267,6 @@ impl MangaView {
                         this.desc_blocks = this.manga["description"].as_str().filter(|t| !t.trim().is_empty()).map(crate::rich::parse).unwrap_or_default();
                         this.chapters = Arc::new(v["chapters"].as_array().cloned().unwrap_or_default());
                         this.groups = scanlator_counts(&this.chapters);
-                        if !this.chosen {
-                            let reading = this.store.read(cx).get(&this.source.id, this.url()).and_then(|s| s.progress.as_ref().map(|p| p.chapter_url.clone()));
-                            this.hidden = default_hidden(&this.chapters, reading.as_deref());
-                        }
                         this.changed(cx);
                         this.status = "".into();
                         this.save(cx, |_| {});
@@ -339,7 +335,7 @@ impl MangaView {
     /// `None` toggles all of them: shows every one, or hides them all if they're already shown.
     fn toggle_scanlator(&mut self, name: Option<String>, cx: &mut Context<Self>) {
         match name {
-            None if self.hidden.is_empty() => self.hidden = scanlator_counts(&self.chapters).into_iter().map(|(g, _)| g).collect(),
+            None if self.chosen && self.hidden.is_empty() => self.hidden = scanlator_counts(&self.chapters).into_iter().map(|(g, _)| g).collect(),
             None => self.hidden.clear(),
             Some(name) => match self.hidden.iter().position(|h| *h == name) {
                 Some(i) => _ = self.hidden.remove(i),
@@ -1017,7 +1013,7 @@ impl MangaView {
     fn scanlator_menu(&mut self, groups: &[(String, usize)], cx: &mut Context<Self>) -> AnyElement {
         let shown: Vec<&String> = groups.iter().map(|(g, _)| g).filter(|g| !self.hidden.contains(g)).collect();
         let label = match shown.len() {
-            n if n == groups.len() => "All scanlators".to_string(),
+            n if self.chosen && n == groups.len() => "All scanlators".to_string(),
             0 => "No scanlators".to_string(),
             1 => shown[0].clone(),
             n => format!("{} + {}", shown[0], n - 1),
@@ -1068,7 +1064,7 @@ impl MangaView {
                 .child(div().flex_1().min_w_0().truncate().text_size(u(13.)).child(name))
                 .children(count.map(|n| mono(div()).text_color(rgb(FAINT)).child(n.to_string())))
         };
-        let all = groups.len() == shown.len();
+        let all = self.chosen && groups.len() == shown.len();
         let mut items = vec![row("sc-all".into(), all, "All scanlators".into(), None)
             .on_click(cx.listener(|this, _, _, cx| this.toggle_scanlator(None, cx)))
             .into_any_element()];
@@ -1571,7 +1567,18 @@ impl Render for MangaView {
             self.list.remeasure();
         }
         if self.built != Some(self.data_gen) {
-            let mut visible = visible_chapters(&self.chapters, &self.hidden);
+            let mut visible = if self.chosen {
+                visible_chapters(&self.chapters, &self.hidden)
+            } else {
+                let saved = self.store.read(cx).get(&self.source.id, self.url());
+                let reading = saved.and_then(|s| s.progress.as_ref()).map(|p| p.chapter_url.as_str());
+                let none = Default::default();
+                let list = default_visible(&self.chapters, reading, saved.map_or(&none, |s| &s.marks));
+                // The menu ticks the groups that made the list
+                let shown: std::collections::HashSet<&str> = list.iter().map(crate::store::scanlator).collect();
+                self.hidden = self.groups.iter().map(|(g, _)| g).filter(|g| !shown.contains(g.as_str())).cloned().collect();
+                list
+            };
             if self.local {
                 visible.retain(|c| self.downloaded.contains(&crate::downloads::chapter_name(c)));
             }
