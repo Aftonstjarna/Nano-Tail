@@ -112,6 +112,12 @@ pub struct Reader {
 
 impl EventEmitter<ReaderEvent> for Reader {}
 
+impl Drop for Reader {
+    fn drop(&mut self) {
+        page_cache::clear_incognito();
+    }
+}
+
 impl Reader {
     pub fn new(
         source: Source,
@@ -613,6 +619,9 @@ impl Reader {
 
     /// Saving the position also puts the series in History.
     fn save_progress(&mut self, cx: &mut Context<Self>) {
+        if self.store.read(cx).prefs().incognito {
+            return;
+        }
         let ch = &self.chapters[self.chapter];
         let finished = !self.pages.is_empty() && self.last_visible(cx) + 1 >= self.pages.len();
         let progress = Progress {
@@ -648,6 +657,8 @@ impl Reader {
         let generation = self.generation;
         let slot = Arc::new(AtomicU8::new(NO_PROGRESS));
         self.loading.insert(i, slot.clone());
+        let incognito = self.store.read(cx).prefs().incognito;
+        let session = page_cache::incognito_session();
         cx.spawn(async move |this, cx| {
             let result: Result<Picture, String> = async {
                 let cache_key = page.to_string();
@@ -655,7 +666,7 @@ impl Reader {
                 let local = page["local"].as_str().map(PathBuf::from);
                 let cached = cx.background_executor().spawn(async move { match local {
                     Some(file) => std::fs::read(file).ok(),
-                    None => page_cache::get(&k),
+                    None => if incognito { page_cache::get_incognito(&k) } else { page_cache::get(&k) },
                 } }).await;
                 let bytes = match cached {
                     Some(bytes) => bytes,
@@ -669,7 +680,7 @@ impl Reader {
                         let k = cache_key.clone();
                         cx.background_executor()
                             .spawn(async move {
-                                let kept = page_cache::put(&k, path.clone());
+                                let kept = if incognito { page_cache::put_incognito(&k, path.clone(), session) } else { page_cache::put(&k, path.clone()) };
                                 let bytes = std::fs::read(&kept).map_err(|e| format!("{}: {e}", kept.display()));
                                 if kept == path {
                                     let _ = std::fs::remove_file(&path); // not cached, so don't leave it behind
@@ -1463,6 +1474,24 @@ impl Render for Reader {
                 .when(!on, |d| d.text_color(rgb(MUTED)).hover(|s| s.bg(rgb(HOVER))))
                 .child(label)
         };
+        if self.store.read(cx).prefs().incognito {
+            root = root.child(
+                div()
+                    .absolute()
+                    .top(crate::u(18.))
+                    .right(crate::u(24.))
+                    .px_2()
+                    .py_1()
+                    .rounded(crate::u(6.))
+                    .bg(rgba(0x0D0C0BB0))
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .font_family(crate::fonts::mono())
+                    .text_size(crate::u(11.))
+                    .text_color(rgb(MUTED))
+                    .child("Incognito"),
+            );
+        }
         if !self.chrome && !self.scrubbing && !self.chapter_menu {
             return root;
         }

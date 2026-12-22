@@ -669,6 +669,15 @@ impl Render for Settings {
             "Go fullscreen when a chapter opens, and back when it closes. Press F in the reader to toggle it.",
             div().child(full_chip("full-off", "Off", false, self.store.clone())).child(full_chip("full-on", "On", true, self.store.clone())),
         );
+        let incog = self.store.read(cx).prefs().incognito;
+        let incog_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
+            small_button(id, label, incog == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.incognito = value)))
+        };
+        let incognito = row(
+            "Incognito mode",
+            "Reading isn't saved to history, progress or trackers. Turns off when Nano closes.",
+            div().child(incog_chip("incog-off", "Off", false, self.store.clone())).child(incog_chip("incog-on", "On", true, self.store.clone())),
+        );
         let no_hero = self.store.read(cx).prefs().hide_cover_hero;
         let hero_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
             small_button(id, label, no_hero == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.hide_cover_hero = value)))
@@ -1010,7 +1019,11 @@ impl Render for Settings {
         let sections: Vec<gpui::Div> = match self.page {
             0 => {
                 let paged = [Some(reading), paged_mode.then_some(page_layout), (paged_mode && double).then_some(page_offset), Some(page_spacing)];
-                vec![section("Pages", "", many(paged.into_iter().flatten().collect())), section("Screen", "", one(fullscreen))]
+                vec![
+                    section("Pages", "", many(paged.into_iter().flatten().collect())),
+                    section("Screen", "", one(fullscreen)),
+                    section("Privacy", "", one(incognito)),
+                ]
             }
             1 => vec![
                 section("Series page", "", one(series_page)),

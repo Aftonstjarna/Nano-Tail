@@ -906,6 +906,7 @@ mod tests {
             solver_url: "http://solver".into(),
             page_cache_mb: Some(512),
             prefs: Prefs {
+                incognito: false,
                 host_heap_mb: Some(2048),
                 vertical_reader: true,
                 right_to_left: true,
