@@ -51,6 +51,8 @@ pub struct Catalog {
     list: ListState,
     /// The list caches row heights, so re-measure after a zoom change.
     zoom_seen: f32,
+    /// The average row, a guess for rows not drawn yet
+    tall: gpui::Pixels,
     items: Vec<Item>,
     installed: Vec<Ext>,
     available: Vec<Ext>,
@@ -125,6 +127,7 @@ impl Catalog {
             icon_input,
             icons: Covers::default(),
             zoom_seen: 0.,
+            tall: gpui::px(0.),
             list: ListState::new(0, ListAlignment::Top, u(600.)),
             items: vec![],
             installed: vec![],
@@ -830,9 +833,24 @@ impl Render for Catalog {
             }
             items.extend((0..self.available.len().div_ceil(self.cols)).map(Item::Row));
         }
+        use crate::scrollbar::line;
+        let card = (line(14.) + line(12.) + u(2.)).max(u(40.)) + u(24. + GAP) + gpui::px(2.);
+        let tall = {
+            let all = items.iter().fold(gpui::px(0.), |sum, i| {
+                sum + match i {
+                    Item::Label(_) => u(64.),
+                    Item::Installed(_) => u(72.) + gpui::px(1.),
+                    _ => card,
+                }
+            });
+            all / items.len() as f32
+        };
         if items.len() != self.list.item_count() {
-            self.list.reset_with_uniform_height(items.len(), u(80.));
+            self.list.reset_with_uniform_height(items.len(), tall);
+        } else if (tall - self.tall).abs() > gpui::px(1.) {
+            crate::scrollbar::guess_rows(&self.list, 0, tall);
         }
+        self.tall = tall;
         self.items = items;
         let this = cx.entity();
         let on_repos = self.tabs.selected == 1;
@@ -882,7 +900,7 @@ impl Render for Catalog {
                         .flex_1()
                         .min_h_0()
                         .child(list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
-                        .child(crate::scrollbar(self.list.clone())),
+                        .child(crate::scrollbar((self.list.clone(), tall))),
                 )
                 .into_any_element()
         };

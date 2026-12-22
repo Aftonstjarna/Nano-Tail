@@ -89,6 +89,8 @@ pub struct MangaView {
     list: ListState,
     /// The list caches row heights, so re-measure after a zoom change.
     zoom_seen: f32,
+    /// The average row, a guess for rows not drawn yet
+    tall: gpui::Pixels,
     items: Vec<Item>,
     status: SharedString,
     updating: bool,
@@ -214,6 +216,7 @@ impl MangaView {
             rows: vec![],
             search,
             zoom_seen: 0.,
+            tall: gpui::px(0.),
             list: ListState::new(0, ListAlignment::Top, u(800.)),
             items: vec![],
             read: vec![],
@@ -770,6 +773,15 @@ impl MangaView {
             None if self.is_downloaded(i) => Some(gpui::svg().path("icons/downloaded.svg").flex_none().size(u(13.)).text_color(rgb(FAINT)).into_any_element()),
             None => None,
         }
+    }
+
+    /// How tall a chapter row is, on average
+    fn row_height(&self) -> gpui::Pixels {
+        use crate::scrollbar::line;
+        let share = |n: usize| n as f32 / self.rows.len().max(1) as f32;
+        let named = self.rows.iter().filter(|&&i| self.visible[i]["scanlator"].as_str().is_some_and(|s| !s.is_empty())).count();
+        let partial = self.rows.iter().filter(|&&i| !self.read[i] && self.partial[i].is_some_and(|p| p.partial())).count();
+        u(18.) + gpui::px(1.) + line(14.) + line(12.) * share(named) + (line(11.) + u(2.)) * share(partial)
     }
 
     fn row_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1611,15 +1623,19 @@ impl Render for MangaView {
             items.push(Item::Empty);
         }
         items.extend((0..self.rows.len()).map(Item::Row));
+        // The scrollbar goes by this for rows not drawn yet
+        let tall = self.row_height();
         let old = self.list.item_count();
         if old == 0 {
-            self.list.reset_with_uniform_height(items.len(), u(56.));
+            self.list.reset_with_uniform_height(items.len(), tall);
         } else if items.len() != old {
             // Only the rows changed, so keep the scroll position.
             self.list.splice(3..old, items.len() - 3);
-            // A guess for rows not drawn yet, so the scrollbar knows how long the list is
-            self.list.clone().with_uniform_item_height(u(56.));
+            self.list.clone().with_uniform_item_height(tall);
+        } else if (tall - self.tall).abs() > gpui::px(1.) {
+            crate::scrollbar::guess_rows(&self.list, 3, tall);
         }
+        self.tall = tall;
         self.list.remeasure_items(0..3.min(items.len()));
         self.items = items;
         let this = cx.entity();
@@ -1630,7 +1646,7 @@ impl Render for MangaView {
             .size_full()
             .pb(u(24.))
             .child(list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
-            .child(scrollbar(self.list.clone()))
+            .child(scrollbar((self.list.clone(), tall)))
             .children(menu)
             .children(self.tracking.clone())
             .children(big_cover)

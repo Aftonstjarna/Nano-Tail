@@ -16,6 +16,8 @@ use crate::{TEXT, theme, u};
 
 /// Anything that scrolls up and down and can say how far
 pub(crate) trait Scrolls: Clone + 'static {
+    /// Runs before the others
+    fn ready(&self) {}
     /// The box on screen that scrolls
     fn view(&self) -> Bounds<Pixels>;
     /// The furthest it can go
@@ -56,22 +58,29 @@ impl Scrolls for UniformListScrollHandle {
     }
 }
 
-impl Scrolls for ListState {
+/// A list, and a guess for rows it hasn't drawn
+impl Scrolls for (ListState, Pixels) {
+    fn ready(&self) {
+        // GPUI forgets the guesses on a new width
+        if self.0.is_scrolled_to_end().is_none() {
+            self.0.clone().with_uniform_item_height(self.1);
+        }
+    }
     fn view(&self) -> Bounds<Pixels> {
-        self.viewport_bounds()
+        self.0.viewport_bounds()
     }
     fn max(&self) -> Pixels {
-        self.max_offset_for_scrollbar().y
+        self.0.max_offset_for_scrollbar().y
     }
     fn at(&self) -> Pixels {
-        -self.scroll_px_offset_for_scrollbar().y
+        -self.0.scroll_px_offset_for_scrollbar().y
     }
     fn go(&self, y: Pixels) {
-        self.set_offset_from_scrollbar(point(px(0.), -y));
+        self.0.set_offset_from_scrollbar(point(px(0.), -y));
     }
     // Holds the list's height still, so rows measured mid-drag don't move the thumb
     fn held(&self, on: bool) {
-        if on { self.scrollbar_drag_started() } else { self.scrollbar_drag_ended() }
+        if on { self.0.scrollbar_drag_started() } else { self.0.scrollbar_drag_ended() }
     }
 }
 
@@ -97,6 +106,24 @@ fn thumb(track: Pixels, view: Pixels, max: Pixels, at: Pixels, least: Pixels) ->
     (len, (track - len) * (at / max).clamp(0., 1.))
 }
 
+/// Height of a line of text, rounded as GPUI does
+pub(crate) fn line(size: f32) -> Pixels {
+    (u(size) * 1.618034).round()
+}
+
+/// Guesses rows from `from` on, keeping your place
+pub(crate) fn guess_rows(list: &ListState, from: usize, tall: Pixels) {
+    let (count, top) = (list.item_count(), list.logical_scroll_top());
+    if from >= count {
+        return;
+    }
+    list.splice(from..count, count - from);
+    list.clone().with_uniform_item_height(tall);
+    if top.item_ix >= from {
+        list.scroll_to(top);
+    }
+}
+
 /// Goes after the thing it scrolls, and shows only when there is more to see
 #[track_caller]
 pub(crate) fn scrollbar(scroll: impl Scrolls) -> impl IntoElement {
@@ -112,6 +139,7 @@ pub(crate) fn scrollbar_beside(scroll: impl Scrolls) -> impl IntoElement {
 fn bar(scroll: impl Scrolls, beside: bool, name: &'static Location<'static>) -> impl IntoElement {
     canvas(
         move |_, window, _| {
+            scroll.ready();
             let (view, max) = (scroll.view(), scroll.max());
             (max > px(0.)).then(|| {
                 let (left, wide) = if beside { (view.right(), u(10.)) } else { (view.right() - u(12.), u(12.)) };

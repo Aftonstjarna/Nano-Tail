@@ -108,6 +108,8 @@ pub struct Library {
     list: ListState,
     /// The list caches row heights, so re-measure after a zoom change.
     zoom_seen: f32,
+    /// The average row, a guess for rows not drawn yet
+    tall: Pixels,
     items: Vec<Item>,
     cols: usize,
     card_w: f32,
@@ -309,6 +311,7 @@ impl Library {
             cache,
             covers: Covers::default(),
             zoom_seen: 0.,
+            tall: gpui::px(0.),
             list: ListState::new(0, ListAlignment::Top, u(800.)),
             items: vec![],
             cols: 1,
@@ -1229,7 +1232,23 @@ impl Render for Library {
         }
         let keep = items.iter().position(|i| matches!(i, Item::Controls)).map_or(0, |c| c + 1);
         // A guess for rows not drawn yet, so the scrollbar knows how long the list is
-        let tall = u(if self.updates_page || self.as_list { 72. } else { self.card_w * CARD_H / CARD_W + 72. });
+        let tall = {
+            use crate::scrollbar::line;
+            if self.updates_page {
+                let days = items.iter().filter(|i| matches!(i, Item::Day(_))).count() as f32;
+                let rows: Vec<usize> = items.iter().filter_map(|i| if let Item::Drops(a, b) = i { Some((*a..*b).map(|d| self.drops[d].chapters.len()).max().unwrap_or(0)) } else { None }).collect();
+                let row = |n: usize| {
+                    let text = line(14.) + (line(13.5) + u(5.)) * n.min(3) as f32 + if n > 3 { line(12.5) + u(5.) } else { gpui::px(0.) };
+                    text.max(u(74.)) + u(36.) + gpui::px(2.)
+                };
+                let all = rows.iter().fold((u(38.) + line(11.)) * days, |sum, &n| sum + row(n));
+                all / (days + rows.len() as f32).max(1.)
+            } else if self.as_list {
+                u(72.) + gpui::px(1.)
+            } else {
+                u(self.card_w * CARD_H / CARD_W + 24. + 16. - 5.) + line(13.5) + line(12.)
+            }
+        };
         if self.page_seen != self.updates_page {
             self.page_seen = self.updates_page;
             self.list.reset_with_uniform_height(items.len(), tall);
@@ -1262,12 +1281,16 @@ impl Render for Library {
                 self.list.scroll_to(gpui::ListOffset { item_ix, offset_in_item: top.offset_in_item });
             }
         }
+        if (tall - self.tall).abs() > gpui::px(1.) {
+            crate::scrollbar::guess_rows(&self.list, keep, tall);
+        }
+        self.tall = tall;
         self.items = items;
 
         let this = cx.entity();
         div().size_full().pb(u(24.)).child(
             list(self.list.clone(), move |ix, _window, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full(),
-        ).child(crate::scrollbar(self.list.clone()))
+        ).child(crate::scrollbar((self.list.clone(), tall)))
     }
 }
 
