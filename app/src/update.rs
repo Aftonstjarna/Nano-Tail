@@ -1,7 +1,7 @@
 //! Looks for a newer Nano release on GitHub and shows a banner linking to it.
 
 use crate::store::{Store, now_ms};
-use crate::{ACCENT, ACCENT_TEXT, FAINT, LINE, MUTED, SURFACE, TEXT, u};
+use crate::{ACCENT, ACCENT_TEXT, BG, FAINT, LINE, MUTED, SURFACE, TEXT, fonts, pill, titlebar, u};
 use gpui::{
     AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
     StatefulInteractiveElement, Styled, Subscription, Window, div, px, rgb,
@@ -173,6 +173,36 @@ impl Render for Banner {
                     .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.dismissed_update = version.clone()))),
             )
             .into_any_element()
+    }
+}
+
+/// Stands in for the whole app when a newer Nano wrote the library.
+pub struct TooOld;
+
+impl Render for TooOld {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        window.set_rem_size(u(16.));
+        let page = div()
+            .size_full()
+            .p(u(32.))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(u(16.))
+            .bg(rgb(BG))
+            .text_color(rgb(TEXT))
+            .font_family(fonts::sans())
+            .text_size(u(14.))
+            .child(div().font_family(fonts::display()).font_weight(FontWeight::EXTRA_BOLD).text_size(u(28.)).child("UPDATE NANO TO OPEN YOUR LIBRARY"))
+            .child(div().text_color(rgb(MUTED)).child("A newer version of Nano has used this library, and this one can't read it. Nothing in it was changed."))
+            .child(
+                div()
+                    .flex()
+                    .gap(u(12.))
+                    .child(pill("too-old-update", "Get the update", true).on_click(|_, _, cx| cx.open_url(&format!("{RELEASES}releases/latest"))))
+                    .child(pill("too-old-quit", "Quit", false).on_click(|_, _, cx| cx.quit())),
+            );
+        titlebar::wrap(page, window)
     }
 }
 

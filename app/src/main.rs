@@ -973,12 +973,44 @@ fn webkit_flags() {
     }
 }
 
+fn ask_to_update() {
+    gpui_platform::application().with_assets(Assets).run(|cx: &mut App| {
+        load_fonts(cx);
+        cx.bind_keys([gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" }, Quit, None)]);
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        let (titlebar, decorations) = titlebar::options();
+        let opened = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(520.), px(300.)), cx))),
+                titlebar: Some(titlebar),
+                window_decorations: decorations,
+                app_id: Some("app.nano.Reader".into()),
+                ..Default::default()
+            },
+            |_, cx| cx.new(|_| update::TooOld),
+        );
+        cx.spawn(async move |cx| {
+            if let Err(e) = opened.await {
+                eprintln!("open window: {e}");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
+        cx.activate(true);
+    });
+}
+
 fn main() {
     #[cfg(target_os = "linux")]
     webkit_flags();
     portable::check();
     let data_dir = data_dir();
     std::fs::create_dir_all(&data_dir).expect("create data dir");
+    // Before anything here is opened or written.
+    if Store::too_new(&data_dir.join("library.json")) {
+        return ask_to_update();
+    }
     covers::set_cache_dir(data_dir.join("covers"));
     cache_db::open(&data_dir.join("cache.db"));
     page_cache::set_dir(data_dir.join("pages"));
