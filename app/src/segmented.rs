@@ -1,10 +1,10 @@
 //! A row of options where the highlight slides to the one you pick. Its owner keeps it and draws it.
 
-use crate::{BG, LINE, MUTED, TEXT, u};
+use crate::{LINE, MUTED, TEXT, u};
+use crate::theme::rgb;
 use gpui::{
     Animation, AnimationExt, App, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, rgb,
-};
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -60,7 +60,7 @@ impl Segmented {
         let indicator = measured.then(|| {
             let to = spots[self.selected.min(spots.len() - 1)];
             let from = origin.unwrap_or(to);
-            div().absolute().top_0().bottom_0().rounded(u(16.)).bg(rgb(TEXT)).with_animation(
+            div().absolute().top_0().bottom_0().rounded(u(16.)).bg(rgb(crate::theme::SEL)).with_animation(
                 SharedString::from(format!("{id}-slide-{}", self.moves)),
                 Animation::new(MOVE).with_easing(gpui::ease_out_quint()),
                 move |d, t| d.left(px(from.0 + (to.0 - from.0) * t)).w(px(from.1 + (to.1 - from.1) * t)),
@@ -87,7 +87,7 @@ impl Segmented {
                 .cursor_pointer()
                 .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
                 // Until the first layout is measured, the chosen option paints its own highlight.
-                .when(on && !measured, |d| d.bg(rgb(TEXT)).text_color(rgb(BG)))
+                .when(on && !measured, |d| d.bg(rgb(crate::theme::SEL)).text_color(rgb(crate::theme::ON_SEL)))
                 .when(!on, |d| d.text_color(rgb(MUTED)).hover(|s| s.text_color(rgb(TEXT))))
                 .child(label.clone())
                 .when(!on, |d| d.on_click(move |_, window, cx| on_pick(&i, window, cx)));
@@ -96,7 +96,7 @@ impl Segmented {
                     .with_animation(SharedString::from(format!("{id}-label-{i}-{}", self.moves)), Animation::new(MOVE).with_easing(gpui::ease_out_quint()), move |d, t| {
                         let (left, width) = slide(t);
                         let middle = x + w / 2.;
-                        if middle > left && middle < left + width { d.text_color(rgb(BG)) } else { d.text_color(rgb(if on { TEXT } else { MUTED })) }
+                        if middle > left && middle < left + width { d.text_color(rgb(crate::theme::ON_SEL)) } else { d.text_color(rgb(if on { TEXT } else { MUTED })) }
                     })
                     .into_any_element(),
                 _ => item.into_any_element(),

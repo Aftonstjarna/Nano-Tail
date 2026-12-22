@@ -35,6 +35,7 @@ mod sidebar;
 mod solver;
 mod store;
 mod sync;
+mod theme;
 mod titlebar;
 mod track;
 mod tracking;
@@ -51,12 +52,13 @@ use store::Store;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, AsyncApp, Bounds, Context, Entity, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder, px, rgb, size,
+    Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder, px, size,
 };
 use host::{Host, HostError};
 use images::ImageCache;
 use manga::{MangaEvent, MangaView};
 use reader::{Reader, ReaderEvent};
+use theme::rgb;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -67,20 +69,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-pub const BG: u32 = 0x0D0C0B;
-/// The side panel a series opens in.
-pub const PANEL_BG: u32 = 0x11100E;
-pub const SURFACE: u32 = 0x1A1816;
-pub const HOVER: u32 = 0x24211D;
-pub const BORDER: u32 = 0x24211D;
-pub const RULE: u32 = 0x1E1B18;
-pub const LINE: u32 = 0x3A352F;
-pub const TEXT: u32 = 0xEDE6D8;
-pub const BODY: u32 = 0xC9C1B3;
-pub const MUTED: u32 = 0xA39C90;
-pub const FAINT: u32 = 0x857E73;
-pub const ACCENT: u32 = 0xFF4A2B;
-pub const ACCENT_TEXT: u32 = 0xFF6A4D;
+pub use theme::{ACCENT, ACCENT_TEXT, BG, BODY, BORDER, FAINT, HOVER, LINE, MUTED, PANEL_BG, RULE, SURFACE, TEXT};
 
 /// UI zoom. Every UI size goes through `u`. Reader pages use real pixels and don't zoom.
 static ZOOM: AtomicU32 = AtomicU32::new(1f32.to_bits());
@@ -209,7 +198,7 @@ pub fn pill(id: &'static str, label: impl Into<SharedString>, primary: bool) -> 
         .cursor_pointer()
         .child(label.into());
     if primary {
-        d.bg(rgb(ACCENT)).text_color(rgb(BG)).font_weight(FontWeight::SEMIBOLD).hover(|s| s.bg(rgb(ACCENT_TEXT)))
+        d.bg(rgb(ACCENT)).text_color(rgb(theme::ON_ACCENT)).font_weight(FontWeight::SEMIBOLD).hover(|s| s.bg(rgb(ACCENT_TEXT)))
     } else {
         d.border_1().border_color(rgb(LINE)).hover(|s| s.bg(rgb(HOVER)))
     }
@@ -248,7 +237,7 @@ pub(crate) fn remove_history_button(
         .justify_center()
         .cursor_pointer()
         // Over a cover it needs its own backing to show on bright art
-        .when(overlay, |d| d.absolute().top(u(6.)).right(u(6.)).size(u(26.)).rounded(u(13.)).bg(gpui::rgba((BG << 8) | 0xC8)).hover(|s| s.bg(rgb(BG))))
+        .when(overlay, |d| d.absolute().top(u(6.)).right(u(6.)).size(u(26.)).rounded(u(13.)).bg(theme::alpha(theme::SHADE, 0xC8)).hover(|s| s.bg(rgb(theme::SHADE))))
         .invisible()
         .group_hover(group, |s| s.visible())
         .tooltip(|_, cx| cx.new(|_| Tip("Remove from history".into())).into())
@@ -257,8 +246,8 @@ pub(crate) fn remove_history_button(
                 .path("icons/win-close.svg")
                 .flex_none()
                 .size(u(12.))
-                .text_color(rgb(if overlay { TEXT } else { MUTED }))
-                .group_hover("rm-btn", |s| s.size(u(15.)).text_color(rgb(TEXT))),
+                .text_color(rgb(if overlay { theme::ON_SHADE } else { MUTED }))
+                .group_hover("rm-btn", move |s| s.size(u(15.)).text_color(rgb(if overlay { theme::ON_SHADE } else { TEXT }))),
         )
 }
 

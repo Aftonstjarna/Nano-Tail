@@ -1,8 +1,9 @@
 use crate::{BG, HOVER, LINE, MUTED, RULE, TEXT};
+use crate::theme::rgb;
 use gpui::{
     AnyElement, Bounds, BoxShadow, CursorStyle, Decorations, Div, HitboxBehavior, Hsla, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Pixels, Point, ResizeEdge, Size, Stateful, StatefulInteractiveElement, Styled, Tiling, TitlebarOptions, Window,
-    WindowControlArea, WindowDecorations, canvas, div, point, prelude::FluentBuilder, px, rgb, size, transparent_black,
+    WindowControlArea, WindowDecorations, canvas, div, point, prelude::FluentBuilder, px, size, transparent_black,
 };
 
 const BAR: f32 = 32.;

@@ -2,11 +2,12 @@
 
 use crate::u;
 use crate::{ACCENT, FAINT, LINE, TEXT};
+use crate::theme::rgb;
 use gpui::{
     App, Bounds, ClickEvent, Context, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
     GlobalElementId, Hsla, InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels, Point, Render, ShapedLine, SharedString, StatefulInteractiveElement,
-    Style, Styled, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, point, px, relative, rgb, size,
+    Style, Styled, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, point, px, relative, size,
 };
 use std::ops::Range;
 use std::time::Duration;
@@ -929,8 +930,8 @@ impl Render for TextInput {
             .px(u(if self.compact { 12. } else { 16. }))
             .rounded(u(if self.compact { 15. } else { 20. }))
             .border_1()
-            .border_color(rgb(if focused { 0x5A544B } else { LINE }))
-            .bg(rgb(0x141210))
+            .border_color(rgb(if focused { crate::theme::FIELD_FOCUS } else { LINE }))
+            .bg(rgb(crate::theme::FIELD))
             .flex()
             .items_center()
             .gap_2()

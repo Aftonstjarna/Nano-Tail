@@ -3,10 +3,10 @@
 use crate::input::{TextInput, ime_hook};
 use crate::{BODY, FAINT, HOVER, LINE, MUTED, SURFACE, TEXT, u};
 use gpui::prelude::FluentBuilder;
+use crate::theme::rgb;
 use gpui::{
     Animation, AnimationExt, AppContext, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, ScrollDelta,
-    ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, deferred, div, ease_out_quint, rgb,
-};
+    ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, deferred, div, ease_out_quint, };
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -305,7 +305,7 @@ impl Render for Dial {
             .items_center()
             .gap(u(8.))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(SURFACE)))
+            .hover(|s| s.bg(rgb(crate::theme::ROW)))
             .when(matches!(self.phase, Phase::Open), |d| d.bg(rgb(SURFACE)))
             .child(div().relative().min_w_0().truncate().text_size(u(13.)).text_color(rgb(BODY)).when(flying, |d| d.opacity(0.)).child(label).child(measure(self.label_w.clone())))
             .child(gpui::svg().path("icons/chevron.svg").flex_none().size(u(13.)).text_color(rgb(MUTED)).with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2))))

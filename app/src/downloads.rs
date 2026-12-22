@@ -471,8 +471,9 @@ async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncA
 
 impl gpui::Render for Downloads {
     fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
-        use crate::{ACCENT, ACCENT_TEXT, FAINT, LINE, MUTED, RULE, heading, u};
-        use gpui::{InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, relative, rgb};
+        use crate::theme::rgb;
+        use crate::{FAINT, LINE, MUTED, RULE, heading, u};
+        use gpui::{InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, relative};
         let failed = self.states.values().filter(|s| matches!(s, State::Failed(_))).count();
         let note = match (self.queue.len(), failed) {
             (0, _) => "nothing queued".to_string(),
@@ -488,7 +489,7 @@ impl gpui::Render for Downloads {
             let (text, fraction, color) = match &state {
                 State::Queued => ("Waiting".to_string(), 0., FAINT),
                 State::Running(d, n) => (format!("{d} of {n} pages"), *d as f32 / (*n).max(1) as f32, MUTED),
-                State::Failed(e) => (e.clone(), 0., ACCENT_TEXT),
+                State::Failed(e) => (e.clone(), 0., crate::theme::BAD),
             };
             div()
                 .py(u(12.))
@@ -505,7 +506,7 @@ impl gpui::Render for Downloads {
                         .flex_col()
                         .gap(u(6.))
                         .child(div().flex().items_baseline().gap_3().child(div().flex_none().font_weight(gpui::FontWeight::SEMIBOLD).child(job.title.clone())).child(div().min_w_0().truncate().text_color(rgb(MUTED)).child(job.chapter["name"].as_str().unwrap_or("Chapter").to_string())))
-                        .child(div().h(u(3.)).rounded(u(2.)).bg(rgb(LINE)).child(div().h_full().rounded(u(2.)).w(relative(fraction)).bg(rgb(ACCENT))))
+                        .child(div().h(u(3.)).rounded(u(2.)).bg(rgb(crate::theme::TRACK)).child(div().h_full().rounded(u(2.)).w(relative(fraction)).bg(rgb(crate::theme::BAR))))
                         .child(div().truncate().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(color)).child(text)),
                 )
                 .child(button("cancel", "Cancel").id(("cancel", i)).on_click(cx.listener(move |this, _, _, cx| this.cancel(&url, cx))))

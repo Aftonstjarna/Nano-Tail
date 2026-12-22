@@ -7,10 +7,10 @@ use crate::input::{InputEvent, TextInput};
 use crate::registry::Registry;
 use crate::store::{Progress, Series, Store};
 use crate::{FAINT, LINE, MUTED, RULE, Source, TEXT, heading, u};
+use crate::theme::rgb;
 use gpui::{
     AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder, rgb,
-};
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder, };
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -257,7 +257,7 @@ impl Render for Migrate {
                                 .p(u(4.))
                                 .rounded(u(6.))
                                 .border_2()
-                                .border_color(rgb(if on { TEXT } else { 0x0D0C0B }))
+                                .border_color(rgb(if on { TEXT } else { crate::BG }))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.picked = Some((t, r));
                                     cx.notify();

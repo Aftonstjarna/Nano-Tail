@@ -4,12 +4,12 @@ use crate::browse::OpenManga;
 use crate::library::Resume;
 use crate::saved::OpenSaved;
 use crate::store::{Series, Store, now_ms};
-use crate::{ACCENT, ACCENT_TEXT, LINE, MUTED, SURFACE, Source, u};
+use crate::{ACCENT, LINE, MUTED, SURFACE, Source, u};
+use crate::theme::rgb;
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Entity, EventEmitter, Global, InteractiveElement, IntoElement,
     MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollHandle, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, prelude::FluentBuilder, px, rgb,
-};
+    Subscription, Window, div, prelude::FluentBuilder, px, };
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -300,7 +300,7 @@ impl SeriesMenu {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .when(on, |d| d.bg(rgb(ACCENT)).border_color(rgb(ACCENT)).child(crate::check(12., crate::BG)))
+                            .when(on, |d| d.bg(rgb(ACCENT)).border_color(rgb(ACCENT)).child(crate::check(12., crate::theme::ON_ACCENT)))
                             .when(!on, |d| d.border_color(rgb(LINE))),
                     )
                     .child(div().flex_1().min_w_0().truncate().child(c.name))
@@ -362,9 +362,9 @@ impl SeriesMenu {
             .when(!on_disk.is_empty(), |d| {
                 d.child(rule())
                     .when(!read_on_disk.is_empty(), |d| {
-                        d.child(item("delete-read", "Delete read chapters").text_color(rgb(ACCENT_TEXT)).on_click(cx.listener(move |this, _, _, cx| this.delete(&read_on_disk, cx))))
+                        d.child(item("delete-read", "Delete read chapters").text_color(rgb(crate::theme::BAD)).on_click(cx.listener(move |this, _, _, cx| this.delete(&read_on_disk, cx))))
                     })
-                    .child(item("delete-all", if confirm { "Click again to delete all" } else { "Delete all chapters" }).text_color(rgb(ACCENT_TEXT)).when(confirm, |d| d.bg(rgb(crate::HOVER))).on_click(cx.listener(move |this, _, _, cx| {
+                    .child(item("delete-all", if confirm { "Click again to delete all" } else { "Delete all chapters" }).text_color(rgb(crate::theme::BAD)).when(confirm, |d| d.bg(rgb(crate::HOVER))).on_click(cx.listener(move |this, _, _, cx| {
                         if this.confirm_delete {
                             this.delete(&on_disk, cx);
                         } else {
@@ -383,7 +383,7 @@ impl SeriesMenu {
             })
             .map(|d| {
                 if in_library {
-                    d.child(item("remove", "Remove from library").text_color(rgb(ACCENT_TEXT)).on_click(cx.listener(|this, _, _, cx| {
+                    d.child(item("remove", "Remove from library").text_color(rgb(crate::theme::BAD)).on_click(cx.listener(|this, _, _, cx| {
                         let Some((t, _)) = this.open.take() else { return };
                         this.store.update(cx, |store, cx| store.remove_from_library(&t.source.id, t.url(), cx));
                         crate::sync::run(this.store.clone(), cx);

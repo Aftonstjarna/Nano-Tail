@@ -9,11 +9,11 @@ use crate::registry::Registry;
 use crate::segmented::Segmented;
 use crate::store::Store;
 use crate::{ACCENT, ACCENT_TEXT, BG, FAINT, HOVER, LINE, MUTED, RULE, SURFACE, TEXT, heading};
+use crate::theme::rgb;
 use gpui::{
     AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState,
     ObjectFit, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription,
-    Window, div, img, list, prelude::FluentBuilder, rgb,
-};
+    Window, div, img, list, prelude::FluentBuilder, };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -306,7 +306,7 @@ impl Catalog {
                         .flex()
                         .flex_col()
                         .gap(u(12.))
-                        .child(div().text_size(u(13.)).text_color(rgb(ACCENT_TEXT)).child(if one {
+                        .child(div().text_size(u(13.)).text_color(rgb(crate::theme::BAD)).child(if one {
                             "This jar didn't come from a repo you added. Only install it if you built it or trust whoever did, since it runs with full access to your computer."
                         } else {
                             "These jars didn't come from a repo you added. Only install them if you built them or trust whoever did, since they run with full access to your computer."
@@ -355,7 +355,7 @@ impl Catalog {
                             div().min_w_0().truncate().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(FAINT)).child(repo.url.trim_end_matches("/index.json").to_string()),
                         ))
                         .child(div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child(format!("signed by {}…", &repo.key[..16])))
-                        .children(error.map(|e| div().text_size(u(13.)).text_color(rgb(ACCENT_TEXT)).child(e))),
+                        .children(error.map(|e| div().text_size(u(13.)).text_color(rgb(crate::theme::BAD)).child(e))),
                 )
                 .child(small_button(SharedString::from(format!("rm-repo-{url}")), "Remove", false).on_click(cx.listener(move |this, _, _, cx| {
                     let url = url.clone();
@@ -382,7 +382,7 @@ impl Catalog {
                     })
                     .child(small_button("pick-jar", "Install from file…", false).on_click(cx.listener(|this, _, _, cx| this.pick_jar(cx)))),
             )
-            .child(div().pt(u(8.)).text_size(u(13.)).text_color(rgb(if self.repo_error.is_some() { ACCENT_TEXT } else { FAINT })).child(
+            .child(div().pt(u(8.)).text_size(u(13.)).text_color(rgb(if self.repo_error.is_some() { crate::theme::BAD } else { FAINT })).child(
                 self.repo_error.clone().unwrap_or_else(|| "The same repo addresses Mihon uses. Nano only installs extensions signed with the key a repo had when you added it.".into()),
             ))
             .child(div().mt(u(20.)).flex().flex_col().border_t_1().border_color(rgb(RULE)).children(rows))
@@ -564,7 +564,7 @@ impl Catalog {
                                             .child(if multi { format!("v{have}") } else { format!("{} · v{have}", e.langs.join(" ")) }),
                                     ),
                             )
-                            .children(error.map(|err| div().text_size(u(13.)).text_color(rgb(ACCENT_TEXT)).child(err))),
+                            .children(error.map(|err| div().text_size(u(13.)).text_color(rgb(crate::theme::BAD)).child(err))),
                     )
                     .children(update)
                     .child(pin)
@@ -706,7 +706,7 @@ pub fn chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: 
         .font_family(crate::fonts::mono())
         .text_size(u(12.))
         .cursor_pointer()
-        .when(on, |d| d.bg(rgb(TEXT)).border_color(rgb(TEXT)).text_color(rgb(BG)))
+        .when(on, |d| d.bg(rgb(crate::theme::SEL)).border_color(rgb(crate::theme::SEL)).text_color(rgb(crate::theme::ON_SEL)))
         .when(!on, |d| d.border_color(rgb(LINE)).text_color(rgb(MUTED)).hover(|s| s.bg(rgb(HOVER))))
         .child(label.into())
 }

@@ -2,9 +2,10 @@
 
 use std::cell::Cell;
 
+use crate::theme::rgb;
 use gpui::{
     Bounds, Corners, DispatchPhase, HitboxBehavior, Hsla, IntoElement, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, ScrollHandle, Styled, UniformListScrollHandle, canvas, fill, point, px, rgb, size,
+    Pixels, ScrollHandle, Styled, UniformListScrollHandle, canvas, fill, point, px, size,
 };
 
 use crate::{FAINT, u};

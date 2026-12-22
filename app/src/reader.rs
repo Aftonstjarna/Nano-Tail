@@ -5,11 +5,12 @@ use crate::images::{self, ImageCache, Picture, picture_size};
 use crate::page_cache;
 use crate::store::{Progress, Store, now_ms};
 use crate::{BG, BODY, HOVER, LINE, MUTED, SURFACE, Source, TEXT, drop_images, pill};
+use crate::theme::rgb;
 use gpui::{
     Animation, AnimationExt, AnyElement, Bounds, Context, DispatchPhase, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
     KeyDownEvent, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Pixels, Point, Render, ScrollEvent, ScrollStrategy, SharedString, Size, StatefulInteractiveElement, Styled,
-    UniformListScrollHandle, Window, canvas, div, img, list, point, prelude::FluentBuilder, px, relative, rgb, rgba,
+    UniformListScrollHandle, Window, canvas, div, img, list, point, prelude::FluentBuilder, px, relative,
     uniform_list, LineCap, PathBuilder, PathStyle, StrokeOptions,
 };
 use serde_json::{Value, json};
@@ -1032,7 +1033,7 @@ impl Reader {
                 this.extend_chrome(cx)
             }
         });
-        let bar = div().id("scrubber").on_hover(hover).flex().p(pad).rounded(crate::u(20.)).bg(rgba(0x1A1816D0)).child(track);
+        let bar = div().id("scrubber").on_hover(hover).flex().p(pad).rounded(crate::u(20.)).bg(crate::theme::alpha(SURFACE, 0xD0)).child(track);
         if vertical {
             bar.absolute().right(crate::u(16.)).top(crate::u(72.) - pad).bottom(crate::u(112.) - pad).into_any_element()
         } else {
@@ -1256,7 +1257,7 @@ impl Reader {
                 .gap(crate::u(12.))
                 .when_some(self.next_failed.clone(), |d, err| {
                     let empty = self.next_empty && last_chapter >= 2;
-                    d.child(div().text_size(crate::u(12.)).text_color(rgb(crate::ACCENT_TEXT)).child(err))
+                    d.child(div().text_size(crate::u(12.)).text_color(rgb(crate::theme::BAD)).child(err))
                         .child(
                             div()
                                 .flex()
@@ -1468,7 +1469,7 @@ fn choice(id: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
         .text_size(crate::u(13.))
         .whitespace_nowrap()
         .cursor_pointer()
-        .when(on, |d| d.bg(rgb(TEXT)).text_color(rgb(BG)).font_weight(gpui::FontWeight::SEMIBOLD))
+        .when(on, |d| d.bg(rgb(crate::theme::SEL)).text_color(rgb(crate::theme::ON_SEL)).font_weight(gpui::FontWeight::SEMIBOLD))
         .when(!on, |d| d.text_color(rgb(BODY)).hover(|s| s.bg(rgb(HOVER))))
 }
 
@@ -1847,7 +1848,7 @@ impl Render for Reader {
                     .px(crate::u(10.))
                     .py(crate::u(5.))
                     .rounded(crate::u(7.))
-                    .bg(rgb(crate::sidebar::WASH))
+                    .bg(rgb(crate::theme::WASH))
                     .text_size(crate::u(12.))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(rgb(TEXT))
@@ -1962,7 +1963,7 @@ impl Render for Reader {
                                         .path("icons/chevron.svg")
                                         .flex_none()
                                         .size(crate::u(12.))
-                                        .text_color(rgb(if on { BG } else { TEXT }))
+                                        .text_color(rgb(if on { crate::theme::ON_SEL } else { TEXT }))
                                         .with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI))),
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -2006,7 +2007,7 @@ impl Render for Reader {
                             let on = self.menu == Some(Menu::Layout);
                             button("layout", on)
                                 .gap(crate::u(8.))
-                                .child(gpui::svg().path("icons/layout.svg").flex_none().size(crate::u(16.)).text_color(rgb(if on { BG } else { BODY })))
+                                .child(gpui::svg().path("icons/layout.svg").flex_none().size(crate::u(16.)).text_color(rgb(if on { crate::theme::ON_SEL } else { BODY })))
                                 .child("Layout")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();

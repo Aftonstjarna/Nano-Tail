@@ -6,11 +6,11 @@ use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput};
 use crate::store::{Store, Track};
 use crate::track::{self, Found};
-use crate::{ACCENT_TEXT, FAINT, LINE, MUTED, RULE, SURFACE, TEXT, u};
+use crate::{FAINT, LINE, MUTED, RULE, SURFACE, TEXT, u};
+use crate::theme::rgb;
 use gpui::{
     AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, rgb,
-};
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, };
 use std::collections::HashMap;
 
 pub struct Close;
@@ -474,8 +474,8 @@ impl Render for Tracking {
                     .overflow_y_scroll()
                     .px(u(24.))
                     .pb(u(24.))
-                    .when(!self.status.is_empty(), |d| d.child(div().py(u(8.)).text_size(u(13.)).text_color(rgb(ACCENT_TEXT)).child(self.status.clone())))
-                    .when_some(error, |d, e| d.child(div().py(u(8.)).text_size(u(13.)).text_color(rgb(ACCENT_TEXT)).child(e)))
+                    .when(!self.status.is_empty(), |d| d.child(div().py(u(8.)).text_size(u(13.)).text_color(rgb(crate::theme::BAD)).child(self.status.clone())))
+                    .when_some(error, |d, e| d.child(div().py(u(8.)).text_size(u(13.)).text_color(rgb(crate::theme::BAD)).child(e)))
                     .children(sections)
                     .child(div().pt(u(14.)).text_size(u(12.)).text_color(rgb(FAINT)).child(
                         "Chapters you read here update your list there. Tracking syncs with your phone through SyncYomi.",

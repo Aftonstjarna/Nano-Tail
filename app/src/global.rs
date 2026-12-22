@@ -7,11 +7,11 @@ use crate::input::{InputEvent, TextInput};
 use crate::registry::Registry;
 use crate::store::Store;
 use crate::{FAINT, MUTED, Source, TEXT, heading, u};
+use crate::theme::rgb;
 use gpui::{
     ScrollHandle,
     AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder, rgb,
-};
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder, };
 use std::collections::HashMap;
 use serde_json::{Value, json};
 
@@ -107,7 +107,7 @@ impl GlobalSearch {
         let label = if source.lang.is_empty() || source.lang == "en" { source.name.clone() } else { format!("{} · {}", source.name, source.lang) };
         let body: AnyElement = match &self.rows[i].1 {
             Results::Loading => div().h(u(CARD * CARD_H / CARD_W)).flex().items_center().text_color(rgb(FAINT)).child("Searching…").into_any_element(),
-            Results::Failed(e) => div().text_size(u(13.)).text_color(rgb(crate::ACCENT_TEXT)).child(e.clone()).into_any_element(),
+            Results::Failed(e) => div().text_size(u(13.)).text_color(rgb(crate::theme::BAD)).child(e.clone()).into_any_element(),
             Results::Found(list) if list.is_empty() => div().text_size(u(13.)).text_color(rgb(FAINT)).child("Nothing found").into_any_element(),
             Results::Found(list) => {
                 let list = list.clone();

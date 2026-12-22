@@ -6,10 +6,11 @@ use crate::images::ImageCache;
 use crate::registry::Registry;
 use crate::store::Store;
 use crate::{FAINT, MUTED, Source, heading, u};
+use crate::theme::rgb;
 use gpui::{
     UniformListScrollHandle,
     AnyElement, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, rgb, uniform_list,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, uniform_list,
 };
 use serde_json::{Value, json};
 use std::ops::Range;

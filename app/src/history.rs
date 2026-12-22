@@ -8,11 +8,12 @@ use crate::library::Resume;
 use crate::registry::Registry;
 use crate::store::{Series, Store, ago, now_ms};
 use crate::{FAINT, MUTED, heading};
+use crate::theme::rgb;
 use gpui::{
     UniformListScrollHandle,
     AnyElement, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder, rgb, uniform_list,
+    prelude::FluentBuilder, uniform_list,
 };
 use std::ops::Range;
 use std::sync::Arc;
@@ -102,7 +103,7 @@ impl History {
                         cx.stop_propagation();
                     })),
             )
-            .child(div().text_size(u(13.)).text_color(rgb(0xC9C1B3)).truncate().child(p.chapter_name.clone()))
+            .child(div().text_size(u(13.)).text_color(rgb(crate::BODY)).truncate().child(p.chapter_name.clone()))
             .child(
                 div()
                     .font_family(crate::fonts::mono())

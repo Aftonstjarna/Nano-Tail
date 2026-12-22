@@ -7,13 +7,13 @@ use crate::images::ImageCache;
 use crate::registry::Registry;
 use crate::store::{Series, Store, ago, now_ms};
 use crate::segmented::Segmented;
+use crate::theme::rgb;
 use gpui::{AnimationExt, App, ClickEvent, Div, MouseButton, MouseDownEvent, Pixels, Point, Task, px};
 use crate::{ACCENT, ACCENT_TEXT, FAINT, LINE, MUTED, RULE, SURFACE, Source, TEXT, heading, pill};
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, SharedString, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState,
     ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div, list,
-    prelude::FluentBuilder, relative, rgb,
-    ScrollHandle, point
+    prelude::FluentBuilder, relative, ScrollHandle, point
 };
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -252,7 +252,7 @@ pub(crate) fn shelf_arrow(
                 .cursor_pointer()
                 .invisible()
                 .group_hover(group, |s| s.visible())
-                .hover(|s| s.bg(rgb(SURFACE)))
+                .hover(|s| s.bg(rgb(crate::theme::ROW)))
                 .child(div().text_size(u(22.)).text_color(rgb(TEXT)).child(glyph))
                 .on_click(on_click),
         )
@@ -606,12 +606,12 @@ impl Library {
                         )
                         .child(div().flex_1())
                             .child(
-                                div().h(u(3.)).rounded(u(2.)).bg(rgb(LINE)).child(
+                                div().h(u(3.)).rounded(u(2.)).bg(rgb(crate::theme::TRACK)).child(
                                     div()
                                         .h_full()
                                         .rounded(u(2.))
                                         .w(relative(page))
-                                        .bg(rgb(ACCENT)),
+                                        .bg(rgb(crate::theme::BAR)),
                                 ),
                             )
                         .child(
@@ -744,7 +744,7 @@ impl Library {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(SURFACE)))
+            .hover(|s| s.bg(rgb(crate::theme::ROW)))
             .text_size(u(13.))
             .text_color(rgb(crate::BODY))
             .child(self.sort.directions()[usize::from(self.reversed)])
@@ -769,7 +769,7 @@ impl Library {
             .items_center()
             .gap(u(8.))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(SURFACE)))
+            .hover(|s| s.bg(rgb(crate::theme::ROW)))
             .child(div().flex_1().min_w_0().truncate().text_size(u(13.)).text_color(rgb(crate::BODY)).child(self.sort.label()))
             .child(
                 gpui::svg()
@@ -858,7 +858,7 @@ impl Library {
             .border_b_1()
             .border_color(rgb(RULE))
             .cursor_pointer()
-            .hover(|d| d.bg(rgb(SURFACE)))
+            .hover(|d| d.bg(rgb(crate::theme::ROW)))
             .child(div().flex_none().child(cover(image, "", 40., 56., 0)))
             .child(
                 div()
@@ -977,7 +977,7 @@ impl Library {
                 .bg(rgb(ACCENT))
                 .font_family(crate::fonts::mono())
                 .text_size(u(11.))
-                .text_color(rgb(crate::BG))
+                .text_color(rgb(crate::theme::ON_ACCENT))
                 .child(format!("{} NEW", fresh.len()))
         };
         let card = div()
@@ -990,7 +990,7 @@ impl Library {
             .border_1()
             .border_color(rgb(RULE))
             .cursor_pointer()
-            .hover(|d| d.bg(rgb(SURFACE)))
+            .hover(|d| d.bg(rgb(crate::theme::ROW)))
             .when(fresh.is_empty(), |d| d.opacity(0.6))
             .child(div().flex_none().child(cover(image, "", 52., 74., 0)))
             .child(
@@ -1031,7 +1031,7 @@ fn card_cover(cover: AnyElement, read: Option<f32>, caught_up: bool) -> impl Int
     // Marking everything read leaves no reading progress, but it's still caught up
     div().relative().child(cover).when_some(read.or(caught_up.then_some(1.)), |d, f| {
         let label = if caught_up { "CAUGHT UP" } else { "READING" };
-        d.when(caught_up, |d| d.child(div().absolute().inset_0().rounded(u(4.)).bg(gpui::rgba(0x0D0C0B99))))
+        d.when(caught_up, |d| d.child(div().absolute().inset_0().rounded(u(4.)).bg(crate::theme::alpha(crate::theme::FADE, 0x99))))
             .child(
                 div()
                     .absolute()
@@ -1042,10 +1042,10 @@ fn card_cover(cover: AnyElement, read: Option<f32>, caught_up: bool) -> impl Int
                     .rounded(u(12.))
                     .flex()
                     .items_center()
-                    .bg(rgb(if caught_up { 0x0D0C0B } else { ACCENT }))
+                    .bg(rgb(if caught_up { crate::theme::SHADE } else { crate::theme::TAG }))
                     .font_family(crate::fonts::mono())
                     .text_size(u(10.5))
-                    .text_color(rgb(if caught_up { TEXT } else { 0x0D0C0B }))
+                    .text_color(rgb(if caught_up { crate::theme::ON_SHADE } else { crate::theme::ON_TAG }))
                     .child(label),
             )
             .child(
@@ -1056,8 +1056,8 @@ fn card_cover(cover: AnyElement, read: Option<f32>, caught_up: bool) -> impl Int
                     .right_0()
                     .h(u(3.))
                     .rounded_b(u(4.))
-                    .bg(gpui::rgba(0x0D0C0B80))
-                    .child(div().h_full().w(relative(f)).bg(rgb(ACCENT))),
+                    .bg(crate::theme::alpha(crate::theme::SHADE, 0x80))
+                    .child(div().h_full().w(relative(f)).bg(rgb(crate::theme::BAR))),
             )
     })
 }

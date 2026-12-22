@@ -2,10 +2,10 @@
 
 use crate::store::{Store, now_ms};
 use crate::{ACCENT, ACCENT_TEXT, BG, FAINT, LINE, MUTED, SURFACE, TEXT, fonts, pill, titlebar, u};
+use crate::theme::rgb;
 use gpui::{
     AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px, rgb,
-};
+    StatefulInteractiveElement, Styled, Subscription, Window, div, px, };
 use semver::Version;
 use serde::Deserialize;
 use std::time::Duration;

@@ -9,12 +9,13 @@ use crate::input::{InputEvent, TextInput};
 use crate::segmented::Segmented;
 use crate::registry::Registry;
 use crate::store::Store;
-use crate::{BG, HOVER, LINE, MUTED, SURFACE, Source, TEXT, heading};
+use crate::{HOVER, LINE, MUTED, SURFACE, Source, TEXT, heading};
+use crate::theme::rgb;
 use gpui::{
     UniformListScrollHandle,
     Animation, AnimationExt, AppContext,
     Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, rgb, uniform_list,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, uniform_list,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -340,7 +341,7 @@ pub(crate) fn segment(id: impl Into<gpui::ElementId>, label: impl Into<SharedStr
         .flex_none()
         .text_size(u(13.))
         .cursor_pointer()
-        .when(on, |d| d.bg(rgb(TEXT)).text_color(rgb(BG)).font_weight(FontWeight::SEMIBOLD))
+        .when(on, |d| d.bg(rgb(crate::theme::SEL)).text_color(rgb(crate::theme::ON_SEL)).font_weight(FontWeight::SEMIBOLD))
         .when(!on, |d| d.text_color(rgb(MUTED)).hover(|s| s.bg(rgb(HOVER))))
         .child(label.into())
 }
@@ -460,7 +461,7 @@ impl Render for Browse {
             .pb(u(80.))
             .child(div().text_size(u(48.)).text_color(rgb(MUTED)).child("( x_x )"))
             .child(div().text_size(u(18.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(TEXT)).child("The shelf won't open"))
-            .child(div().max_w(u(560.)).text_color(rgb(crate::ACCENT_TEXT)).child(self.status.clone()))
+            .child(div().max_w(u(560.)).text_color(rgb(crate::theme::BAD)).child(self.status.clone()))
             .child(div().pt(u(12.)).flex().gap_2().child(segment("retry", "Try again", false).border_1().border_color(rgb(LINE)).on_click(cx.listener(|this, _, _, cx| {
                 this.failed = false;
                 this.load_next_page(cx);
@@ -520,7 +521,7 @@ impl Render for Browse {
                         .flex()
                         .items_center()
                         .gap_3()
-                        .child(div().min_w_0().text_size(u(14.)).text_color(rgb(crate::ACCENT_TEXT)).child(self.status.clone()))
+                        .child(div().min_w_0().text_size(u(14.)).text_color(rgb(crate::theme::BAD)).child(self.status.clone()))
                         .child(segment("retry", "Try again", false).border_1().border_color(rgb(LINE)).on_click(cx.listener(|this, _, _, cx| {
                             this.failed = false;
                             this.load_next_page(cx);

@@ -5,10 +5,10 @@ use crate::host::Host;
 use crate::store::Store;
 use crate::{LINE, RULE, TEXT, u};
 use futures::channel::oneshot;
+use crate::theme::rgb;
 use gpui::{
     App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Render, Size,
-    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, WindowHandle, div, px, rgb,
-};
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, WindowHandle, div, px, };
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
