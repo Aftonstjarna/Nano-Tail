@@ -7,7 +7,7 @@ use gpui::{App, AppContext, Context, IntoElement, Render, Styled, Window, div, p
 #[cfg(not(target_os = "linux"))]
 use gpui::{Bounds, WindowBounds, WindowHandle, WindowOptions};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -110,6 +110,8 @@ pub struct WebViewHost {
     views: HashMap<i64, Rc<wry::WebView>>,
     /// The view shown to the user (a captcha to tap), if any. The window is only visible then.
     presented: Option<i64>,
+    /// Cookies the views already had or have handed to the host.
+    known_cookies: HashSet<String>,
 }
 
 impl Render for WebViewHost {
@@ -124,7 +126,7 @@ pub fn start(cx: &mut App, host: Arc<Host>) {
     native::start(cx);
     cx.spawn(async move |cx| {
         #[cfg(target_os = "linux")]
-        let linux_host = cx.update(|cx| cx.new(|_| WebViewHost { host: host.clone(), views: HashMap::new(), presented: None }));
+        let linux_host = cx.update(|cx| cx.new(|cx| WebViewHost::new(host.clone(), cx)));
         #[cfg(not(target_os = "linux"))]
         let mut window: Option<WindowHandle<WebViewHost>> = None;
         while let Some(msg) = requests.next().await {
@@ -154,7 +156,7 @@ pub fn start(cx: &mut App, host: Arc<Host>) {
                                             }
                                             false
                                         });
-                                        WebViewHost { host, views: HashMap::new(), presented: None }
+                                        WebViewHost::new(host, cx)
                                     })
                                 },
                             )
@@ -211,6 +213,34 @@ pub fn is_webview_window(cx: &App, id: gpui::WindowId) -> bool {
 }
 
 impl WebViewHost {
+    fn new(host: Arc<Host>, cx: &mut Context<Self>) -> Self {
+        // Android has one cookie store, so extensions expect to read the cookies their views were given.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                let Ok((host, fresh)) = this.update(cx, |this: &mut Self, _| (this.host.clone(), this.new_cookies())) else { break };
+                for (url, cookies) in fresh {
+                    let _ = host.set_cookies(&url, cookies).await;
+                }
+            }
+        })
+        .detach();
+        WebViewHost { host, views: HashMap::new(), presented: None, known_cookies: HashSet::new() }
+    }
+
+    /// Cookies set or changed in a view since the last look, by the view's address.
+    fn new_cookies(&mut self) -> Vec<(String, Vec<String>)> {
+        self.views
+            .values()
+            .filter_map(|wv| {
+                let url = wv.url().ok()?;
+                let cookies = wv.cookies_for_url(&url).ok()?;
+                let fresh: Vec<String> = cookies.iter().map(|c| c.to_string()).filter(|c| self.known_cookies.insert(c.clone())).collect();
+                (!fresh.is_empty()).then_some((url, fresh))
+            })
+            .collect()
+    }
+
     fn event(&self, view: i64, kind: &str, mut fields: Value) {
         fields["wvEvent"] = kind.into();
         fields["view"] = view.into();
@@ -253,6 +283,8 @@ impl WebViewHost {
             }
             match self.build(view, msg["width"].as_f64().unwrap_or(411.), msg["height"].as_f64().unwrap_or(891.), window.as_deref_mut()) {
                 Ok(wv) => {
+                    // What the store already holds may be older than the host's copy, so only later changes go back.
+                    self.known_cookies.extend(wv.cookies().unwrap_or_default().iter().map(|c| c.to_string()));
                     if self.views.is_empty() && self.presented.is_none() {
                         native::hide_window(&wv);
                     }

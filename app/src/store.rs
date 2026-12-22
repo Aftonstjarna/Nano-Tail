@@ -510,6 +510,9 @@ pub struct Prefs {
     /// Categories marked NSFW, by their `order`.
     #[serde(default)]
     pub nsfw_categories: Vec<i64>,
+    /// off again on next launch
+    #[serde(skip)]
+    pub incognito: bool,
 }
 
 impl Prefs {
