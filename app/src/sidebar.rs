@@ -2,7 +2,7 @@
 
 use crate::store::SyncStatus;
 use crate::*;
-use gpui::{Animation, AnimationExt, StyledImage};
+use gpui::{Animation, AnimationExt, AnimationPhase, SpringAnimation, SpringConfig, StyledImage};
 
 pub const WIDE: f32 = 232.;
 pub const NARROW: f32 = 64.;
@@ -106,6 +106,81 @@ pub(crate) fn ja(text: &'static str, on: bool, narrow: bool) -> AnyElement {
         .when(!narrow, |d| d.w(u(26.)))
         .child(text)
         .into_any_element()
+}
+
+/// The button's red wash when it is on
+pub(crate) const WASH: u32 = 0x2B1611;
+/// Settles in about 0.7 seconds without a bounce
+const TIP: SpringConfig = SpringConfig::new(144., 24., 1.);
+
+/// How far down the hat sits and its tilt in degrees
+fn hat(on: bool, t: f32) -> (f32, f32) {
+    let stops: &[(f32, f32, f32)] = if on {
+        // Lifts, dips too far, then rests on the glasses
+        &[(0., -1., 0.), (0.79, -4., 7.), (0.98, 4., -11.), (1., 3., -8.)]
+    } else {
+        &[(0., -1., 0.), (1., 3., -8.)]
+    };
+    let i = stops[1..stops.len() - 1].iter().take_while(|s| s.0 < t).count();
+    let (a, b) = (stops[i], stops[i + 1]);
+    let k = (t - a.0) / (b.0 - a.0);
+    (a.1 + (b.1 - a.1) * k, a.2 + (b.2 - a.2) * k)
+}
+
+/// The hat and glasses, drawn part way between off and on
+pub(crate) fn spy(on: bool, t: f32, color: gpui::Rgba, size: f32) -> gpui::Div {
+    let (drop, tilt) = hat(on, t);
+    let layer = |path: &'static str| gpui::svg().path(path).absolute().top_0().left_0().size(u(size)).text_color(color);
+    let tip = gpui::Transformation::translate(gpui::point(px(0.), u(drop * size / 24.))).with_rotation(gpui::radians(tilt.to_radians()));
+    div()
+        .relative()
+        .flex_none()
+        .size(u(size))
+        .child(layer("icons/spy-hat.svg").with_transformation(tip))
+        .child(layer("icons/spy-glasses.svg"))
+        .child(layer("icons/spy-lenses.svg").opacity(((t - 0.9) * 10.).max(0.)))
+}
+
+fn incognito(on: bool, narrow: bool) -> gpui::Stateful<gpui::Div> {
+    let height = if narrow { 32. } else { 44. };
+    let content = div().relative().size_full().flex().items_center().gap(u(10.)).map(|d| if narrow { d.justify_center() } else { d.px(u(10.)) });
+    let content = content.with_spring("incognito-tip", SpringAnimation::new(TIP).to(AnimationPhase::from(on)), move |d, phase| {
+        let t = phase.interpolate_clamped(0., 1.);
+        let tint = |from, to| phase.interpolate_clamped(rgb(from), rgb(to));
+        // The wash spreads out from the kanji, or the icon when collapsed
+        let spread = (t * 1.25).min(1.);
+        let (origin, ratio) = if narrow { (0.5, 1.25) } else { (0.11, 4.7) };
+        let tall = (spread * ratio).min(1.);
+        let wash = div()
+            .absolute()
+            .left(gpui::relative(origin * (1. - spread)))
+            .top(gpui::relative((1. - tall) / 2.))
+            .w(gpui::relative(spread))
+            .h(gpui::relative(tall))
+            .rounded(u(22. - 15. * spread))
+            .bg(rgb(WASH));
+        let caption = div().h(u(13.)).overflow_hidden().font_family(crate::fonts::mono()).text_size(u(10.5)).line_height(u(13.)).text_color(tint(FAINT, BODY)).child(
+            div().relative().top(u(-13. * t)).child(div().h(u(13.)).child("saving history")).child(div().h(u(13.)).child("history paused")),
+        );
+        let color = tint(FAINT, ACCENT_TEXT);
+        d.child(wash)
+            .when(!narrow, |d| {
+                d.child(div().relative().flex_none().w(u(26.)).font_family(CJK).text_size(u(11.)).text_color(color).child("秘密")).child(
+                    div().relative().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().line_height(u(17.)).font_weight(FontWeight::MEDIUM).text_color(tint(BODY, TEXT)).child("Incognito").child(caption.font_weight(FontWeight::NORMAL)),
+                )
+            })
+            .child(spy(on, t, color, 22.))
+    });
+    div()
+        .id("side-incognito")
+        .h(u(height))
+        .rounded(u(7.))
+        .overflow_hidden()
+        .cursor_pointer()
+        .bg(rgb(SURFACE))
+        .hover(|s| s.bg(rgb(HOVER)))
+        .child(content)
+        .when(narrow, |d| d.tooltip(|_, cx| cx.new(|_| Tip("Incognito".into())).into()))
 }
 
 fn label(text: &'static str) -> impl IntoElement {
@@ -339,11 +414,10 @@ impl Root {
             );
 
         let incognito_on = self.store.read(cx).prefs().incognito;
-        let incognito = item("side-incognito", ja("匿名", incognito_on, narrow), "Incognito".into(), incognito_on, narrow)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.incognito = !p.incognito));
-                cx.notify();
-            }));
+        let incognito = incognito(incognito_on, narrow).on_click(cx.listener(|this, _, _, cx| {
+            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.incognito = !p.incognito));
+            cx.notify();
+        }));
         let (from, to) = if narrow { (WIDE, NARROW) } else { (NARROW, WIDE) };
         // The first frame starts settled, so launching doesn't play the slide.
         let from = if self.sidebar_moves == 0 { to } else { from };
@@ -404,6 +478,7 @@ impl Root {
             )
             .children(sync.map(|(color, text)| {
                 div()
+                    .mt(u(-12.))
                     .flex()
                     .items_center()
                     .gap(u(8.))
@@ -429,7 +504,7 @@ impl Root {
 
 #[cfg(test)]
 mod tests {
-    use super::Reflow;
+    use super::{Reflow, hat};
 
     #[test]
     fn rows_slide_from_where_they_were_only_on_a_pin_change() {
@@ -441,5 +516,14 @@ mod tests {
         r.step(&["one".into()], rows("one", "two"));
         assert_eq!((r.from["one"], r.from["two"]), (34., -34.));
         assert_eq!(r.changed, ["one"]);
+    }
+
+    #[test]
+    fn the_hat_rests_in_the_same_place_either_way() {
+        for on in [true, false] {
+            assert_eq!(hat(on, 0.), (-1., 0.));
+            assert_eq!(hat(on, 1.), (3., -8.));
+        }
+        assert!(hat(true, 0.79).1 > 6.9, "it lifts before it dips");
     }
 }
