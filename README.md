@@ -46,6 +46,7 @@ Get Nano for macOS, Windows and Linux (x64 and ARM64) from the [latest release](
 | macOS | `.dmg` (drag Nano to Applications) |
 | Windows | `.msi` (installs for your user without admin rights, with a Start menu entry and a desktop shortcut) |
 | Linux | `.flatpak` (`flatpak install nano-linux-x64.flatpak`, or `arm64`) |
+| Ubuntu 24.04+, Debian 13+ | `.deb` (`sudo apt install ./nano-linux-x64.deb`, or `arm64`) |
 
 The macOS app isn't signed yet. The first time, right-click it and choose Open, or run `xattr -cr /Applications/Nano.app`.
 
@@ -61,6 +62,10 @@ flatpak --user install flatpark app.nano.Reader
 Or download the [`.flatpakref`](https://dl.flatpark.org/app.nano.Reader.flatpakref) and open it with your software installer.
 
 Thank you to the FlatPark team for listing Nano.
+
+### DEB on Ubuntu and Debian
+
+The `.deb` doesn't update itself, so download the new one when Nano says there's an update. It shares its library with the Flatpak. If you have the Flatpak, remove it first with `flatpak uninstall app.nano.Reader`, since an older one can replace a library it can't read. Your library stays.
 
 ### Portable
 
