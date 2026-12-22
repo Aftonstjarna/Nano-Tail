@@ -48,6 +48,13 @@ pub enum ReaderEvent {
     Close,
 }
 
+#[derive(Clone, Copy)]
+struct Segment {
+    chapter: usize,
+    start: usize,
+    len: usize,
+}
+
 pub struct Reader {
     source: Source,
     cache: Entity<ImageCache>,
@@ -108,6 +115,11 @@ pub struct Reader {
     notice: Option<SharedString>,
     /// Where the toolbar's right edge was last drawn, so the key hints can wrap in the room beside it.
     bar_right: Rc<Cell<f32>>,
+    segments: Vec<Segment>,
+    strip_gen: u64,
+    next_loading: bool,
+    next_failed: Option<SharedString>,
+    next_empty: bool,
 }
 
 impl EventEmitter<ReaderEvent> for Reader {}
@@ -152,6 +164,11 @@ impl Reader {
             double_page,
             shift_pages,
             page_gap,
+            segments: vec![],
+            strip_gen: 0,
+            next_loading: false,
+            next_failed: None,
+            next_empty: false,
             strip: ListState::new(0, ListAlignment::Top, px(1500.)),
             inflight: HashSet::new(),
             failed: HashSet::new(),
@@ -307,7 +324,22 @@ impl Reader {
     }
 
     fn key(&self, i: usize) -> String {
-        format!("page:{:?}:{}#{i}", self.mode, self.chapters[self.chapter]["url"].as_str().unwrap_or_default())
+        let s = self.segment(i);
+        let url = self.chapters[s.chapter]["url"].as_str().unwrap_or_default();
+        format!("page:{:?}:{}#{}", self.mode, url, i - s.start)
+    }
+
+    fn segment(&self, i: usize) -> Segment {
+        self.segments
+            .iter()
+            .rev()
+            .find(|s| i >= s.start)
+            .copied()
+            .unwrap_or(Segment {
+                chapter: self.chapter,
+                start: 0,
+                len: self.pages.len(),
+            })
     }
 
     fn column_width(&self) -> f32 {
@@ -321,6 +353,11 @@ impl Reader {
         self.chapter = index;
         self.pages.clear();
         self.page = 0;
+        self.segments.clear();
+        self.strip_gen += 1;
+        self.next_loading = false;
+        self.next_failed = None;
+        self.next_empty = false;
         self.stale.clear();
         self.inflight.clear();
         self.loading.clear();
@@ -353,6 +390,11 @@ impl Reader {
                 match result {
                     Ok(v) => {
                         this.pages = v.as_array().cloned().unwrap_or_default();
+                        this.segments = vec![Segment {
+                            chapter: index,
+                            start: 0,
+                            len: this.pages.len(),
+                        }];
                         if this.pages.is_empty() {
                             this.status = "This chapter has no pages".into();
                         } else {
@@ -420,6 +462,59 @@ impl Reader {
             self.status = "You're on the latest chapter".into();
             cx.notify();
         }
+    }
+
+    fn append_next_chapter(&mut self, cx: &mut Context<Self>) {
+        let Some(last) = self.segments.last().copied() else { return };
+        if self.mode != Mode::Vertical || last.chapter == 0 || self.next_loading || self.next_failed.is_some() {
+            return;
+        }
+        let next_idx = last.chapter - 1;
+        self.next_loading = true;
+        cx.notify();
+        let strip_gen = self.strip_gen;
+        let source = self.source.clone();
+        let chapter = self.chapters[next_idx].clone();
+        let title = self.manga["title"].as_str().unwrap_or_default().to_string();
+        cx.spawn(async move |this, cx| {
+            let local = {
+                let (source, chapter) = (source.clone(), chapter.clone());
+                cx.background_executor().spawn(async move { crate::downloads::local_pages(&source, &title, &chapter) }).await
+            };
+            let result = match local {
+                Some(files) => Ok(Value::Array(files.into_iter().map(|f| json!({ "local": f })).collect())),
+                None => source.call(cx, "pages", json!({ "chapter": chapter })).await,
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.strip_gen != strip_gen {
+                    return;
+                }
+                this.next_loading = false;
+                match result {
+                    Ok(v) => {
+                        let new_pages = v.as_array().cloned().unwrap_or_default();
+                        if new_pages.is_empty() {
+                            this.next_failed = Some("This chapter has no pages".into());
+                            this.next_empty = true;
+                        } else {
+                            this.next_empty = false;
+                            let start = this.pages.len();
+                            let added = new_pages.len();
+                            this.segments.push(Segment { chapter: next_idx, start, len: added });
+                            this.pages.extend(new_pages);
+                            this.strip.splice(start..start, added);
+                            this.load_next(cx);
+                        }
+                    }
+                    Err(e) => {
+                        this.next_empty = false;
+                        this.next_failed = Some(e.into());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn window(&self) -> (usize, usize) {
@@ -563,6 +658,17 @@ impl Reader {
     fn toggle_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.release_all(Some(window), cx);
         self.mode = if self.mode == Mode::Paged { Mode::Vertical } else { Mode::Paged };
+        self.strip_gen += 1;
+        self.next_loading = false;
+        self.next_failed = None;
+        if self.mode == Mode::Paged && !self.pages.is_empty() {
+            let seg = self.segment(self.page);
+            let local_page = self.page.saturating_sub(seg.start);
+            self.pages = self.pages.drain(seg.start..seg.start + seg.len).collect();
+            self.segments = vec![Segment { chapter: seg.chapter, start: 0, len: self.pages.len() }];
+            self.chapter = seg.chapter;
+            self.page = local_page;
+        }
         let vertical = self.mode == Mode::Vertical;
         self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.vertical_reader = vertical));
         self.stale.clear();
@@ -622,13 +728,16 @@ impl Reader {
         if self.store.read(cx).prefs().incognito {
             return;
         }
-        let ch = &self.chapters[self.chapter];
-        let finished = !self.pages.is_empty() && self.last_visible(cx) + 1 >= self.pages.len();
+        let seg = self.segment(self.page);
+        let ch = &self.chapters[seg.chapter];
+        let local_page = self.page.saturating_sub(seg.start);
+        let last_local = self.last_visible(cx).saturating_sub(seg.start).min(seg.len.saturating_sub(1));
+        let finished = seg.len > 0 && last_local + 1 >= seg.len;
         let progress = Progress {
             chapter_url: ch["url"].as_str().unwrap_or_default().to_string(),
             chapter_name: ch["name"].as_str().unwrap_or("Chapter").to_string(),
-            page: self.page,
-            pages: self.pages.len(),
+            page: local_page,
+            pages: seg.len,
             at: now_ms(),
         };
         let (source, manga, chapters) = (self.source.clone(), self.manga.clone(), self.chapters.clone());
@@ -642,6 +751,41 @@ impl Reader {
                 }
                 s.progress = Some(progress);
             })
+        });
+    }
+
+    fn mark_finished(&mut self, last_on_screen: usize, cx: &mut Context<Self>) {
+        if self.store.read(cx).prefs().incognito {
+            return;
+        }
+        let done = finished_chapters(&self.segments, self.page, last_on_screen);
+        if done.is_empty() {
+            return;
+        }
+        let urls: Vec<String> = done
+            .into_iter()
+            .filter_map(|i| self.chapters.get(i))
+            .filter_map(|c| c["url"].as_str().filter(|u| !u.is_empty()).map(str::to_string))
+            .collect();
+        if urls.is_empty() {
+            return;
+        }
+        let (source, manga, chapters) = (self.source.clone(), self.manga.clone(), self.chapters.clone());
+        self.store.update(cx, |store, cx| {
+            let already_marked = store
+                .get(&source.id, manga["url"].as_str().unwrap_or_default())
+                .is_some_and(|s| urls.iter().all(|u| s.marks.get(u) == Some(&true)));
+            if already_marked {
+                return;
+            }
+            store.update(&source.id, &source.name, &manga, cx, |s| {
+                if s.chapters.is_empty() {
+                    s.chapters = chapters;
+                }
+                for url in urls {
+                    s.marks.insert(url, true);
+                }
+            });
         });
     }
 
@@ -782,7 +926,8 @@ impl Reader {
     }
 
     fn scrub_to(&mut self, pos: Point<Pixels>, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let n = self.pages.len();
+        let seg = self.segment(self.page);
+        let n = seg.len;
         if n < 2 {
             return;
         }
@@ -791,7 +936,7 @@ impl Reader {
             Mode::Paged => f32::from(pos.x - bounds.origin.x) / f32::from(bounds.size.width),
             Mode::Vertical => f32::from(pos.y - bounds.origin.y) / f32::from(bounds.size.height),
         };
-        let i = scrub_index(t, n);
+        let i = seg.start + scrub_index(t, n);
         if i == self.page {
             return;
         }
@@ -807,7 +952,9 @@ impl Reader {
     }
 
     fn scrubber(&self, cx: &mut Context<Self>) -> AnyElement {
-        let n = self.pages.len();
+        let seg = self.segment(self.page);
+        let n = seg.len;
+        let local_page = self.page.saturating_sub(seg.start);
         let vertical = self.mode == Mode::Vertical;
         let (vw, vh) = (f32::from(self.viewport.width), f32::from(self.viewport.height));
         let length = if vertical { vh - f32::from(crate::u(72. + 112.)) } else { (vw * 0.6).min(f32::from(crate::u(640.))) };
@@ -821,12 +968,12 @@ impl Reader {
         };
         let rail = div().absolute().bg(rgb(LINE));
         let rail = if vertical { rail.top_0().bottom_0().left(relative(0.5)).w(px(2.)).ml(px(-1.)) } else { rail.left_0().right_0().top(relative(0.5)).h(px(2.)).mt(px(-1.)) };
-        let last_shown = self.last_visible(cx);
+        let last_shown = self.last_visible(cx).saturating_sub(seg.start).min(n.saturating_sub(1));
         let dots = (0..n).filter(|i| i % step == 0 || *i == n - 1).map(|i| dot(i, 5., if i <= last_shown { MUTED } else { LINE }));
         let label = self.scrubbing.then(|| {
-            let text = if last_shown > self.page { format!("{}–{}", self.page + 1, last_shown + 1) } else { format!("{}", self.page + 1) };
+            let text = if last_shown > local_page { format!("{}–{}", local_page + 1, last_shown + 1) } else { format!("{}", local_page + 1) };
             let l = div().absolute().font_family(crate::fonts::mono()).text_size(crate::u(12.)).text_color(rgb(TEXT)).bg(rgb(SURFACE)).px_1().rounded(crate::u(4.)).whitespace_nowrap().child(text);
-            if vertical { l.right(crate::u(30.)).top(at(self.page)).mt(crate::u(-9.)) } else { l.bottom(crate::u(22.)).left(at(self.page)).ml(crate::u(-12.)) }
+            if vertical { l.right(crate::u(30.)).top(at(local_page)).mt(crate::u(-9.)) } else { l.bottom(crate::u(22.)).left(at(local_page)).ml(crate::u(-12.)) }
         });
 
         // Listening on the whole window keeps a drag going when the pointer leaves the bar.
@@ -867,7 +1014,7 @@ impl Reader {
         .absolute()
         .size_full();
 
-        let track = div().relative().child(rail).children(dots).child(dot(self.page, 13., TEXT)).children(label).child(hit);
+        let track = div().relative().child(rail).children(dots).child(dot(local_page, 13., TEXT)).children(label).child(hit);
         let track = if vertical { track.w(crate::u(20.)).h_full() } else { track.h(crate::u(20.)).w(px(length)) };
         let pad = crate::u(10.);
         let hover = cx.listener(|this, hovered: &bool, _, cx| {
@@ -992,33 +1139,74 @@ impl Reader {
     fn strip_item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let col = self.column_width() * self.zoom;
         if ix >= self.pages.len() {
-            let label = if self.chapter > 0 { "Next chapter →" } else { "You're on the latest chapter" };
+            let last_chapter = self.segments.last().map_or(self.chapter, |s| s.chapter);
             let has_prev = self.chapter + 1 < self.chapters.len();
+            let label: SharedString = if self.next_loading {
+                "Loading next chapter…".into()
+            } else if last_chapter > 0 {
+                "Load next chapter →".into()
+            } else {
+                "You're on the latest chapter".into()
+            };
             return div()
                 .w_full()
                 .pt_12()
                 .pb(crate::u(120.))
                 .flex()
-                .justify_center()
+                .flex_col()
+                .items_center()
                 .gap(crate::u(12.))
-                .when(has_prev, |d| {
-                    d.child(pill("prev-chapter", "← Previous chapter", false).on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation(); // a control, not a tap on the page
-                        this.prev_chapter(cx)
-                    })))
+                .when_some(self.next_failed.clone(), |d, err| {
+                    let empty = self.next_empty && last_chapter >= 2;
+                    d.child(div().text_size(crate::u(12.)).text_color(rgb(crate::ACCENT_TEXT)).child(err))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(crate::u(12.))
+                                .child(pill("retry-next-chapter", "Retry", false).on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.next_failed = None;
+                                    this.next_empty = false;
+                                    this.append_next_chapter(cx);
+                                    cx.notify();
+                                })))
+                                .when(empty, |d| {
+                                    d.child(pill("skip-next-chapter", "Skip chapter →", true).on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.open_chapter(last_chapter - 2, 0, cx);
+                                    })))
+                                }),
+                        )
                 })
                 .child(
-                    pill("next-chapter", label, self.chapter > 0)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation(); // a control, not a tap on the page
-                            this.next_chapter(cx)
-                        })),
+                    div()
+                        .flex()
+                        .justify_center()
+                        .gap(crate::u(12.))
+                        .when(has_prev, |d| {
+                            d.child(pill("prev-chapter", "← Previous chapter", false).on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.prev_chapter(cx)
+                            })))
+                        })
+                        .when(self.next_failed.is_none(), |d| {
+                            d.child(pill("next-chapter", label, last_chapter > 0).on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                if last_chapter > 0 {
+                                    this.next_failed = None;
+                                    this.append_next_chapter(cx);
+                                    cx.notify();
+                                }
+                            })))
+                        }),
                 )
                 .into_any_element();
         }
         let body = match self.cache.update(cx, |c, _| c.get(&self.key(ix))) {
             Some(picture) => picture_element(&picture, col).into_any_element(),
             None => {
+                let seg = self.segment(ix);
+                let local_page = ix - seg.start;
                 let failed = self.failed.contains(&ix);
                 let slot = self.inflight.contains(&ix).then(|| self.loading.get(&ix).cloned()).flatten();
                 div()
@@ -1030,7 +1218,7 @@ impl Reader {
                     .items_center()
                     .justify_center()
                     .text_color(rgb(MUTED))
-                    .child(if failed { div().child(format!("Couldn't load page {}", ix + 1)).into_any_element() } else { spinner(ix, slot) })
+                    .child(if failed { div().child(format!("Couldn't load page {}", local_page + 1)).into_any_element() } else { spinner(ix, slot) })
                     .when(failed, |d| {
                         d.child(div().id(("retry-page", ix)).child(pill("retry", "Retry", false).on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
@@ -1040,14 +1228,45 @@ impl Reader {
                     .into_any_element()
             }
         };
+        let seg = self.segment(ix);
+        let is_chapter_start = ix == seg.start && seg.start > 0;
         let gap = if ix + 1 < self.pages.len() { self.page_gap as f32 * self.zoom } else { 0. };
-        div()
+        let page_el = div()
             .w_full()
             .when(gap > 0., |d| d.pb(px(gap)))
             .flex()
             .justify_center()
-            .child(div().relative().flex_none().left(px(self.pan.x)).child(body))
-            .into_any_element()
+            .child(div().relative().flex_none().left(px(self.pan.x)).child(body));
+
+        if is_chapter_start {
+            let name = self.chapters[seg.chapter]["name"].as_str().unwrap_or("Chapter").to_string();
+            let divider = div()
+                .w_full()
+                .py(crate::u(48.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(crate::u(16.))
+                .child(div().w(px((col * 0.25).min(180.))).h(px(1.)).bg(rgb(LINE)))
+                .child(
+                    div()
+                        .text_size(crate::u(14.))
+                        .text_color(rgb(MUTED))
+                        .font_family(crate::fonts::mono())
+                        .child(name),
+                )
+                .child(div().w(px((col * 0.25).min(180.))).h(px(1.)).bg(rgb(LINE)));
+
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(divider)
+                .child(page_el)
+                .into_any_element()
+        } else {
+            page_el.into_any_element()
+        }
     }
 
     /// NANO_DEMO reads forward every 700 ms and logs the image cache, to check memory stays flat.
@@ -1084,6 +1303,19 @@ impl Reader {
 fn start_page(series: Option<&crate::store::Series>, url: &str, start: usize) -> usize {
     let reset = series.is_some_and(|s| s.marks.get(url) == Some(&false) && !s.chapter_progress.contains_key(url));
     if reset { 0 } else { start }
+}
+
+fn finished_chapters(segments: &[Segment], current_page: usize, last_on_screen: usize) -> Vec<usize> {
+    let current_seg = segments.iter().rev().find(|s| current_page >= s.start).copied();
+    segments
+        .iter()
+        .filter(|s| {
+            s.len > 0
+                && (current_seg.is_some_and(|c| s.start < c.start)
+                    || last_on_screen >= s.start + s.len - 1)
+        })
+        .map(|s| s.chapter)
+        .collect()
 }
 
 fn glide_step(remaining: f32, dt: f32) -> f32 {
@@ -1287,12 +1519,33 @@ impl Render for Reader {
 
         // In vertical mode the reading position is the page at the top.
         if self.mode == Mode::Vertical && len > 0 {
-            let at_end = self.strip.bounds_for_item(len).is_some_and(|b| b.bottom() <= self.strip.viewport_bounds().bottom() + px(1.));
+            let viewport_bottom = self.strip.viewport_bounds().bottom() + px(1.);
+            let at_end = self.strip.bounds_for_item(len).is_some_and(|b| b.bottom() <= viewport_bottom);
             let top = if at_end { len - 1 } else { self.strip.logical_scroll_top().item_ix.min(len - 1) };
+            let mut last_on_screen = top;
+            for seg in &self.segments {
+                if seg.len == 0 {
+                    continue;
+                }
+                let last_ix = seg.start + seg.len - 1;
+                if self.strip.bounds_for_item(last_ix).is_some_and(|b| b.bottom() <= viewport_bottom)
+                    && self.cache.read(cx).contains(&self.key(last_ix))
+                {
+                    last_on_screen = last_on_screen.max(last_ix);
+                }
+            }
+            if top + 3 >= len {
+                self.append_next_chapter(cx);
+            }
             if top != self.page {
                 self.page = top;
+                let seg = self.segment(top);
+                if seg.chapter != self.chapter {
+                    self.chapter = seg.chapter;
+                }
                 self.sync(Some(window), cx);
             }
+            self.mark_finished(last_on_screen, cx);
         }
 
         let body: AnyElement = match self.mode {
@@ -1386,12 +1639,15 @@ impl Render for Reader {
 
         let chapter: SharedString = self.chapters[self.chapter]["name"].as_str().unwrap_or("Chapter").to_string().into();
         let last_shown = self.last_visible(cx);
-        let position = if len == 0 {
+        let seg = self.segment(self.page);
+        let local_page = self.page.saturating_sub(seg.start);
+        let last_local = last_shown.saturating_sub(seg.start).min(seg.len.saturating_sub(1));
+        let position = if seg.len == 0 {
             String::new()
-        } else if last_shown > self.page {
-            format!("p.{}–{} / {}", self.page + 1, last_shown + 1, len)
+        } else if last_local > local_page {
+            format!("p.{}–{} / {}", local_page + 1, last_local + 1, seg.len)
         } else {
-            format!("p.{} / {}", self.page + 1, len)
+            format!("p.{} / {}", local_page + 1, seg.len)
         };
         let keys = match self.mode {
             Mode::Paged if self.double_page => "← → turn · + − zoom · D double · O offset · G gap · V mode · F fullscreen · B browser · esc close",
@@ -1784,5 +2040,22 @@ mod tests {
         assert_eq!(super::shifted_page(5, false, true, 10), 4);
         assert_eq!(super::shifted_page(9, true, false, 10), 8);
         assert_eq!(super::shifted_page(0, true, true, 10), 0);
+    }
+
+    #[test]
+    fn finished_chapters_marks_visible_end_and_scrolled_past() {
+        let segments = vec![
+            super::Segment { chapter: 2, start: 0, len: 5 },
+            super::Segment { chapter: 1, start: 5, len: 4 },
+            super::Segment { chapter: 0, start: 9, len: 3 },
+        ];
+        // Still reading middle of first chapter
+        assert_eq!(super::finished_chapters(&segments, 1, 2), Vec::<usize>::new());
+        // Bottom of chapter 2's last page (index 4) is on screen, even while top is still page 2
+        assert_eq!(super::finished_chapters(&segments, 2, 4), vec![2]);
+        // Scrolled past chapter 2 into chapter 1 (fast scroll skipped page 4)
+        assert_eq!(super::finished_chapters(&segments, 6, 7), vec![2]);
+        // Scrolled past chapter 2 and finished chapter 1
+        assert_eq!(super::finished_chapters(&segments, 6, 8), vec![2, 1]);
     }
 }
