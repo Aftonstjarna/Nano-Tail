@@ -4,7 +4,7 @@
 use crate::images::{self, ImageCache, Picture, picture_size};
 use crate::page_cache;
 use crate::store::{Progress, Store, now_ms};
-use crate::{BG, FAINT, HOVER, LINE, MUTED, SURFACE, Source, TEXT, drop_images, pill};
+use crate::{BG, BODY, HOVER, LINE, MUTED, SURFACE, Source, TEXT, drop_images, pill};
 use gpui::{
     Animation, AnimationExt, AnyElement, Bounds, Context, DispatchPhase, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
     KeyDownEvent, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -46,6 +46,14 @@ pub enum Mode {
 
 pub enum ReaderEvent {
     Close,
+}
+
+/// The panel open above the toolbar.
+#[derive(Clone, Copy, PartialEq)]
+enum Menu {
+    Chapters,
+    Layout,
+    Keys,
 }
 
 #[derive(Clone, Copy)]
@@ -95,7 +103,7 @@ pub struct Reader {
     chrome_until: Instant,
     chrome_gen: u64,
     scrubbing: bool,
-    chapter_menu: bool,
+    menu: Option<Menu>,
     chapter_scroll: UniformListScrollHandle,
     glide: f32,
     glide_at: Instant,
@@ -111,9 +119,9 @@ pub struct Reader {
     decoded_zoom: f32,
     stale: HashSet<usize>,
     zoom_gen: u64,
-    /// Shown under the chapter name when opening it in the browser failed. Cleared on the next chapter.
+    /// Why the browser didn't open, until the next chapter.
     notice: Option<SharedString>,
-    /// Where the toolbar's right edge was last drawn, so the key hints can wrap in the room beside it.
+    /// The toolbar's right edge when last drawn.
     bar_right: Rc<Cell<f32>>,
     segments: Vec<Segment>,
     strip_gen: u64,
@@ -186,7 +194,7 @@ impl Reader {
             chrome_until: Instant::now(),
             chrome_gen: 0,
             scrubbing: false,
-            chapter_menu: false,
+            menu: None,
             chapter_scroll: UniformListScrollHandle::new(),
             glide: 0.,
             glide_at: Instant::now(),
@@ -298,7 +306,9 @@ impl Reader {
     }
 
     fn toggle_chrome(&mut self, cx: &mut Context<Self>) {
-        if self.chrome {
+        if let Some(menu) = self.menu {
+            self.toggle_menu(menu, cx);
+        } else if self.chrome {
             self.chrome = false;
             self.chrome_gen += 1;
             cx.notify();
@@ -1030,14 +1040,115 @@ impl Reader {
         }
     }
 
-    fn toggle_chapter_menu(&mut self, cx: &mut Context<Self>) {
-        self.chapter_menu = !self.chapter_menu;
-        if self.chapter_menu {
-            self.chapter_scroll.scroll_to_item(self.chapter, ScrollStrategy::Center);
-        } else {
-            self.show_chrome(Duration::from_secs(3), cx);
+    fn toggle_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
+        self.menu = if self.menu == Some(menu) { None } else { Some(menu) };
+        match self.menu {
+            Some(Menu::Chapters) => self.chapter_scroll.scroll_to_item(self.chapter, ScrollStrategy::Center),
+            Some(_) => {}
+            None => self.show_chrome(Duration::from_secs(3), cx),
         }
         cx.notify();
+    }
+
+    fn layout_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let paged = self.mode == Mode::Paged;
+        let options = || div().flex().flex_none().gap(crate::u(2.));
+        let reading = options()
+            .child(option("ltr", "Left to right", paged && !self.rtl).on_click(cx.listener(|this, _, window, cx| this.set_direction(false, window, cx))))
+            .child(option("rtl", "Right to left", paged && self.rtl).on_click(cx.listener(|this, _, window, cx| this.set_direction(true, window, cx))))
+            .child(option("vertical", "Vertical", !paged).on_click(cx.listener(|this, _, window, cx| {
+                if this.mode != Mode::Vertical {
+                    this.toggle_mode(window, cx)
+                }
+            })));
+        let pages = paged.then(|| {
+            options()
+                .child(option("single", "One", !self.double_page).on_click(cx.listener(|this, _, window, cx| this.set_double_page(false, window, cx))))
+                .child(option("double", "Two", self.double_page).on_click(cx.listener(|this, _, window, cx| this.set_double_page(true, window, cx))))
+        });
+        let gaps = (!paged || self.double_page).then(|| {
+            options().children(PAGE_GAPS.map(|(gap, label)| option(label, label, self.page_gap == gap).on_click(cx.listener(move |this, _, _, cx| this.set_page_gap(gap, cx)))))
+        });
+        let shift = (paged && self.double_page).then(|| {
+            let pick = |on: bool| {
+                cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
+                    if this.shift_pages != on {
+                        this.toggle_shift(window, cx)
+                    }
+                })
+            };
+            options()
+                .child(option("shift-off", "Off", !self.shift_pages).on_click(pick(false)))
+                .child(option("shift-on", "On", self.shift_pages).on_click(pick(true)))
+        });
+        let row = |label: &'static str, key: &'static str, note: Option<&'static str>, options: gpui::Div| {
+            let key = div()
+                .px(crate::u(6.))
+                .rounded(crate::u(4.))
+                .border_1()
+                .border_color(rgb(LINE))
+                .font_family(crate::fonts::mono())
+                .text_size(crate::u(11.))
+                .text_color(rgb(MUTED))
+                .child(key);
+            div()
+                .min_h(crate::u(36.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(crate::u(16.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(crate::u(2.))
+                        .child(div().flex().items_center().gap(crate::u(8.)).child(label).child(key))
+                        .children(note.map(|n| div().text_size(crate::u(12.)).text_color(rgb(MUTED)).child(n))),
+                )
+                .child(options)
+        };
+        let panel = panel("layout-menu")
+            .w(crate::u(430.))
+            .px(crate::u(16.))
+            .py(crate::u(14.))
+            .flex()
+            .flex_col()
+            .gap(crate::u(10.))
+            .text_size(crate::u(13.))
+            .child(row("Reading", "V", None, reading))
+            .children(pages.map(|o| row("Pages", "D", None, o)))
+            .children(gaps.map(|o| row("Gap", "G", None, o)))
+            .children(shift.map(|o| row("Shift pairs by one page", "O", Some("For when a wide picture is split in two"), o)));
+        above_bar(panel)
+    }
+
+    fn keys_panel(&self) -> AnyElement {
+        let moves: &[(&str, &str)] = match self.mode {
+            Mode::Paged => &[("Turn the page", "← →")],
+            Mode::Vertical => &[("Scroll", "↑ ↓"), ("Change chapter", "← →")],
+        };
+        let rest = [("Zoom", "+ −"), ("Reset zoom", "0"), ("Full screen", "F"), ("Open in browser", "B"), ("Close", "esc")];
+        panel("keys-menu")
+            .absolute()
+            .right(crate::u(28.))
+            .bottom(crate::u(84.))
+            .w(crate::u(240.))
+            .px(crate::u(16.))
+            .py(crate::u(14.))
+            .flex()
+            .flex_col()
+            .gap(crate::u(8.))
+            .text_size(crate::u(13.))
+            .text_color(rgb(BODY))
+            .children(moves.iter().copied().chain(rest).map(|(label, key)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(label)
+                    .child(div().font_family(crate::fonts::mono()).text_size(crate::u(12.)).text_color(rgb(MUTED)).child(key))
+            }))
+            .into_any_element()
     }
 
     fn chapter_list(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1065,7 +1176,7 @@ impl Reader {
                             .child(div().truncate().child(name))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.chapter_menu = false;
+                                this.menu = None;
                                 let url = this.chapters[i]["url"].as_str().unwrap_or_default();
                                 let page = this.store.read(cx)
                                     .get(&this.source.id, this.manga["url"].as_str().unwrap_or_default())
@@ -1079,28 +1190,13 @@ impl Reader {
         )
         .track_scroll(&self.chapter_scroll)
         .size_full();
-        div()
-            .absolute()
-            .bottom(crate::u(84.))
-            .left_0()
-            .right_0()
-            .flex()
-            .justify_center()
-            .child(
-                div()
-                    .id("chapter-menu")
-                    .occlude()
-                    .w(crate::u(420.))
-                    .h(crate::u(380.).min(self.viewport.height * 0.6))
-                    .p(crate::u(6.))
-                    .rounded(crate::u(12.))
-                    .bg(rgb(SURFACE))
-                    .border_1()
-                    .border_color(rgb(LINE))
-                    .child(list)
-                    .child(crate::scrollbar(self.chapter_scroll.clone())),
-            )
-            .into_any_element()
+        let panel = panel("chapter-menu")
+            .w(crate::u(420.))
+            .h(crate::u(380.).min(self.viewport.height * 0.6))
+            .p(crate::u(6.))
+            .child(list)
+            .child(crate::scrollbar(self.chapter_scroll.clone()));
+        above_bar(panel)
     }
 
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1109,8 +1205,10 @@ impl Reader {
             (_, "=" | "+") => self.set_zoom(self.zoom + ZOOM_STEP, cx),
             (_, "-") => self.set_zoom(self.zoom - ZOOM_STEP, cx),
             (_, "0") => self.set_zoom(1., cx),
-            (_, "escape") if self.chapter_menu => self.toggle_chapter_menu(cx),
-            (_, "escape") => cx.emit(ReaderEvent::Close),
+            (_, "escape") => match self.menu {
+                Some(menu) => self.toggle_menu(menu, cx),
+                None => cx.emit(ReaderEvent::Close),
+            },
             (_, "v") => self.toggle_mode(window, cx),
             (_, "g") if self.mode == Mode::Vertical || self.double_page => self.cycle_page_gap(cx),
             (_, "f") => window.toggle_fullscreen(),
@@ -1354,6 +1452,32 @@ fn next_fetch(
         .chain(*window.start()..page)
         .filter(|&i| !full || i == page || i == page + 1)
         .find(|&i| allowed(i) && (stale.contains(&i) || !cache.contains(&key(i))))
+}
+
+/// One choice in the layout panel.
+fn option(id: &'static str, label: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
+    choice(id, on).h(crate::u(32.)).px(crate::u(11.)).child(label)
+}
+
+fn choice(id: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .rounded_full()
+        .flex()
+        .items_center()
+        .text_size(crate::u(13.))
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .when(on, |d| d.bg(rgb(TEXT)).text_color(rgb(BG)).font_weight(gpui::FontWeight::SEMIBOLD))
+        .when(!on, |d| d.text_color(rgb(BODY)).hover(|s| s.bg(rgb(HOVER))))
+}
+
+fn panel(id: &'static str) -> gpui::Stateful<gpui::Div> {
+    div().id(id).occlude().rounded(crate::u(12.)).bg(rgb(SURFACE)).border_1().border_color(rgb(LINE))
+}
+
+fn above_bar(panel: gpui::Stateful<gpui::Div>) -> AnyElement {
+    div().absolute().bottom(crate::u(84.)).left_0().right_0().flex().justify_center().child(panel).into_any_element()
 }
 
 /// A ring that spins, then fills as the page arrives, with its number below.
@@ -1645,20 +1769,15 @@ impl Render for Reader {
         let position = if seg.len == 0 {
             String::new()
         } else if last_local > local_page {
-            format!("p.{}–{} / {}", local_page + 1, last_local + 1, seg.len)
+            format!("{}–{} / {}", local_page + 1, last_local + 1, seg.len)
         } else {
-            format!("p.{} / {}", local_page + 1, seg.len)
-        };
-        let keys = match self.mode {
-            Mode::Paged if self.double_page => "← → turn · + − zoom · D double · O offset · G gap · V mode · F fullscreen · B browser · esc close",
-            Mode::Paged => "← → turn · + − zoom · D double · V mode · F fullscreen · B browser · esc close",
-            Mode::Vertical => "↑ ↓ scroll · ← → chapter · + − zoom · G gap · V mode · F fullscreen · B browser · esc close",
+            format!("{} / {}", local_page + 1, seg.len)
         };
         let entity = cx.entity().downgrade();
         let wheel = canvas(|_, _, _| (), move |bounds, _, window, _| {
             let e = entity.clone();
             window.on_mouse_event(move |ev: &ScrollEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture && bounds.contains(&ev.position) && e.read_with(cx, |r, _| !r.chapter_menu).unwrap_or(false) {
+                if phase == DispatchPhase::Capture && bounds.contains(&ev.position) && e.read_with(cx, |r, _| r.menu != Some(Menu::Chapters)).unwrap_or(false) {
                     let _ = e.update(cx, |r, cx| r.on_wheel(ev, cx));
                 }
             });
@@ -1716,20 +1835,6 @@ impl Render for Reader {
                         .on_click(cx.listener(|this, _, window, cx| this.go(this.forward(), window, cx))),
                 );
         }
-        let mode_button = |id: &'static str, label: &'static str, on: bool| {
-            div()
-                .id(id)
-                .h(crate::u(36.))
-                .px(crate::u(14.))
-                .rounded(crate::u(18.))
-                .flex()
-                .items_center()
-                .text_size(crate::u(13.))
-                .cursor_pointer()
-                .when(on, |d| d.bg(rgb(TEXT)).text_color(rgb(BG)).font_weight(gpui::FontWeight::SEMIBOLD))
-                .when(!on, |d| d.text_color(rgb(MUTED)).hover(|s| s.bg(rgb(HOVER))))
-                .child(label)
-        };
         if self.store.read(cx).prefs().incognito {
             root = root.child(
                 div()
@@ -1750,37 +1855,66 @@ impl Render for Reader {
                     .child("Incognito"),
             );
         }
-        if !self.chrome && !self.scrubbing && !self.chapter_menu {
+        if !self.chrome && !self.scrubbing && self.menu.is_none() {
             return root;
         }
-        let root = if self.chapter_menu {
-            root.child(self.chapter_list(cx))
-        } else {
-            root.when(len > 1, |r| r.child(self.scrubber(cx)))
+        let paged = self.mode == Mode::Paged;
+        // The page slider makes way for a panel in the same spot
+        let slider = match self.menu {
+            None => true,
+            Some(Menu::Chapters) => false,
+            Some(Menu::Layout) => !paged,
+            Some(Menu::Keys) => paged,
+        };
+        let root = root.when(len > 1 && slider, |r| r.child(self.scrubber(cx)));
+        let root = match self.menu {
+            Some(Menu::Chapters) => root.child(self.chapter_list(cx)),
+            Some(Menu::Layout) => root.child(self.layout_panel(cx)),
+            Some(Menu::Keys) => root.child(self.keys_panel()),
+            None => root,
         };
         let (has_prev, has_next) = (self.chapter + 1 < self.chapters.len(), self.chapter > 0);
-        let paged = self.mode == Mode::Paged;
-        let show_gap = !paged || self.double_page;
-        let gap_label = if self.page_gap == 0 { "Gap".to_string() } else { format!("Gap {}", self.page_gap) };
-        let corner = |id: &'static str| div().id(id).absolute().bottom(crate::u(28.)).flex().flex_col().gap_1().font_family(crate::fonts::mono()).text_size(crate::u(12.)).text_color(rgb(FAINT)).bg(rgba(0x0D0C0BB0)).px_2().py_1().rounded(crate::u(4.));
         let hover = |this: &mut Self, hovered: &bool, _: &mut Window, cx: &mut Context<Self>| {
             if *hovered {
                 this.extend_chrome(cx)
             }
         };
-        // The hints sit right of the centred toolbar and wrap to fit beside it, or hide when there's no room.
-        let keys_room = {
-            let bar_right = self.bar_right.get();
-            let room = window.viewport_size().width - crate::u(28.) - crate::u(16.) - px(bar_right);
-            (bar_right == 0. || room >= crate::u(90.)).then_some(if bar_right == 0. { crate::u(480.) } else { room })
-        };
-        root.child(corner("info").on_hover(cx.listener(hover)).left(crate::u(28.)).max_w(crate::u(320.)).child(div().text_color(rgb(TEXT)).child(position)).child(div().truncate().child(chapter)).children(self.notice.clone().map(|n| div().text_color(rgb(crate::ACCENT_TEXT)).child(n))))
-            .when_some(keys_room, |d, room| {
-                // Each hint keeps its dot, so a wrapped line still reads as a list of separate keys.
-                let parts: Vec<&str> = keys.split(" · ").collect();
-                let last = parts.len().saturating_sub(1);
-                let hints = parts.into_iter().enumerate().map(move |(i, k)| div().flex_none().child(if i < last { format!("{k} ·") } else { k.to_string() }));
-                d.child(corner("keys").on_hover(cx.listener(hover)).right(crate::u(28.)).max_w(room).flex_row().flex_wrap().justify_end().gap_x(crate::u(6.)).children(hints))
+        let button = |id: &'static str, on: bool| choice(id, on).h(crate::u(36.)).px(crate::u(14.));
+        let divider = || div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(LINE));
+        // Hidden when the bar leaves no room beside it
+        let keys_fit = window.viewport_size().width - px(self.bar_right.get()) >= crate::u(28. + 38. + 12.);
+        root.children(self.notice.clone().map(|n| {
+            div()
+                .absolute()
+                .bottom(crate::u(28.))
+                .left(crate::u(28.))
+                .max_w(crate::u(320.))
+                .px_2()
+                .py_1()
+                .rounded(crate::u(4.))
+                .bg(rgb(SURFACE))
+                .text_size(crate::u(12.))
+                .text_color(rgb(crate::ACCENT_TEXT))
+                .child(n)
+        }))
+            .when(keys_fit, |d| {
+                d.child(
+                    choice("keys", self.menu == Some(Menu::Keys))
+                        .on_hover(cx.listener(hover))
+                        .absolute()
+                        .right(crate::u(28.))
+                        .bottom(crate::u(28.))
+                        .size(crate::u(38.))
+                        .justify_center()
+                        .border_1()
+                        .border_color(rgb(LINE))
+                        .when(self.menu != Some(Menu::Keys), |d| d.bg(rgb(SURFACE)))
+                        .child("?")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.toggle_menu(Menu::Keys, cx)
+                        })),
+                )
             })
             .child(
                 div().absolute().bottom(crate::u(24.)).left_0().right_0().flex().justify_center().child(
@@ -1793,7 +1927,7 @@ impl Render for Reader {
                                 move |b, window, _| {
                                     let right = f32::from(b.origin.x + b.size.width);
                                     if bar_right.replace(right) != right {
-                                        // The hints were laid out for the old width. A refresh while drawing is ignored, so ask for the next frame.
+                                        // A refresh while drawing is ignored
                                         window.on_next_frame(|window, _| window.refresh());
                                     }
                                 },
@@ -1813,69 +1947,74 @@ impl Render for Reader {
                         .bg(rgb(SURFACE))
                         .border_1()
                         .border_color(rgb(crate::LINE))
-                        .child(mode_button("prev-ch", "‹", false).when(!has_prev, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
+                        .child(button("prev-ch", false).child("‹").when(!has_prev, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             this.prev_chapter(cx)
                         })))
-                        .child(mode_button("chapters", "Chapters", self.chapter_menu).on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.toggle_chapter_menu(cx)
-                        })))
-                        .child(mode_button("next-ch", "›", false).when(!has_next, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
+                        .child({
+                            let on = self.menu == Some(Menu::Chapters);
+                            button("chapters", on)
+                                .gap(crate::u(8.))
+                                .when(!on, |d| d.text_color(rgb(TEXT)).font_weight(gpui::FontWeight::MEDIUM))
+                                .child(div().max_w(crate::u(200.)).truncate().child(chapter))
+                                .child(
+                                    gpui::svg()
+                                        .path("icons/chevron.svg")
+                                        .flex_none()
+                                        .size(crate::u(12.))
+                                        .text_color(rgb(if on { BG } else { TEXT }))
+                                        .with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI))),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_menu(Menu::Chapters, cx)
+                                }))
+                        })
+                        .child(button("next-ch", false).child("›").when(!has_next, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             if this.chapter > 0 {
                                 this.next_chapter(cx)
                             }
                         })))
-                        .child(div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(LINE)))
-                        .child(mode_button("ltr", "Left to right", paged && !self.rtl).on_click(cx.listener(|this, _, window, cx| this.set_direction(false, window, cx))))
-                        .child(mode_button("rtl", "Right to left", paged && self.rtl).on_click(cx.listener(|this, _, window, cx| this.set_direction(true, window, cx))))
-                        .child(mode_button("vertical", "Vertical", !paged).on_click(cx.listener(
-                            |this, _, window, cx| {
-                                if this.mode != Mode::Vertical {
-                                    this.toggle_mode(window, cx)
-                                }
-                            },
-                        )))
-                        .when(paged, |d| {
-                            d.child(div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(LINE)))
-                                .child(mode_button("single", "Single", !self.double_page).on_click(cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.set_double_page(false, window, cx)
-                                })))
-                                .child(mode_button("double", "Double", self.double_page).on_click(cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.set_double_page(true, window, cx)
-                                })))
-                                .when(self.double_page, |d| {
-                                    d.child(mode_button("shift", "Offset", self.shift_pages).on_click(cx.listener(|this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.toggle_shift(window, cx)
-                                    })))
-                                })
-                        })
-                        .when(show_gap, |d| {
-                            d.when(!paged, |d| d.child(div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(LINE))))
-                                .child(mode_button("page-gap", "", self.page_gap > 0).child(gap_label).on_click(cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.cycle_page_gap(cx)
-                                })))
-                        })
-                        .child(div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(LINE)))
-                        .child(mode_button("zoom-out", "−", false).when(self.zoom <= ZOOM_MIN, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
+                        .child(divider())
+                        .child(
+                            div()
+                                .min_w(crate::u(76.))
+                                .px(crate::u(10.))
+                                .flex()
+                                .justify_center()
+                                .whitespace_nowrap()
+                                .font_family(crate::fonts::mono())
+                                .text_size(crate::u(12.))
+                                .child(position),
+                        )
+                        .child(divider())
+                        .child(button("zoom-out", false).child("−").when(self.zoom <= ZOOM_MIN, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             this.set_zoom(this.zoom - ZOOM_STEP, cx)
                         })))
-                        .child(mode_button("zoom-reset", "", false).child(format!("{:.0}%", self.zoom * 100.)).on_click(cx.listener(|this, _, _, cx| {
+                        .child(button("zoom-reset", false).min_w(crate::u(62.)).justify_center().child(format!("{:.0}%", self.zoom * 100.)).on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             this.set_zoom(1., cx)
                         })))
-                        .child(mode_button("zoom-in", "+", false).when(self.zoom >= ZOOM_MAX, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
+                        .child(button("zoom-in", false).child("+").when(self.zoom >= ZOOM_MAX, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             this.set_zoom(this.zoom + ZOOM_STEP, cx)
                         })))
-                        .child(div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(LINE)))
-                        .child(mode_button("close", "Close", false).on_click(cx.listener(|_, _, _, cx| cx.emit(ReaderEvent::Close)))),
+                        .child(divider())
+                        .child({
+                            let on = self.menu == Some(Menu::Layout);
+                            button("layout", on)
+                                .gap(crate::u(8.))
+                                .child(gpui::svg().path("icons/layout.svg").flex_none().size(crate::u(16.)).text_color(rgb(if on { BG } else { BODY })))
+                                .child("Layout")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_menu(Menu::Layout, cx)
+                                }))
+                        })
+                        .child(divider())
+                        .child(button("close", false).child("Close").on_click(cx.listener(|_, _, _, cx| cx.emit(ReaderEvent::Close)))),
                 ),
             )
     }
