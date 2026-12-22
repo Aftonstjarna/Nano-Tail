@@ -209,6 +209,13 @@ jobs:
           flatpak build-bundle --arch=$arch --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo repo "nano-${{ matrix.name }}.flatpak" app.nano.Reader
           ls -lh nano-${{ matrix.name }}.flatpak
 
+      # Installing it here catches a package apt would refuse
+      - name: DEB
+        if: env.RELEASE == 'true' && runner.os == 'Linux'
+        run: |
+          packaging/deb.sh ${{ matrix.name }} "$TAG"
+          sudo apt-get install -y "./nano-${{ matrix.name }}.deb"
+
       - name: Portable archive
         if: env.RELEASE == 'true'
         shell: bash
