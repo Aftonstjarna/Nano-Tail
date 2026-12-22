@@ -801,6 +801,11 @@ impl Store {
         }
     }
 
+    /// Ask before `load`, which would set a newer library aside.
+    pub fn too_new(path: &Path) -> bool {
+        db::too_new(&path.with_extension("db"))
+    }
+
     pub fn load(path: PathBuf) -> Self {
         let db_path = path.with_extension("db");
         let mut db = db::Db::new(db_path.clone());
@@ -2302,6 +2307,22 @@ fn with_nothing_left_it_starts_empty_instead_of_failing() {
     std::fs::remove_file(dir.join("library.json.pre-sqlite")).unwrap();
     wreck(&dir);
     assert!(Store::load(json).all_series().is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn a_library_from_a_newer_nano_is_spotted_and_left_alone() {
+    let (dir, json) = migrated("too-new");
+    assert!(!Store::too_new(&json));
+    let db = dir.join("library.db");
+    rusqlite::Connection::open(&db).unwrap().pragma_update(None, "user_version", 999).unwrap();
+    let before = std::fs::read(&db).unwrap();
+    assert!(Store::too_new(&json));
+    assert_eq!(std::fs::read(&db).unwrap(), before);
+    assert!(!dir.join("library.db.broken").exists());
+    wreck(&dir);
+    assert!(!Store::too_new(&json), "a broken one still goes to recovery");
+    assert!(!Store::too_new(&dir.join("none.json")));
 }
 
 #[cfg(test)]
