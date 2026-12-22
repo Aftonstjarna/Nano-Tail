@@ -595,6 +595,9 @@ pub struct Prefs {
     /// Categories marked NSFW, by their `order`.
     #[serde(default)]
     pub nsfw_categories: Vec<i64>,
+    /// Empty for Nano's own colours
+    #[serde(default)]
+    pub theme: String,
     /// off again on next launch
     #[serde(skip)]
     pub incognito: bool,

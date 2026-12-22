@@ -168,13 +168,26 @@ pub fn fit_width(w: u32) -> impl FnOnce(DynamicImage) -> Vec<DynamicImage> {
     }
 }
 
-/// A small blurred copy for the header.
-pub fn blurred(picture: &RenderImage) -> Option<Arc<RenderImage>> {
+/// Lifts the darks for a light page
+fn wash_out(p: &mut image::Rgba<u8>) {
+    let grey = 0.0722 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.2126 * p[2] as f32;
+    for c in &mut p.0[..3] {
+        let vivid = (grey + (*c as f32 - grey) * 2.).clamp(0., 255.);
+        *c = (((vivid - 127.5) * 0.45 + 127.5) * 1.62).clamp(0., 255.) as u8;
+    }
+}
+
+/// A small blurred copy for the header
+pub fn blurred(picture: &RenderImage, light: bool) -> Option<Arc<RenderImage>> {
     let size = picture.size(0);
     let (w, h) = (u32::from(size.width), u32::from(size.height));
     let pixels = image::RgbaImage::from_raw(w, h, picture.as_bytes(0)?.to_vec())?;
     let small = image::imageops::thumbnail(&pixels, 240, (240 * h / w.max(1)).max(1));
-    Some(Arc::new(RenderImage::new(vec![image::Frame::new(image::imageops::blur(&small, 1.2))])))
+    let mut soft = image::imageops::blur(&small, 1.2);
+    if light {
+        soft.pixels_mut().for_each(wash_out);
+    }
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(soft)])))
 }
 
 /// GPUI uploads BGRA frames as-is.

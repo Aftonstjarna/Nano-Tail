@@ -217,6 +217,7 @@ fn settings(d: &Data) -> Settings {
             ("dismissed_update", text(&p.dismissed_update)),
             ("download_dir", text(&p.download_dir)),
             ("start_on", text(&p.start_on)),
+            ("theme", text(&p.theme)),
             ("download_format", text(format_name(p.download_format))),
             ("download_badge", flag(p.download_badge)),
             ("nsfw.all", flag(n.all)),
@@ -308,6 +309,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.dismissed_update = txt("dismissed_update", &p.dismissed_update);
     p.download_dir = txt("download_dir", &p.download_dir);
     p.start_on = txt("start_on", &p.start_on);
+    p.theme = txt("theme", &p.theme);
     p.download_badge = on("download_badge", p.download_badge);
     p.download_format = match scalars.get("download_format") {
         Some(Sql::Text(v)) if v == "cbz" => Format::Cbz,
@@ -935,6 +937,7 @@ mod tests {
                 pinned: vec!["p.two".into(), "p.one".into()],
                 download_dir: "/dl".into(),
                 start_on: "history".into(),
+                theme: "lilac".into(),
                 download_format: Format::Cbz,
                 download_badge: true,
                 nsfw: Nsfw { all: true, mixed: true, library: true, updates: true, history: true, downloaded: true, sources: true, extensions: true },
@@ -1070,6 +1073,7 @@ mod tests {
         expected.prefs.page_gap = 0;
         expected.prefs.hide_cover_hero = false;
         expected.prefs.start_on.clear();
+        expected.prefs.theme.clear();
         expected.prefs.download_badge = false;
         expected.categories[0].modified = 0;
         (expected.prefs.migrate_skip_chapters, expected.prefs.migrate_skip_categories, expected.prefs.migrate_delete_downloads) = (false, false, false);

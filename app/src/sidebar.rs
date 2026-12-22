@@ -419,13 +419,9 @@ impl Root {
         let (from, to) = if narrow { (WIDE, NARROW) } else { (NARROW, WIDE) };
         // The first frame starts settled, so launching doesn't play the slide.
         let from = if self.sidebar_moves == 0 { to } else { from };
-        div()
+        crate::theme::side(div(), false)
             .flex_none()
             .overflow_hidden()
-            .h_full()
-            .bg(rgb(crate::PANEL_BG))
-            .border_r_1()
-            .border_color(rgb(RULE))
             .flex()
             .flex_col()
             .gap(u(18.))

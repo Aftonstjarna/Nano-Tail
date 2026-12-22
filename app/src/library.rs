@@ -530,9 +530,7 @@ impl Library {
                 .gap(u(14.))
                 .p(u(12.))
                 .rounded(u(12.))
-                .border_1()
-                .border_color(rgb(LINE))
-                .bg(rgb(SURFACE))
+                .map(crate::theme::card)
                 .cursor_pointer()
                 .hover(|d| d.bg(rgb(crate::HOVER)))
                 .child(

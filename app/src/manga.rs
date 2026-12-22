@@ -60,6 +60,8 @@ pub struct MangaView {
     covers: Covers,
     /// The cover and its blurred copy.
     backdrop: Option<(Arc<gpui::RenderImage>, Arc<gpui::RenderImage>)>,
+    /// Whether that copy was made for a light theme
+    backdrop_light: bool,
     /// Set for a series opened from Downloaded, which can borrow its cover from disk
     folder: Option<Folder>,
     zoom: Option<Zoom>,
@@ -193,6 +195,7 @@ impl MangaView {
             store,
             covers: Covers::default(),
             backdrop: None,
+            backdrop_light: false,
             zoom: None,
             thumb_at: Default::default(),
             manga,
@@ -1099,8 +1102,10 @@ impl MangaView {
     }
 
     fn blurred_cover(&mut self, cover: Arc<gpui::RenderImage>, cx: &mut Context<Self>) -> Option<Arc<gpui::RenderImage>> {
-        if !self.backdrop.as_ref().is_some_and(|(from, _)| Arc::ptr_eq(from, &cover)) {
-            let blurred = crate::images::blurred(&cover)?;
+        let light = crate::theme::light();
+        if self.backdrop_light != light || !self.backdrop.as_ref().is_some_and(|(from, _)| Arc::ptr_eq(from, &cover)) {
+            let blurred = crate::images::blurred(&cover, light)?;
+            self.backdrop_light = light;
             if let Some((_, old)) = self.backdrop.replace((cover, blurred)) {
                 // Deferred so this window frees it too.
                 cx.defer(|cx| crate::drop_images(cx, None, vec![old]));
@@ -1247,9 +1252,10 @@ impl MangaView {
             .pb(u(28.))
             // The cover, fading into the panel.
             .children(backdrop.map(|image| {
+                let light = crate::theme::light();
                 let fade = gpui::linear_gradient(
                     180.,
-                    gpui::linear_color_stop(crate::theme::alpha(crate::PANEL_BG, 0xD6), 0.),
+                    gpui::linear_color_stop(crate::theme::alpha(crate::PANEL_BG, if light { 0x80 } else { 0xD6 }), 0.),
                     gpui::linear_color_stop(rgb(crate::PANEL_BG), 1.),
                 );
                 div()
@@ -1260,7 +1266,9 @@ impl MangaView {
                     .h(u(420.))
                     .overflow_hidden()
                     .child(img(image).size_full().object_fit(ObjectFit::Cover))
-                    .child(div().absolute().top_0().left_0().size_full().bg(fade))
+                    // A light page shows more of the cover
+                    .when(light, |d| d.child(div().absolute().top_0().left_0().w_full().h(u(147.)).bg(crate::theme::alpha(crate::PANEL_BG, 0x80))))
+                    .child(div().absolute().bottom_0().left_0().w_full().h(u(if light { 273. } else { 420. })).bg(fade))
             }))
             .when(updating, |d| {
                 let bar = div().absolute().top_0().h_full().w(relative(0.3)).bg(rgb(ACCENT)).with_animation(

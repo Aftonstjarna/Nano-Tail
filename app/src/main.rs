@@ -200,7 +200,7 @@ pub fn pill(id: &'static str, label: impl Into<SharedString>, primary: bool) -> 
     if primary {
         d.bg(rgb(ACCENT)).text_color(rgb(theme::ON_ACCENT)).font_weight(FontWeight::SEMIBOLD).hover(|s| s.bg(rgb(ACCENT_TEXT)))
     } else {
-        d.border_1().border_color(rgb(LINE)).hover(|s| s.bg(rgb(HOVER)))
+        theme::outline(d).hover(|s| s.bg(rgb(HOVER)))
     }
 }
 
@@ -847,8 +847,14 @@ impl Render for Root {
 }
 
 impl Root {
+    fn set_theme(&self, cx: &App) {
+        let prefs = self.store.read(cx).prefs();
+        theme::set(&prefs.theme, self.reader.is_some());
+    }
+
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         window.set_rem_size(u(16.));
+        self.set_theme(cx);
         let root = div().relative().size_full().flex().bg(rgb(BG)).text_color(rgb(TEXT)).font_family(fonts::sans()).text_size(u(14.));
         if let Some((reader, _)) = &self.reader {
             return root.child(reader.clone()).children(self.check.clone()).children(self.ext_check.as_ref().map(|c| c.1.clone()));
@@ -869,14 +875,10 @@ impl Root {
         let view = self.manga.as_ref().map(|(m, _)| m.clone()).or_else(|| self.closing.clone()).filter(|_| self.migrate.is_none());
         let panel = view.map(|view| {
             let (from, to) = if open { (0., manga::PANEL) } else { (manga::PANEL, 0.) };
-            div()
+            theme::side(div(), true)
                 .flex_none()
                 .relative()
-                .h_full()
                 .overflow_hidden()
-                .border_l_1()
-                .border_color(rgb(RULE))
-                .bg(rgb(PANEL_BG))
                 // A fixed width pinned to the right, so it slides in whole instead of rewrapping.
                 .child(div().absolute().top_0().bottom_0().right_0().w(u(manga::PANEL)).child(view))
                 .with_animation(("panel", self.panel_moves), Animation::new(SLIDE).with_easing(gpui::ease_out_quint()), move |d, t| {
