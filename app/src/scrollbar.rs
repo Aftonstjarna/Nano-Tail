@@ -1,6 +1,10 @@
 //! The thin draggable bar down the right of anything that scrolls.
+//! It shows while you scroll or point at it.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::panic::Location;
+use std::time::{Duration, Instant};
 
 use crate::theme::rgb;
 use gpui::{
@@ -8,7 +12,7 @@ use gpui::{
     Pixels, ScrollHandle, Styled, UniformListScrollHandle, canvas, fill, point, px, size,
 };
 
-use crate::{FAINT, u};
+use crate::{TEXT, theme, u};
 
 /// Anything that scrolls up and down and can say how far
 pub(crate) trait Scrolls: Clone + 'static {
@@ -74,36 +78,78 @@ impl Scrolls for ListState {
 thread_local! {
     /// The view whose thumb is being dragged, and where on the thumb the pointer holds it
     static DRAG: Cell<Option<(Bounds<Pixels>, Pixels)>> = const { Cell::new(None) };
+    /// Where each bar was, and when it was last used
+    static USED: RefCell<HashMap<&'static Location<'static>, (Pixels, Option<Instant>)>> = RefCell::default();
+}
+
+const STAY: Duration = Duration::from_millis(900);
+const FADE: Duration = Duration::from_millis(300);
+
+/// How visible the bar is this long after use
+fn strength(idle: Duration) -> f32 {
+    1. - (idle.saturating_sub(STAY).as_secs_f32() / FADE.as_secs_f32()).min(1.)
 }
 
 /// The thumb's length and how far down its track it sits
 fn thumb(track: Pixels, view: Pixels, max: Pixels, at: Pixels, least: Pixels) -> (Pixels, Pixels) {
-    let len = (track * (view / (view + max))).max(least).min(track);
+    // Stays a small pill
+    let len = (track * (view / (view + max))).clamp(least, least * 2.).min(track);
     (len, (track - len) * (at / max).clamp(0., 1.))
 }
 
 /// Goes after the thing it scrolls, and shows only when there is more to see
+#[track_caller]
 pub(crate) fn scrollbar(scroll: impl Scrolls) -> impl IntoElement {
+    bar(scroll, false, Location::caller())
+}
+
+/// The same bar, just past the right edge
+#[track_caller]
+pub(crate) fn scrollbar_beside(scroll: impl Scrolls) -> impl IntoElement {
+    bar(scroll, true, Location::caller())
+}
+
+fn bar(scroll: impl Scrolls, beside: bool, name: &'static Location<'static>) -> impl IntoElement {
     canvas(
         move |_, window, _| {
             let (view, max) = (scroll.view(), scroll.max());
             (max > px(0.)).then(|| {
-                let strip = Bounds::new(point(view.right() - u(12.), view.top()), size(u(12.), view.size.height));
+                let (left, wide) = if beside { (view.right(), u(10.)) } else { (view.right() - u(12.), u(12.)) };
+                let strip = Bounds::new(point(left, view.top()), size(wide, view.size.height));
                 (window.insert_hitbox(strip, HitboxBehavior::BlockMouseExceptScroll), view, max, scroll)
             })
         },
-        |_, shown, window, _| {
+        move |_, shown, window, _| {
             let Some((hit, view, max, scroll)) = shown else { return };
-            let inset = u(4.);
+            // Stops short of a floating panel's round corners
+            let inset = u(if theme::floating() && !beside && view.size.height > u(300.) { theme::ROUND } else { 4. });
             let track = view.size.height - inset * 2.;
-            let (len, down) = thumb(track, view.size.height, max, scroll.at(), u(32.));
+            let (len, down) = thumb(track, view.size.height, max, scroll.at(), u(28.));
             let top = view.top() + inset + down;
             let hot = DRAG.get().is_some_and(|(v, _)| v == view) || hit.is_hovered(window);
-            let width = u(if hot { 8. } else { 5. });
-            let colour: Hsla = rgb(FAINT).into();
-            let mut bar = fill(Bounds::new(point(view.right() - width - u(2.), top), size(width, len)), colour.opacity(if hot { 0.8 } else { 0.45 }));
-            bar.corner_radii = Corners::all(width / 2.);
-            window.paint_quad(bar);
+            let at = scroll.at();
+            let shows = USED.with_borrow_mut(|used| {
+                let (last, since) = used.entry(name).or_insert((at, None));
+                if hot || *last != at {
+                    (*last, *since) = (at, Some(Instant::now()));
+                }
+                since.map_or(0., |t| strength(t.elapsed()))
+            });
+            if shows > 0. && !hot {
+                window.request_animation_frame();
+            }
+            let middle = view.right() + u(if beside { 5. } else { -5. });
+            let line = |top: Pixels, len: Pixels, width: Pixels, colour: Hsla| {
+                let mut line = fill(Bounds::new(point(middle - width / 2., top), size(width, len)), colour);
+                line.corner_radii = Corners::all(width / 2.);
+                line
+            };
+            // The track shows only under the pointer
+            if hot {
+                window.paint_quad(line(view.top() + inset, track, u(2.), Hsla::from(rgb(TEXT)).opacity(0.1)));
+            }
+            let colour: Hsla = rgb(theme::BAR).into();
+            window.paint_quad(line(top, len, u(4.), colour.opacity(shows * if hot { 1. } else { 0.7 })));
 
             // Keeps the held spot of the thumb under the pointer
             let follow = {
@@ -141,7 +187,7 @@ pub(crate) fn scrollbar(scroll: impl Scrolls) -> impl IntoElement {
                             }
                             window.refresh();
                         }
-                        // Repaint as the pointer comes and goes, to widen the thumb
+                        // Repaint as the pointer comes and goes
                         _ if hit.is_hovered(window) != hot => window.refresh(),
                         _ => {}
                     }
@@ -167,11 +213,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bar_stays_a_moment_then_fades() {
+        assert_eq!(strength(Duration::ZERO), 1.);
+        assert_eq!(strength(STAY), 1.);
+        assert!((strength(STAY + FADE / 2) - 0.5).abs() < 0.01);
+        assert_eq!(strength(STAY + FADE * 2), 0.);
+    }
+
+    #[test]
     fn thumb_stays_on_its_track() {
         let (track, view, max) = (px(392.), px(400.), px(1600.));
         assert_eq!(thumb(track, view, max, px(0.), px(32.)).1, px(0.));
         let (len, down) = thumb(track, view, max, max, px(32.));
         assert_eq!(len + down, track);
+        assert_eq!(len, px(64.), "a long view still gets a small pill");
         // A view shorter than the smallest thumb fills the track and no more
         assert_eq!(thumb(px(20.), px(28.), max, max, px(32.)), (px(20.), px(0.)));
     }
