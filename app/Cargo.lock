@@ -3874,6 +3874,7 @@ dependencies = [
  "gpui_platform",
  "gtk",
  "image",
+ "javascriptcore-rs",
  "jxl-oxide",
  "mimalloc",
  "objc2 0.6.5",

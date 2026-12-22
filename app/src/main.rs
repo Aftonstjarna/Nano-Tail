@@ -1073,6 +1073,8 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(titlebar),
                 window_decorations: decorations,
+                // Linux finds Nano's name and icon by this.
+                app_id: Some("app.nano.Reader".into()),
                 ..Default::default()
             },
             |window, cx| cx.new(|cx| Root::new(host, data_dir, first, window, cx)),

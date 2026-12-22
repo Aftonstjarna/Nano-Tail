@@ -95,7 +95,7 @@ Environment variables:
 
 A build with a `portable.txt` file beside the binary (in `Contents/Resources` for a macOS app) keeps them in a `data` folder instead.
 
-The built-in web engine (WebKit on macOS, WebView2 on Windows, WebKitGTK on Linux) handles Cloudflare checks and extensions that use a hidden WebView. On Linux, checks open in their own window.
+The built-in web engine (WebKit on macOS, WebView2 on Windows, WebKitGTK on Linux) handles Cloudflare checks and extensions that use a hidden WebView. On Linux, sign-ins and checks without a checkbox open in their own window.
 
 ## Issues, Feature Requests and Contributing
 
