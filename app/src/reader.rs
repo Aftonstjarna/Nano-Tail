@@ -1999,17 +1999,8 @@ impl Render for Reader {
                         .child({
                             let on = self.menu == Some(Menu::Chapters);
                             button("chapters", on)
-                                .gap(crate::u(8.))
                                 .when(!on, |d| d.text_color(rgb(TEXT)).font_weight(gpui::FontWeight::MEDIUM))
                                 .child(div().max_w(crate::u(200.)).truncate().child(chapter))
-                                .child(
-                                    gpui::svg()
-                                        .path("icons/chevron.svg")
-                                        .flex_none()
-                                        .size(crate::u(12.))
-                                        .text_color(rgb(if on { crate::theme::ON_SEL } else { TEXT }))
-                                        .with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI))),
-                                )
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.toggle_menu(Menu::Chapters, cx)
