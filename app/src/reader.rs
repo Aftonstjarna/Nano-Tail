@@ -110,7 +110,7 @@ pub struct Reader {
     chapter_scroll: UniformListScrollHandle,
     glide: f32,
     glide_at: Instant,
-    entered_fullscreen: bool,
+    stay_fullscreen: bool,
     refit: bool,
     decoded_for: Size<Pixels>,
     /// Page zoom, apart from the app's own
@@ -202,7 +202,8 @@ impl Reader {
             chapter_scroll: UniformListScrollHandle::new(),
             glide: 0.,
             glide_at: Instant::now(),
-            entered_fullscreen: false,
+            // Mac windows can be full screen without the reader
+            stay_fullscreen: cfg!(target_os = "macos") && window.is_fullscreen(),
             refit: false,
             decoded_for: crate::titlebar::viewport(window),
             zoom: 1.,
@@ -214,7 +215,6 @@ impl Reader {
         };
         if this.store.read(cx).prefs().reader_fullscreen && !window.is_fullscreen() {
             window.toggle_fullscreen();
-            this.entered_fullscreen = true;
             this.refit = true;
         }
         this.show_chrome(Duration::from_secs(1), cx);
@@ -231,11 +231,10 @@ impl Reader {
         self.schedule_hide(cx);
     }
 
-    pub fn leave_fullscreen(&mut self, window: &mut Window) {
-        if self.entered_fullscreen && window.is_fullscreen() {
+    pub fn leave_fullscreen(&self, window: &mut Window) {
+        if !self.stay_fullscreen && window.is_fullscreen() {
             window.toggle_fullscreen();
         }
-        self.entered_fullscreen = false;
     }
 
     fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
