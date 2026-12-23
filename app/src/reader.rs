@@ -104,6 +104,8 @@ pub struct Reader {
     chrome_until: Instant,
     chrome_gen: u64,
     scrubbing: bool,
+    /// Where the pointer holds the slider, from 0 to 1
+    scrub_at: f32,
     menu: Option<Menu>,
     chapter_scroll: UniformListScrollHandle,
     glide: f32,
@@ -195,6 +197,7 @@ impl Reader {
             chrome_until: Instant::now(),
             chrome_gen: 0,
             scrubbing: false,
+            scrub_at: 0.,
             menu: None,
             chapter_scroll: UniformListScrollHandle::new(),
             glide: 0.,
@@ -948,18 +951,42 @@ impl Reader {
             Mode::Vertical => f32::from(pos.y - bounds.origin.y) / f32::from(bounds.size.height),
         };
         let i = seg.start + scrub_index(t, n);
-        if i == self.page {
-            return;
-        }
+        self.scrub_at = t.clamp(0., 1.);
         match self.mode {
+            Mode::Paged if i == self.page => return,
             Mode::Paged => {
                 self.page = i;
                 self.status = "Loading page…".into();
                 self.sync(Some(window), cx);
             }
-            Mode::Vertical => self.strip.scroll_to(ListOffset { item_ix: i, offset_in_item: px(0.) }),
+            Mode::Vertical => {
+                self.glide = 0.;
+                let tall = self.page_size(i, cx).map_or(1.42, |(w, h)| h as f32 / w.max(1) as f32) * self.column_width() * self.zoom;
+                // The last page stops with its end in view
+                let most = if i + 1 == seg.start + n { (tall - f32::from(self.viewport.height)).max(0.) } else { tall };
+                let into = (self.scrub_at * n as f32 - (i - seg.start) as f32) * tall;
+                self.strip.scroll_to(ListOffset { item_ix: i, offset_in_item: px(into.min(most)) });
+            }
         }
         cx.notify();
+    }
+
+    /// Pages gone by, counting part of one
+    fn pages_read(&self, cx: &Context<Self>) -> f32 {
+        let seg = self.segment(self.page);
+        if self.mode == Mode::Paged {
+            return (self.last_visible(cx) + 1 - seg.start).min(seg.len) as f32;
+        }
+        if self.scrubbing {
+            return self.scrub_at * seg.len as f32;
+        }
+        let (view, end) = (self.strip.viewport_bounds(), seg.start + seg.len);
+        let first = self.strip.logical_scroll_top().item_ix.clamp(seg.start, end);
+        let spans: Vec<_> = (first..end)
+            .map_while(|i| self.strip.bounds_for_item(i))
+            .map(|b| (f32::from(b.top() - view.top()), f32::from(b.bottom() - view.top())))
+            .collect();
+        (first - seg.start) as f32 + pages_past(&spans, first + spans.len() == end, f32::from(view.size.height))
     }
 
     fn scrubber(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -969,22 +996,32 @@ impl Reader {
         let vertical = self.mode == Mode::Vertical;
         let (vw, vh) = (f32::from(self.viewport.width), f32::from(self.viewport.height));
         let length = if vertical { vh - f32::from(crate::u(72. + 112.)) } else { (vw * 0.6).min(f32::from(crate::u(640.))) };
-        let step = dot_step(length, n);
         let flip = self.rtl && !vertical;
-        let at = |i: usize| relative(if flip { 1. - i as f32 / (n - 1) as f32 } else { i as f32 / (n - 1) as f32 });
-        let dot = |i: usize, size: f32, color: u32| {
-            let d = div().absolute().size(crate::u(size)).rounded_full().bg(rgb(color));
-            let half = crate::u(-size / 2.);
-            if vertical { d.top(at(i)).mt(half).left(relative(0.5)).ml(half) } else { d.left(at(i)).ml(half).top(relative(0.5)).mt(half) }
-        };
-        let rail = div().absolute().bg(rgb(LINE));
-        let rail = if vertical { rail.top_0().bottom_0().left(relative(0.5)).w(px(2.)).ml(px(-1.)) } else { rail.left_0().right_0().top(relative(0.5)).h(px(2.)).mt(px(-1.)) };
+        let read = self.pages_read(cx);
+        let t = read / n as f32;
+        let at = relative(if flip { 1. - t } else { t });
         let last_shown = self.last_visible(cx).saturating_sub(seg.start).min(n.saturating_sub(1));
-        let dots = (0..n).filter(|i| i % step == 0 || *i == n - 1).map(|i| dot(i, 5., if i <= last_shown { MUTED } else { LINE }));
+        let step = pages_per_segment(length, n);
+        let segments = (0..n).step_by(step).map(|start| {
+            let len = step.min(n - start);
+            let (from, long) = (relative(start as f32 / n as f32), relative(len as f32 / n as f32));
+            let read = relative(((read - start as f32) / len as f32).clamp(0., 1.));
+            let line = |color: u32| div().rounded(crate::u(1.5)).bg(rgb(color));
+            let (slot, rail, fill) = (div().absolute().p(px(1.)), line(LINE).relative().size_full(), line(crate::theme::BAR).absolute());
+            if vertical {
+                slot.w(crate::u(4.) + px(2.)).left(crate::u(8.) - px(1.)).top(from).h(long).child(rail.child(fill.top_0().w_full().h(read)))
+            } else {
+                let fill = fill.top_0().h_full().w(read);
+                let slot = slot.h(crate::u(4.) + px(2.)).top(crate::u(8.) - px(1.)).w(long);
+                if flip { slot.right(from).child(rail.child(fill.right_0())) } else { slot.left(from).child(rail.child(fill.left_0())) }
+            }
+        });
+        let knob = div().absolute().size(crate::u(12.)).rounded_full().bg(rgb(TEXT));
+        let knob = if vertical { knob.top(at).mt(crate::u(-6.)).left(crate::u(4.)) } else { knob.left(at).ml(crate::u(-6.)).top(crate::u(4.)) };
         let label = self.scrubbing.then(|| {
             let text = if last_shown > local_page { format!("{}–{}", local_page + 1, last_shown + 1) } else { format!("{}", local_page + 1) };
             let l = div().absolute().font_family(crate::fonts::mono()).text_size(crate::u(12.)).text_color(rgb(TEXT)).bg(rgb(SURFACE)).px_1().rounded(crate::u(4.)).whitespace_nowrap().child(text);
-            if vertical { l.right(crate::u(30.)).top(at(local_page)).mt(crate::u(-9.)) } else { l.bottom(crate::u(22.)).left(at(local_page)).ml(crate::u(-12.)) }
+            if vertical { l.right(crate::u(30.)).top(at).mt(crate::u(-9.)) } else { l.bottom(crate::u(30.)).left(at).ml(crate::u(-12.)) }
         });
 
         // Listening on the whole window keeps a drag going when the pointer leaves the bar.
@@ -1025,7 +1062,7 @@ impl Reader {
         .absolute()
         .size_full();
 
-        let track = div().relative().child(rail).children(dots).child(dot(local_page, 13., TEXT)).children(label).child(hit);
+        let track = div().relative().children(segments).child(knob).children(label).child(hit);
         let track = if vertical { track.w(crate::u(20.)).h_full() } else { track.h(crate::u(20.)).w(px(length)) };
         let pad = crate::u(10.);
         let hover = cx.listener(|this, hovered: &bool, _, cx| {
@@ -1033,7 +1070,7 @@ impl Reader {
                 this.extend_chrome(cx)
             }
         });
-        let bar = div().id("scrubber").on_hover(hover).flex().p(pad).rounded(crate::u(20.)).bg(crate::theme::alpha(SURFACE, 0xD0)).child(track);
+        let bar = div().id("scrubber").on_hover(hover).flex().map(|d| if vertical { d.py(pad).px(crate::u(4.)) } else { d.px(pad).py(crate::u(4.)) }).rounded(crate::u(14.)).bg(crate::theme::alpha(SURFACE, 0xD0)).child(track);
         if vertical {
             bar.absolute().right(crate::u(16.)).top(crate::u(72.) - pad).bottom(crate::u(112.) - pad).into_any_element()
         } else {
@@ -1422,12 +1459,19 @@ fn glide_step(remaining: f32, dt: f32) -> f32 {
 }
 
 fn scrub_index(t: f32, n: usize) -> usize {
-    (t.clamp(0., 1.) * (n - 1) as f32).round() as usize
+    ((t.clamp(0., 1.) * n as f32) as usize).min(n - 1)
 }
 
-fn dot_step(length: f32, n: usize) -> usize {
-    let gap = length / (n.max(2) - 1) as f32;
-    [1, 2, 5, 10, 20, 50, 100].into_iter().find(|k| *k as f32 * gap >= 7.).unwrap_or(100)
+/// Pages above a line that sinks at the end
+fn pages_past(spans: &[(f32, f32)], ends: bool, view: f32) -> f32 {
+    let left = spans.last().filter(|_| ends).map_or(f32::MAX, |s| s.1 - view);
+    let line = (view - left).clamp(0., view);
+    spans.iter().map(|(top, bottom)| ((line - top) / (bottom - top).max(1.)).clamp(0., 1.)).sum()
+}
+
+/// More than one when segments would blur together
+fn pages_per_segment(length: f32, n: usize) -> usize {
+    [1, 2, 5, 10, 20, 50].into_iter().find(|k| *k as f32 * length / n as f32 >= 6.).unwrap_or(100)
 }
 
 /// Keeps a page that's bigger than the window from being dragged past its edges, and centres a smaller one
@@ -2080,12 +2124,24 @@ mod tests {
     }
 
     #[test]
-    fn scrubber_maps_and_spaces_pages() {
+    fn scrubber_maps_to_pages() {
         assert_eq!(super::scrub_index(-1., 10), 0);
         assert_eq!(super::scrub_index(0.5, 11), 5);
         assert_eq!(super::scrub_index(2., 10), 9);
-        assert_eq!(super::dot_step(600., 30), 1);
-        assert_eq!(super::dot_step(600., 200), 5);
+        assert_eq!(super::pages_per_segment(600., 40), 1);
+        assert_eq!(super::pages_per_segment(600., 200), 2);
+    }
+
+    #[test]
+    fn the_slider_follows_the_scroll_to_the_end() {
+        let pages = |down: f32| [(-down, 2000. - down), (2000. - down, 4000. - down)];
+        assert_eq!(super::pages_past(&pages(0.), true, 800.), 0.);
+        assert_eq!(super::pages_past(&pages(1000.), true, 800.), 0.5);
+        assert_eq!(super::pages_past(&pages(3200.), true, 800.), 2.);
+        let along: Vec<f32> = (0..=320).map(|i| super::pages_past(&pages(i as f32 * 10.), true, 800.)).collect();
+        assert!(along.windows(2).all(|w| w[1] > w[0] && w[1] - w[0] < 0.02));
+        // More pages follow that aren't measured yet
+        assert_eq!(super::pages_past(&pages(3200.), false, 800.), 1.6);
     }
 
     #[test]
