@@ -129,7 +129,13 @@ pub fn start(cx: &mut App, host: Arc<Host>) {
         let linux_host = cx.update(|cx| cx.new(|cx| WebViewHost::new(host.clone(), cx)));
         #[cfg(not(target_os = "linux"))]
         let mut window: Option<WindowHandle<WebViewHost>> = None;
+        #[cfg(target_os = "macos")]
+        let mut started = false;
         while let Some(msg) = requests.next().await {
+            #[cfg(target_os = "macos")]
+            if !std::mem::replace(&mut started, true) {
+                native::started().await;
+            }
             #[cfg(target_os = "linux")]
             let shown_done = linux_host.update(cx, |this, _| this.handle(msg, None));
             #[cfg(not(target_os = "linux"))]
@@ -501,7 +507,7 @@ pub(crate) mod native {
     use objc2_foundation::{NSError, NSPoint, NSRect, NSSize, NSString, NSURL};
     use objc2_web_kit::{
         WKContentRuleList, WKContentRuleListStore, WKInactiveSchedulingPolicy, WKUserContentController,
-        WKUserScript, WKUserScriptInjectionTime,
+        WKUserScript, WKUserScriptInjectionTime, WKWebsiteDataStore,
     };
     use std::cell::{Cell, RefCell};
     use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -514,6 +520,21 @@ pub(crate) mod native {
         static BLOCK_IMAGES_RULE: RefCell<Option<Retained<WKContentRuleList>>> = const { RefCell::new(None) };
         static PENDING_CONTROLLERS: RefCell<Vec<Retained<WKUserContentController>>> = const { RefCell::new(Vec::new()) };
         static COMPILING_RULE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Waits for WebKit, which can't start while wry blocks on it
+    pub async fn started() {
+        let (done, ready) = futures::channel::oneshot::channel();
+        if let Some(mtm) = objc2::MainThreadMarker::new() {
+            let done = Cell::new(Some(done));
+            let answered = block2::RcBlock::new(move |_| {
+                if let Some(done) = done.take() {
+                    let _ = done.send(());
+                }
+            });
+            unsafe { WKWebsiteDataStore::defaultDataStore(mtm).httpCookieStore().getAllCookies(&answered) };
+        }
+        let _ = ready.await;
     }
 
     // A separate script world shares the page's DOM, and the page can't see what runs in it.
