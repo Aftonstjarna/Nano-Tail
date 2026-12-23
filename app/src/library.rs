@@ -521,7 +521,7 @@ fn random_key(seed: i64, index: usize) -> u64 {
 }
 
 /// The filter rows' labels, in panel order.
-const FILTER_LABELS: [&str; 7] = ["Downloaded", "Unread", "Started", "Bookmarked", "Completed", "Tracked", "Suggestive / Ecchi"];
+const FILTER_LABELS: [&str; 7] = ["Downloaded", "Unread", "Started", "Bookmarked", "Completed", "Tracked", "Suggestive / Ecchi / NSFW"];
 
 fn filter_state(filters: LibraryFilters, i: usize) -> TriState {
     match i {
@@ -547,8 +547,27 @@ fn filter_set(filters: &mut LibraryFilters, i: usize, state: TriState) {
     }
 }
 
-fn is_suggestive_or_ecchi(series: &Series) -> bool {
-    const TAGS: [&str; 6] = ["suggestive", "ecchi", "erotica", "smut", "fanservice", "fan service"];
+fn is_suggestive_or_nsfw(series: &Series, prefs: &crate::store::Prefs) -> bool {
+    if prefs.effective_source_rating(&series.source) == crate::store::SourceRating::Nsfw
+        || prefs.nsfw_categories.iter().any(|&c| crate::store::in_category(&series.categories, c))
+    {
+        return true;
+    }
+    const TAGS: [&str; 13] = [
+        "suggestive",
+        "ecchi",
+        "erotica",
+        "smut",
+        "fanservice",
+        "fan service",
+        "nsfw",
+        "hentai",
+        "pornographic",
+        "adult",
+        "18+",
+        "r18",
+        "r-18",
+    ];
     let matches_tag = |raw: &str| {
         let trimmed = raw.split(':').next_back().unwrap_or(raw).trim().to_lowercase();
         TAGS.contains(&trimmed.as_str())
@@ -1774,7 +1793,8 @@ impl Library {
             .into_any_element()
     }
 
-    fn matches_filters(&self, i: usize, filters: LibraryFilters, query: &str) -> bool {
+    fn matches_filters(&self, i: usize, prefs: &crate::store::Prefs, query: &str) -> bool {
+        let filters = prefs.library_filters;
         let s = &self.series[i];
         matches_library_query(s, query)
             && filters.downloaded.allows(self.downloaded_counts.get(i).copied().unwrap_or(0) > 0)
@@ -1783,14 +1803,14 @@ impl Library {
             && filters.bookmarked.allows(!s.bookmarks.is_empty())
             && filters.completed.allows(s.manga["status"].as_i64() == Some(2))
             && filters.tracked.allows(!s.tracks.is_empty())
-            && filters.suggestive.allows(is_suggestive_or_ecchi(s))
+            && filters.suggestive.allows(is_suggestive_or_nsfw(s, prefs))
     }
 
     fn tabs(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let len = self.library_len.min(self.series.len());
-        let filters = self.store.read(cx).prefs().library_filters;
+        let prefs = self.store.read(cx).prefs();
         let query = self.search.read(cx).text.trim().to_string();
-        let matching: Vec<bool> = (0..len).map(|i| self.matches_filters(i, filters, &query)).collect();
+        let matching: Vec<bool> = (0..len).map(|i| self.matches_filters(i, prefs, &query)).collect();
         let (all_count, default_count, counts) = count_tab_entries(&self.series[..len], &matching, &self.shelves);
         let mut tabs: Vec<gpui::Stateful<Div>> = Vec::with_capacity(self.tab_order.len());
         for (slot, &tab_id) in self.tab_order.iter().enumerate() {
@@ -2821,13 +2841,13 @@ impl Library {
                 .items_center()
                 .justify_between()
                 .gap(u(10.))
-                .child(div().flex_1().text_size(u(13.)).text_color(rgb(crate::theme().body)).child(FILTER_LABELS[i]))
+                .child(div().flex_1().whitespace_nowrap().text_size(u(13.)).text_color(rgb(crate::theme().body)).child(FILTER_LABELS[i]))
                 .child(div().flex_none().flex().gap(u(6.)).children(chips))
         });
         let panel = div()
             .id("filters-menu")
             .mt(u(6.))
-            .w(u(308.))
+            .w(u(360.))
             .p(u(5.))
             .rounded(u(10.))
             .border_1()
@@ -3469,9 +3489,10 @@ impl Render for Library {
             let active_tab = self.category.unwrap_or(crate::store::ALL_CATEGORY);
             let at = self.tab_order.iter().position(|&t| t == active_tab).unwrap_or(0);
             self.dial_labels = Some((labels, at));
+            let prefs = self.store.read(cx).prefs();
             let mut shown: Vec<usize> = (0..self.library_len)
                 .filter(|&i| self.category.is_none_or(|o| crate::store::in_category(&self.series[i].categories, o)))
-                .filter(|&i| self.matches_filters(i, filters, &query))
+                .filter(|&i| self.matches_filters(i, prefs, &query))
                 .collect();
             match sort {
                 LibrarySort::LastRead => {
@@ -4034,8 +4055,9 @@ mod tests {
 
     #[test]
     fn suggestive_ecchi_filter_matches_expected_tags() {
-        use crate::store::{Series, TriState};
+        use crate::store::{Prefs, Series, SourceRating, TriState};
         use serde_json::Value;
+        let prefs = Prefs::default();
         let with_genre = |genre: Value| Series::new("1".into(), "S".into(), serde_json::json!({ "url": "/a", "title": "A", "genre": genre }));
 
         for tag in [
@@ -4045,13 +4067,20 @@ mod tests {
             Value::String("Erotica, Drama".into()),
             Value::String("Smut".into()),
             Value::String("Fan Service".into()),
+            Value::String("NSFW".into()),
+            Value::String("Hentai".into()),
+            Value::String("Content Rating: Pornographic".into()),
+            Value::String("Adult".into()),
+            Value::String("18+".into()),
+            Value::String("R-18".into()),
             serde_json::json!(["Comedy", "Ecchi"]),
+            serde_json::json!(["Romance", "NSFW"]),
         ] {
             let s = with_genre(tag);
-            assert!(super::is_suggestive_or_ecchi(&s));
-            assert!(TriState::Ignore.allows(super::is_suggestive_or_ecchi(&s)));
-            assert!(TriState::Include.allows(super::is_suggestive_or_ecchi(&s)));
-            assert!(!TriState::Exclude.allows(super::is_suggestive_or_ecchi(&s)));
+            assert!(super::is_suggestive_or_nsfw(&s, &prefs));
+            assert!(TriState::Ignore.allows(super::is_suggestive_or_nsfw(&s, &prefs)));
+            assert!(TriState::Include.allows(super::is_suggestive_or_nsfw(&s, &prefs)));
+            assert!(!TriState::Exclude.allows(super::is_suggestive_or_nsfw(&s, &prefs)));
         }
 
         for safe in [
@@ -4061,11 +4090,26 @@ mod tests {
             Value::Null,
         ] {
             let s = with_genre(safe);
-            assert!(!super::is_suggestive_or_ecchi(&s));
-            assert!(TriState::Ignore.allows(super::is_suggestive_or_ecchi(&s)));
-            assert!(!TriState::Include.allows(super::is_suggestive_or_ecchi(&s)));
-            assert!(TriState::Exclude.allows(super::is_suggestive_or_ecchi(&s)));
+            assert!(!super::is_suggestive_or_nsfw(&s, &prefs));
+            assert!(TriState::Ignore.allows(super::is_suggestive_or_nsfw(&s, &prefs)));
+            assert!(!TriState::Include.allows(super::is_suggestive_or_nsfw(&s, &prefs)));
+            assert!(TriState::Exclude.allows(super::is_suggestive_or_nsfw(&s, &prefs)));
         }
+
+        let mut rated_prefs = Prefs::default();
+        rated_prefs.set_source_rating("nsfw-src", SourceRating::Nsfw);
+        rated_prefs.set_source_rating("mixed-src", SourceRating::Mixed);
+        rated_prefs.nsfw_categories.push(2);
+
+        let nsfw_source_series = Series::new("nsfw-src".into(), "N".into(), serde_json::json!({ "url": "/n", "title": "N" }));
+        assert!(super::is_suggestive_or_nsfw(&nsfw_source_series, &rated_prefs));
+
+        let mixed_source_series = Series::new("mixed-src".into(), "M".into(), serde_json::json!({ "url": "/m", "title": "M", "genre": "Comedy" }));
+        assert!(!super::is_suggestive_or_nsfw(&mixed_source_series, &rated_prefs));
+
+        let mut nsfw_cat_series = Series::new("safe-src".into(), "C".into(), serde_json::json!({ "url": "/c", "title": "C" }));
+        nsfw_cat_series.categories = vec![2];
+        assert!(super::is_suggestive_or_nsfw(&nsfw_cat_series, &rated_prefs));
     }
 
     #[test]
