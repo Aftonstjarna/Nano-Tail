@@ -990,6 +990,10 @@ impl Library {
         let s = &self.series[i];
         let st = self.stats[i];
         let title = s.title().to_string();
+        let label = cover_label(&st);
+        let p = self.store.read(cx).prefs();
+        let (dim, badge) = (st.caught_up && !p.hide_cover_dim, if p.hide_cover_count { 0 } else { count });
+        let shown = label.filter(|_| !p.hide_cover_labels);
         let sub = match count {
             _ if st.caught_up => format!("Caught up · {}", s.source_name),
             0 => s.source_name.clone(),
@@ -1002,7 +1006,7 @@ impl Library {
             .flex_col()
             .gap_2()
             .cursor_pointer()
-            .child(card_cover(cover_with_downloads(image, &title, self.drawn_w, self.drawn_w * CARD_H / CARD_W, count, on_disk), st.read_fraction, st.caught_up))
+            .child(card_cover(cover_with_downloads(image, &title, self.drawn_w, self.drawn_w * CARD_H / CARD_W, badge, on_disk), &st, shown, dim))
             .child(div().text_size(u(13.5)).font_weight(FontWeight::MEDIUM).truncate().child(title))
             .child(div().mt(u(-5.)).text_size(u(12.)).text_color(rgb(FAINT)).truncate().child(sub))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(i, ev.position, cx)))
@@ -1099,13 +1103,20 @@ fn day_label(ms: i64) -> String {
     format!("{} {day} {}", DAYS[ms.div_euclid(86_400_000).rem_euclid(7) as usize], MONTHS[month - 1])
 }
 
-/// A cover with a READING or CAUGHT UP label and a thin progress line along the bottom.
-fn card_cover(cover: AnyElement, read: Option<f32>, caught_up: bool) -> impl IntoElement {
+fn cover_label(st: &crate::store::Stats) -> Option<&'static str> {
+    match st.caught_up {
+        true => Some("Caught up"),
+        false => st.read_fraction.map(|_| "Reading"),
+    }
+}
+
+/// A cover with its label and a thin progress line along the bottom.
+fn card_cover(cover: AnyElement, st: &crate::store::Stats, label: Option<&'static str>, dim: bool) -> impl IntoElement {
+    let caught_up = st.caught_up;
     // Marking everything read leaves no reading progress, but it's still caught up
-    div().relative().child(cover).when_some(read.or(caught_up.then_some(1.)), |d, f| {
-        let label = if caught_up { "CAUGHT UP" } else { "READING" };
-        d.when(caught_up, |d| d.child(div().absolute().inset_0().rounded(u(4.)).bg(crate::theme::alpha(crate::theme::FADE, 0x99))))
-            .child(
+    div().relative().child(cover).when_some(st.read_fraction.or(caught_up.then_some(1.)), |d, f| {
+        d.when(dim, |d| d.child(div().absolute().inset_0().rounded(u(4.)).bg(crate::theme::alpha(crate::theme::FADE, 0x99))))
+            .children(label.map(|label| {
                 div()
                     .absolute()
                     .top(u(8.))
@@ -1119,8 +1130,8 @@ fn card_cover(cover: AnyElement, read: Option<f32>, caught_up: bool) -> impl Int
                     .font_family(crate::fonts::mono())
                     .text_size(u(10.5))
                     .text_color(rgb(if caught_up { crate::theme::ON_SHADE } else { crate::theme::ON_TAG }))
-                    .child(label),
-            )
+                    .child(label.to_uppercase())
+            }))
             .child(
                 div()
                     .absolute()

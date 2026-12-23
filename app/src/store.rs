@@ -583,6 +583,13 @@ pub struct Prefs {
     /// Show downloaded chapter counts on Library covers.
     #[serde(default)]
     pub download_badge: bool,
+    /// Library covers without the dimming, label or count
+    #[serde(default)]
+    pub hide_cover_dim: bool,
+    #[serde(default)]
+    pub hide_cover_labels: bool,
+    #[serde(default)]
+    pub hide_cover_count: bool,
     /// Where NSFW sources are hidden.
     #[serde(default)]
     pub nsfw: Nsfw,
