@@ -222,7 +222,7 @@ pub const SLIDE: std::time::Duration = std::time::Duration::from_millis(240);
 
 struct Assets;
 
-const ICONS: [(&str, &[u8]); 42] = [
+const ICONS: [(&str, &[u8]); 44] = [
     ("icons/archive.svg", include_bytes!("../assets/icons/archive.svg")),
     ("icons/upload.svg", include_bytes!("../assets/icons/upload.svg")),
     ("icons/eye.svg", include_bytes!("../assets/icons/eye.svg")),
@@ -236,7 +236,9 @@ const ICONS: [(&str, &[u8]); 42] = [
     ("icons/nav-downloads.svg", include_bytes!("../assets/icons/nav-downloads.svg")),
     ("icons/nav-extensions.svg", include_bytes!("../assets/icons/nav-extensions.svg")),
     ("icons/nav-settings.svg", include_bytes!("../assets/icons/nav-settings.svg")),
-    ("icons/nav-incognito.svg", include_bytes!("../assets/icons/nav-incognito.svg")),
+    ("icons/spy-hat.svg", include_bytes!("../assets/icons/spy-hat.svg")),
+    ("icons/spy-glasses.svg", include_bytes!("../assets/icons/spy-glasses.svg")),
+    ("icons/spy-lenses.svg", include_bytes!("../assets/icons/spy-lenses.svg")),
     ("icons/sync.svg", include_bytes!("../assets/icons/sync.svg")),
     ("icons/sync-done.svg", include_bytes!("../assets/icons/sync-done.svg")),
     ("icons/sync-error.svg", include_bytes!("../assets/icons/sync-error.svg")),

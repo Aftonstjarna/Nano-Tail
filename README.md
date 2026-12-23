@@ -141,6 +141,7 @@ Each package bundles the extension host and a trimmed Java runtime, so you don't
 | macOS | `.dmg` (drag Nano-Tail to Applications) |
 | Windows | `.msi` (installs for your user without admin rights, with a Start menu entry and a desktop shortcut) |
 | Linux | `.flatpak` (open with your software center such as Discover or GNOME Software, or see **Advanced Install** below) |
+| Ubuntu 24.04+, Debian 13+ | `.deb` (open with your software center, or see **Advanced Install** below) |
 
 The macOS app isn't signed yet. The first time, right-click it and choose Open, or run `xattr -cr /Applications/Nano.app`.
 
@@ -181,6 +182,14 @@ flatpak install nano-linux-x64.flatpak
 ```
 
 Replace `x64` with `arm64` on ARM64 systems.
+
+### Linux DEB CLI
+
+```sh
+sudo apt install ./nano-linux-x64.deb
+```
+
+Replace `x64` with `arm64` on ARM64 systems. The `.deb` does not update itself, so download the new file when Nano-Tail reports an update. It shares its library with the Flatpak; if you previously installed the Flatpak, remove it first with `flatpak uninstall io.github.aftonstjarna.NanoTail` so an older copy does not open the same library. Your library stays intact.
 
 ### Building from Source
 

@@ -2,7 +2,7 @@
 
 use crate::store::SyncStatus;
 use crate::*;
-use gpui::{Animation, AnimationExt};
+use gpui::{Animation, AnimationExt, AnimationPhase, SpringAnimation, SpringConfig};
 
 struct Tip(SharedString);
 
@@ -195,6 +195,37 @@ fn ja(text: &'static str, icon: &'static str, on: bool, narrow: bool, icons: boo
         .text_color(rgb(color))
         .child(text)
         .into_any_element()
+}
+
+/// Settles in about 0.7 seconds without a bounce
+const TIP: SpringConfig = SpringConfig::new(144., 24., 1.);
+
+/// How far down the hat sits and its tilt in degrees
+fn hat(on: bool, t: f32) -> (f32, f32) {
+    let stops: &[(f32, f32, f32)] = if on {
+        // Lifts, dips too far, then rests on the glasses
+        &[(0., -1., 0.), (0.79, -4., 7.), (0.98, 4., -11.), (1., 3., -8.)]
+    } else {
+        &[(0., -1., 0.), (1., 3., -8.)]
+    };
+    let i = stops[1..stops.len() - 1].iter().take_while(|s| s.0 < t).count();
+    let (a, b) = (stops[i], stops[i + 1]);
+    let k = (t - a.0) / (b.0 - a.0);
+    (a.1 + (b.1 - a.1) * k, a.2 + (b.2 - a.2) * k)
+}
+
+/// The hat and glasses, drawn part way between off and on
+pub(crate) fn spy(on: bool, t: f32, color: gpui::Rgba, size: f32) -> gpui::Div {
+    let (drop, tilt) = hat(on, t);
+    let layer = |path: &'static str| gpui::svg().path(path).absolute().top_0().left_0().size(u(size)).text_color(color);
+    let tip = gpui::Transformation::translate(gpui::point(px(0.), u(drop * size / 24.))).with_rotation(gpui::radians(tilt.to_radians()));
+    div()
+        .relative()
+        .flex_none()
+        .size(u(size))
+        .child(layer("icons/spy-hat.svg").with_transformation(tip))
+        .child(layer("icons/spy-glasses.svg"))
+        .child(layer("icons/spy-lenses.svg").opacity(((t - 0.9) * 10.).max(0.)))
 }
 
 fn label(text: &'static str, pb: f32) -> impl IntoElement {
@@ -456,19 +487,20 @@ impl Root {
                     .gap(u(8.))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
-                    .child(
-                        gpui::svg()
-                            .path("icons/nav-incognito.svg")
-                            .size(u(if narrow { 18. } else { 16. }))
-                            .flex_none()
-                            .text_color(rgb(if incognito {
-                                crate::theme().on_secondary_container
-                            } else if narrow {
-                                crate::theme().on_surface_variant
-                            } else {
-                                crate::theme().on_surface_faint
-                            })),
-                    )
+                    .child({
+                        let icon_size = if narrow { 20. } else { 18. };
+                        let off_color = if narrow { crate::theme().on_surface_variant } else { crate::theme().on_surface_faint };
+                        let on_color = crate::theme().on_secondary_container;
+                        div().flex_none().with_spring(
+                            "incognito-tip",
+                            SpringAnimation::new(TIP).to(AnimationPhase::from(incognito)),
+                            move |d, phase| {
+                                let t = phase.interpolate_clamped(0., 1.);
+                                let color = phase.interpolate_clamped(rgb(off_color), rgb(on_color));
+                                d.child(spy(incognito, t, color, icon_size))
+                            },
+                        )
+                    })
                     .when(!narrow, |d| {
                         d.child(
                             div()
@@ -584,7 +616,7 @@ impl Root {
 
 #[cfg(test)]
 mod tests {
-    use super::{Reflow, sidebar_metrics};
+    use super::{Reflow, hat, sidebar_metrics};
     use crate::store::Density;
 
     #[test]
@@ -621,5 +653,14 @@ mod tests {
         let classic_m = sidebar_metrics(Density::Classic, false);
         assert_eq!(classic_m.item_h, 32.);
         assert_eq!(classic_m.footer_h, 32.);
+    }
+
+    #[test]
+    fn the_hat_rests_in_the_same_place_either_way() {
+        for on in [true, false] {
+            assert_eq!(hat(on, 0.), (-1., 0.));
+            assert_eq!(hat(on, 1.), (3., -8.));
+        }
+        assert!(hat(true, 0.79).1 > 6.9, "it lifts before it dips");
     }
 }

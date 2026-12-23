@@ -189,6 +189,13 @@ jobs:
           flatpak build-bundle --arch=$arch --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo repo "nano-${{ matrix.name }}.flatpak" io.github.aftonstjarna.NanoTail
           ls -lh nano-${{ matrix.name }}.flatpak
 
+      # Installing it here catches a package apt would refuse
+      - name: DEB
+        if: runner.os == 'Linux'
+        run: |
+          packaging/deb.sh ${{ matrix.name }} "$GITHUB_REF_NAME"
+          sudo apt-get install -y "./nano-${{ matrix.name }}.deb"
+
       # Each installer goes up as-is, without a zip around it
       - name: Upload to the release
         shell: bash
