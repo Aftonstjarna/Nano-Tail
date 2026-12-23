@@ -710,6 +710,23 @@ impl Render for Settings {
             div().child(hero_chip("hero-off", "Off", true, self.store.clone())).child(hero_chip("hero-on", "On", false, self.store.clone())),
         );
 
+        // The flag hides it, so On clears the flag
+        let cover_row = |id: &'static str, title: &'static str, note: &'static str, hidden: bool, set: fn(&mut crate::store::Prefs, bool)| {
+            let chip = |label: &'static str, value: bool| {
+                let store = self.store.clone();
+                small_button((id, usize::from(value)), label, hidden == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| set(p, value))))
+            };
+            row(title, note, div().child(chip("Off", true)).child(chip("On", false)))
+        };
+        let covers = {
+            let p = self.store.read(cx).prefs();
+            vec![
+                cover_row("cover-dim", "Dim caught up covers", "Darken series with nothing left to read.", p.hide_cover_dim, |p, v| p.hide_cover_dim = v),
+                cover_row("cover-labels", "Status labels", "Show Reading, Caught up or Finished on a cover.", p.hide_cover_labels, |p, v| p.hide_cover_labels = v),
+                cover_row("cover-count", "Chapter count", "Show how many new chapters a series has.", p.hide_cover_count, |p, v| p.hide_cover_count = v),
+            ]
+        };
+
         let updates = {
             let s = self.store.read(cx);
             let off = s.prefs().updates_off;
@@ -1052,6 +1069,7 @@ impl Render for Settings {
                 section("Dark themes", "", one(themes(false))),
                 section("Light themes", "The reader stays dark in these.", one(themes(true))),
                 section("Series page", "", one(series_page)),
+                section("Library covers", "", many(covers)),
                 section("Fonts", "Search all of Google Fonts, then click a font’s download icon before using it. It saves to the Nano fonts folder.", card(font_rows.collect())),
             ],
             2 => vec![

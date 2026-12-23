@@ -1554,7 +1554,7 @@ fn spinner(ix: usize, slot: Option<Arc<AtomicU8>>) -> AnyElement {
 }
 
 /// Strokes `sweep` radians of a circle from angle `from`, clockwise.
-fn arc(window: &mut Window, center: Point<Pixels>, r: f32, width: f32, from: f32, sweep: f32, color: u32) {
+pub(crate) fn arc(window: &mut Window, center: Point<Pixels>, r: f32, width: f32, from: f32, sweep: f32, color: u32) {
     let at = |a: f32| point(center.x + px(r * a.cos()), center.y + px(r * a.sin()));
     let mut path = PathBuilder::stroke(px(width)).with_style(PathStyle::Stroke(StrokeOptions { line_width: width, line_cap: LineCap::Round, ..Default::default() }));
     path.move_to(at(from));

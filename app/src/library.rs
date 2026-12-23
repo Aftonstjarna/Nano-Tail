@@ -172,6 +172,9 @@ pub struct Library {
     drop_w: f32,
     checking: Option<(usize, usize)>,
     checked: bool,
+    /// How the last check went, shown for a moment
+    check_note: Option<SharedString>,
+    note_clear: Option<Task<()>>,
     filter: Filter,
     sort: Sort,
     reversed: bool,
@@ -379,6 +382,8 @@ impl Library {
             drop_w: 0.,
             checking: None,
             checked: false,
+            check_note: None,
+            note_clear: None,
             filter: Filter::All,
             sort: Sort::LastRead,
             reversed: false,
@@ -405,41 +410,55 @@ impl Library {
         }
     }
 
-    // Checks once per launch. Might need a timer if Nano stays open for days.
+    /// Runs once per launch, and from the button.
     fn check_for_updates(&mut self, cx: &mut Context<Self>) {
-        let targets: Vec<(Source, Value, Arc<Vec<Value>>)> = {
+        if self.checking.is_some() {
+            return;
+        }
+        let targets: Vec<(Source, Value, Arc<Vec<Value>>, bool)> = {
             let registry = self.registry.read(cx);
-            self.store.read(cx).library().iter().filter_map(|s| Some((registry.source(&s.source)?, s.manga.clone(), s.chapters.clone()))).collect()
+            // A caught up series may have ended since
+            let may_end = |s: &Series| s.manga["status"].as_i64() != Some(COMPLETED) && s.stats().caught_up;
+            self.store.read(cx).library().iter().filter_map(|s| Some((registry.source(&s.source)?, s.manga.clone(), s.chapters.clone(), may_end(s)))).collect()
         };
         if targets.is_empty() {
-            return;
+            return self.note_check("Nothing to check".into(), cx);
         }
         let total = targets.len();
         cx.spawn(async move |this, cx| {
-            for (done, (source, manga, existing_chapters)) in targets.into_iter().enumerate() {
+            let (mut found, mut reached) = (0, false);
+            for (done, (source, manga, existing_chapters, details)) in targets.into_iter().enumerate() {
                 let _ = this.update(cx, |this, cx| {
                     this.checking = Some((done, total));
                     cx.notify();
                 });
-                let result = source.call(cx, "update", json!({ "manga": manga, "chapters": existing_chapters.as_slice(), "needsDetails": false })).await;
+                let result = source.call(cx, "update", json!({ "manga": manga, "chapters": existing_chapters.as_slice(), "needsDetails": details })).await;
                 let Ok(v) = result else { continue };
+                reached = true;
                 let chapters = v["chapters"].as_array().cloned().unwrap_or_default();
+                let status = v["manga"]["status"].as_i64().filter(|s| details && *s > 0);
                 let _ = this.update(cx, |this, cx| {
-                    let new = this.store.update(cx, |store, cx| {
+                    let (new, more) = this.store.update(cx, |store, cx| {
                         if store.get(&source.id, manga["url"].as_str().unwrap_or_default()).is_none() {
-                            return vec![];
+                            return (vec![], 0);
                         }
                         let auto = store.prefs().auto_download;
                         store.update(&source.id, &source.name, &manga, cx, |s| {
                             let known: std::collections::HashSet<String> = s.chapters.iter().filter_map(|c| c["url"].as_str().map(str::to_string)).collect();
                             // Only when the list was known before, or a first check would download everything.
                             let fresh = if auto && s.in_library && !known.is_empty() { chapters.iter().filter(|c| c["url"].as_str().is_some_and(|u| !known.contains(u))).cloned().collect() } else { vec![] };
+                            let before = s.counted().len();
                             s.chapters = Arc::new(chapters);
+                            if let Some(status) = status {
+                                s.manga["status"] = json!(status);
+                            }
+                            let more = if known.is_empty() { 0 } else { s.counted().len().saturating_sub(before) };
                             // Within the scanlator filter, oldest first.
                             let visible = s.visible();
-                            fresh.into_iter().filter(|c: &Value| visible.iter().any(|v| v["url"] == c["url"])).rev().collect::<Vec<Value>>()
+                            (fresh.into_iter().filter(|c: &Value| visible.iter().any(|v| v["url"] == c["url"])).rev().collect::<Vec<Value>>(), more)
                         })
                     });
+                    found += more;
                     if !new.is_empty() {
                         let title = manga["title"].as_str().unwrap_or_default().to_string();
                         let jobs = new.into_iter().map(|chapter| crate::downloads::Job { source: source.clone(), title: title.clone(), manga: manga.clone(), chapter }).collect();
@@ -449,10 +468,62 @@ impl Library {
             }
             let _ = this.update(cx, |this, cx| {
                 this.checking = None;
-                cx.notify();
+                if reached {
+                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.last_chapter_check = now_ms()));
+                }
+                match (reached, found) {
+                    (false, _) => this.note_check("Couldn't check".into(), cx),
+                    (_, 0) => cx.notify(),
+                    _ => this.note_check(format!("Found {found}").into(), cx),
+                }
             });
         })
         .detach();
+    }
+
+    fn note_check(&mut self, note: SharedString, cx: &mut Context<Self>) {
+        self.check_note = Some(note);
+        self.note_clear = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(4)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.check_note = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// The page title, with the check for new chapters on the right.
+    fn title(&self, title: &str, note: String, cx: &mut Context<Self>) -> AnyElement {
+        let last = self.store.read(cx).prefs().last_chapter_check;
+        let (status, color) = match (self.checking, &self.check_note) {
+            (Some((done, total)), _) => (format!("Checking {done}/{total}").into(), crate::BODY),
+            (None, Some(note)) => (note.clone(), ACCENT_TEXT),
+            (None, None) if last > 0 => (format!("Checked {}", ago(last, now_ms()).to_lowercase()).into(), FAINT),
+            _ => (SharedString::default(), FAINT),
+        };
+        let busy = self.checking.is_some();
+        let button = crate::catalog::small_button("check-chapters", "Check for new chapters", false)
+            .text_color(rgb(TEXT))
+            .when(busy, |d| d.opacity(0.45).cursor_default())
+            .on_click(cx.listener(|this, _, _, cx| this.check_for_updates(cx)));
+        let check = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(u(14.))
+            .text_size(u(13.))
+            .child(div().flex().items_center().gap(u(8.)).text_color(rgb(color)).children(self.checking.map(|(done, total)| ring(done as f32 / total as f32))).child(status))
+            .child(button);
+        div()
+            .px(u(PAD))
+            .pt(u(32.))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(div().flex_1().min_w_0().child(heading(title, note)))
+            .when(self.library_len > 0, |d| d.child(check))
+            .into_any_element()
     }
 
     fn resume(&mut self, ix: usize, chapter: Option<usize>, cx: &mut Context<Self>) {
@@ -508,19 +579,10 @@ impl Library {
                 let (series, new) = (0..self.library_len)
                     .filter(|&i| self.category.is_none_or(|c| self.series[i].categories.contains(&c)))
                     .fold((0, 0), |(series, new), i| (series + 1, new + self.stats[i].unread));
-                let note = match self.checking {
-                    Some((done, total)) => format!("{series} SERIES · CHECKING {done}/{total}"),
-                    None => format!("{series} SERIES · {new} NEW"),
-                };
                 if self.updates_page {
-                    let fresh = self.fresh_total;
-                    let note = match self.checking {
-                        Some((done, total)) => format!("CHECKING {done}/{total}"),
-                        None => format!("{fresh} NEW IN YOUR LIBRARY"),
-                    };
-                    return div().px(u(PAD)).pt(u(32.)).child(heading("Updates", note)).into_any_element();
+                    return self.title("Updates", format!("{} NEW IN YOUR LIBRARY", self.fresh_total), cx);
                 }
-                div().px(u(PAD)).pt(u(32.)).child(heading("Library", note)).into_any_element()
+                self.title("Library", format!("{series} SERIES · {new} NEW"), cx)
             }
             Some(Item::Shelf) => self.shelf(cx),
             Some(Item::Controls) => self.controls(cx),
@@ -990,8 +1052,12 @@ impl Library {
         let s = &self.series[i];
         let st = self.stats[i];
         let title = s.title().to_string();
+        let label = cover_label(&st, s.manga["status"].as_i64());
+        let p = self.store.read(cx).prefs();
+        let (dim, badge) = (st.caught_up && !p.hide_cover_dim, if p.hide_cover_count { 0 } else { count });
+        let shown = label.filter(|_| !p.hide_cover_labels);
         let sub = match count {
-            _ if st.caught_up => format!("Caught up · {}", s.source_name),
+            _ if st.caught_up => format!("{} · {}", label.unwrap_or_default(), s.source_name),
             0 => s.source_name.clone(),
             n => format!("{n} {word} · {}", s.source_name),
         };
@@ -1002,7 +1068,7 @@ impl Library {
             .flex_col()
             .gap_2()
             .cursor_pointer()
-            .child(card_cover(cover_with_downloads(image, &title, self.drawn_w, self.drawn_w * CARD_H / CARD_W, count, on_disk), st.read_fraction, st.caught_up))
+            .child(card_cover(cover_with_downloads(image, &title, self.drawn_w, self.drawn_w * CARD_H / CARD_W, badge, on_disk), &st, shown, dim))
             .child(div().text_size(u(13.5)).font_weight(FontWeight::MEDIUM).truncate().child(title))
             .child(div().mt(u(-5.)).text_size(u(12.)).text_color(rgb(FAINT)).truncate().child(sub))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(i, ev.position, cx)))
@@ -1099,13 +1165,37 @@ fn day_label(ms: i64) -> String {
     format!("{} {day} {}", DAYS[ms.div_euclid(86_400_000).rem_euclid(7) as usize], MONTHS[month - 1])
 }
 
-/// A cover with a READING or CAUGHT UP label and a thin progress line along the bottom.
-fn card_cover(cover: AnyElement, read: Option<f32>, caught_up: bool) -> impl IntoElement {
+/// The status sources give a series that has ended.
+const COMPLETED: i64 = 2;
+
+fn cover_label(st: &crate::store::Stats, status: Option<i64>) -> Option<&'static str> {
+    match st.caught_up {
+        true if status == Some(COMPLETED) => Some("Finished"),
+        true => Some("Caught up"),
+        false => st.read_fraction.map(|_| "Reading"),
+    }
+}
+
+/// A small ring that fills as the check runs.
+fn ring(done: f32) -> Div {
+    let paint = move |bounds: gpui::Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
+        let (width, top) = (f32::from(u(2.)), -std::f32::consts::FRAC_PI_2);
+        let r = f32::from(bounds.size.width) / 2. - width / 2.;
+        crate::reader::arc(window, bounds.center(), r, width, top, std::f32::consts::TAU, LINE);
+        if done > 0. {
+            crate::reader::arc(window, bounds.center(), r, width, top, std::f32::consts::TAU * done, ACCENT);
+        }
+    };
+    div().flex_none().size(u(14.)).child(gpui::canvas(|_, _, _| (), paint).size_full())
+}
+
+/// A cover with its label and a thin progress line along the bottom.
+fn card_cover(cover: AnyElement, st: &crate::store::Stats, label: Option<&'static str>, dim: bool) -> impl IntoElement {
+    let caught_up = st.caught_up;
     // Marking everything read leaves no reading progress, but it's still caught up
-    div().relative().child(cover).when_some(read.or(caught_up.then_some(1.)), |d, f| {
-        let label = if caught_up { "CAUGHT UP" } else { "READING" };
-        d.when(caught_up, |d| d.child(div().absolute().inset_0().rounded(u(4.)).bg(crate::theme::alpha(crate::theme::FADE, 0x99))))
-            .child(
+    div().relative().child(cover).when_some(st.read_fraction.or(caught_up.then_some(1.)), |d, f| {
+        d.when(dim, |d| d.child(div().absolute().inset_0().rounded(u(4.)).bg(crate::theme::alpha(crate::theme::FADE, 0x99))))
+            .children(label.map(|label| {
                 div()
                     .absolute()
                     .top(u(8.))
@@ -1119,8 +1209,8 @@ fn card_cover(cover: AnyElement, read: Option<f32>, caught_up: bool) -> impl Int
                     .font_family(crate::fonts::mono())
                     .text_size(u(10.5))
                     .text_color(rgb(if caught_up { crate::theme::ON_SHADE } else { crate::theme::ON_TAG }))
-                    .child(label),
-            )
+                    .child(label.to_uppercase())
+            }))
             .child(
                 div()
                     .absolute()
@@ -1403,6 +1493,17 @@ impl Render for Library {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_completed_series_are_finished() {
+        let done = crate::store::Stats { caught_up: true, read_fraction: Some(1.), ..Default::default() };
+        assert_eq!(super::cover_label(&done, Some(2)), Some("Finished"));
+        assert_eq!(super::cover_label(&done, Some(1)), Some("Caught up"));
+        assert_eq!(super::cover_label(&done, None), Some("Caught up"));
+        let reading = crate::store::Stats { read_fraction: Some(0.5), ..Default::default() };
+        assert_eq!(super::cover_label(&reading, Some(2)), Some("Reading"));
+        assert_eq!(super::cover_label(&Default::default(), Some(2)), None);
+    }
+
     #[test]
     fn day_labels_name_the_weekday() {
         assert_eq!(super::day_label(0), "THU 1 JAN");
