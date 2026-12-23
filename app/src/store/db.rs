@@ -1263,6 +1263,12 @@ fn group_hashes(d: &Data) -> [(&'static str, u64); 4] {
     ]
 }
 
+/// Whether a newer Nano-Tail wrote this library, so this one can't read it.
+pub fn too_new(path: &Path) -> bool {
+    let read = |c: Connection| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
+    path.exists() && Connection::open(path).and_then(read).is_ok_and(|v| v > FIRST + MIGRATIONS.len() as i64)
+}
+
 /// Brings a file up to the latest layout, or creates it. A file from another Nano is refused rather than guessed at.
 fn prepare(conn: &mut Connection, steps: &[&str]) -> Res<()> {
     let latest = FIRST + steps.len() as i64;

@@ -164,7 +164,7 @@ fn chapter_names(dir: &Path) -> HashSet<String> {
         .collect()
 }
 
-fn is_archive(p: &Path) -> bool {
+pub fn is_archive(p: &Path) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "cbz" | "zip"))
 }
 
@@ -193,13 +193,30 @@ pub fn local_pages(source: &Source, title: &str, chapter: &Value) -> Option<Vec<
     None
 }
 
-fn images_in(dir: &Path) -> Option<Vec<PathBuf>> {
+pub fn images_in(dir: &Path) -> Option<Vec<PathBuf>> {
     let mut pages: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| is_image(p)).collect();
-    pages.sort();
+    pages.sort_by(|a, b| natural(&a.to_string_lossy(), &b.to_string_lossy()));
     (!pages.is_empty()).then_some(pages)
 }
 
-fn is_image(p: &Path) -> bool {
+/// Case-blind order that reads digit runs as numbers, so 2 comes before 10
+pub fn natural(a: &str, b: &str) -> std::cmp::Ordering {
+    let key = |s: &str| -> Vec<(u8, usize, Vec<u8>)> {
+        let lower = s.to_lowercase();
+        let runs = lower.as_bytes().chunk_by(|a, b| a.is_ascii_digit() && b.is_ascii_digit());
+        runs.map(|run| {
+            if !run[0].is_ascii_digit() {
+                return (run[0], 0, vec![]);
+            }
+            let digits: Vec<u8> = run.iter().copied().skip_while(|&d| d == b'0').collect();
+            (b'0', digits.len(), digits)
+        })
+        .collect()
+    };
+    key(a).cmp(&key(b)).then_with(|| a.cmp(b))
+}
+
+pub fn is_image(p: &Path) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "png" | "webp" | "gif" | "avif" | "jxl" | "heif"))
 }
 
@@ -225,7 +242,7 @@ pub(crate) fn extract(archive: &Path) -> Option<Vec<PathBuf>> {
             (!file.is_dir() && is_image(Path::new(file.name()))).then(|| (file.name().to_string(), i))
         })
         .collect();
-    entries.sort();
+    entries.sort_by(|a, b| natural(&a.0, &b.0));
     let part = out.with_extension("part");
     let _ = std::fs::remove_dir_all(&part);
     std::fs::create_dir_all(&part).ok()?;
@@ -289,6 +306,8 @@ pub fn remove_after_read(source: &Source, manga: &Value, chapter: &Value, store:
 
 /// A series with chapters on disk, as found by `scan`.
 pub struct Found {
+    /// The series folder
+    pub dir: PathBuf,
     pub source_dir: String,
     pub title: String,
     pub names: HashSet<String>,
@@ -307,7 +326,7 @@ pub fn scan() -> Vec<Found> {
         .filter_map(|(source, series)| {
             let names = chapter_names(&series);
             let saved: Value = std::fs::read(series.join(SIDECAR)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-            (!names.is_empty()).then(|| Found { source_dir: name(&source), title: saved["manga"]["title"].as_str().map_or_else(|| name(&series), str::to_string), names, saved })
+            (!names.is_empty()).then(|| Found { dir: series.clone(), source_dir: name(&source), title: saved["manga"]["title"].as_str().map_or_else(|| name(&series), str::to_string), names, saved })
         })
         .collect();
     found.sort_by_key(|f| f.title.to_lowercase());
@@ -822,13 +841,15 @@ mod tests {
         let root = std::env::temp_dir().join(format!("nano-test-{}", std::process::id()));
         let pages = root.join("pages");
         std::fs::create_dir_all(&pages).unwrap();
-        std::fs::write(pages.join("002.jpg"), b"two").unwrap();
-        std::fs::write(pages.join("001.png"), b"one").unwrap();
+        std::fs::write(pages.join("10.jpg"), b"ten").unwrap();
+        std::fs::write(pages.join("2.png"), b"two").unwrap();
+        let read = |files: Vec<PathBuf>| files.iter().map(|p| std::fs::read(p).unwrap()).collect::<Vec<_>>();
+        assert_eq!(read(images_in(&pages).unwrap()), [b"two", b"ten"]);
         let cbz = root.join("Ch. 1.cbz");
         pack(&pages, &cbz).unwrap();
         assert_eq!(chapter_names(&root), HashSet::from(["Ch. 1".to_string(), "pages".to_string()]));
         let out = extract(&cbz).unwrap();
-        assert_eq!(out.iter().map(|p| std::fs::read(p).unwrap()).collect::<Vec<_>>(), vec![b"one".to_vec(), b"two".to_vec()]);
+        assert_eq!(read(out), [b"two", b"ten"]);
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(extract_root());
     }

@@ -585,15 +585,47 @@ impl Series {
     }
 
     pub fn visible(&self) -> Vec<Value> {
-        visible_chapters(&self.chapters, &self.hidden())
+        if self.scanlators_chosen {
+            visible_chapters(&self.chapters, &self.hidden_scanlators)
+        } else {
+            default_visible(&self.chapters, self.progress.as_ref().map(|p| p.chapter_url.as_str()), &self.marks)
+        }
     }
 
-    pub fn hidden(&self) -> Vec<String> {
-        if self.scanlators_chosen {
-            self.hidden_scanlators.clone()
-        } else {
-            default_hidden(&self.chapters, self.progress.as_ref().map(|p| p.chapter_url.as_str()))
+    /// One group's release of each number, a read one first.
+    pub fn counted(&self) -> Vec<Value> {
+        if !self.scanlators_chosen {
+            return self.visible();
         }
+        let shown = |c: &Value| !self.hidden_scanlators.iter().any(|h| h == scanlator(c));
+        let numbers: Vec<Option<i64>> = self.chapters.iter().map(number_key).collect();
+        let visible: std::collections::HashSet<i64> = self.chapters.iter().zip(&numbers).filter(|(c, _)| shown(c)).filter_map(|(_, n)| *n).collect();
+        let newest = visible.iter().max().copied();
+        let flags = self.read_flags(&self.chapters);
+        let reading = self.progress.as_ref().map(|p| p.chapter_url.as_str());
+
+        // Each group's rank for a number, where the lowest wins
+        let mut ranks: std::collections::HashMap<(i64, &str), (bool, bool, bool, usize)> = Default::default();
+        for (i, c) in self.chapters.iter().enumerate() {
+            // Older numbers only a hidden group has don't count
+            let Some(n) = numbers[i].filter(|n| visible.contains(n) || newest.is_none_or(|top| *n > top)) else { continue };
+            let rank = ranks.entry((n, scanlator(c))).or_insert((false, !shown(c), true, i));
+            // One group can use a number twice, for parts
+            rank.0 |= !flags[i];
+            rank.2 &= c["url"].as_str() != reading;
+        }
+        let mut best: std::collections::HashMap<i64, (&str, (bool, bool, bool, usize))> = Default::default();
+        for ((n, group), rank) in ranks {
+            let top = best.entry(n).or_insert((group, rank));
+            if rank < top.1 {
+                *top = (group, rank);
+            }
+        }
+        let counts = |(c, n): &(&Value, &Option<i64>)| match n {
+            Some(n) => best.get(n).is_some_and(|(group, _)| *group == scanlator(c)),
+            None => shown(c),
+        };
+        self.chapters.iter().zip(&numbers).filter(counts).map(|(c, _)| c.clone()).collect()
     }
 
     pub fn reading_index(&self) -> Option<usize> {
@@ -605,7 +637,7 @@ impl Series {
     #[cfg(test)]
     pub fn read_fraction(&self) -> Option<f32> {
         let p = self.progress.as_ref()?;
-        let list = self.visible();
+        let list = self.counted();
         let total = list.len();
         if total == 0 {
             return None;
@@ -644,19 +676,24 @@ impl Series {
 
     #[cfg(test)]
     pub fn caught_up(&self) -> bool {
-        let list = self.visible();
+        let list = self.counted();
         (self.progress.is_some() || !self.marks.is_empty()) && !list.is_empty() && self.read_flags(&list).iter().all(|r| *r)
     }
 
     pub fn unread(&self) -> usize {
-        self.new_flags(&self.visible()).iter().filter(|n| **n).count()
+        self.new_flags(&self.counted()).iter().filter(|n| **n).count()
     }
 
     #[cfg(test)]
     pub fn unread_chapters(&self) -> usize {
-        let list = self.visible();
+        let list = self.counted();
         let read = self.read_flags(&list).into_iter().filter(|r| *r).count();
         list.len() - read
+    }
+
+    /// What the library shows for this series.
+    pub fn stats(&self) -> Stats {
+        self.stats_of(&self.counted())
     }
 
     /// Single-pass unread, caught-up, and progress fraction over an already-filtered slice.
@@ -828,9 +865,83 @@ pub fn scanlator_counts(chapters: &[Value]) -> Vec<(String, usize)> {
     groups
 }
 
-/// Show all scanlators by default (matching Animetail/Mihon) until the user filters them.
-pub fn default_hidden(_chapters: &[Value], _reading_url: Option<&str>) -> Vec<String> {
-    vec![]
+/// A chapter's number as a whole one, so it can be compared.
+fn number_key(c: &Value) -> Option<i64> {
+    crate::migrate::chapter_number(c).map(|n| (n * 1000.).round() as i64)
+}
+
+/// The language in names like "[en] Group", from MangaDex.
+fn group_language(group: &str) -> Option<&str> {
+    let (tag, _) = group.strip_prefix('[')?.split_once(']')?;
+    let lang = tag.split('-').next()?;
+    ((2..=3).contains(&lang.len()) && lang.bytes().all(|b| b.is_ascii_lowercase())).then_some(tag)
+}
+
+/// Until the user picks, one main group with its gaps filled by others.
+pub fn default_visible(chapters: &[Value], reading: Option<&str>, marks: &std::collections::BTreeMap<String, bool>) -> Vec<Value> {
+    use std::collections::{HashMap, HashSet};
+    let is_read = |c: &Value| c["url"].as_str().is_some_and(|u| marks.get(u) == Some(&true));
+    let is_reading = |c: &Value| reading.is_some() && c["url"].as_str() == reading;
+    let groups = scanlator_counts(chapters);
+    let mut history: HashMap<&str, (usize, bool)> = HashMap::new();
+    for c in chapters {
+        let h = history.entry(scanlator(c)).or_default();
+        h.0 += is_read(c) as usize;
+        h.1 |= is_reading(c);
+    }
+    // The most read group, then the one being read, then the biggest
+    let Some(main) = groups.iter().rev().map(|(g, _)| g.as_str()).max_by_key(|g| history[g]) else { return vec![] };
+
+    let mut numbers: HashMap<&str, HashSet<i64>> = HashMap::new();
+    let mut read_by: HashMap<i64, Vec<&str>> = HashMap::new();
+    for c in chapters.iter().filter(|c| group_language(scanlator(c)) == group_language(main)) {
+        let Some(n) = number_key(c) else { continue };
+        numbers.entry(scanlator(c)).or_default().insert(n);
+        if is_read(c) {
+            read_by.entry(n).or_default().push(scanlator(c));
+        }
+    }
+    let mut pick: HashMap<i64, &str> = HashMap::new();
+    let mut next = Some(main);
+    while let Some(group) = next {
+        for n in numbers.remove(group).unwrap_or_default() {
+            pick.entry(n).or_insert(group);
+        }
+        // Whichever group fills the most gaps goes next
+        next = groups
+            .iter()
+            .rev()
+            .filter_map(|(g, _)| Some((numbers.get(g.as_str())?.iter().filter(|n| !pick.contains_key(n)).count(), g.as_str())))
+            .filter(|(gaps, _)| *gaps > 0)
+            .max_by_key(|(gaps, _)| *gaps)
+            .map(|(_, g)| g);
+    }
+    // A release that was read stands in for an unread one
+    for (n, by) in read_by {
+        if !by.contains(&pick[&n]) {
+            pick.insert(n, by[0]);
+        }
+    }
+    if let Some(c) = chapters.iter().find(|c| is_reading(c))
+        && let Some(n) = number_key(c)
+    {
+        pick.insert(n, scanlator(c));
+    }
+
+    let (mut list, others): (Vec<&Value>, Vec<&Value>) = chapters
+        .iter()
+        .filter(|c| match number_key(c) {
+            Some(n) => pick.get(&n) == Some(&scanlator(c)),
+            None => scanlator(c) == main || is_reading(c),
+        })
+        .partition(|c| scanlator(c) == main);
+    // Late uploads still go where their number belongs
+    for c in others {
+        let n = number_key(c);
+        let at = list.iter().rposition(|o| number_key(o).is_some_and(|o| Some(o) >= n)).map_or(0, |i| i + 1);
+        list.insert(at, c);
+    }
+    list.into_iter().cloned().collect()
 }
 
 pub fn visible_chapters(chapters: &[Value], hidden: &[String]) -> Vec<Value> {
@@ -2337,6 +2448,11 @@ impl Store {
         } else {
             std::thread::spawn(run);
         }
+    }
+
+    /// Ask before `load`, which would set a newer library aside.
+    pub fn too_new(path: &Path) -> bool {
+        db::too_new(&path.with_extension("db"))
     }
 
     pub fn load(path: PathBuf) -> Self {
@@ -3847,21 +3963,116 @@ mod tests {
     }
 
     #[test]
-    fn default_filter_shows_all_scanlators_until_chosen() {
-        let ch = |url: &str, g: &str| json!({ "url": url, "scanlator": g });
-        let chapters = vec![ch("/1", "Unknown"), ch("/2", "Official"), ch("/3", "Official"), ch("/4", "")];
-        assert!(default_hidden(&chapters, None).is_empty());
-        assert!(default_hidden(&chapters, Some("/2")).is_empty());
-        assert!(default_hidden(&[], None).is_empty());
+    fn gaps_in_the_main_group_are_filled_by_others() {
+        let ch = |url: &str, g: &str, n: f64| json!({ "url": url, "scanlator": g, "chapterNumber": n });
+        let urls = |s: &Series| s.visible().iter().map(|c| c["url"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
+        assert!(s.visible().is_empty());
+        // B starts at 3 and skips 5, and A's 1 was uploaded last
+        s.chapters = Arc::new(vec![
+            ch("/a1", "A", 1.), ch("/b7", "B", 7.), ch("/b6", "B", 6.), ch("/a5", "A", 5.), ch("/c5", "C", 5.), ch("/b4", "B", 4.), ch("/a4", "A", 4.), ch("/b3", "B", 3.), ch("/a2", "A", 2.), ch("/bx", "B", -1.),
+        ]);
+        assert_eq!(urls(&s), ["/b7", "/b6", "/a5", "/b4", "/b3", "/a2", "/a1", "/bx"]);
 
-        let mut s = Series::new("src".into(), "S".into(), json!({ "url": "/m" }));
-        s.chapters = Arc::new(chapters);
-        s.hidden_scanlators = vec!["Unknown".into()];
-        s.scanlators_chosen = false;
-        assert!(s.hidden().is_empty(), "legacy unchosen hidden_scanlators should not hide newer scanlators");
+        // Reading a filled gap doesn't switch the main group
+        s.mark(&["/a1".into(), "/a2".into(), "/b3".into(), "/b4".into(), "/bx".into()], true);
+        s.progress = Some(Progress { chapter_url: "/a5".into(), chapter_name: "5".into(), page: 0, pages: 9, at: 1 });
+        assert_eq!(urls(&s), ["/b7", "/b6", "/a5", "/b4", "/b3", "/a2", "/a1", "/bx"]);
+        assert_eq!(s.stats().unread_chapters, 3);
+        s.mark(&["/a5".into(), "/b6".into(), "/b7".into()], true);
+        assert!(s.stats().caught_up);
 
+        // The release that was read is the one shown
+        s.mark(&["/b4".into()], false);
+        s.mark(&["/a4".into()], true);
+        assert!(urls(&s).contains(&"/a4".to_string()) && !urls(&s).contains(&"/b4".to_string()));
+
+        // A picked filter is left alone
         s.scanlators_chosen = true;
-        assert_eq!(s.hidden(), vec!["Unknown".to_string()]);
+        s.hidden_scanlators = vec!["A".into(), "C".into()];
+        assert_eq!(urls(&s), ["/b7", "/b6", "/b4", "/b3", "/bx"]);
+    }
+
+    #[test]
+    fn gaps_are_not_filled_from_another_language() {
+        let ch = |url: &str, g: &str, n: f64| json!({ "url": url, "scanlator": g, "chapterNumber": n });
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
+        s.chapters = Arc::new(vec![ch("/4", "[es-la] C", 4.), ch("/3", "[en] A", 3.), ch("/2", "[en] A", 2.), ch("/1", "[en] B", 1.)]);
+        let urls: Vec<Value> = s.visible().iter().map(|c| c["url"].clone()).collect();
+        assert_eq!(urls, ["/3", "/2", "/1"]);
+    }
+
+    #[test]
+    fn a_number_only_a_hidden_group_has_stays_unread() {
+        let ch = |url: &str, g: &str, n: f64| json!({ "url": url, "scanlator": g, "chapterNumber": n });
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
+        s.chapters = Arc::new(vec![ch("/b2", "B", 2.), ch("/a2", "A", 2.), ch("/a1", "A", 1.), ch("/b1", "B", 1.)]);
+        s.hidden_scanlators = vec!["B".into()];
+        s.scanlators_chosen = true;
+        s.mark(&["/a1".into(), "/a2".into()], true);
+
+        // Hidden releases of numbers already read add nothing
+        assert!(s.stats().caught_up);
+        assert_eq!(s.unread(), 0);
+
+        // Chapter 3 is only out from the hidden group, twice over
+        let mut list = vec![ch("/b3", "B", 3.), ch("/c3", "C", 3.)];
+        list.extend(s.chapters.iter().cloned());
+        s.chapters = Arc::new(list);
+        s.hidden_scanlators.push("C".into());
+        assert_eq!(s.stats(), Stats { unread: 1, unread_chapters: 1, caught_up: false, read_fraction: None });
+        assert_eq!(s.unread(), 1);
+        assert_eq!(s.visible().len(), 2);
+
+        // Reading either release of it is enough
+        s.mark(&["/c3".into()], true);
+        assert!(s.stats().caught_up);
+        assert_eq!(s.unread(), 0);
+    }
+
+    #[test]
+    fn older_numbers_only_a_hidden_group_has_are_left_out() {
+        let ch = |url: &str, g: &str, n: f64| json!({ "url": url, "scanlator": g, "chapterNumber": n });
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
+        s.chapters = Arc::new(vec![ch("/a3", "A", 3.), ch("/b2.5", "B", 2.5), ch("/b2", "B", 2.), ch("/a1", "A", 1.)]);
+        s.hidden_scanlators = vec!["B".into()];
+        s.scanlators_chosen = true;
+        s.mark(&["/a1".into(), "/a3".into()], true);
+        assert_eq!(s.stats(), Stats { unread: 0, unread_chapters: 0, caught_up: true, read_fraction: None });
+
+        // A newer one still counts
+        let mut list = vec![ch("/b4", "B", 4.)];
+        list.extend(s.chapters.iter().cloned());
+        s.chapters = Arc::new(list);
+        assert_eq!(s.stats(), Stats { unread: 1, unread_chapters: 1, caught_up: false, read_fraction: None });
+    }
+
+    #[test]
+    fn reading_one_groups_release_covers_the_others() {
+        let ch = |url: &str, g: &str, n: f64| json!({ "url": url, "scanlator": g, "chapterNumber": n });
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
+        s.chapters = Arc::new(vec![ch("/b16", "B", 16.), ch("/a16", "A", 16.), ch("/b15", "B", 15.), ch("/a15", "A", 15.)]);
+        s.scanlators_chosen = true;
+        s.mark(&["/a15".into(), "/a16".into()], true);
+        let done = Stats { unread: 0, unread_chapters: 0, caught_up: true, read_fraction: None };
+        // Both shown, then only the one that wasn't read, then only the one that was
+        for hidden in [vec![], vec!["A".to_string()], vec!["B".to_string()]] {
+            s.hidden_scanlators = hidden;
+            assert_eq!(s.stats(), done);
+        }
+
+        // A chapter nobody's release of was read counts once
+        let mut list = vec![ch("/b17", "B", 17.), ch("/a17", "A", 17.)];
+        list.extend(s.chapters.iter().cloned());
+        s.chapters = Arc::new(list);
+        s.hidden_scanlators.clear();
+        assert_eq!(s.stats(), Stats { unread: 1, unread_chapters: 1, caught_up: false, read_fraction: None });
+
+        // Two parts from one group share a number, and each needs reading
+        s.hidden_scanlators.clear();
+        s.chapters = Arc::new(vec![ch("/a16-2", "A", 16.), ch("/a16", "A", 16.)]);
+        assert_eq!(s.stats().unread, 1);
+        assert!(!s.stats().caught_up);
     }
 
     #[test]
@@ -3869,7 +4080,7 @@ mod tests {
         let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
         let assert_parity = |s: &Series| {
             let mut copy = s.clone();
-            copy.chapters = Arc::new(s.visible());
+            copy.chapters = Arc::new(s.counted());
             copy.hidden_scanlators.clear();
             copy.scanlators_chosen = true;
             assert_eq!(
@@ -4256,6 +4467,22 @@ fn migrated(name: &str) -> (PathBuf, PathBuf) {
     std::fs::write(&json, serde_json::to_vec(&Data { series: vec![s], ..Default::default() }).unwrap()).unwrap();
     drop(Store::load(json.clone()));
     (dir, json)
+}
+
+#[cfg(test)]
+#[test]
+fn a_library_from_a_newer_nano_is_spotted_and_left_alone() {
+    let (dir, json) = migrated("too-new");
+    assert!(!Store::too_new(&json));
+    let db = dir.join("library.db");
+    rusqlite::Connection::open(&db).unwrap().pragma_update(None, "user_version", 999).unwrap();
+    let before = std::fs::read(&db).unwrap();
+    assert!(Store::too_new(&json));
+    assert_eq!(std::fs::read(&db).unwrap(), before);
+    assert!(!dir.join("library.db.broken").exists());
+    wreck(&dir);
+    assert!(!Store::too_new(&json), "a broken one still goes to recovery");
+    assert!(!Store::too_new(&dir.join("none.json")));
 }
 
 #[cfg(test)]

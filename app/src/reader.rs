@@ -143,7 +143,7 @@ pub struct Reader {
     settings_tab: SettingsTab,
     glide: f32,
     glide_at: Instant,
-    entered_fullscreen: bool,
+    stay_fullscreen: bool,
     refit: bool,
     decoded_for: Size<Pixels>,
     /// Page zoom, apart from the app's own
@@ -207,6 +207,12 @@ pub struct Reader {
 }
 
 impl EventEmitter<ReaderEvent> for Reader {}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        page_cache::clear_incognito();
+    }
+}
 
 impl Reader {
     pub fn new(
@@ -286,7 +292,8 @@ impl Reader {
             settings_tab: SettingsTab::ReadingMode,
             glide: 0.,
             glide_at: Instant::now(),
-            entered_fullscreen: false,
+            // Mac windows can be full screen without the reader
+            stay_fullscreen: cfg!(target_os = "macos") && window.is_fullscreen(),
             refit: false,
             decoded_for: crate::titlebar::viewport(window),
             zoom: 1.,
@@ -329,7 +336,6 @@ impl Reader {
         };
         if this.store.read(cx).prefs().reader_fullscreen && !window.is_fullscreen() {
             window.toggle_fullscreen();
-            this.entered_fullscreen = true;
             this.refit = true;
         }
         this.show_chrome(Duration::from_secs(1), cx);
@@ -401,11 +407,10 @@ impl Reader {
         self.schedule_hide(cx);
     }
 
-    pub fn leave_fullscreen(&mut self, window: &mut Window) {
-        if self.entered_fullscreen && window.is_fullscreen() {
+    pub fn leave_fullscreen(&self, window: &mut Window) {
+        if !self.stay_fullscreen && window.is_fullscreen() {
             window.toggle_fullscreen();
         }
-        self.entered_fullscreen = false;
     }
 
     fn min_zoom(&self, cx: &Context<Self>) -> f32 {
@@ -965,8 +970,13 @@ impl Reader {
             }
             if prefs.skip_filtered
                 && series.is_some_and(|s| {
-                    let group = crate::store::scanlator(&self.chapters[i]);
-                    s.hidden().iter().any(|h| h == group)
+                    if s.scanlators_chosen {
+                        let group = crate::store::scanlator(&self.chapters[i]);
+                        s.hidden_scanlators.iter().any(|h| h == group)
+                    } else {
+                        let url = self.chapters[i]["url"].as_str().unwrap_or_default();
+                        !s.visible().iter().any(|c| c["url"].as_str() == Some(url))
+                    }
                 })
             {
                 return true;
@@ -1829,14 +1839,15 @@ impl Reader {
         let generation = self.generation;
         let slot = Arc::new(AtomicU8::new(NO_PROGRESS));
         self.loading.insert(i, slot.clone());
-        let (crop, image_scale, filter) = {
+        let (crop, image_scale, filter, incognito) = {
             let p = self.store.read(cx).prefs();
             let crop = match mode {
                 Mode::Paged => p.crop_borders_paged,
                 Mode::Vertical => p.crop_borders_vertical,
             };
-            (crop, p.image_scale, p.reader_filter)
+            (crop, p.image_scale, p.reader_filter, p.is_incognito(Some(&self.source.pkg)))
         };
+        let session = page_cache::incognito_session();
         cx.spawn(async move |this, cx| {
             let (result, sampled_bg, orig_dims): (Result<Picture, String>, u32, u64) = async {
                 let cache_key = page.to_string();
@@ -1844,7 +1855,7 @@ impl Reader {
                 let local = page["local"].as_str().map(PathBuf::from);
                 let cached = cx.background_executor().spawn(async move { match local {
                     Some(file) => std::fs::read(file).ok(),
-                    None => page_cache::get(&k),
+                    None => if incognito { page_cache::get_incognito(&k) } else { page_cache::get(&k) },
                 } }).await;
                 let bytes = match cached {
                     Some(bytes) => bytes,
@@ -1863,7 +1874,11 @@ impl Reader {
                                 match cx
                                     .background_executor()
                                     .spawn(async move {
-                                        let kept = page_cache::put(&k, path.clone());
+                                        let kept = if incognito {
+                                            page_cache::put_incognito(&k, path.clone(), session)
+                                        } else {
+                                            page_cache::put(&k, path.clone())
+                                        };
                                         let bytes = std::fs::read(&kept).map_err(|e| format!("{}: {e}", kept.display()));
                                         if kept == path {
                                             let _ = std::fs::remove_file(&path); // not cached, so don't leave it behind
@@ -4061,10 +4076,6 @@ impl Reader {
     }
 
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // macOS leaves full screen on any Escape the app doesn't claim
-        if ev.keystroke.key == "escape" {
-            cx.stop_propagation();
-        }
         if let Some(ed) = self.tap_editor.as_mut() {
             match ev.keystroke.key.as_str() {
                 "escape" => {
@@ -4115,8 +4126,10 @@ impl Reader {
             (Mode::Vertical, "up") => self.glide_by(-KEY_STEP, cx),
             (Mode::Vertical, "space" | "pagedown") => self.glide_by(screen, cx),
             (Mode::Vertical, "pageup") => self.glide_by(-screen, cx),
-            _ => {}
+            _ => return,
         }
+        // macOS can deliver an unclaimed key again, and leaves full screen on an unclaimed Escape
+        cx.stop_propagation();
     }
 
     fn strip_item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {

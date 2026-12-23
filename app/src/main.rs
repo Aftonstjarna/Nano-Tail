@@ -789,7 +789,7 @@ pub(crate) fn apply_host_network_config(host: Arc<Host>, prefs: crate::store::Pr
     .detach();
 }
 
-gpui::actions!(yomi, [Quit, ShowLibrary, ShowBrowse, ShowExtensions, ShowHistory, ShowSettings, Search, ToggleSidebar, ZoomIn, ZoomOut, ZoomReset]);
+gpui::actions!(yomi, [Quit, ShowLibrary, ShowBrowse, ShowExtensions, ShowHistory, ShowSettings, Search, ToggleSidebar, ToggleFullscreen, ZoomIn, ZoomOut, ZoomReset]);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -827,6 +827,8 @@ struct Root {
     /// A site check or sign-in shown over the window.
     check: Option<Entity<challenge::Check>>,
     check_sub: Option<Subscription>,
+    /// An extension's own check view, shown over the window while it wants a tap.
+    ext_check: Option<(i64, Entity<challenge::Check>, Subscription)>,
     banner: Entity<update::Banner>,
     /// The series panel that's sliding shut, kept until it's out of sight.
     closing: Option<Entity<MangaView>>,
@@ -969,7 +971,7 @@ impl Root {
             }
         })
         .detach();
-        let mut root = Root { cache, store, host: host_for_root, registry, tab, library, sources, browse, global, catalog: None, history: None, saved: None, settings: None, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, side_scroll: Default::default(), updates_count, focus, _subs: subs };
+        let mut root = Root { cache, store, host: host_for_root, registry, tab, library, sources, browse, global, catalog: None, history: None, saved: None, settings: None, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, ext_check: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, side_scroll: Default::default(), updates_count, focus, _subs: subs };
         // Initialize startup tabs via `show` so lazy tabs (History, Settings, Extensions) register their subscriptions.
         root.show(tab, window, cx);
         root
@@ -1232,11 +1234,16 @@ impl Render for Root {
 }
 
 impl Root {
+    fn checking(&self, cx: &App) -> bool {
+        self.check.iter().chain(self.ext_check.iter().map(|c| &c.1)).any(|c| c.read(cx).is_open())
+    }
+
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         window.set_rem_size(u(16.));
-        let root = div().relative().size_full().flex().bg(rgb(crate::theme().background)).text_color(rgb(crate::theme().on_surface)).font_family(fonts::sans()).text_size(u(14.));
+        let root = div().relative().size_full().flex().bg(rgb(crate::theme().background)).text_color(rgb(crate::theme().on_surface)).font_family(fonts::sans()).text_size(u(14.))
+            .on_action(|_: &ToggleFullscreen, window, _| window.toggle_fullscreen());
         if let Some((reader, _)) = &self.reader {
-            return root.child(reader.clone()).children(self.check.clone());
+            return root.child(reader.clone()).children(self.check.clone()).children(self.ext_check.as_ref().map(|c| c.1.clone()));
         }
         let screen: AnyElement = match self.tab {
             _ if self.migrate.is_some() => self.migrate.as_ref().unwrap().0.clone().into_any_element(),
@@ -1302,7 +1309,7 @@ impl Root {
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_by(-0.1, cx)))
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom_by(1. - ui_scale(), cx)))
             .child(self.sidebar(cx))
-            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
                 if ev.keystroke.key != "escape" {
                     return;
                 }
@@ -1314,6 +1321,10 @@ impl Root {
                     if !manga.update(cx, |m, cx| m.close_overlay(cx)) {
                         this.close_manga(cx);
                     }
+                } else if !cfg!(target_os = "macos") && window.is_fullscreen() && !this.checking(cx) {
+                    // macOS does this by itself
+                    cx.stop_propagation();
+                    window.toggle_fullscreen();
                 }
             }))
             .child(div().flex_1().min_w_0().h_full().child(screen))
@@ -1321,7 +1332,8 @@ impl Root {
             .child(self.menu.clone())
             .children(self.palette(cx))
             .children(self.check.clone())
-            .children(self.check.as_ref().is_none_or(|c| !c.read(cx).is_open()).then(|| self.banner.clone()))
+            .children(self.ext_check.as_ref().map(|c| c.1.clone()))
+            .children((!self.checking(cx)).then(|| self.banner.clone()))
             .children(self.sync_toast(cx))
     }
 }
@@ -1449,6 +1461,28 @@ fn maybe_run_cli(args: &[String], data_dir: PathBuf) -> Option<i32> {
     None
 }
 
+fn ask_to_update() {
+    gpui_platform::application().with_assets(Assets).run(|cx: &mut App| {
+        load_fonts(cx);
+        cx.bind_keys([gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" }, Quit, None)]);
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        let (titlebar, decorations) = titlebar::options();
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(520.), px(300.)), cx))),
+                titlebar: Some(titlebar),
+                window_decorations: decorations,
+                app_id: Some(APP_ID.into()),
+                ..Default::default()
+            },
+            |_, cx| cx.new(|_| update::TooOld),
+        )
+        .expect("open window");
+        cx.activate(true);
+    });
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     portable::check();
@@ -1456,6 +1490,10 @@ fn main() {
     std::fs::create_dir_all(&data_dir).expect("create data dir");
     if let Some(code) = maybe_run_cli(&args, data_dir.clone()) {
         std::process::exit(code);
+    }
+    // Before anything here is opened or written.
+    if Store::too_new(&data_dir.join("library.json")) {
+        return ask_to_update();
     }
     let _gui_lock = background::acquire_gui_lock(&data_dir);
     #[cfg(target_os = "linux")]
@@ -1491,6 +1529,7 @@ fn main() {
             gpui::KeyBinding::new("cmd-,", ShowSettings, None),
             gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" }, Search, None),
             gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd-\\" } else { "ctrl-\\" }, ToggleSidebar, None),
+            gpui::KeyBinding::new("f11", ToggleFullscreen, None),
             gpui::KeyBinding::new("cmd-=", ZoomIn, None),
             gpui::KeyBinding::new("cmd-+", ZoomIn, None),
             gpui::KeyBinding::new("cmd--", ZoomOut, None),

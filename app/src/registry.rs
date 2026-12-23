@@ -4,7 +4,7 @@ use crate::extensions::{self, Ext, Repo};
 use crate::host::Host;
 use crate::store::Store;
 use crate::{Source, call};
-use gpui::{AsyncApp, Context, SharedString, WeakEntity};
+use gpui::{AsyncApp, Context, Entity, SharedString, WeakEntity};
 use serde_json::json;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -64,6 +64,7 @@ impl Registry {
             let prepared: Vec<(String, PathBuf, String, String, Option<String>)> = cx
                 .background_executor()
                 .spawn(async move {
+                    extensions::sweep(&dir);
                     extensions::installed(&dir)
                         .into_iter()
                         .map(|(pkg, jar)| {
@@ -223,7 +224,22 @@ impl Registry {
 
     pub fn install(&mut self, ext: Ext, cx: &mut Context<Self>) {
         let pkg = ext.pkg.clone();
-        self.run_install(pkg, move |dir| extensions::install(&ext, dir), cx);
+        self.run_install(pkg, move |dir| extensions::install(&ext, dir), |_, _| {}, cx);
+    }
+
+    /// A first install that also shows `lang` in Browse, when the extension has it and nothing was chosen before.
+    pub fn install_in(&mut self, ext: Ext, lang: Option<String>, store: Entity<Store>, cx: &mut Context<Self>) {
+        let pkg = ext.pkg.clone();
+        let p = pkg.clone();
+        let then = move |r: &mut Registry, cx: &mut Context<Registry>| {
+            if store.read(cx).languages(&p).is_some() {
+                return;
+            }
+            if let Some(langs) = preferred(lang.as_deref(), &r.languages(&p)) {
+                store.update(cx, |s, cx| s.set_languages(&p, langs, cx));
+            }
+        };
+        self.run_install(pkg, move |dir| extensions::install(&ext, dir), then, cx);
     }
 
     pub fn inspect(&self, path: PathBuf, cx: &mut Context<Self>) -> gpui::Task<Result<extensions::Local, String>> {
@@ -236,10 +252,16 @@ impl Registry {
 
     pub fn install_local(&mut self, local: extensions::Local, icon: String, cx: &mut Context<Self>) {
         let pkg = local.pkg.clone();
-        self.run_install(pkg, move |dir| extensions::install_local(&local, &icon, dir), cx);
+        self.run_install(pkg, move |dir| extensions::install_local(&local, &icon, dir), |_, _| {}, cx);
     }
 
-    fn run_install(&mut self, pkg: String, job: impl FnOnce(&std::path::Path) -> Result<PathBuf, String> + Send + 'static, cx: &mut Context<Self>) {
+    fn run_install(
+        &mut self,
+        pkg: String,
+        job: impl FnOnce(&std::path::Path) -> Result<PathBuf, String> + Send + 'static,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         if !self.busy.insert(pkg.clone()) {
             return;
         }
@@ -255,6 +277,7 @@ impl Registry {
             }
             let _ = this.update(cx, |r, cx| {
                 r.busy.remove(&pkg);
+                then(r, cx);
                 cx.notify();
             });
         })
@@ -272,6 +295,12 @@ impl Registry {
         self.sources.retain(|s| s.pkg != pkg);
         cx.notify();
     }
+}
+
+/// The languages to switch on for a new multi-language extension, given the Extensions screen's filter.
+fn preferred(filter: Option<&str>, offered: &[String]) -> Option<Vec<String>> {
+    let lang = filter.filter(|f| offered.len() > 1 && offered.iter().any(|l| l == f))?;
+    Some(vec![lang.to_string()])
 }
 
 fn apply_loaded(r: &mut Registry, pkg: String, version: String, icon: Option<String>, key: String, result: Result<serde_json::Value, String>) {
@@ -314,4 +343,18 @@ async fn load(this: &WeakEntity<Registry>, host: &Arc<Host>, cx: &mut AsyncApp, 
         r.sources.sort_by_cached_key(|s| s.name.to_lowercase());
         cx.notify();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_filter_language_is_picked_only_when_a_multi_language_extension_has_it() {
+        let offered = ["en".to_string(), "ja".to_string()];
+        assert_eq!(preferred(Some("ja"), &offered), Some(vec!["ja".to_string()]));
+        assert_eq!(preferred(Some("fr"), &offered), None);
+        assert_eq!(preferred(None, &offered), None);
+        assert_eq!(preferred(Some("ja"), &offered[1..]), None);
+    }
 }

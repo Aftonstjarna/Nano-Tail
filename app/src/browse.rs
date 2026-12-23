@@ -170,10 +170,7 @@ impl Browse {
 
     /// Opens a source already searching, as See all does from the search of every source
     pub fn search_for(&mut self, id: &str, query: String, cx: &mut Context<Self>) {
-        self.search.update(cx, |s, cx| {
-            s.clear(cx);
-            s.text = query.clone();
-        });
+        self.search.update(cx, |s, cx| s.set_text(query.clone(), cx));
         self.query = query;
         self.source = self.registry.read(cx).source(id);
         self.load_filters(cx);
@@ -248,6 +245,24 @@ impl Browse {
         self.loading = false;
         self.failed = false;
         self.load_next_page(cx);
+    }
+
+    /// The way past a members only site. Loads again once its panel closes.
+    fn open_site_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        self.source.as_ref().filter(|s| !s.base_url.is_empty())?;
+        Some(segment("open-site", "Open the site", false).border_1().border_color(rgb(crate::theme().outline)).on_click(cx.listener(|this, _, _, cx| {
+            let Some(source) = &this.source else { return };
+            let closed = crate::challenge::browse(cx, source);
+            cx.spawn(async move |this, cx| {
+                if closed.await.is_ok() {
+                    let _ = this.update(cx, |this, cx| {
+                        this.failed = false;
+                        this.load_next_page(cx);
+                    });
+                }
+            })
+            .detach();
+        })))
     }
 
     fn load_next_page(&mut self, cx: &mut Context<Self>) {
@@ -489,13 +504,7 @@ impl Render for Browse {
                 this.failed = false;
                 this.load_next_page(cx);
             })))
-            .when(self.status == crate::NEEDS_SITE && self.source.as_ref().is_some_and(|s| !s.base_url.is_empty()), |d| {
-                d.child(segment("open-site", "Open the site", false).border_1().border_color(rgb(crate::theme().outline)).on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(s) = &this.source {
-                        crate::challenge::browse(cx, s.host.clone(), s.base_url.clone(), crate::challenge::browser_user_agent(String::new()));
-                    }
-                })))
-            }));
+            .children(self.open_site_button(cx)));
         let placeholder = div()
             .flex_1()
             .flex()

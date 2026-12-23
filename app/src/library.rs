@@ -3361,15 +3361,16 @@ impl Render for Library {
         if self.built_data != Some(data_key) {
             let store = self.store.read(cx);
             let area = if self.updates_page { crate::store::Area::Updates } else { crate::store::Area::Library };
-            self.series = store.library().into_iter().filter(|s| !store.hides_series(area, s)).cloned().map(|mut s| {
+            (self.series, self.stats) = store.library().into_iter().filter(|s| !store.hides_series(area, s)).cloned().map(|mut s| {
+                // Counted before filtering, which drops chapters only a hidden scanlator has
+                let stats = s.stats();
                 // Chapters after the scanlator filter. Not saved.
                 s.chapters = Arc::new(s.visible());
                 s.hidden_scanlators.clear();
                 s.scanlators_chosen = true;
-                s
-            }).collect();
+                (s, stats)
+            }).unzip();
             self.library_len = self.series.len();
-            self.stats = self.series.iter().map(|s| s.stats_of(&s.chapters)).collect();
             let mut downloaded_counts = Vec::with_capacity(self.series.len());
             let mut source_langs = Vec::with_capacity(self.series.len());
             {

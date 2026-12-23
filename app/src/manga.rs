@@ -2,10 +2,10 @@
 //! Chapters can be searched and filtered by scanlator, which on multi-language sources means by language too.
 
 use crate::u;
-use crate::covers::{Covers, Fetch};
+use crate::covers::{Covers, Fetch, Folder, earliest_chapter, local_key};
 use crate::images::ImageCache;
-use crate::input::{InputEvent, TextInput};
-use crate::store::{ChapterProgress, Store, default_hidden, now_ms, scanlator_counts, visible_chapters};
+use crate::input::{InputEvent, TextInput, ime_hook};
+use crate::store::{ChapterProgress, Store, default_visible, now_ms, scanlator_counts, visible_chapters};
 use crate::{Source, heading, pill};
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, FontWeight, InteractiveElement,
@@ -57,6 +57,8 @@ pub struct MangaView {
     covers: Covers,
     /// The cover and its blurred copy.
     backdrop: Option<(Arc<gpui::RenderImage>, Arc<gpui::RenderImage>)>,
+    /// Set for a series opened from Downloaded, which can borrow its cover from disk
+    folder: Option<Folder>,
     zoom: Option<Zoom>,
     /// Where the small cover is on screen.
     thumb_at: std::rc::Rc<std::cell::Cell<Bounds<gpui::Pixels>>>,
@@ -86,6 +88,8 @@ pub struct MangaView {
     items: Vec<Item>,
     status: SharedString,
     updating: bool,
+    /// The last update didn't load, so the site may want a sign-in.
+    failed: bool,
     /// Read state of each chapter in `visible`, and the bookmarked urls, from the saved record.
     read: Vec<bool>,
     partial: Vec<Option<ChapterProgress>>,
@@ -99,8 +103,9 @@ pub struct MangaView {
     scan_scroll: ScrollHandle,
     cat_focus: FocusHandle,
     cat_prev: Option<FocusHandle>,
-    cat_typed: String,
-    cat_typed_at: Option<std::time::Instant>,
+    cat_typed: Entity<TextInput>,
+    /// Forgets what was typed after a pause
+    cat_forget: Option<gpui::Task<()>>,
     /// The chapter whose actions menu is open, and where.
     row_menu: Option<(usize, gpui::Point<gpui::Pixels>)>,
     /// Chapter selection mode, and the selected indexes into `visible`.
@@ -162,7 +167,10 @@ impl MangaView {
             let dl = downloads.read(cx);
             (dl.completed_gen, dl.touches_series(&source.id, &dl_title))
         };
+        let cat_focus = cx.focus_handle();
+        let cat_typed = cx.new(|cx| TextInput::unseen(cat_focus.clone(), cx));
         let subs = vec![
+            cx.observe(&cat_typed, Self::on_cat_typed),
             cx.on_release(|this, cx| {
                 let backdrop = this.backdrop.take().map(|(_, blurred)| blurred);
                 let large = this.zoom.take().filter(|z| z.full).map(|z| z.image);
@@ -192,17 +200,22 @@ impl MangaView {
         let chapters = local.map(Arc::new).or_else(|| saved.as_ref().map(|s| s.chapters.clone())).unwrap_or_default();
         let groups = scanlator_counts(&chapters);
         let desc_blocks = manga["description"].as_str().filter(|t| !t.trim().is_empty()).map(crate::rich::parse).unwrap_or_default();
+        let folder = is_local
+            .then(|| crate::downloads::series_dir(&source, &dl_title))
+            .flatten()
+            .map(|dir| Folder { key: local_key(&dir), chapter: earliest_chapter(&chapters), dir });
         let mut view = MangaView {
             source,
             cache,
             store,
             covers: Covers::default(),
             backdrop: None,
+            folder,
             zoom: None,
             thumb_at: Default::default(),
             manga,
             chapters,
-            hidden: if is_local { vec![] } else { saved.as_ref().map(|s| s.hidden()).unwrap_or_default() },
+            hidden: if is_local { vec![] } else { saved.as_ref().map(|s| s.hidden_scanlators.clone()).unwrap_or_default() },
             chosen: is_local || saved.as_ref().is_some_and(|s| s.scanlators_chosen),
             tags_open: false,
             desc_open: false,
@@ -229,10 +242,10 @@ impl MangaView {
             cat_closed: None,
             cat_scroll: ScrollHandle::new(),
             scan_scroll: ScrollHandle::new(),
-            cat_focus: cx.focus_handle(),
+            cat_focus,
             cat_prev: None,
-            cat_typed: String::new(),
-            cat_typed_at: None,
+            cat_typed,
+            cat_forget: None,
             downloaded,
             tracking: None,
             edit_info: None,
@@ -252,6 +265,7 @@ impl MangaView {
             link_fills: Default::default(),
             track_prompt: None,
             updating: false,
+            failed: false,
             two_pane_seen: false,
             _subs: subs,
         };
@@ -273,6 +287,7 @@ impl MangaView {
         let request = json!({ "manga": saved.as_ref().unwrap_or(&self.manga), "chapters": &*self.chapters });
         let source = self.source.clone();
         self.updating = true;
+        self.failed = false;
         self.status = if self.chapters.is_empty() { "loading chapters…".into() } else { "".into() };
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -285,10 +300,6 @@ impl MangaView {
                         this.manga = fresh.clone();
                         this.chapters = Arc::new(v["chapters"].as_array().cloned().unwrap_or_default());
                         this.groups = scanlator_counts(&this.chapters);
-                        if !this.chosen {
-                            let reading = this.store.read(cx).get(&this.source.id, this.url()).and_then(|s| s.progress.as_ref().map(|p| p.chapter_url.clone()));
-                            this.hidden = default_hidden(&this.chapters, reading.as_deref());
-                        }
                         this.save(cx, move |s| s.apply_source_manga(fresh));
                         this.changed(cx);
                         this.status = "".into();
@@ -299,10 +310,24 @@ impl MangaView {
                             cx.emit(MangaEvent::Read { chapters: this.chapters.clone(), index: last, page });
                         }
                     }
-                    Err(e) => this.status = e.into(),
+                    Err(e) => {
+                        this.status = e.into();
+                        this.failed = true;
+                    }
                 }
                 cx.notify();
             });
+        })
+        .detach();
+    }
+
+    /// Opens the source's site in the app to sign in, then loads the series again.
+    fn open_site(&mut self, cx: &mut Context<Self>) {
+        let closed = crate::challenge::browse(cx, &self.source);
+        cx.spawn(async move |this, cx| {
+            if closed.await.is_ok() {
+                let _ = this.update(cx, |this, cx| this.update(cx));
+            }
         })
         .detach();
     }
@@ -357,7 +382,7 @@ impl MangaView {
     /// `None` toggles all of them: shows every one, or hides them all if they're already shown.
     fn toggle_scanlator(&mut self, name: Option<String>, cx: &mut Context<Self>) {
         match name {
-            None if self.hidden.is_empty() => self.hidden = scanlator_counts(&self.chapters).into_iter().map(|(g, _)| g).collect(),
+            None if self.chosen && self.hidden.is_empty() => self.hidden = scanlator_counts(&self.chapters).into_iter().map(|(g, _)| g).collect(),
             None => self.hidden.clear(),
             Some(name) => match self.hidden.iter().position(|h| *h == name) {
                 Some(i) => _ = self.hidden.remove(i),
@@ -730,7 +755,7 @@ impl MangaView {
     fn open_cats(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cat_menu = true;
         self.cat_prev = window.focused(cx);
-        self.cat_typed.clear();
+        self.cat_typed.update(cx, |t, cx| t.clear(cx));
         self.cat_scroll.set_offset(Point::default());
         window.focus(&self.cat_focus, cx);
         cx.notify();
@@ -750,37 +775,38 @@ impl MangaView {
 
     fn on_cat_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
-        if k.key == "escape" {
+        let erase = k.key == "backspace" && !(k.modifiers.platform || k.modifiers.control || k.modifiers.alt);
+        if erase || self.cat_typed.read(cx).is_composing() {
+            self.cat_typed.update(cx, |t, cx| t.on_key(ev, window, cx));
+        } else if k.key == "escape" {
             self.close_cats(window, cx);
             cx.stop_propagation();
-            return;
         }
-        if k.modifiers.platform || k.modifiers.control || k.modifiers.alt {
-            return;
-        }
-        if self.cat_typed_at.is_none_or(|t| t.elapsed() > std::time::Duration::from_millis(1500)) {
-            self.cat_typed.clear();
-        }
-        match (k.key.as_str(), &k.key_char) {
-            ("backspace", _) => {
-                self.cat_typed.pop();
-            }
-            (_, Some(ch)) if !ch.chars().any(char::is_control) => self.cat_typed.push_str(&ch.to_lowercase()),
-            _ => return,
-        }
-        self.cat_typed_at = Some(std::time::Instant::now());
-        if !self.cat_typed.is_empty() {
-            let at = if "default".starts_with(&self.cat_typed) {
-                Some(0)
-            } else {
-                self.store.read(cx).categories().iter().position(|c| c.name.to_lowercase().starts_with(&self.cat_typed)).map(|i| i + 1)
-            };
-            if let Some(i) = at {
-                self.cat_scroll.scroll_to_top_of_item(i);
-            }
-        }
-        cx.stop_propagation();
+    }
+
+    /// Scrolls to the category being typed
+    fn on_cat_typed(&mut self, typed: Entity<TextInput>, cx: &mut Context<Self>) {
+        let needle = typed.read(cx).text.to_lowercase();
+        self.cat_forget = None;
         cx.notify();
+        if needle.is_empty() {
+            return;
+        }
+        let at = if "default".starts_with(&needle) {
+            Some(0)
+        } else {
+            self.store.read(cx).categories().iter().position(|c| c.name.to_lowercase().starts_with(&needle)).map(|i| i + 1)
+        };
+        if let Some(i) = at {
+            self.cat_scroll.scroll_to_top_of_item(i);
+        }
+        self.cat_forget = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.cat_typed.update(cx, |t, cx| t.clear(cx));
+                this.cat_forget = None;
+            });
+        }));
     }
 
     /// An icon per tracker, opening the linked entry, or else a search for the title
@@ -974,6 +1000,7 @@ impl MangaView {
             .border_color(rgb(crate::theme().outline))
             .bg(rgb(crate::theme().surface_container_high))
             .shadow_lg()
+            .child(ime_hook(self.cat_typed.clone()))
             .child(
                 div()
                     .id("categories-scroll")
@@ -1535,7 +1562,7 @@ impl MangaView {
     fn scanlator_menu(&mut self, groups: &[(String, usize)], cx: &mut Context<Self>) -> AnyElement {
         let shown: Vec<&String> = groups.iter().map(|(g, _)| g).filter(|g| !self.hidden.contains(g)).collect();
         let label = match shown.len() {
-            n if n == groups.len() => "All scanlators".to_string(),
+            n if self.chosen && n == groups.len() => "All scanlators".to_string(),
             0 => "No scanlators".to_string(),
             1 => shown[0].clone(),
             n => format!("{} + {}", shown[0], n - 1),
@@ -1587,7 +1614,7 @@ impl MangaView {
                 .child(div().flex_1().min_w_0().truncate().text_size(u(13.)).child(name))
                 .children(count.map(|n| mono(div()).text_color(rgb(crate::theme().on_surface_faint)).child(n.to_string())))
         };
-        let all = groups.len() == shown.len();
+        let all = self.chosen && groups.len() == shown.len();
         let mut items = vec![row("sc-all".into(), all, "All scanlators".into(), None)
             .on_click(cx.listener(|this, _, _, cx| this.toggle_scanlator(None, cx)))
             .into_any_element()];
@@ -1776,7 +1803,7 @@ impl MangaView {
     fn hero(&mut self, fade_bg: u32, cx: &mut Context<Self>) -> AnyElement {
         let url = crate::covers::cover_url_for(&self.source.id, &self.manga);
         let fetch = self.source.installed.then(|| Fetch::Cover(self.source.clone()));
-        let cover = self.covers.get(&self.cache, fetch, url.as_deref(), |m: &mut MangaView| &mut m.covers, cx);
+        let cover = self.covers.get_or_borrow(&self.cache, fetch, url.as_deref(), self.folder.as_ref(), |m: &mut MangaView| &mut m.covers, cx);
         let (has_saved, in_library, tracked, resume) = {
             let store = self.store.read(cx);
             match store.get(&self.source.id, self.url()) {
@@ -2066,6 +2093,9 @@ impl MangaView {
                                 )
                             })
                             .when(installed && has_saved, |d| d.child(pill("migrate", "Migrate", false).on_click(cx.listener(|_, _, _, cx| cx.emit(MangaEvent::Migrate)))))
+                            .when(self.failed && !self.source.base_url.is_empty(), |d| {
+                                d.child(pill("open-site", "Open the site", false).on_click(cx.listener(|this, _, _, cx| this.open_site(cx))))
+                            })
                             .when(self.source.installed && !self.local, |d| {
                                 d.child(pill("browser", "Open in browser", false).on_click(cx.listener(|this, _, _, cx| this.open_in_browser(cx))))
                             }),
@@ -2205,7 +2235,18 @@ impl Render for MangaView {
         }
         if self.built != Some(self.data_gen) {
             let prev_visible = self.visible.clone();
-            let mut visible = visible_chapters(&self.chapters, &self.hidden);
+            let mut visible = if self.chosen {
+                visible_chapters(&self.chapters, &self.hidden)
+            } else {
+                let saved = self.store.read(cx).get(&self.source.id, self.url());
+                let reading = saved.and_then(|s| s.progress.as_ref()).map(|p| p.chapter_url.as_str());
+                let none = Default::default();
+                let list = default_visible(&self.chapters, reading, saved.map_or(&none, |s| &s.marks));
+                // The menu ticks the groups that made the list
+                let shown: std::collections::HashSet<&str> = list.iter().map(crate::store::scanlator).collect();
+                self.hidden = self.groups.iter().map(|(g, _)| g).filter(|g| !shown.contains(g.as_str())).cloned().collect();
+                list
+            };
             if self.local {
                 visible.retain(|c| crate::downloads::has_chapter(&self.downloaded, c));
             }

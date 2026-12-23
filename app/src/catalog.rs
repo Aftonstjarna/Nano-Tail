@@ -38,6 +38,7 @@ pub struct Catalog {
     store: Entity<Store>,
     cache: Entity<ImageCache>,
     search: Entity<TextInput>,
+    search_query: String,
     repo_input: Entity<TextInput>,
     adding: bool,
     tabs: Segmented,
@@ -96,6 +97,13 @@ impl Catalog {
                 cx.notify();
             }),
             cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()),
+            cx.observe(&search, |this, search, cx| {
+                let q = search.read(cx).text.trim().to_lowercase();
+                if q != this.search_query {
+                    this.search_query = q;
+                    cx.notify();
+                }
+            }),
             cx.subscribe(&repo_input, |this, _, _: &InputEvent, cx| this.add_repo(cx)),
         ];
         Catalog {
@@ -103,6 +111,7 @@ impl Catalog {
             store,
             cache,
             search,
+            search_query: String::new(),
             repo_input,
             adding: false,
             tabs: Segmented::new(&["Extensions", "Repos"], 0),
@@ -150,7 +159,7 @@ impl Catalog {
                 match result {
                     Ok(repo) => {
                         this.store.update(cx, |s, cx| s.add_repo(repo, cx));
-                        this.repo_input.update(cx, |i, _| i.text.clear());
+                        this.repo_input.update(cx, |i, cx| i.clear(cx));
                         this.refresh(cx);
                     }
                     Err(e) => this.repo_error = Some(e),
@@ -198,7 +207,11 @@ impl Catalog {
 
     fn install_local(&mut self, cx: &mut Context<Self>) {
         let jars = std::mem::take(&mut self.local);
-        let icon = self.icon_input.update(cx, |i, _| std::mem::take(&mut i.text));
+        let icon = self.icon_input.update(cx, |i, cx| {
+            let t = i.text.clone();
+            i.clear(cx);
+            t
+        });
         // One icon can't fit several extensions
         let icon = if jars.len() == 1 { icon } else { String::new() };
         for local in jars {
@@ -453,7 +466,8 @@ impl Catalog {
             self.store.update(cx, |s, cx| s.set_sites(&e.pkg, on, cx));
         }
         if !installed {
-            self.registry.update(cx, |r, cx| r.install(e.clone(), cx));
+            let (lang, store) = (self.lang.clone(), self.store.clone());
+            self.registry.update(cx, |r, cx| r.install_in(e.clone(), lang, store, cx));
         }
     }
 

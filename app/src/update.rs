@@ -176,6 +176,47 @@ impl Render for Banner {
     }
 }
 
+/// Shown instead of the app when a newer Nano-Tail wrote the library, so this one leaves it alone.
+pub struct TooOld;
+
+impl Render for TooOld {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let page = div()
+            .size_full()
+            .bg(rgb(crate::theme().background))
+            .text_color(rgb(crate::theme().on_surface))
+            .font_family(crate::fonts::sans())
+            .px(u(40.))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(u(14.))
+            .child(
+                div()
+                    .font_family(crate::fonts::display())
+                    .font_weight(FontWeight::EXTRA_BOLD)
+                    .text_size(u(34.))
+                    .line_height(gpui::relative(1.))
+                    .child("UPDATE NANO-TAIL TO OPEN YOUR LIBRARY"),
+            )
+            .child(
+                div()
+                    .text_size(u(14.))
+                    .text_color(rgb(crate::theme().on_surface_variant))
+                    .child("A newer version of Nano-Tail has already used your library. This older version can't open it without losing your data."),
+            )
+            .child(
+                div()
+                    .pt(u(8.))
+                    .flex()
+                    .gap(u(12.))
+                    .child(crate::pill("too-old-update", "Get the update", true).on_click(|_, _, cx| cx.open_url(&format!("{RELEASES}releases/latest"))))
+                    .child(crate::pill("too-old-quit", "Quit", false).on_click(|_, _, cx| cx.quit())),
+            );
+        crate::titlebar::wrap(page, window)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
