@@ -158,6 +158,10 @@ pub struct Library {
     settle: u8,
     cols: usize,
     card_w: f32,
+    /// Card width right now, mid-slide or not
+    drawn_w: f32,
+    flow: crate::flow::Flow,
+    drop_flow: crate::flow::Flow,
     width: f32,
     /// This frame's library, plus the (series, chapter) pairs for Latest Updates.
     /// The library first, then the series being read if it isn't saved, for the hero.
@@ -364,6 +368,9 @@ impl Library {
             settle: 0,
             cols: 1,
             card_w: CARD_W,
+            drawn_w: CARD_W,
+            flow: Default::default(),
+            drop_flow: Default::default(),
             width: 0.,
             series: vec![],
             library_len: 0,
@@ -535,7 +542,7 @@ impl Library {
             Some(Item::Row(row)) => {
                 let start = row * self.cols;
                 let end = (start + self.cols).min(self.shown.len());
-                let cards: Vec<AnyElement> = (start..end).map(|i| self.card(self.shown[i], cx)).collect();
+                let cards: Vec<AnyElement> = (start..end).map(|i| { let card = self.card(self.shown[i], cx); self.flow.card(i, self.card_w, card).into_any_element() }).collect();
                 div().h(self.tall).flex().gap(u(GAP)).px(u(PAD)).pt(u(24.)).children(cards).into_any_element()
             }
             Some(Item::Day(i)) => {
@@ -551,8 +558,8 @@ impl Library {
                 div().px(u(PAD)).pt(u(28.)).pb(u(10.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child(label).into_any_element()
             }
             Some(Item::Drops(start, end)) => {
-                let w = self.drop_w;
-                let cards: Vec<AnyElement> = (start..end).map(|i| div().w(u(w)).flex_none().child(self.drop_card(i, cx)).into_any_element()).collect();
+                let (w, slot) = (self.drawn_w, self.drop_w);
+                let cards: Vec<AnyElement> = (start..end).map(|i| { let card = div().w(u(w)).child(self.drop_card(i, cx)); self.drop_flow.card(i, slot, card).into_any_element() }).collect();
                 div().w_full().px(u(PAD)).pb(u(12.)).flex().gap(u(12.)).children(cards).into_any_element()
             }
             None => div().into_any_element(),
@@ -759,6 +766,7 @@ impl Library {
     }
 
     fn controls(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let sort = (self.direction_button(cx).into_any_element(), self.sort_menu(cx));
         div()
             .w_full()
             .px(u(PAD))
@@ -782,12 +790,12 @@ impl Library {
                 cx.notify();
             })))
             .child(
-                div().ml_auto().flex().flex_wrap().gap(u(10.)).child(div().flex().gap(u(6.)).child(self.direction_button(cx)).child(self.sort_menu(cx))).child(self.layout_switch.render("layout", cx.listener(|this, i: &usize, _, cx| {
+                self.flow.piece(crate::flow::PIECE, div().ml_auto().flex().flex_wrap().gap(u(10.)).child(div().flex().gap(u(6.)).child(sort.0).child(sort.1)).child(self.layout_switch.render("layout", cx.listener(|this, i: &usize, _, cx| {
                     this.layout_switch.pick(*i);
                     this.as_list = *i == 1;
                     this.relayout = true;
                     cx.notify();
-                }))),
+                })))),
             )
             .into_any_element()
     }
@@ -985,12 +993,12 @@ impl Library {
         };
         div()
             .id(("lib", i))
-            .w(u(self.card_w))
+            .w(u(self.drawn_w))
             .flex()
             .flex_col()
             .gap_2()
             .cursor_pointer()
-            .child(card_cover(cover_with_downloads(image, &title, self.card_w, self.card_w * CARD_H / CARD_W, count, on_disk), st.read_fraction, st.caught_up))
+            .child(card_cover(cover_with_downloads(image, &title, self.drawn_w, self.drawn_w * CARD_H / CARD_W, count, on_disk), st.read_fraction, st.caught_up))
             .child(div().text_size(u(13.5)).font_weight(FontWeight::MEDIUM).truncate().child(title))
             .child(div().mt(u(-5.)).text_size(u(12.)).text_color(rgb(FAINT)).truncate().child(sub))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(i, ev.position, cx)))
@@ -1366,9 +1374,25 @@ impl Render for Library {
         self.settle = self.settle.saturating_sub(1);
         self.items = items;
 
+        let leaving = if self.updates_page {
+            let cols = self.items.iter().map(|i| if let Item::Drops(a, b) = i { b - a } else { 0 }).max().unwrap_or(1);
+            self.drawn_w = self.drop_flow.begin(cols, self.drop_w, 12., tall);
+            let w = self.drawn_w;
+            let before: Vec<usize> = self.drop_flow.before().into_iter().filter(|&i| i < self.drops.len()).collect();
+            let cards = before.into_iter().map(|i| (i, div().w(u(w)).child(self.drop_card(i, cx)).into_any_element())).collect();
+            self.drop_flow.leaving(cards).map(IntoElement::into_any_element)
+        } else {
+            self.drawn_w = self.flow.begin(self.cols, self.card_w, GAP, tall);
+            let before: Vec<usize> = self.flow.before().into_iter().filter(|&i| i < self.shown.len() && !self.as_list).collect();
+            let cards = before.into_iter().map(|i| (i, self.card(self.shown[i], cx))).collect();
+            self.flow.leaving(cards).map(IntoElement::into_any_element)
+        };
         let this = cx.entity();
         div().size_full().pb(u(24.)).child(
-            list(self.list.clone(), move |ix, _window, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full(),
+            div().relative().h_full().w(px(width) + crate::flow::spill()).child(list(self.list.clone(), move |ix, _window, cx| {
+                let item = this.update(cx, |this, cx| this.item(ix, cx));
+                div().w(px(width)).child(item).into_any_element()
+            }).size_full()).children(leaving),
         ).child(crate::scrollbar((self.list.clone(), tall)))
     }
 }

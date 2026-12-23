@@ -189,7 +189,7 @@ impl Root {
     pub(crate) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         let on = !self.store.read(cx).prefs().sidebar_collapsed;
         self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.sidebar_collapsed = on));
-        self.sidebar_moves += 1;
+        self.sidebar_slide = crate::flow::start();
         cx.notify();
     }
 
@@ -417,8 +417,7 @@ impl Root {
             cx.notify();
         }));
         let (from, to) = if narrow { (WIDE, NARROW) } else { (NARROW, WIDE) };
-        // The first frame starts settled, so launching doesn't play the slide.
-        let from = if self.sidebar_moves == 0 { to } else { from };
+        let w = from + (to - from) * crate::flow::progress_of(self.sidebar_slide);
         set_sidebar_width(to);
         crate::theme::side(div(), false)
             .flex_none()
@@ -490,10 +489,7 @@ impl Root {
                     .when(!narrow, |d| d.child(text))
             }))
             .children(pin_menu)
-            .with_animation(("sidebar", self.sidebar_moves), Animation::new(SLIDE).with_easing(gpui::ease_out_quint()), move |d, t| {
-                let w = from + (to - from) * t;
-                d.w(u(w))
-            })
+            .w(u(w))
     }
 }
 

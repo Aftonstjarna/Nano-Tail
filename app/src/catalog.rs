@@ -60,6 +60,8 @@ pub struct Catalog {
     available_open: bool,
     cols: usize,
     card_w: f32,
+    slot_w: f32,
+    flow: crate::flow::Flow,
     lang: Option<String>,
     /// An extension's settings drawer, while open.
     settings: Option<(Entity<crate::ext_settings::ExtSettings>, Subscription)>,
@@ -136,6 +138,8 @@ impl Catalog {
             available_open: true,
             cols: 1,
             card_w: CARD_MIN,
+            slot_w: CARD_MIN,
+            flow: Default::default(),
             lang: None,
             settings: None,
             nsfw: false,
@@ -680,7 +684,7 @@ impl Catalog {
             Some(Item::Installed(i)) => self.installed_row(i, cx),
             Some(Item::Row(r)) => {
                 let cards: Vec<AnyElement> =
-                    (r * self.cols..((r + 1) * self.cols).min(self.available.len())).map(|i| self.card(i, cx)).collect();
+                    (r * self.cols..((r + 1) * self.cols).min(self.available.len())).map(|i| { let card = self.card(i, cx); self.flow.card(i, self.slot_w, card).into_any_element() }).collect();
                 div().flex().gap(u(GAP)).px(u(PAD)).pb(u(GAP)).children(cards).into_any_element()
             }
             Some(Item::Empty) => {
@@ -808,9 +812,10 @@ impl Render for Catalog {
         // An installed row is 73 tall
         let at: Vec<(String, f32)> = self.installed.iter().enumerate().map(|(i, e)| (row_key(e), i as f32 * 73.)).collect();
         self.moves.step(&self.store.read(cx).prefs().pinned, at);
-        (self.cols, self.card_w) = grid(crate::content_width(window), PAD, GAP, CARD_MIN);
+        let width = gpui::px(crate::content_width(window));
+        (self.cols, self.slot_w) = grid(width.into(), PAD, GAP, CARD_MIN);
         let (lang, nsfw) = (self.lang.clone(), self.nsfw);
-        let top = &self.top_langs;
+        let top = &self.top_langs.clone();
 
         let repos = self.store.read(cx).repos().len();
         let note = match repos {
@@ -852,6 +857,10 @@ impl Render for Catalog {
         }
         self.tall = tall;
         self.items = items;
+        self.card_w = self.flow.begin(self.cols, self.slot_w, GAP, card);
+        let before: Vec<usize> = self.flow.before().into_iter().filter(|&i| i < self.available.len()).collect();
+        let leaving = before.into_iter().map(|i| (i, self.card(i, cx).into_any_element())).collect();
+        let leaving = self.flow.leaving(leaving);
         let this = cx.entity();
         let on_repos = self.tabs.selected == 1;
 
@@ -897,9 +906,15 @@ impl Render for Catalog {
                 )
                 .child(
                     div()
+                        .relative()
                         .flex_1()
                         .min_h_0()
-                        .child(list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
+                        .child(
+                            div().relative().h_full().w(width + crate::flow::spill()).child(list(self.list.clone(), move |ix, _, cx| {
+                                let item = this.update(cx, |this, cx| this.item(ix, cx));
+                                div().w(width).child(item).into_any_element()
+                            }).size_full()).children(leaving),
+                        )
                         .child(crate::scrollbar((self.list.clone(), tall))),
                 )
                 .into_any_element()

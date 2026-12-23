@@ -41,6 +41,7 @@ pub struct Browse {
     /// Held here so the position survives the reader covering this screen
     grid: UniformListScrollHandle,
     place: crate::place::Place,
+    flow: crate::flow::Flow,
     registry: Entity<Registry>,
     store: Entity<Store>,
     cache: Entity<ImageCache>,
@@ -90,6 +91,7 @@ impl Browse {
             filters_scroll: Default::default(),
             grid: UniformListScrollHandle::new(),
             place: Default::default(),
+            flow: Default::default(),
             registry,
             store,
             cache,
@@ -358,7 +360,10 @@ impl Render for Browse {
         // A reflow needs this before rows are drawn
         let tall = crate::place::row(card_w, window.rem_size() * 0.5 + line(13.5));
         self.place.keep(&self.grid, cols, tall, self.mangas.len(), window);
-        self.card_w = card_w;
+        self.card_w = self.flow.begin(cols, card_w, GAP, tall);
+        let leaving = self.flow.before().into_iter().filter(|&i| i < self.mangas.len()).collect::<Vec<_>>();
+        let leaving = leaving.into_iter().map(|i| (i, self.card(i, cx).into_any_element())).collect();
+        let leaving = self.flow.leaving(leaving);
         let rows = self.mangas.len().div_ceil(cols);
         let registry = self.registry.read(cx);
         let selected = self.source.as_ref().map(|s| s.id.clone());
@@ -502,7 +507,7 @@ impl Render for Browse {
                     .items_end()
                     .gap_4()
                     .child(div().flex_none().max_w_full().child(heading(&title, note)))
-                    .child(div().ml_auto().flex().gap_2().children(refresh).child(self.listing_switch.render("listing", cx.listener(|this, i: &usize, _, cx| {
+                    .child(self.flow.piece(crate::flow::PIECE + 1, div().ml_auto().flex().gap_2().children(refresh).child(self.listing_switch.render("listing", cx.listener(|this, i: &usize, _, cx| {
                         this.listing_switch.pick(*i);
                         if let Some(&listing) = this.listings.get(*i)
                             && listing != Listing::Search
@@ -518,8 +523,8 @@ impl Render for Browse {
                                 cx.notify();
                             }))),
                         )
-                    }))
-                    .child(div().w(u(300.)).max_w_full().child(self.search.clone())),
+                    })))
+                    .child(self.flow.piece(crate::flow::PIECE, div().w(u(300.)).max_w_full().child(self.search.clone()))),
             )
             .when(self.failed && !broken, |d| {
                 d.child(
@@ -542,7 +547,7 @@ impl Render for Browse {
             } else if empty {
                 placeholder.into_any_element()
             } else {
-                uniform_list(
+                div().relative().flex_1().min_h_0().mr(-crate::flow::spill()).child(uniform_list(
                     "grid",
                     rows,
                     cx.processor(move |this, range: Range<usize>, window, cx| {
@@ -553,14 +558,15 @@ impl Render for Browse {
                             .map(|row| {
                                 let start = row * cols;
                                 let end = (start + cols).min(this.mangas.len());
-                                let cards: Vec<_> = (start..end).map(|i| this.card(i, cx)).collect();
+                                let cards: Vec<_> = (start..end).map(|i| { let card = this.card(i, cx); this.flow.card(i, card_w, card) }).collect();
                                 div().h(tall).flex().gap(u(GAP)).px(u(PAD)).py(u(GAP / 2.)).children(cards)
                             })
                             .collect::<Vec<_>>()
                     }),
                 )
                 .track_scroll(&self.grid)
-                .flex_1()
+                .size_full())
+                .children(leaving)
                 .into_any_element()
             })
             .children((!broken && !empty).then(|| crate::scrollbar(self.grid.clone())))

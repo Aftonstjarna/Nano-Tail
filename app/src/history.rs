@@ -26,6 +26,7 @@ pub struct History {
     /// Held here so the position survives the reader covering this screen
     grid: UniformListScrollHandle,
     place: crate::place::Place,
+    flow: crate::flow::Flow,
     store: Entity<Store>,
     registry: Entity<Registry>,
     cache: Entity<ImageCache>,
@@ -47,7 +48,7 @@ impl History {
             this.data_gen += 1;
             cx.notify();
         });
-        History { grid: UniformListScrollHandle::new(), place: Default::default(), store, registry, cache, covers: Covers::default(), rows: vec![], cols: 1, card_w: CARD_W, data_gen: 0, built: None, _sub: sub }
+        History { grid: UniformListScrollHandle::new(), place: Default::default(), flow: Default::default(), store, registry, cache, covers: Covers::default(), rows: vec![], cols: 1, card_w: CARD_W, data_gen: 0, built: None, _sub: sub }
     }
 
     fn card(&mut self, i: usize, now: i64, cx: &mut Context<Self>) -> AnyElement {
@@ -155,7 +156,10 @@ impl Render for History {
         // A reflow needs this before rows are drawn
         let tall = crate::place::row(card_w, u(16.) + line(13.5) + line(13.) + line(12.));
         self.place.keep(&self.grid, cols, tall, count, window);
-        self.card_w = card_w;
+        self.card_w = self.flow.begin(cols, card_w, GAP, tall);
+        let leaving = self.flow.before().into_iter().filter(|&i| i < count).collect::<Vec<_>>();
+        let leaving = leaving.into_iter().map(|i| (i, self.card(i, now_ms(), cx))).collect();
+        let leaving = self.flow.leaving(leaving);
         div()
             .size_full()
             .flex()
@@ -194,7 +198,7 @@ impl Render for History {
                     .child("Nothing read yet.")
             }))
             .child(
-                uniform_list(
+                div().relative().flex_1().min_h_0().mr(-crate::flow::spill()).child(uniform_list(
                     "history",
                     count.div_ceil(cols),
                     cx.processor(move |this, range: Range<usize>, _window, cx| {
@@ -202,14 +206,15 @@ impl Render for History {
                         range
                             .map(|row| {
                                 let cards: Vec<AnyElement> =
-                                    (row * cols..((row + 1) * cols).min(this.rows.len())).map(|i| this.card(i, now, cx)).collect();
+                                    (row * cols..((row + 1) * cols).min(this.rows.len())).map(|i| { let card = this.card(i, now, cx); this.flow.card(i, card_w, card).into_any_element() }).collect();
                                 div().h(tall).flex().gap(u(GAP)).px(u(PAD)).py(u(GAP / 2.)).children(cards)
                             })
                             .collect::<Vec<_>>()
                     }),
                 )
                 .track_scroll(&self.grid)
-                .flex_1(),
+                .size_full())
+                .children(leaving),
             )
             .child(crate::scrollbar(self.grid.clone()))
     }

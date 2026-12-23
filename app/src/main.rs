@@ -11,6 +11,7 @@ mod downloads;
 mod ext_settings;
 mod extensions;
 mod filters;
+mod flow;
 mod fonts;
 mod global;
 mod history;
@@ -51,7 +52,7 @@ use registry::Registry;
 use scrollbar::scrollbar;
 use store::Store;
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, AppContext, AsyncApp, Bounds, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    AnyElement, App, AppContext, AsyncApp, Bounds, Context, Entity, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, Subscription,
     Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder, px, size,
 };
@@ -103,9 +104,6 @@ pub fn content_width(window: &Window) -> f32 {
     let taken = f32::from_bits(SIDEBAR.load(Ordering::Relaxed)) + panel + gaps;
     f32::from(titlebar::viewport(window).width) - taken * zoom()
 }
-
-/// How long the sidebar and series panel take to slide.
-pub const SLIDE: std::time::Duration = std::time::Duration::from_millis(240);
 
 struct Assets;
 
@@ -583,9 +581,9 @@ struct Root {
     banner: Entity<update::Banner>,
     /// The series panel that's sliding shut, kept until it's out of sight.
     closing: Option<Entity<MangaView>>,
-    /// Bumped each time the panel opens or closes, or the sidebar folds, so their slides start over.
-    panel_moves: usize,
-    sidebar_moves: usize,
+    /// The last slide of the panel, and of the sidebar
+    panel_slide: usize,
+    sidebar_slide: usize,
     /// The extension whose sidebar row was right-clicked, and where
     pin_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
     side_moves: sidebar::Reflow,
@@ -655,7 +653,7 @@ impl Root {
             }
         })
         .detach();
-        let mut root = Root { cache, store, registry, tab, library, browse, global, catalog: None, history: None, saved: None, settings: None, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, ext_check: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, pin_menu: None, side_moves: Default::default(), side_scroll: Default::default(), icons: Default::default(), focus, _subs: subs };
+        let mut root = Root { cache, store, registry, tab, library, browse, global, catalog: None, history: None, saved: None, settings: None, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, ext_check: None, banner, closing: None, panel_slide: 0, sidebar_slide: 0, pin_menu: None, side_moves: Default::default(), side_scroll: Default::default(), icons: Default::default(), focus, _subs: subs };
         // Start the same way tabs switch, so each screen's events are heard
         root.show(tab, window, cx);
         root
@@ -767,7 +765,7 @@ impl Root {
             }
         });
         if self.manga.is_none() {
-            self.panel_moves += 1;
+            self.panel_slide = flow::start();
         }
         self.closing = None;
         self.manga = Some((view, sub));
@@ -780,18 +778,7 @@ impl Root {
             saved.update(cx, |s, cx| s.rescan(cx));
         }
         self.closing = Some(view);
-        self.panel_moves += 1;
-        let moves = self.panel_moves;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SLIDE).await;
-            let _ = this.update(cx, |this, cx| {
-                if this.panel_moves == moves {
-                    this.closing = None;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        self.panel_slide = flow::start();
         cx.notify();
     }
 
@@ -873,29 +860,36 @@ impl Root {
             Tab::History => self.history.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
             Tab::Settings => self.settings.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
         };
+        flow::tick();
+        if flow::progress() < 1. {
+            window.request_animation_frame();
+        }
+        let slid = flow::progress_of(self.panel_slide);
+        if slid >= 1. {
+            self.closing = None;
+        }
         // The series slides open beside the grid, so you keep your place in it.
         let open = self.manga.is_some();
         let view = self.manga.as_ref().map(|(m, _)| m.clone()).or_else(|| self.closing.clone()).filter(|_| self.migrate.is_none());
         let panel = view.map(|view| {
             let (from, to) = if open { (0., manga::PANEL) } else { (manga::PANEL, 0.) };
             PANEL.store(to.to_bits(), Ordering::Relaxed);
+            let w = from + (to - from) * slid;
             theme::side(div(), true)
                 .flex_none()
                 .relative()
                 .overflow_hidden()
                 // A fixed width pinned to the right, so it slides in whole instead of rewrapping.
                 .child(div().absolute().top_0().bottom_0().right_0().w(u(manga::PANEL)).child(view))
-                .when(theme::floating(), |d| d.child(theme::corners()))
-                .with_animation(("panel", self.panel_moves), Animation::new(SLIDE).with_easing(gpui::ease_out_quint()), move |d, t| {
-                    let w = from + (to - from) * t;
-                    d.w(u(w)).when(theme::floating(), |d| d.mr(u(theme::MARGIN * w / manga::PANEL)))
-                })
+                .when(theme::floating(), |d| d.child(theme::corners()).mr(u(theme::MARGIN * w / manga::PANEL)))
+                .w(u(w))
         });
         if panel.is_none() {
             PANEL.store(0f32.to_bits(), Ordering::Relaxed);
         }
         let sidebar = self.sidebar(cx).into_any_element();
         let room = px(content_width(window));
+        flow::set_room(room);
         root.track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &ShowLibrary, window, cx| this.show(Tab::Library, window, cx)))
             .on_action(cx.listener(|this, _: &ShowBrowse, window, cx| this.show(Tab::Browse, window, cx)))
