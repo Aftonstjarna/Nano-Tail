@@ -722,7 +722,7 @@ impl Render for Settings {
             let p = self.store.read(cx).prefs();
             vec![
                 cover_row("cover-dim", "Dim caught up covers", "Darken series with nothing left to read.", p.hide_cover_dim, |p, v| p.hide_cover_dim = v),
-                cover_row("cover-labels", "Status labels", "Show Reading or Caught up on a cover.", p.hide_cover_labels, |p, v| p.hide_cover_labels = v),
+                cover_row("cover-labels", "Status labels", "Show Reading, Caught up or Finished on a cover.", p.hide_cover_labels, |p, v| p.hide_cover_labels = v),
                 cover_row("cover-count", "Chapter count", "Show how many new chapters a series has.", p.hide_cover_count, |p, v| p.hide_cover_count = v),
             ]
         };

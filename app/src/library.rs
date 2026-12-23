@@ -407,23 +407,26 @@ impl Library {
 
     // Checks once per launch. Might need a timer if Nano stays open for days.
     fn check_for_updates(&mut self, cx: &mut Context<Self>) {
-        let targets: Vec<(Source, Value, Arc<Vec<Value>>)> = {
+        let targets: Vec<(Source, Value, Arc<Vec<Value>>, bool)> = {
             let registry = self.registry.read(cx);
-            self.store.read(cx).library().iter().filter_map(|s| Some((registry.source(&s.source)?, s.manga.clone(), s.chapters.clone()))).collect()
+            // A caught up series may have ended since
+            let may_end = |s: &Series| s.manga["status"].as_i64() != Some(COMPLETED) && s.stats().caught_up;
+            self.store.read(cx).library().iter().filter_map(|s| Some((registry.source(&s.source)?, s.manga.clone(), s.chapters.clone(), may_end(s)))).collect()
         };
         if targets.is_empty() {
             return;
         }
         let total = targets.len();
         cx.spawn(async move |this, cx| {
-            for (done, (source, manga, existing_chapters)) in targets.into_iter().enumerate() {
+            for (done, (source, manga, existing_chapters, details)) in targets.into_iter().enumerate() {
                 let _ = this.update(cx, |this, cx| {
                     this.checking = Some((done, total));
                     cx.notify();
                 });
-                let result = source.call(cx, "update", json!({ "manga": manga, "chapters": existing_chapters.as_slice(), "needsDetails": false })).await;
+                let result = source.call(cx, "update", json!({ "manga": manga, "chapters": existing_chapters.as_slice(), "needsDetails": details })).await;
                 let Ok(v) = result else { continue };
                 let chapters = v["chapters"].as_array().cloned().unwrap_or_default();
+                let status = v["manga"]["status"].as_i64().filter(|s| details && *s > 0);
                 let _ = this.update(cx, |this, cx| {
                     let new = this.store.update(cx, |store, cx| {
                         if store.get(&source.id, manga["url"].as_str().unwrap_or_default()).is_none() {
@@ -435,6 +438,9 @@ impl Library {
                             // Only when the list was known before, or a first check would download everything.
                             let fresh = if auto && s.in_library && !known.is_empty() { chapters.iter().filter(|c| c["url"].as_str().is_some_and(|u| !known.contains(u))).cloned().collect() } else { vec![] };
                             s.chapters = Arc::new(chapters);
+                            if let Some(status) = status {
+                                s.manga["status"] = json!(status);
+                            }
                             // Within the scanlator filter, oldest first.
                             let visible = s.visible();
                             fresh.into_iter().filter(|c: &Value| visible.iter().any(|v| v["url"] == c["url"])).rev().collect::<Vec<Value>>()
@@ -990,12 +996,12 @@ impl Library {
         let s = &self.series[i];
         let st = self.stats[i];
         let title = s.title().to_string();
-        let label = cover_label(&st);
+        let label = cover_label(&st, s.manga["status"].as_i64());
         let p = self.store.read(cx).prefs();
         let (dim, badge) = (st.caught_up && !p.hide_cover_dim, if p.hide_cover_count { 0 } else { count });
         let shown = label.filter(|_| !p.hide_cover_labels);
         let sub = match count {
-            _ if st.caught_up => format!("Caught up · {}", s.source_name),
+            _ if st.caught_up => format!("{} · {}", label.unwrap_or_default(), s.source_name),
             0 => s.source_name.clone(),
             n => format!("{n} {word} · {}", s.source_name),
         };
@@ -1103,8 +1109,12 @@ fn day_label(ms: i64) -> String {
     format!("{} {day} {}", DAYS[ms.div_euclid(86_400_000).rem_euclid(7) as usize], MONTHS[month - 1])
 }
 
-fn cover_label(st: &crate::store::Stats) -> Option<&'static str> {
+/// The status sources give a series that has ended.
+const COMPLETED: i64 = 2;
+
+fn cover_label(st: &crate::store::Stats, status: Option<i64>) -> Option<&'static str> {
     match st.caught_up {
+        true if status == Some(COMPLETED) => Some("Finished"),
         true => Some("Caught up"),
         false => st.read_fraction.map(|_| "Reading"),
     }
@@ -1414,6 +1424,17 @@ impl Render for Library {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_completed_series_are_finished() {
+        let done = crate::store::Stats { caught_up: true, read_fraction: Some(1.), ..Default::default() };
+        assert_eq!(super::cover_label(&done, Some(2)), Some("Finished"));
+        assert_eq!(super::cover_label(&done, Some(1)), Some("Caught up"));
+        assert_eq!(super::cover_label(&done, None), Some("Caught up"));
+        let reading = crate::store::Stats { read_fraction: Some(0.5), ..Default::default() };
+        assert_eq!(super::cover_label(&reading, Some(2)), Some("Reading"));
+        assert_eq!(super::cover_label(&Default::default(), Some(2)), None);
+    }
+
     #[test]
     fn day_labels_name_the_weekday() {
         assert_eq!(super::day_label(0), "THU 1 JAN");
