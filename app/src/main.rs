@@ -542,7 +542,7 @@ pub fn drop_images(cx: &mut App, mut window: Option<&mut Window>, images: Vec<Ar
     }
 }
 
-gpui::actions!(yomi, [Quit, ShowLibrary, ShowBrowse, ShowExtensions, ShowHistory, ShowSettings, Search, ToggleSidebar, ZoomIn, ZoomOut, ZoomReset]);
+gpui::actions!(yomi, [Quit, ShowLibrary, ShowBrowse, ShowExtensions, ShowHistory, ShowSettings, Search, ToggleSidebar, ToggleFullscreen, ZoomIn, ZoomOut, ZoomReset]);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -846,7 +846,8 @@ impl Root {
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         window.set_rem_size(u(16.));
         self.set_theme(cx);
-        let root = div().relative().size_full().flex().bg(rgb(BG)).text_color(rgb(TEXT)).font_family(fonts::sans()).text_size(u(14.));
+        let root = div().relative().size_full().flex().bg(rgb(BG)).text_color(rgb(TEXT)).font_family(fonts::sans()).text_size(u(14.))
+            .on_action(|_: &ToggleFullscreen, window, _| window.toggle_fullscreen());
         if let Some((reader, _)) = &self.reader {
             glide::stop(); // the reader glides on its own
             return root.child(reader.clone()).children(self.check.clone()).children(self.ext_check.as_ref().map(|c| c.1.clone()));
@@ -1036,6 +1037,7 @@ fn main() {
             gpui::KeyBinding::new("cmd-,", ShowSettings, None),
             gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" }, Search, None),
             gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd-\\" } else { "ctrl-\\" }, ToggleSidebar, None),
+            gpui::KeyBinding::new("f11", ToggleFullscreen, None),
             gpui::KeyBinding::new("cmd-=", ZoomIn, None),
             gpui::KeyBinding::new("cmd-+", ZoomIn, None),
             gpui::KeyBinding::new("cmd--", ZoomOut, None),
