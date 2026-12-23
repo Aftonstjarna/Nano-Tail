@@ -1901,7 +1901,29 @@ impl Render for Reader {
             );
         }
         if !self.chrome && !self.scrubbing && self.menu.is_none() {
-            return root;
+            // f32 so 10.1 doesn't show as 10.100000381
+            let number = self.chapters.get(self.chapter).and_then(crate::migrate::chapter_number).map(|n| format!("Ch. {}", n as f32));
+            return root.when(len > 0, |r| {
+                r.child(
+                    div()
+                        .absolute()
+                        .left(crate::u(16.))
+                        .bottom(crate::u(14.))
+                        .flex()
+                        .flex_col()
+                        .gap(crate::u(2.))
+                        .px(crate::u(9.))
+                        .py(crate::u(4.))
+                        .rounded(crate::u(6.))
+                        .bg(crate::theme::alpha(BG, 0xD8))
+                        .font_family(crate::fonts::mono())
+                        .text_size(crate::u(11.))
+                        .text_color(rgb(MUTED))
+                        .whitespace_nowrap()
+                        .child(div().max_w(crate::u(200.)).truncate().child(number.map_or(chapter, Into::into)))
+                        .child(div().text_color(rgb(BODY)).child(format!("{} {position}", if last_local > local_page { "Pages" } else { "Page" }))),
+                )
+            });
         }
         let paged = self.mode == Mode::Paged;
         // The page slider makes way for a panel in the same spot
