@@ -1,10 +1,10 @@
 //! Series descriptions come as plain text, Markdown or HTML. This renders the common parts and drops the rest.
 
 use crate::{ACCENT_TEXT, TEXT, u};
+use crate::theme::rgb;
 use gpui::{
     FontStyle, FontWeight, HighlightStyle, InteractiveText, IntoElement, ParentElement, SharedString, Styled, StyledText,
-    UnderlineStyle, div, prelude::FluentBuilder, px, rgb,
-};
+    UnderlineStyle, div, prelude::FluentBuilder, px, };
 use std::ops::Range;
 
 #[derive(Debug, Default, PartialEq)]

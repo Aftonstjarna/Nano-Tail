@@ -11,7 +11,9 @@ mod downloads;
 mod ext_settings;
 mod extensions;
 mod filters;
+mod flow;
 mod fonts;
+mod glide;
 mod global;
 mod history;
 mod host;
@@ -23,6 +25,7 @@ mod menu;
 mod migrate;
 mod page_cache;
 mod palette;
+mod place;
 mod portable;
 mod reader;
 mod registry;
@@ -35,6 +38,7 @@ mod sidebar;
 mod solver;
 mod store;
 mod sync;
+mod theme;
 mod titlebar;
 mod track;
 mod tracking;
@@ -49,14 +53,15 @@ use registry::Registry;
 use scrollbar::scrollbar;
 use store::Store;
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, AppContext, AsyncApp, Bounds, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    AnyElement, App, AppContext, AsyncApp, Bounds, Context, Entity, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder, px, rgb, size,
+    Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder, px, size,
 };
 use host::{Host, HostError};
 use images::ImageCache;
 use manga::{MangaEvent, MangaView};
 use reader::{Reader, ReaderEvent};
+use theme::rgb;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -67,20 +72,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-pub const BG: u32 = 0x0D0C0B;
-/// The side panel a series opens in.
-pub const PANEL_BG: u32 = 0x11100E;
-pub const SURFACE: u32 = 0x1A1816;
-pub const HOVER: u32 = 0x24211D;
-pub const BORDER: u32 = 0x24211D;
-pub const RULE: u32 = 0x1E1B18;
-pub const LINE: u32 = 0x3A352F;
-pub const TEXT: u32 = 0xEDE6D8;
-pub const BODY: u32 = 0xC9C1B3;
-pub const MUTED: u32 = 0xA39C90;
-pub const FAINT: u32 = 0x857E73;
-pub const ACCENT: u32 = 0xFF4A2B;
-pub const ACCENT_TEXT: u32 = 0xFF6A4D;
+pub use theme::{ACCENT, ACCENT_TEXT, BG, BODY, BORDER, FAINT, HOVER, LINE, MUTED, PANEL_BG, RULE, SURFACE, TEXT};
 
 /// UI zoom. Every UI size goes through `u`. Reader pages use real pixels and don't zoom.
 static ZOOM: AtomicU32 = AtomicU32::new(1f32.to_bits());
@@ -103,17 +95,16 @@ fn set_sidebar_width(w: f32) {
     SIDEBAR.store(w.to_bits(), Ordering::Relaxed);
 }
 
-/// The series panel's width right now, which changes while it slides.
+/// The series panel's width once it stops sliding
 static PANEL: AtomicU32 = AtomicU32::new(0);
 
-/// The window's width minus the sidebar and the series panel, as they are this frame, for sizing grids.
+/// The page width after a slide, so grids reflow once
 pub fn content_width(window: &Window) -> f32 {
-    let taken = f32::from_bits(SIDEBAR.load(Ordering::Relaxed)) + f32::from_bits(PANEL.load(Ordering::Relaxed));
+    let panel = f32::from_bits(PANEL.load(Ordering::Relaxed));
+    let gaps = if theme::floating() { theme::MARGIN * (1. + panel / manga::PANEL) } else { 0. };
+    let taken = f32::from_bits(SIDEBAR.load(Ordering::Relaxed)) + panel + gaps;
     f32::from(titlebar::viewport(window).width) - taken * zoom()
 }
-
-/// How long the sidebar and series panel take to slide.
-pub const SLIDE: std::time::Duration = std::time::Duration::from_millis(240);
 
 struct Assets;
 
@@ -209,9 +200,9 @@ pub fn pill(id: &'static str, label: impl Into<SharedString>, primary: bool) -> 
         .cursor_pointer()
         .child(label.into());
     if primary {
-        d.bg(rgb(ACCENT)).text_color(rgb(BG)).font_weight(FontWeight::SEMIBOLD).hover(|s| s.bg(rgb(ACCENT_TEXT)))
+        d.bg(rgb(ACCENT)).text_color(rgb(theme::ON_ACCENT)).font_weight(FontWeight::SEMIBOLD).hover(|s| s.bg(rgb(ACCENT_TEXT)))
     } else {
-        d.border_1().border_color(rgb(LINE)).hover(|s| s.bg(rgb(HOVER)))
+        theme::outline(d).hover(|s| s.bg(rgb(HOVER)))
     }
 }
 
@@ -248,7 +239,7 @@ pub(crate) fn remove_history_button(
         .justify_center()
         .cursor_pointer()
         // Over a cover it needs its own backing to show on bright art
-        .when(overlay, |d| d.absolute().top(u(6.)).right(u(6.)).size(u(26.)).rounded(u(13.)).bg(gpui::rgba((BG << 8) | 0xC8)).hover(|s| s.bg(rgb(BG))))
+        .when(overlay, |d| d.absolute().top(u(6.)).right(u(6.)).size(u(26.)).rounded(u(13.)).bg(theme::alpha(theme::SHADE, 0xC8)).hover(|s| s.bg(rgb(theme::SHADE))))
         .invisible()
         .group_hover(group, |s| s.visible())
         .tooltip(|_, cx| cx.new(|_| Tip("Remove from history".into())).into())
@@ -257,8 +248,8 @@ pub(crate) fn remove_history_button(
                 .path("icons/win-close.svg")
                 .flex_none()
                 .size(u(12.))
-                .text_color(rgb(if overlay { TEXT } else { MUTED }))
-                .group_hover("rm-btn", |s| s.size(u(15.)).text_color(rgb(TEXT))),
+                .text_color(rgb(if overlay { theme::ON_SHADE } else { MUTED }))
+                .group_hover("rm-btn", move |s| s.size(u(15.)).text_color(rgb(if overlay { theme::ON_SHADE } else { TEXT }))),
         )
 }
 
@@ -591,9 +582,9 @@ struct Root {
     banner: Entity<update::Banner>,
     /// The series panel that's sliding shut, kept until it's out of sight.
     closing: Option<Entity<MangaView>>,
-    /// Bumped each time the panel opens or closes, or the sidebar folds, so their slides start over.
-    panel_moves: usize,
-    sidebar_moves: usize,
+    /// The last slide of the panel, and of the sidebar
+    panel_slide: usize,
+    sidebar_slide: usize,
     /// The extension whose sidebar row was right-clicked, and where
     pin_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
     side_moves: sidebar::Reflow,
@@ -663,7 +654,7 @@ impl Root {
             }
         })
         .detach();
-        let mut root = Root { cache, store, registry, tab, library, browse, global, catalog: None, history: None, saved: None, settings: None, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, ext_check: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, pin_menu: None, side_moves: Default::default(), side_scroll: Default::default(), icons: Default::default(), focus, _subs: subs };
+        let mut root = Root { cache, store, registry, tab, library, browse, global, catalog: None, history: None, saved: None, settings: None, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, ext_check: None, banner, closing: None, panel_slide: 0, sidebar_slide: 0, pin_menu: None, side_moves: Default::default(), side_scroll: Default::default(), icons: Default::default(), focus, _subs: subs };
         // Start the same way tabs switch, so each screen's events are heard
         root.show(tab, window, cx);
         root
@@ -775,7 +766,7 @@ impl Root {
             }
         });
         if self.manga.is_none() {
-            self.panel_moves += 1;
+            self.panel_slide = flow::start();
         }
         self.closing = None;
         self.manga = Some((view, sub));
@@ -788,18 +779,7 @@ impl Root {
             saved.update(cx, |s, cx| s.rescan(cx));
         }
         self.closing = Some(view);
-        self.panel_moves += 1;
-        let moves = self.panel_moves;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SLIDE).await;
-            let _ = this.update(cx, |this, cx| {
-                if this.panel_moves == moves {
-                    this.closing = None;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        self.panel_slide = flow::start();
         cx.notify();
     }
 
@@ -858,10 +838,17 @@ impl Render for Root {
 }
 
 impl Root {
+    fn set_theme(&self, cx: &App) {
+        let prefs = self.store.read(cx).prefs();
+        theme::set(&prefs.theme, prefs.floating, self.reader.is_some());
+    }
+
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         window.set_rem_size(u(16.));
+        self.set_theme(cx);
         let root = div().relative().size_full().flex().bg(rgb(BG)).text_color(rgb(TEXT)).font_family(fonts::sans()).text_size(u(14.));
         if let Some((reader, _)) = &self.reader {
+            glide::stop(); // the reader glides on its own
             return root.child(reader.clone()).children(self.check.clone()).children(self.ext_check.as_ref().map(|c| c.1.clone()));
         }
         let screen: AnyElement = match self.tab {
@@ -875,31 +862,40 @@ impl Root {
             Tab::History => self.history.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
             Tab::Settings => self.settings.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
         };
+        flow::tick();
+        if flow::progress() < 1. {
+            window.request_animation_frame();
+        }
+        let slid = flow::progress_of(self.panel_slide);
+        if slid >= 1. {
+            self.closing = None;
+        }
         // The series slides open beside the grid, so you keep your place in it.
         let open = self.manga.is_some();
         let view = self.manga.as_ref().map(|(m, _)| m.clone()).or_else(|| self.closing.clone()).filter(|_| self.migrate.is_none());
         let panel = view.map(|view| {
             let (from, to) = if open { (0., manga::PANEL) } else { (manga::PANEL, 0.) };
-            div()
+            PANEL.store(to.to_bits(), Ordering::Relaxed);
+            let w = from + (to - from) * slid;
+            theme::side(div(), true)
                 .flex_none()
                 .relative()
-                .h_full()
                 .overflow_hidden()
-                .border_l_1()
-                .border_color(rgb(RULE))
-                .bg(rgb(PANEL_BG))
                 // A fixed width pinned to the right, so it slides in whole instead of rewrapping.
                 .child(div().absolute().top_0().bottom_0().right_0().w(u(manga::PANEL)).child(view))
-                .with_animation(("panel", self.panel_moves), Animation::new(SLIDE).with_easing(gpui::ease_out_quint()), move |d, t| {
-                    let w = from + (to - from) * t;
-                    PANEL.store(w.to_bits(), Ordering::Relaxed);
-                    d.w(u(w))
-                })
+                .when(theme::floating(), |d| d.child(theme::corners()).mr(u(theme::MARGIN * w / manga::PANEL)))
+                .w(u(w))
         });
         if panel.is_none() {
             PANEL.store(0f32.to_bits(), Ordering::Relaxed);
         }
+        let sidebar = self.sidebar(cx).into_any_element();
+        let room = px(content_width(window));
+        flow::set_room(room);
+        let library = self.library.clone();
         root.track_focus(&self.focus)
+            // The dial counts notches, so it gets them whole
+            .child(glide::catcher(move |cx| library.read(cx).dial_open(cx)))
             .on_action(cx.listener(|this, _: &ShowLibrary, window, cx| this.show(Tab::Library, window, cx)))
             .on_action(cx.listener(|this, _: &ShowBrowse, window, cx| this.show(Tab::Browse, window, cx)))
             .on_action(cx.listener(|this, _: &ShowExtensions, window, cx| this.show(Tab::Extensions, window, cx)))
@@ -910,7 +906,7 @@ impl Root {
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_by(0.1, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_by(-0.1, cx)))
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom_by(1. - zoom(), cx)))
-            .child(self.sidebar(cx))
+            .child(sidebar)
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
                 if ev.keystroke.key != "escape" {
                     return;
@@ -928,7 +924,7 @@ impl Root {
                     }
                 }
             }))
-            .child(div().flex_1().min_w_0().h_full().child(screen))
+            .child(div().flex_1().min_w_0().h_full().child(div().h_full().w(room).child(screen)))
             .children(panel)
             .child(self.menu.clone())
             .children(self.palette(cx))

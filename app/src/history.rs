@@ -8,11 +8,13 @@ use crate::library::Resume;
 use crate::registry::Registry;
 use crate::store::{Series, Store, ago, now_ms};
 use crate::{FAINT, MUTED, heading};
+use crate::scrollbar::line;
+use crate::theme::rgb;
 use gpui::{
     UniformListScrollHandle,
     AnyElement, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder, rgb, uniform_list,
+    prelude::FluentBuilder, uniform_list,
 };
 use std::ops::Range;
 use std::sync::Arc;
@@ -23,6 +25,8 @@ const GAP: f32 = 24.;
 pub struct History {
     /// Held here so the position survives the reader covering this screen
     grid: UniformListScrollHandle,
+    place: crate::place::Place,
+    flow: crate::flow::Flow,
     store: Entity<Store>,
     registry: Entity<Registry>,
     cache: Entity<ImageCache>,
@@ -44,7 +48,7 @@ impl History {
             this.data_gen += 1;
             cx.notify();
         });
-        History { grid: UniformListScrollHandle::new(), store, registry, cache, covers: Covers::default(), rows: vec![], cols: 1, card_w: CARD_W, data_gen: 0, built: None, _sub: sub }
+        History { grid: UniformListScrollHandle::new(), place: Default::default(), flow: Default::default(), store, registry, cache, covers: Covers::default(), rows: vec![], cols: 1, card_w: CARD_W, data_gen: 0, built: None, _sub: sub }
     }
 
     fn card(&mut self, i: usize, now: i64, cx: &mut Context<Self>) -> AnyElement {
@@ -96,13 +100,14 @@ impl History {
                     .truncate()
                     .child(s.title().to_string())
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        this.place.opened(i);
                         let s = &this.rows[i];
                         let source = this.registry.read(cx).source_or_saved(&s.source, &s.source_name);
                         cx.emit(OpenManga { source, manga: s.manga.clone() });
                         cx.stop_propagation();
                     })),
             )
-            .child(div().text_size(u(13.)).text_color(rgb(0xC9C1B3)).truncate().child(p.chapter_name.clone()))
+            .child(div().text_size(u(13.)).text_color(rgb(crate::BODY)).truncate().child(p.chapter_name.clone()))
             .child(
                 div()
                     .font_family(crate::fonts::mono())
@@ -145,8 +150,16 @@ impl Render for History {
                 .collect();
             self.built = Some(self.data_gen);
         }
-        (self.cols, self.card_w) = grid(crate::content_width(window), PAD, GAP, CARD_W);
-        let (count, cols) = (self.rows.len(), self.cols);
+        let (cols, card_w) = grid(crate::content_width(window), PAD, GAP, CARD_W);
+        self.cols = cols;
+        let count = self.rows.len();
+        // A reflow needs this before rows are drawn
+        let tall = crate::place::row(card_w, u(16.) + line(13.5) + line(13.) + line(12.));
+        self.place.keep(&self.grid, cols, tall, count, window);
+        self.card_w = self.flow.begin(cols, card_w, GAP, tall);
+        let leaving = self.flow.before().into_iter().filter(|&i| i < count).collect::<Vec<_>>();
+        let leaving = leaving.into_iter().map(|i| (i, self.card(i, now_ms(), cx))).collect();
+        let leaving = self.flow.leaving(leaving);
         div()
             .size_full()
             .flex()
@@ -185,7 +198,7 @@ impl Render for History {
                     .child("Nothing read yet.")
             }))
             .child(
-                uniform_list(
+                div().relative().flex_1().min_h_0().mr(-crate::flow::spill()).child(uniform_list(
                     "history",
                     count.div_ceil(cols),
                     cx.processor(move |this, range: Range<usize>, _window, cx| {
@@ -193,14 +206,15 @@ impl Render for History {
                         range
                             .map(|row| {
                                 let cards: Vec<AnyElement> =
-                                    (row * cols..((row + 1) * cols).min(this.rows.len())).map(|i| this.card(i, now, cx)).collect();
-                                div().flex().gap(u(GAP)).px(u(PAD)).py(u(GAP / 2.)).children(cards)
+                                    (row * cols..((row + 1) * cols).min(this.rows.len())).map(|i| { let card = this.card(i, now, cx); this.flow.card(i, card_w, card).into_any_element() }).collect();
+                                div().h(tall).flex().gap(u(GAP)).px(u(PAD)).py(u(GAP / 2.)).children(cards)
                             })
                             .collect::<Vec<_>>()
                     }),
                 )
                 .track_scroll(&self.grid)
-                .flex_1(),
+                .size_full())
+                .children(leaving),
             )
             .child(crate::scrollbar(self.grid.clone()))
     }

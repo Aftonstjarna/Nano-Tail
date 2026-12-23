@@ -7,13 +7,13 @@ use crate::covers::{Covers, Fetch, Folder, earliest_chapter, local_key};
 use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput, ime_hook};
 use crate::store::{ChapterProgress, Store, default_visible, now_ms, scanlator_counts, visible_chapters};
-use crate::{ACCENT, ACCENT_TEXT, BODY, FAINT, HOVER, LINE, MUTED, RULE, SURFACE, Source, TEXT, heading, pill};
+use crate::{ACCENT, BODY, FAINT, HOVER, LINE, MUTED, RULE, Source, TEXT, heading, pill};
+use crate::theme::rgb;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, ListAlignment, ListState, ObjectFit, ParentElement, Point, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, canvas, div, img, list, point, prelude::FluentBuilder,
-    px, relative, rgb,
-};
+    px, relative, };
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -60,6 +60,8 @@ pub struct MangaView {
     covers: Covers,
     /// The cover and its blurred copy.
     backdrop: Option<(Arc<gpui::RenderImage>, Arc<gpui::RenderImage>)>,
+    /// Whether that copy was made for a light theme
+    backdrop_light: bool,
     /// Set for a series opened from Downloaded, which can borrow its cover from disk
     folder: Option<Folder>,
     zoom: Option<Zoom>,
@@ -87,6 +89,8 @@ pub struct MangaView {
     list: ListState,
     /// The list caches row heights, so re-measure after a zoom change.
     zoom_seen: f32,
+    /// The average row, a guess for rows not drawn yet
+    tall: gpui::Pixels,
     items: Vec<Item>,
     status: SharedString,
     updating: bool,
@@ -193,6 +197,7 @@ impl MangaView {
             store,
             covers: Covers::default(),
             backdrop: None,
+            backdrop_light: false,
             zoom: None,
             thumb_at: Default::default(),
             manga,
@@ -211,6 +216,7 @@ impl MangaView {
             rows: vec![],
             search,
             zoom_seen: 0.,
+            tall: gpui::px(0.),
             list: ListState::new(0, ListAlignment::Top, u(800.)),
             items: vec![],
             read: vec![],
@@ -566,13 +572,13 @@ impl MangaView {
                 .flex_none()
                 .size(u(28.))
                 .rounded(u(8.))
-                .bg(rgb(0xB5AD9F))
+                .bg(rgb(crate::theme::TILE))
                 .flex()
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
                 .child(if plain.ends_with(".svg") {
-                    gpui::svg().path(plain).size(u(24.)).text_color(rgb(crate::BG)).into_any_element()
+                    gpui::svg().path(plain).size(u(24.)).text_color(rgb(crate::theme::SHADE)).into_any_element()
                 } else {
                     img(plain).size(u(28.)).rounded(u(8.)).into_any_element()
                 })
@@ -622,7 +628,7 @@ impl MangaView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .when(on, |d| d.bg(rgb(crate::ACCENT)).border_color(rgb(crate::ACCENT)).child(crate::check(12., crate::BG)))
+                        .when(on, |d| d.bg(rgb(crate::ACCENT)).border_color(rgb(crate::ACCENT)).child(crate::check(12., crate::theme::ON_ACCENT)))
                         .when(!on, |d| d.border_color(rgb(LINE))),
                 )
                 .child(div().flex_1().min_w_0().truncate().text_size(u(13.)).child(c.name))
@@ -651,7 +657,7 @@ impl MangaView {
             .rounded(u(10.))
             .border_1()
             .border_color(rgb(LINE))
-            .bg(rgb(SURFACE))
+            .bg(rgb(crate::theme::INSET))
             .shadow_lg()
             .child(div().absolute().top_0().left(u(10.)).right_0().h(u(28.)).child(ime_hook(self.cat_typed.clone())))
             .children(preview)
@@ -697,7 +703,7 @@ impl MangaView {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(SURFACE)))
+            .hover(|s| s.bg(rgb(crate::theme::ROW)))
             .child(gpui::svg().path("icons/download.svg").size(u(15.)).text_color(rgb(crate::TEXT)))
             .tooltip(|_, cx| cx.new(|_| crate::Tip("Download".into())).into())
             .on_click(cx.listener(|this, _, _, cx| {
@@ -742,7 +748,7 @@ impl MangaView {
                 .rounded(u(10.))
                 .border_1()
                 .border_color(rgb(LINE))
-                .bg(rgb(SURFACE))
+                .bg(rgb(crate::theme::INSET))
                 .shadow_lg()
                 .children(choices)
                 .when(nothing, |d| d.child(div().px(u(12.)).py(u(7.)).text_size(u(13.)).text_color(rgb(MUTED)).child("Nothing left to download")))
@@ -763,10 +769,19 @@ impl MangaView {
         match state {
             Some(State::Running(done, total)) => Some(text(format!("{done}/{total}"), crate::ACCENT_TEXT)),
             Some(State::Queued) => Some(text("queued".into(), FAINT)),
-            Some(State::Failed(_)) => Some(text("failed".into(), crate::ACCENT_TEXT)),
+            Some(State::Failed(_)) => Some(text("failed".into(), crate::theme::BAD)),
             None if self.is_downloaded(i) => Some(gpui::svg().path("icons/downloaded.svg").flex_none().size(u(13.)).text_color(rgb(FAINT)).into_any_element()),
             None => None,
         }
+    }
+
+    /// How tall a chapter row is, on average
+    fn row_height(&self) -> gpui::Pixels {
+        use crate::scrollbar::line;
+        let share = |n: usize| n as f32 / self.rows.len().max(1) as f32;
+        let named = self.rows.iter().filter(|&&i| self.visible[i]["scanlator"].as_str().is_some_and(|s| !s.is_empty())).count();
+        let partial = self.rows.iter().filter(|&&i| !self.read[i] && self.partial[i].is_some_and(|p| p.partial())).count();
+        u(18.) + gpui::px(1.) + line(14.) + line(12.) * share(named) + (line(11.) + u(2.)) * share(partial)
     }
 
     fn row_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -785,7 +800,7 @@ impl MangaView {
             .rounded(u(10.))
             .border_1()
             .border_color(rgb(LINE))
-            .bg(rgb(SURFACE))
+            .bg(rgb(crate::theme::INSET))
             .shadow_lg()
             .child(item("mark", if read { "Mark as unread".into() } else { "Mark as read".into() }).on_click(cx.listener(move |this, _, _, cx| {
                 let url = this.url_of(i);
@@ -888,7 +903,7 @@ impl MangaView {
                         div()
                             .id(("chapter", i))
                             .group("chapter-row")
-                            .when(open, |d| d.bg(rgb(SURFACE)))
+                            .when(open, |d| d.bg(rgb(crate::theme::INSET)))
                             .w_full()
                             .flex()
                             .items_center()
@@ -896,7 +911,7 @@ impl MangaView {
                             .px(u(4.))
                             .border_b_1()
                             .border_color(rgb(RULE))
-                            .hover(|s| s.bg(rgb(SURFACE)))
+                            .hover(|s| s.bg(rgb(crate::theme::ROW)))
                             .cursor_pointer()
                             .gap_3()
                             .child(
@@ -923,7 +938,7 @@ impl MangaView {
                                                 .items_center()
                                                 .gap(u(4.))
                                                 .child(format!("Page {} of {} ·", p.page + 1, p.pages))
-                                                .child(div().text_color(rgb(ACCENT_TEXT)).child(format!("{pct}%"))),
+                                                .child(div().text_color(rgb(crate::theme::PART)).child(format!("{pct}%"))),
                                         )
                                     }),
                             )
@@ -989,7 +1004,7 @@ impl MangaView {
             .items_center()
             .text_size(u(13.))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(SURFACE)))
+            .hover(|s| s.bg(rgb(crate::theme::ROW)))
             .child(if oldest_first { "Oldest first" } else { "Newest first" })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.chapters_oldest_first = !oldest_first));
@@ -1030,7 +1045,7 @@ impl MangaView {
             .items_center()
             .gap(u(8.))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(SURFACE)))
+            .hover(|s| s.bg(rgb(crate::theme::ROW)))
             .child(div().min_w_0().truncate().text_size(u(13.)).child(label))
             .child(div().flex_none().text_size(u(10.)).text_color(rgb(FAINT)).child("▼"))
             .on_click(cx.listener(|this, _, _, cx| {
@@ -1058,7 +1073,7 @@ impl MangaView {
                         .items_center()
                         .justify_center()
                         .text_size(u(11.))
-                        .when(on, |d| d.bg(rgb(crate::ACCENT)).border_color(rgb(crate::ACCENT)).child(crate::check(12., crate::BG)))
+                        .when(on, |d| d.bg(rgb(crate::ACCENT)).border_color(rgb(crate::ACCENT)).child(crate::check(12., crate::theme::ON_ACCENT)))
                         .when(!on, |d| d.border_color(rgb(LINE))),
                 )
                 .child(div().flex_1().min_w_0().truncate().text_size(u(13.)).child(name))
@@ -1086,7 +1101,7 @@ impl MangaView {
             .rounded(u(10.))
             .border_1()
             .border_color(rgb(LINE))
-            .bg(rgb(SURFACE))
+            .bg(rgb(crate::theme::INSET))
             .shadow_lg()
             .occlude()
             .children(items)
@@ -1099,8 +1114,10 @@ impl MangaView {
     }
 
     fn blurred_cover(&mut self, cover: Arc<gpui::RenderImage>, cx: &mut Context<Self>) -> Option<Arc<gpui::RenderImage>> {
-        if !self.backdrop.as_ref().is_some_and(|(from, _)| Arc::ptr_eq(from, &cover)) {
-            let blurred = crate::images::blurred(&cover)?;
+        let light = crate::theme::light();
+        if self.backdrop_light != light || !self.backdrop.as_ref().is_some_and(|(from, _)| Arc::ptr_eq(from, &cover)) {
+            let blurred = crate::images::blurred(&cover, light)?;
+            self.backdrop_light = light;
             if let Some((_, old)) = self.backdrop.replace((cover, blurred)) {
                 // Deferred so this window frees it too.
                 cx.defer(|cx| crate::drop_images(cx, None, vec![old]));
@@ -1247,9 +1264,10 @@ impl MangaView {
             .pb(u(28.))
             // The cover, fading into the panel.
             .children(backdrop.map(|image| {
+                let light = crate::theme::light();
                 let fade = gpui::linear_gradient(
                     180.,
-                    gpui::linear_color_stop(gpui::rgba(crate::PANEL_BG << 8 | 0xD6), 0.),
+                    gpui::linear_color_stop(crate::theme::alpha(crate::PANEL_BG, if light { 0x80 } else { 0xD6 }), 0.),
                     gpui::linear_color_stop(rgb(crate::PANEL_BG), 1.),
                 );
                 div()
@@ -1259,8 +1277,10 @@ impl MangaView {
                     .w_full()
                     .h(u(420.))
                     .overflow_hidden()
-                    .child(img(image).size_full().object_fit(ObjectFit::Cover))
-                    .child(div().absolute().top_0().left_0().size_full().bg(fade))
+                    .child(img(image).size_full().object_fit(ObjectFit::Cover).when(crate::theme::floating(), |d| d.rounded_t(u(crate::theme::ROUND))))
+                    // A light page shows more of the cover
+                    .when(light, |d| d.child(div().absolute().top_0().left_0().w_full().h(u(147.)).bg(crate::theme::alpha(crate::PANEL_BG, 0x80))))
+                    .child(div().absolute().bottom_0().left_0().w_full().h(u(if light { 273. } else { 420. })).bg(fade))
             }))
             .when(updating, |d| {
                 let bar = div().absolute().top_0().h_full().w(relative(0.3)).bg(rgb(ACCENT)).with_animation(
@@ -1275,7 +1295,7 @@ impl MangaView {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(mono(div()).flex_1().min_w_0().truncate().text_size(u(11.)).text_color(rgb(ACCENT_TEXT)).child(kicker))
+                    .child(mono(div()).flex_1().min_w_0().truncate().text_size(u(11.)).text_color(rgb(crate::theme::HERO_KICKER)).child(kicker))
                     .when(self.source.installed && !self.local, |d| {
                         let icon = gpui::svg().path("icons/refresh.svg").size(u(15.)).text_color(rgb(MUTED)).group_hover("refresh", |s| s.text_color(rgb(TEXT)));
                         let icon = if updating {
@@ -1298,7 +1318,7 @@ impl MangaView {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .when(!updating, |d| d.cursor_pointer().hover(|s| s.bg(rgb(SURFACE))))
+                                .when(!updating, |d| d.cursor_pointer().hover(|s| s.bg(rgb(crate::theme::ROW))))
                                 .child(icon)
                                 .tooltip(move |_, cx| cx.new(|_| crate::Tip(if updating { "Refreshing…" } else { "Refresh" }.into())).into())
                                 .on_click(cx.listener(|this, _, _, cx| this.update(cx))),
@@ -1317,7 +1337,7 @@ impl MangaView {
                             .justify_center()
                             .text_color(rgb(MUTED))
                             .cursor_pointer()
-                            .hover(|s| s.bg(rgb(SURFACE)).text_color(rgb(TEXT)))
+                            .hover(|s| s.bg(rgb(crate::theme::ROW)).text_color(rgb(TEXT)))
                             .child("✕")
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(MangaEvent::Back))),
                     ),
@@ -1335,7 +1355,7 @@ impl MangaView {
                             .h(u(180.))
                             .rounded(u(4.))
                             .overflow_hidden()
-                            .bg(rgb(SURFACE))
+                            .bg(rgb(crate::theme::INSET))
                             .when_some(cover, |d, image| {
                                 let (big, at) = (image.clone(), self.thumb_at.clone());
                                 d.cursor_pointer()
@@ -1361,7 +1381,7 @@ impl MangaView {
                                     .text_ellipsis()
                                     .child(title.to_uppercase()),
                             )
-                            .when(!people.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(people)))
+                            .when(!people.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(crate::theme::HERO_NOTE)).child(people)))
                             .when(!tags.is_empty(), |d| {
                                 let toggle = (more > 0 || tags_open).then(|| {
                                     let label = if tags_open { "Show less".to_string() } else { format!("+{more} more") };
@@ -1455,7 +1475,7 @@ impl MangaView {
                 let fade = || {
                     div().absolute().bottom_0().left_0().right_0().h(u(48.)).bg(gpui::linear_gradient(
                         180.,
-                        gpui::linear_color_stop(gpui::rgba(crate::PANEL_BG << 8), 0.),
+                        gpui::linear_color_stop(crate::theme::alpha(crate::PANEL_BG, 0), 0.),
                         gpui::linear_color_stop(rgb(crate::PANEL_BG), 1.),
                     ))
                 };
@@ -1603,15 +1623,19 @@ impl Render for MangaView {
             items.push(Item::Empty);
         }
         items.extend((0..self.rows.len()).map(Item::Row));
+        // The scrollbar goes by this for rows not drawn yet
+        let tall = self.row_height();
         let old = self.list.item_count();
         if old == 0 {
-            self.list.reset_with_uniform_height(items.len(), u(56.));
+            self.list.reset_with_uniform_height(items.len(), tall);
         } else if items.len() != old {
             // Only the rows changed, so keep the scroll position.
             self.list.splice(3..old, items.len() - 3);
-            // A guess for rows not drawn yet, so the scrollbar knows how long the list is
-            self.list.clone().with_uniform_item_height(u(56.));
+            self.list.clone().with_uniform_item_height(tall);
+        } else if (tall - self.tall).abs() > gpui::px(1.) {
+            crate::scrollbar::guess_rows(&self.list, 3, tall);
         }
+        self.tall = tall;
         self.list.remeasure_items(0..3.min(items.len()));
         self.items = items;
         let this = cx.entity();
@@ -1622,7 +1646,7 @@ impl Render for MangaView {
             .size_full()
             .pb(u(24.))
             .child(list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
-            .child(scrollbar(self.list.clone()))
+            .child(scrollbar((self.list.clone(), tall)))
             .children(menu)
             .children(self.tracking.clone())
             .children(big_cover)

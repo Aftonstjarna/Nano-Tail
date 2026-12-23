@@ -33,7 +33,7 @@ pub(crate) fn item(id: impl Into<gpui::ElementId>, short: AnyElement, label: Sha
         .when(narrow, |d| d.justify_center().px_0())
         .cursor_pointer()
         .text_color(rgb(if on { TEXT } else { BODY }))
-        .when(on, |d| d.bg(rgb(SURFACE)).font_weight(FontWeight::MEDIUM))
+        .when(on, |d| d.bg(rgb(crate::theme::NAV)).font_weight(FontWeight::MEDIUM))
         .hover(|s| s.bg(rgb(HOVER)))
         .child(short)
         .when(!narrow, |d| d.child(div().flex_1().min_w_0().truncate().child(label)))
@@ -108,8 +108,6 @@ pub(crate) fn ja(text: &'static str, on: bool, narrow: bool) -> AnyElement {
         .into_any_element()
 }
 
-/// The button's red wash when it is on
-pub(crate) const WASH: u32 = 0x2B1611;
 /// Settles in about 0.7 seconds without a bounce
 const TIP: SpringConfig = SpringConfig::new(144., 24., 1.);
 
@@ -158,7 +156,7 @@ fn incognito(on: bool, narrow: bool) -> gpui::Stateful<gpui::Div> {
             .w(gpui::relative(spread))
             .h(gpui::relative(tall))
             .rounded(u(22. - 15. * spread))
-            .bg(rgb(WASH));
+            .bg(rgb(crate::theme::WASH));
         let caption = div().h(u(13.)).overflow_hidden().font_family(crate::fonts::mono()).text_size(u(10.5)).line_height(u(13.)).text_color(tint(FAINT, BODY)).child(
             div().relative().top(u(-13. * t)).child(div().h(u(13.)).child("saving history")).child(div().h(u(13.)).child("history paused")),
         );
@@ -177,7 +175,7 @@ fn incognito(on: bool, narrow: bool) -> gpui::Stateful<gpui::Div> {
         .rounded(u(7.))
         .overflow_hidden()
         .cursor_pointer()
-        .bg(rgb(SURFACE))
+        .bg(rgb(crate::theme::INSET))
         .hover(|s| s.bg(rgb(HOVER)))
         .child(content)
         .when(narrow, |d| d.tooltip(|_, cx| cx.new(|_| Tip("Incognito".into())).into()))
@@ -191,7 +189,7 @@ impl Root {
     pub(crate) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         let on = !self.store.read(cx).prefs().sidebar_collapsed;
         self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.sidebar_collapsed = on));
-        self.sidebar_moves += 1;
+        self.sidebar_slide = crate::flow::start();
         cx.notify();
     }
 
@@ -352,9 +350,9 @@ impl Root {
 
         let sync = match &self.store.read(cx).sync_status {
             SyncStatus::Idle => None,
-            SyncStatus::Syncing => Some((0xC9A24Bu32, "Syncing…".to_string())),
-            SyncStatus::Done(ms) => Some((0x6FBF73, format!("Synced {}", store::ago(*ms, store::now_ms())))),
-            SyncStatus::Failed(_) => Some((ACCENT, "Sync failed".to_string())),
+            SyncStatus::Syncing => Some((crate::theme::BUSY, "Syncing…".to_string())),
+            SyncStatus::Done(ms) => Some((crate::theme::OK, format!("Synced {}", store::ago(*ms, store::now_ms())))),
+            SyncStatus::Failed(_) => Some((crate::theme::BAD_DOT, "Sync failed".to_string())),
         };
 
         let search = div()
@@ -365,7 +363,7 @@ impl Root {
             .rounded(u(8.))
             .border_1()
             .border_color(rgb(LINE))
-            .bg(rgb(SURFACE))
+            .bg(rgb(crate::theme::INSET))
             .flex()
             .items_center()
             .gap(u(8.))
@@ -392,7 +390,7 @@ impl Root {
                     .items_baseline()
                     .gap_2()
                     .when(!narrow, |d| d.px(u(8.)))
-                    .child(div().font_family(CJK).font_weight(FontWeight::BLACK).text_size(u(22.)).text_color(rgb(ACCENT)).child("読"))
+                    .child(div().font_family(CJK).font_weight(FontWeight::BLACK).text_size(u(22.)).text_color(rgb(crate::theme::BAR)).child("読"))
                     .when(!narrow, |d| d.child(div().font_family(crate::fonts::display()).font_weight(FontWeight::BLACK).text_size(u(24.)).child("NANO"))),
             )
             .child(
@@ -419,15 +417,12 @@ impl Root {
             cx.notify();
         }));
         let (from, to) = if narrow { (WIDE, NARROW) } else { (NARROW, WIDE) };
-        // The first frame starts settled, so launching doesn't play the slide.
-        let from = if self.sidebar_moves == 0 { to } else { from };
-        div()
+        let w = from + (to - from) * crate::flow::progress_of(self.sidebar_slide);
+        set_sidebar_width(to);
+        crate::theme::side(div(), false)
             .flex_none()
             .overflow_hidden()
-            .h_full()
-            .bg(rgb(crate::PANEL_BG))
-            .border_r_1()
-            .border_color(rgb(RULE))
+            .when(crate::theme::floating(), |d| d.ml(u(crate::theme::MARGIN)))
             .flex()
             .flex_col()
             .gap(u(18.))
@@ -457,7 +452,7 @@ impl Root {
                         .flex_col()
                         .when(!narrow, |d| d.child(label(if pinned > 0 { "PINNED" } else { "SOURCES" })))
                         .child(div().id("side-sources").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.side_scroll).flex().flex_col().gap(u(2.)).children(source_rows))
-                        .child(crate::scrollbar(self.side_scroll.clone())),
+                        .child(crate::scrollbar::scrollbar_beside(self.side_scroll.clone())),
                 )
             })
             .child(
@@ -494,11 +489,7 @@ impl Root {
                     .when(!narrow, |d| d.child(text))
             }))
             .children(pin_menu)
-            .with_animation(("sidebar", self.sidebar_moves), Animation::new(SLIDE).with_easing(gpui::ease_out_quint()), move |d, t| {
-                let w = from + (to - from) * t;
-                set_sidebar_width(w);
-                d.w(u(w))
-            })
+            .w(u(w))
     }
 }
 

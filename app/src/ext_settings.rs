@@ -4,11 +4,11 @@
 use crate::catalog::{chip, small_button};
 use crate::input::{InputEvent, TextInput};
 use crate::store::Store;
-use crate::{ACCENT_TEXT, FAINT, LINE, MUTED, RULE, SURFACE, Source, TEXT, u};
+use crate::{FAINT, LINE, MUTED, RULE, SURFACE, Source, TEXT, u};
+use crate::theme::rgb;
 use gpui::{
     AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, rgb,
-};
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, };
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -271,7 +271,7 @@ impl Render for ExtSettings {
                     .pb(u(24.))
                     .children(languages)
                     .children(in_browse)
-                    .when(!self.status.is_empty(), |d| d.child(div().py(u(10.)).text_size(u(13.)).text_color(rgb(ACCENT_TEXT)).child(self.status.clone())))
+                    .when(!self.status.is_empty(), |d| d.child(div().py(u(10.)).text_size(u(13.)).text_color(rgb(crate::theme::BAD)).child(self.status.clone())))
                     .children(rows),
             )
             .child(crate::scrollbar(self.scroll.clone()))

@@ -6,10 +6,12 @@ use crate::images::ImageCache;
 use crate::registry::Registry;
 use crate::store::Store;
 use crate::{FAINT, MUTED, Source, heading, u};
+use crate::scrollbar::line;
+use crate::theme::rgb;
 use gpui::{
     UniformListScrollHandle,
     AnyElement, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, rgb, uniform_list,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, uniform_list,
 };
 use serde_json::{Value, json};
 use std::ops::Range;
@@ -27,6 +29,8 @@ struct Row {
 pub struct Saved {
     /// Held here so the position survives the reader covering this screen
     grid: UniformListScrollHandle,
+    place: crate::place::Place,
+    flow: crate::flow::Flow,
     store: Entity<Store>,
     registry: Entity<Registry>,
     cache: Entity<ImageCache>,
@@ -53,7 +57,7 @@ impl Saved {
     pub fn new(store: Entity<Store>, registry: Entity<Registry>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
         let downloads = crate::downloads::get(cx);
         let subs = vec![cx.observe(&downloads, |this, _, cx| this.rescan(cx)), cx.observe(&store, |_, _, cx| cx.notify())];
-        let mut this = Saved { grid: UniformListScrollHandle::new(), store, registry, cache, covers: Covers::default(), rows: vec![], shown: vec![], scanned: false, cols: 1, card_w: CARD_W, _subs: subs };
+        let mut this = Saved { grid: UniformListScrollHandle::new(), place: Default::default(), flow: Default::default(), store, registry, cache, covers: Covers::default(), rows: vec![], shown: vec![], scanned: false, cols: 1, card_w: CARD_W, _subs: subs };
         this.rescan(cx);
         this
     }
@@ -131,6 +135,9 @@ impl Saved {
             .child(div().text_size(u(13.5)).font_weight(FontWeight::SEMIBOLD).truncate().child(title))
             .child(div().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(FAINT)).truncate().child(format!("{count} {}", if count == 1 { "chapter" } else { "chapters" })))
             .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(k) = this.shown.iter().position(|&s| s == i) {
+                    this.place.opened(k);
+                }
                 let row = &this.rows[i];
                 cx.emit(OpenSaved { source: row.source.clone(), manga: row.manga.clone(), chapters: row.chapters.clone() });
             }))
@@ -140,14 +147,22 @@ impl Saved {
 
 impl Render for Saved {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        (self.cols, self.card_w) = grid(crate::content_width(window), PAD, GAP, CARD_W);
+        let (cols, card_w) = grid(crate::content_width(window), PAD, GAP, CARD_W);
         let store = self.store.read(cx);
         self.shown = (0..self.rows.len()).filter(|&i| {
             let row = &self.rows[i];
             let saved = store.get(&row.source.id, row.manga["url"].as_str().unwrap_or_default());
             !(store.hides(crate::store::Area::Downloaded, &row.source.id) || saved.is_some_and(|s| store.hides_series(crate::store::Area::Downloaded, s)))
         }).collect();
-        let (count, cols) = (self.shown.len(), self.cols);
+        self.cols = cols;
+        let count = self.shown.len();
+        // A reflow needs this before rows are drawn
+        let tall = crate::place::row(card_w, u(12.) + line(13.5) + line(12.));
+        self.place.keep(&self.grid, cols, tall, count, window);
+        self.card_w = self.flow.begin(cols, card_w, GAP, tall);
+        let leaving = self.flow.before().into_iter().filter(|&k| k < count).collect::<Vec<_>>();
+        let leaving = leaving.into_iter().map(|k| (k, self.card(self.shown[k], cx))).collect();
+        let leaving = self.flow.leaving(leaving);
         let chapters: usize = self.shown.iter().map(|&i| self.rows[i].chapters.len()).sum();
         div()
             .size_full()
@@ -156,20 +171,21 @@ impl Render for Saved {
             .child(div().px(u(PAD)).pt(u(28.)).pb(u(12.)).child(heading("Downloaded", format!("{count} series · {chapters} chapters"))))
             .children((count == 0 && self.scanned).then(|| div().px(u(PAD)).pt(u(20.)).text_color(rgb(MUTED)).child("Nothing downloaded yet. Right-click a chapter on a series' page to download it.")))
             .child(
-                uniform_list(
+                div().relative().flex_1().min_h_0().mr(-crate::flow::spill()).child(uniform_list(
                     "saved",
                     count.div_ceil(cols),
                     cx.processor(move |this, range: Range<usize>, _window, cx| {
                         range
                             .map(|row| {
-                                let cards: Vec<AnyElement> = (row * cols..((row + 1) * cols).min(this.shown.len())).map(|k| this.card(this.shown[k], cx)).collect();
-                                div().flex().gap(u(GAP)).px(u(PAD)).py(u(GAP / 2.)).children(cards)
+                                let cards: Vec<AnyElement> = (row * cols..((row + 1) * cols).min(this.shown.len())).map(|k| { let card = this.card(this.shown[k], cx); this.flow.card(k, card_w, card).into_any_element() }).collect();
+                                div().h(tall).flex().gap(u(GAP)).px(u(PAD)).py(u(GAP / 2.)).children(cards)
                             })
                             .collect::<Vec<_>>()
                     }),
                 )
                 .track_scroll(&self.grid)
-                .flex_1(),
+                .size_full())
+                .children(leaving),
             )
             .child(crate::scrollbar(self.grid.clone()))
     }

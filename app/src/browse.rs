@@ -9,18 +9,20 @@ use crate::input::{InputEvent, TextInput};
 use crate::segmented::Segmented;
 use crate::registry::Registry;
 use crate::store::Store;
-use crate::{BG, HOVER, LINE, MUTED, SURFACE, Source, TEXT, heading};
+use crate::{HOVER, LINE, MUTED, SURFACE, Source, TEXT, heading};
+use crate::scrollbar::line;
+use crate::theme::rgb;
 use gpui::{
     UniformListScrollHandle,
     Animation, AnimationExt, AppContext,
     Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, rgb, uniform_list,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, uniform_list,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::ops::Range;
 
-const GAP: f32 = 24.;
+pub(crate) const GAP: f32 = 24.;
 const PAD: f32 = 40.;
 
 pub struct OpenManga {
@@ -38,6 +40,8 @@ enum Listing {
 pub struct Browse {
     /// Held here so the position survives the reader covering this screen
     grid: UniformListScrollHandle,
+    place: crate::place::Place,
+    flow: crate::flow::Flow,
     registry: Entity<Registry>,
     store: Entity<Store>,
     cache: Entity<ImageCache>,
@@ -86,6 +90,8 @@ impl Browse {
         Browse {
             filters_scroll: Default::default(),
             grid: UniformListScrollHandle::new(),
+            place: Default::default(),
+            flow: Default::default(),
             registry,
             store,
             cache,
@@ -230,6 +236,7 @@ impl Browse {
         self.generation += 1;
         self.mangas.clear();
         self.grid = UniformListScrollHandle::new(); // new results start at the top
+        self.place = Default::default();
         self.page = 0;
         self.has_next = false;
         self.loading = false;
@@ -321,6 +328,7 @@ impl Browse {
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(source) = this.source.clone() {
+                    this.place.opened(i);
                     cx.emit(OpenManga { source, manga: this.mangas[i].clone() });
                 }
             }))
@@ -340,7 +348,7 @@ pub(crate) fn segment(id: impl Into<gpui::ElementId>, label: impl Into<SharedStr
         .flex_none()
         .text_size(u(13.))
         .cursor_pointer()
-        .when(on, |d| d.bg(rgb(TEXT)).text_color(rgb(BG)).font_weight(FontWeight::SEMIBOLD))
+        .when(on, |d| d.bg(rgb(crate::theme::SEL)).text_color(rgb(crate::theme::ON_SEL)).font_weight(FontWeight::SEMIBOLD))
         .when(!on, |d| d.text_color(rgb(MUTED)).hover(|s| s.bg(rgb(HOVER))))
         .child(label.into())
 }
@@ -349,7 +357,13 @@ impl Render for Browse {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = crate::content_width(window);
         let (cols, card_w) = grid(width, PAD, GAP, CARD_W);
-        self.card_w = card_w;
+        // A reflow needs this before rows are drawn
+        let tall = crate::place::row(card_w, window.rem_size() * 0.5 + line(13.5));
+        self.place.keep(&self.grid, cols, tall, self.mangas.len(), window);
+        self.card_w = self.flow.begin(cols, card_w, GAP, tall);
+        let leaving = self.flow.before().into_iter().filter(|&i| i < self.mangas.len()).collect::<Vec<_>>();
+        let leaving = leaving.into_iter().map(|i| (i, self.card(i, cx).into_any_element())).collect();
+        let leaving = self.flow.leaving(leaving);
         let rows = self.mangas.len().div_ceil(cols);
         let registry = self.registry.read(cx);
         let selected = self.source.as_ref().map(|s| s.id.clone());
@@ -460,7 +474,7 @@ impl Render for Browse {
             .pb(u(80.))
             .child(div().text_size(u(48.)).text_color(rgb(MUTED)).child("( x_x )"))
             .child(div().text_size(u(18.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(TEXT)).child("The shelf won't open"))
-            .child(div().max_w(u(560.)).text_color(rgb(crate::ACCENT_TEXT)).child(self.status.clone()))
+            .child(div().max_w(u(560.)).text_color(rgb(crate::theme::BAD)).child(self.status.clone()))
             .child(div().pt(u(12.)).flex().gap_2().child(segment("retry", "Try again", false).border_1().border_color(rgb(LINE)).on_click(cx.listener(|this, _, _, cx| {
                 this.failed = false;
                 this.load_next_page(cx);
@@ -493,7 +507,7 @@ impl Render for Browse {
                     .items_end()
                     .gap_4()
                     .child(div().flex_none().max_w_full().child(heading(&title, note)))
-                    .child(div().ml_auto().flex().gap_2().children(refresh).child(self.listing_switch.render("listing", cx.listener(|this, i: &usize, _, cx| {
+                    .child(self.flow.piece(crate::flow::PIECE + 1, div().ml_auto().flex().gap_2().children(refresh).child(self.listing_switch.render("listing", cx.listener(|this, i: &usize, _, cx| {
                         this.listing_switch.pick(*i);
                         if let Some(&listing) = this.listings.get(*i)
                             && listing != Listing::Search
@@ -509,8 +523,8 @@ impl Render for Browse {
                                 cx.notify();
                             }))),
                         )
-                    }))
-                    .child(div().w(u(300.)).max_w_full().child(self.search.clone())),
+                    })))
+                    .child(self.flow.piece(crate::flow::PIECE, div().w(u(300.)).max_w_full().child(self.search.clone()))),
             )
             .when(self.failed && !broken, |d| {
                 d.child(
@@ -520,7 +534,7 @@ impl Render for Browse {
                         .flex()
                         .items_center()
                         .gap_3()
-                        .child(div().min_w_0().text_size(u(14.)).text_color(rgb(crate::ACCENT_TEXT)).child(self.status.clone()))
+                        .child(div().min_w_0().text_size(u(14.)).text_color(rgb(crate::theme::BAD)).child(self.status.clone()))
                         .child(segment("retry", "Try again", false).border_1().border_color(rgb(LINE)).on_click(cx.listener(|this, _, _, cx| {
                             this.failed = false;
                             this.load_next_page(cx);
@@ -533,7 +547,7 @@ impl Render for Browse {
             } else if empty {
                 placeholder.into_any_element()
             } else {
-                uniform_list(
+                div().relative().flex_1().min_h_0().mr(-crate::flow::spill()).child(uniform_list(
                     "grid",
                     rows,
                     cx.processor(move |this, range: Range<usize>, window, cx| {
@@ -544,14 +558,15 @@ impl Render for Browse {
                             .map(|row| {
                                 let start = row * cols;
                                 let end = (start + cols).min(this.mangas.len());
-                                let cards: Vec<_> = (start..end).map(|i| this.card(i, cx)).collect();
-                                div().flex().gap(u(GAP)).px(u(PAD)).py(u(GAP / 2.)).children(cards)
+                                let cards: Vec<_> = (start..end).map(|i| { let card = this.card(i, cx); this.flow.card(i, card_w, card) }).collect();
+                                div().h(tall).flex().gap(u(GAP)).px(u(PAD)).py(u(GAP / 2.)).children(cards)
                             })
                             .collect::<Vec<_>>()
                     }),
                 )
                 .track_scroll(&self.grid)
-                .flex_1()
+                .size_full())
+                .children(leaving)
                 .into_any_element()
             })
             .children((!broken && !empty).then(|| crate::scrollbar(self.grid.clone())))

@@ -5,11 +5,11 @@ use crate::u;
 use crate::downloads::{chapter_name, images_in, is_archive, is_image, natural};
 use crate::images::{self, ImageCache, Picture};
 use crate::migrate::chapter_number;
-use crate::{BG, SURFACE, Source, TEXT, drop_images};
+use crate::{SURFACE, Source, TEXT, drop_images};
+use crate::theme::rgb;
 use gpui::{
     AnyElement, Context, Entity, FontWeight, IntoElement, ObjectFit, ParentElement, RenderImage, SharedString, Styled,
-    StyledImage, div, img, prelude::FluentBuilder, relative, rgb,
-};
+    StyledImage, div, img, prelude::FluentBuilder, relative, };
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
@@ -308,14 +308,14 @@ fn pill() -> gpui::Div {
         .h(u(24.))
         .px(u(7.))
         .rounded(u(12.))
-        .bg(rgb(BG))
+        .bg(rgb(crate::theme::SHADE))
         .flex()
         .items_center()
         .justify_center()
         .gap(u(4.))
         .font_family(crate::fonts::mono())
         .text_size(u(12.))
-        .text_color(rgb(TEXT))
+        .text_color(rgb(crate::theme::ON_SHADE))
 }
 
 /// A cover that also counts downloaded chapters, left of the badge.

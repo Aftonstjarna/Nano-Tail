@@ -2,17 +2,19 @@ use crate::catalog::small_button;
 use crate::input::{InputEvent, TextInput};
 use crate::sidebar::{item, ja};
 use crate::store::{Store, SyncStatus};
-use crate::{ACCENT, ACCENT_TEXT, BG, BORDER, FAINT, HOVER, LINE, MUTED, PANEL_BG, RULE, SURFACE, TEXT, fonts, heading, u};
+use crate::{ACCENT, ACCENT_TEXT, BORDER, FAINT, HOVER, LINE, MUTED, RULE, SURFACE, TEXT, fonts, heading, u};
+use crate::theme::rgb;
 use gpui::{
     Animation, AnimationExt, AnyElement, AppContext, Context, DragMoveEvent, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, img, prelude::FluentBuilder, rgb,
-    uniform_list,
+    ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, img, prelude::FluentBuilder, uniform_list,
 };
 use std::time::{Duration, Instant};
 use std::rc::Rc;
 use std::cell::Cell;
 
 const PAD: f32 = 40.;
+/// The widest a page of settings gets
+const PAGE: f32 = 820.;
 const ROW_H: f32 = 44.;
 const SLIDE_MS: u64 = 220;
 /// Each page's name, what it's for and its kanji.
@@ -24,8 +26,7 @@ const PAGES: [(&str, &str, &str); 6] = [
     ("Accounts & sync", "Manage manga trackers, cross-device sync and library backups.", "同期"),
     ("Advanced", "Updates, Cloudflare checks and extension memory.", "詳細"),
 ];
-const OK: u32 = 0x6FBF73;
-const BUSY: u32 = 0xC9A24B;
+use crate::theme::{BUSY, OK};
 
 struct DraggedCategory(i64);
 
@@ -361,7 +362,7 @@ impl Settings {
 }
 
 impl Render for Settings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.cat_drag.is_some() && !cx.has_active_drag() {
             self.cat_drag = None;
         }
@@ -678,6 +679,27 @@ impl Render for Settings {
             "Reading isn't saved to history, progress or trackers. Turns off when Nano closes.",
             div().child(incog_chip("incog-off", "Off", false, self.store.clone())).child(incog_chip("incog-on", "On", true, self.store.clone())),
         );
+        let (theme, floating) = (crate::theme::find(&self.store.read(cx).prefs().theme).id, self.store.read(cx).prefs().floating);
+        let design_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
+            small_button(id, label, floating == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.floating = value)))
+        };
+        let design = row(
+            "Sidebar and series panel",
+            "Floating makes them rounded cards with space around them.",
+            div().child(design_chip("design-normal", "Normal", false, self.store.clone())).child(design_chip("design-floating", "Floating", true, self.store.clone())),
+        );
+        // The menu, gaps and padding take the rest
+        let room = (crate::content_width(window) / crate::zoom() - 200. - 32. - PAD * 2.).min(PAGE) - 32.;
+        let across = (room / 146.).clamp(2., 5.) as u16;
+        let themes = |light: bool| {
+            let store = self.store.clone();
+            let tiles = crate::theme::THEMES.iter().filter(move |t| t.light == light).map(move |t| {
+                let store = store.clone();
+                theme_tile(t, floating, t.id == theme).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.theme = t.id.into())))
+            });
+            // The ring around a chosen one hangs over the edges
+            div().mx(u(-6.)).py(u(10.)).grid().grid_cols(across).gap(u(8.)).children(tiles)
+        };
         let no_hero = self.store.read(cx).prefs().hide_cover_hero;
         let hero_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
             small_button(id, label, no_hero == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.hide_cover_hero = value)))
@@ -798,7 +820,7 @@ impl Render for Settings {
                     .flex()
                     .flex_col()
                     .gap(u(8.))
-                    .child(div().text_size(u(13.)).text_color(rgb(ACCENT_TEXT)).child(format!(
+                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme::BAD)).child(format!(
                         "Couldn’t download {name} ({why}). Download it yourself from Google Fonts and put its .ttf files in {}, then open this list again.",
                         fonts::folder()
                     )))
@@ -867,7 +889,7 @@ impl Render for Settings {
             SyncStatus::Idle => ("Not synced yet".into(), FAINT),
             SyncStatus::Syncing => ("Syncing…".into(), BUSY),
             SyncStatus::Done(at) => (format!("Synced {}", crate::store::ago(*at, crate::store::now_ms())), OK),
-            SyncStatus::Failed(e) => (e.clone(), ACCENT),
+            SyncStatus::Failed(e) => (e.clone(), crate::theme::BAD_DOT),
         };
         let hidden = self.sync_key.read(cx).secret;
         let eye = div()
@@ -1026,6 +1048,9 @@ impl Render for Settings {
                 ]
             }
             1 => vec![
+                section("Design", "", one(design)),
+                section("Dark themes", "", one(themes(false))),
+                section("Light themes", "The reader stays dark in these.", one(themes(true))),
                 section("Series page", "", one(series_page)),
                 section("Fonts", "Search all of Google Fonts, then click a font’s download icon before using it. It saves to the Nano fonts folder.", card(font_rows.collect())),
             ],
@@ -1061,7 +1086,7 @@ impl Render for Settings {
         }));
         let page = div()
             .w_full()
-            .max_w(u(820.))
+            .max_w(u(PAGE))
             .flex()
             .flex_col()
             .gap(u(28.))
@@ -1123,7 +1148,7 @@ fn row(title: &'static str, note: impl Into<SharedString>, controls: gpui::Div) 
 
 /// A bordered box with a line between its rows.
 fn card(rows: Vec<AnyElement>) -> gpui::Div {
-    div().w_full().rounded(u(10.)).border_1().border_color(rgb(BORDER)).bg(rgb(PANEL_BG)).children(
+    crate::theme::group(div().w_full().rounded(u(10.))).children(
         rows.into_iter().enumerate().map(|(i, row)| div().w_full().px(u(16.)).when(i > 0, |d| d.border_t_1().border_color(rgb(BORDER))).child(row)),
     )
 }
@@ -1141,7 +1166,62 @@ fn section(title: &'static str, note: &'static str, body: gpui::Div) -> gpui::Di
 
 fn tile(icon: &'static str, size: f32) -> gpui::Div {
     let icon = gpui::svg().path(icon).size(u(size)).text_color(rgb(MUTED));
-    div().flex_none().size(u(34.)).rounded(u(8.)).bg(rgb(SURFACE)).flex().items_center().justify_center().child(icon)
+    div().flex_none().size(u(34.)).rounded(u(8.)).bg(rgb(crate::theme::INSET)).flex().items_center().justify_center().child(icon)
+}
+
+/// A small drawing of the app in this theme
+fn theme_tile(t: &'static crate::theme::Theme, floating: bool, on: bool) -> Stateful<gpui::Div> {
+    use crate::theme::{ACCENT_TEXT, BAR, BG, FAINT, LINE, NAV, PANEL_BG, RULE, SEL, SURFACE, TEXT};
+    let colors = t.colors(floating);
+    let c = move |name: u32| gpui::rgb(colors[name as usize]);
+    let line = move |w: f32, name: u32| div().w(u(w)).h(u(4.)).rounded(u(2.)).bg(c(name));
+    let cover = move |i: usize| {
+        let bar = div().absolute().bottom_0().left_0().w(u(14.)).h(u(3.)).bg(c(BAR));
+        div().relative().flex_1().h(u(38.)).rounded(u(3.)).border_1().border_color(c(LINE)).bg(c(SURFACE)).when(i == 0, |d| d.child(bar))
+    };
+    let side = div()
+        .flex_none()
+        .w(u(38.))
+        .p(u(6.))
+        .flex()
+        .flex_col()
+        .gap(u(6.))
+        .bg(c(PANEL_BG))
+        .map(|d| if floating { d.m(u(5.)).mr_0().rounded(u(5.)) } else { d.rounded_l(u(6.)).border_r_1().border_color(c(RULE)) })
+        .child(line(10., ACCENT_TEXT))
+        .child(div().h(u(9.)).rounded(u(3.)).bg(c(NAV)))
+        .child(line(20., FAINT))
+        .child(line(16., FAINT));
+    let page = div()
+        .flex_1()
+        .min_w_0()
+        .p(u(9.))
+        .flex()
+        .flex_col()
+        .gap(u(7.))
+        .child(div().flex().items_center().justify_between().child(line(34., TEXT)).child(div().w(u(18.)).h(u(8.)).rounded(u(4.)).bg(c(SEL))))
+        .child(div().flex().gap(u(6.)).children((0..3).map(cover)));
+    div()
+        .id(t.id)
+        .p(u(4.))
+        .rounded(u(12.))
+        .border_2()
+        .border_color(if on { rgb(crate::ACCENT) } else { gpui::rgba(0) })
+        .cursor_pointer()
+        .when(!on, |d| d.hover(|s| s.border_color(rgb(LINE))))
+        .child(div().w_full().h(u(88.)).rounded(u(7.)).overflow_hidden().border_1().border_color(rgb(LINE)).bg(c(BG)).flex().child(side).child(page))
+        .child(
+            div()
+                .pt(u(6.))
+                .pb(u(2.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(u(6.))
+                .text_size(u(13.))
+                .when(on, |d| d.font_weight(FontWeight::SEMIBOLD).child(crate::check(13., crate::ACCENT_TEXT)))
+                .child(t.name),
+        )
 }
 
 /// A dot and a few words saying where things stand.
@@ -1165,7 +1245,7 @@ fn status(text: impl Into<SharedString>, dot: u32) -> gpui::Div {
 
 /// A squared-off button for doing something, unlike the round ones that pick a value.
 fn action(id: impl Into<gpui::ElementId>, icon: &'static str, text: &'static str, filled: bool) -> Stateful<gpui::Div> {
-    let ink = if filled { BG } else { TEXT };
+    let ink = if filled { crate::theme::ON_ACCENT } else { TEXT };
     div()
         .id(id)
         .flex_none()
@@ -1182,7 +1262,7 @@ fn action(id: impl Into<gpui::ElementId>, icon: &'static str, text: &'static str
         .cursor_pointer()
         .map(|d| match filled {
             true => d.bg(rgb(ACCENT)).border_color(rgb(ACCENT)).hover(|s| s.bg(rgb(ACCENT_TEXT))),
-            false => d.bg(rgb(SURFACE)).border_color(rgb(LINE)).hover(|s| s.bg(rgb(HOVER))),
+            false => d.bg(rgb(crate::theme::INSET)).border_color(rgb(LINE)).hover(|s| s.bg(rgb(HOVER))),
         })
         .when(!icon.is_empty(), |d| d.child(gpui::svg().path(icon).flex_none().size(u(15.)).text_color(rgb(ink))))
         .child(text)
@@ -1218,7 +1298,7 @@ fn checkbox(id: impl Into<gpui::ElementId>, title: impl Into<gpui::SharedString>
                     .flex()
                     .items_center()
                     .justify_center()
-                    .when(on, |d| d.child(crate::check(13., crate::BG))),
+                    .when(on, |d| d.child(crate::check(13., crate::theme::ON_ACCENT))),
             ),
         )
         .child(
