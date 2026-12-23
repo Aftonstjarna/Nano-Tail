@@ -843,6 +843,10 @@ impl Root {
         theme::set(&prefs.theme, prefs.floating, self.reader.is_some());
     }
 
+    fn checking(&self, cx: &App) -> bool {
+        self.check.iter().chain(self.ext_check.iter().map(|c| &c.1)).any(|c| c.read(cx).is_open())
+    }
+
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         window.set_rem_size(u(16.));
         self.set_theme(cx);
@@ -908,7 +912,7 @@ impl Root {
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_by(-0.1, cx)))
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom_by(1. - zoom(), cx)))
             .child(sidebar)
-            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
                 if ev.keystroke.key != "escape" {
                     return;
                 }
@@ -923,6 +927,10 @@ impl Root {
                     if !manga.update(cx, |m, cx| m.close_overlay(cx)) {
                         this.close_manga(cx);
                     }
+                } else if !cfg!(target_os = "macos") && window.is_fullscreen() && !this.checking(cx) {
+                    // macOS does this by itself
+                    cx.stop_propagation();
+                    window.toggle_fullscreen();
                 }
             }))
             .child(div().flex_1().min_w_0().h_full().child(div().h_full().w(room).child(screen)))
@@ -931,7 +939,7 @@ impl Root {
             .children(self.palette(cx))
             .children(self.check.clone())
             .children(self.ext_check.as_ref().map(|c| c.1.clone()))
-            .children((!self.check.iter().chain(self.ext_check.iter().map(|c| &c.1)).any(|c| c.read(cx).is_open())).then(|| self.banner.clone()))
+            .children((!self.checking(cx)).then(|| self.banner.clone()))
     }
 }
 
