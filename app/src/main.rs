@@ -13,6 +13,7 @@ mod extensions;
 mod filters;
 mod flow;
 mod fonts;
+mod glide;
 mod global;
 mod history;
 mod host;
@@ -847,6 +848,7 @@ impl Root {
         self.set_theme(cx);
         let root = div().relative().size_full().flex().bg(rgb(BG)).text_color(rgb(TEXT)).font_family(fonts::sans()).text_size(u(14.));
         if let Some((reader, _)) = &self.reader {
+            glide::stop(); // the reader glides on its own
             return root.child(reader.clone()).children(self.check.clone()).children(self.ext_check.as_ref().map(|c| c.1.clone()));
         }
         let screen: AnyElement = match self.tab {
@@ -890,7 +892,10 @@ impl Root {
         let sidebar = self.sidebar(cx).into_any_element();
         let room = px(content_width(window));
         flow::set_room(room);
+        let library = self.library.clone();
         root.track_focus(&self.focus)
+            // The dial counts notches, so it gets them whole
+            .child(glide::catcher(move |cx| library.read(cx).dial_open(cx)))
             .on_action(cx.listener(|this, _: &ShowLibrary, window, cx| this.show(Tab::Library, window, cx)))
             .on_action(cx.listener(|this, _: &ShowBrowse, window, cx| this.show(Tab::Browse, window, cx)))
             .on_action(cx.listener(|this, _: &ShowExtensions, window, cx| this.show(Tab::Extensions, window, cx)))

@@ -765,6 +765,10 @@ impl Library {
             .into_any_element()
     }
 
+    pub fn dial_open(&self, cx: &App) -> bool {
+        self.dial.read(cx).is_open()
+    }
+
     fn controls(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let sort = (self.direction_button(cx).into_any_element(), self.sort_menu(cx));
         div()
