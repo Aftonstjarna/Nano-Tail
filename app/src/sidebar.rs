@@ -96,7 +96,7 @@ fn sidebar_metrics(density: crate::store::Density, narrow: bool) -> SidebarMetri
 }
 
 /// A row with a short label that stays when collapsed and a long one that hides.
-fn item(id: impl Into<gpui::ElementId>, short: AnyElement, label: SharedString, on: bool, narrow: bool, item_h: f32) -> gpui::Stateful<gpui::Div> {
+fn item(id: impl Into<gpui::ElementId>, short: AnyElement, label: SharedString, on: bool, narrow: bool, item_h: f32, icons: bool) -> gpui::Stateful<gpui::Div> {
     let tip = label.clone();
     let touch = crate::density().is_touch();
     let rail = narrow && touch;
@@ -118,7 +118,7 @@ fn item(id: impl Into<gpui::ElementId>, short: AnyElement, label: SharedString, 
         })
         .when(!rail, |d| {
             d.px(u(10.))
-                .gap(u(10.))
+                .gap(u(if icons { 8. } else { 10. }))
                 .when(narrow, |d| d.justify_center().px_0())
                 .text_color(rgb(if on { crate::theme().on_surface } else { crate::theme().body }))
                 .when(on, |d| d.bg(rgb(crate::theme().surface_container_high)).font_weight(FontWeight::MEDIUM))
@@ -184,7 +184,7 @@ fn ja(text: &'static str, icon: &'static str, on: bool, narrow: bool, icons: boo
         .flex()
         .items_center()
         .justify_center()
-        .when(!narrow, |d| d.w(u(26.)));
+        .when(!narrow && !icons, |d| d.w(u(26.)));
     if icons {
         return slot
             .child(gpui::svg().path(icon).size(u(if narrow { 18. } else { 16. })).text_color(rgb(color)))
@@ -248,7 +248,7 @@ impl Root {
         let metrics = sidebar_metrics(crate::density(), narrow);
         let nav = |tab: Tab, jp: &'static str, icon: &'static str, en: &'static str, badge: usize, cx: &mut Context<Self>| {
             let on = in_screen && (self.tab == tab || (tab == Tab::Sources && self.tab == Tab::Browse));
-            let mut row = item(en, ja(jp, icon, on, narrow, tab_icons), en.into(), on, narrow, metrics.item_h);
+            let mut row = item(en, ja(jp, icon, on, narrow, tab_icons), en.into(), on, narrow, metrics.item_h, tab_icons);
             if badge > 0 {
                 let text = if badge > 99 { "99+".to_string() } else { badge.to_string() };
                 let pill = div()
