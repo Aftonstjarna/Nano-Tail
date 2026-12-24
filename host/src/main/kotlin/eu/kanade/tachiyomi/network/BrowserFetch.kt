@@ -11,6 +11,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.Protocol
 import okhttp3.Request
@@ -26,10 +27,11 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
-private const val PASSED_JS = """(() => {
+private const val STATE_JS = """(() => {
   const challenge = /just a moment|attention required|un instant/i.test(document.title || '')
     || !!document.querySelector('#challenge-form, #challenge-running, #challenge-stage, #cf-challenge-running, [name="cf-turnstile-response"]');
-  return document.readyState === 'complete' && !challenge && !!document.body && document.body.innerText.trim().length > 0;
+  if (challenge) return 'challenge';
+  return document.readyState === 'complete' && !!document.body && document.body.innerText.trim().length > 0 ? 'passed' : 'loading';
 })()"""
 
 /** What a page can't set on fetch(), or must not: the browser owns these. */
@@ -65,19 +67,35 @@ object BrowserFetch {
     private class Session(host: String, val origin: String, start: String) {
         val view = WebView(Application())
         val ready = CompletableFuture<Unit>()
-        @Volatile var asked = false
 
         init {
-            view.getSettings().setUserAgentString(Injekt.get<NetworkHelper>().userAgents.forHost(host) ?: NetworkHelper.USER_AGENT)
+            val net = Injekt.get<NetworkHelper>()
+            val ua = net.userAgents.forHost(host) ?: NetworkHelper.USER_AGENT
+            view.getSettings().setUserAgentString(ua)
             view.addJavascriptInterface(Bridge(), "NanoFetch")
+            val existing = net.cookieJar.loadForRequest(start.toHttpUrl())
+            if (existing.isNotEmpty()) {
+                yomi.host.WebViews.cookiesStored(start, existing.map { it.toString() })
+            }
             view.loadUrl(start)
             Thread {
+                var challengeTicks = 0
                 repeat(40) {
                     val answer = CompletableFuture<String>()
-                    view.evaluateJavascript(PASSED_JS) { answer.complete(it) }
-                    if (runCatching { answer.get(5, TimeUnit.SECONDS) }.getOrNull() == "true") {
-                        ready.complete(Unit)
-                        return@Thread
+                    view.evaluateJavascript(STATE_JS) { answer.complete(it) }
+                    when (runCatching { answer.get(5, TimeUnit.SECONDS) }.getOrNull()) {
+                        "\"passed\"" -> {
+                            ready.complete(Unit)
+                            return@Thread
+                        }
+                        "\"challenge\"" -> {
+                            challengeTicks += 1
+                            if (challengeTicks >= 6) {
+                                ready.completeExceptionally(CloudflareChallengeException(start, ua))
+                                return@Thread
+                            }
+                        }
+                        else -> challengeTicks = 0
                     }
                     Thread.sleep(1000)
                 }
@@ -93,25 +111,22 @@ object BrowserFetch {
         try {
             session.ready.get(60, TimeUnit.SECONDS)
         } catch (e: Exception) {
-            views.remove(url.host)
-            throw IOException(e.cause?.message ?: "The browser didn't open ${url.host}", e)
+            views.remove(url.host, session)
+            session.view.destroy()
+            val cause = e.cause
+            if (cause is CloudflareChallengeException) {
+                throw CloudflareChallengeException(url.toString(), cause.userAgent)
+            }
+            throw IOException(cause?.message ?: "The browser didn't open ${url.host}", e)
         }
         val first = send(session, req, origin)
-        if (first.code != 403 || session.asked) return first
-        first.close()
-        session.asked = true
-        show(session)
-        return send(session, req, origin)
-    }
-
-    /** The site refused the browser too, so the person gets the page to click through, like Open in WebView on Android. */
-    private fun show(session: Session) {
-        val closed = java.util.concurrent.CountDownLatch(1)
-        val dialog = android.app.Dialog(Application())
-        dialog.setOnDismissListener { closed.countDown() }
-        dialog.setContentView(session.view)
-        dialog.show()
-        closed.await(5, TimeUnit.MINUTES)
+        if (isCloudflareChallenge(first)) {
+            first.close()
+            val net = Injekt.get<NetworkHelper>()
+            val ua = net.userAgents.forHost(url.host) ?: req.header("User-Agent") ?: net.defaultUserAgent
+            throw CloudflareChallengeException(url.toString(), ua)
+        }
+        return first
     }
 
     private fun send(session: Session, req: Request, origin: String): Response {

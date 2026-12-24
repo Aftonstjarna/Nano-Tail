@@ -131,16 +131,18 @@ pub fn browse(cx: &mut App, source: &crate::Source) -> oneshot::Receiver<()> {
 fn open(cx: &mut App, host: Arc<Host>, url: String, user_agent: String, title: &'static str, mode: Mode) {
     let Some(main) = main_window(cx) else { return };
     let _ = main.update(cx, |root, window, cx| {
-        let mut context = crate::webviews::context();
-        let mut builder = crate::webviews::builder(&mut context).with_url(&url).with_bounds(rect(crate::titlebar::viewport(window)));
-        if !user_agent.is_empty() {
-            builder = builder.with_user_agent(&user_agent);
-        }
-        // Linux can't embed WebKitGTK in gpui's window, so the panel's view lives in its own window.
-        #[cfg(target_os = "linux")]
-        let built = crate::webviews::native::build(builder, 600., 724.);
-        #[cfg(not(target_os = "linux"))]
-        let built = builder.build_as_child(window);
+        let built = crate::webviews::with_context(|context| {
+            let mut builder = crate::webviews::builder(context).with_url(&url).with_bounds(rect(crate::titlebar::viewport(window)));
+            if !user_agent.is_empty() {
+                builder = builder.with_user_agent(&user_agent);
+            }
+            // Linux can't embed WebKitGTK in gpui's window, so the panel's view lives in its own window.
+            #[cfg(target_os = "linux")]
+            let built = crate::webviews::native::build(builder, 600., 724.);
+            #[cfg(not(target_os = "linux"))]
+            let built = builder.build_as_child(window);
+            built
+        });
         let webview = match built {
             Ok(wv) => wv,
             Err(e) => {
@@ -286,10 +288,10 @@ impl Check {
                 // Solved when a new clearance shows up, or the page stops being a challenge.
                 clear_ticks = if passed.swap(false, Ordering::Relaxed) { clear_ticks + 1 } else { 0 };
                 let p = passed.clone();
-                let own_agent = user_agent.is_empty().then(|| agent.clone());
+                let own_agent = (user_agent.is_empty() && agent.lock().unwrap().is_empty()).then(|| agent.clone());
                 let _ = this.update(cx, |this: &mut Check, _| {
                     if let Some(agent) = own_agent {
-                        let _ = this.webview.evaluate_script_with_callback("navigator.userAgent", move |r| {
+                        crate::webviews::read_page(&this.webview, "navigator.userAgent", move |r| {
                             if let Ok(ua) = serde_json::from_str::<String>(&r) {
                                 *agent.lock().unwrap() = ua;
                             }

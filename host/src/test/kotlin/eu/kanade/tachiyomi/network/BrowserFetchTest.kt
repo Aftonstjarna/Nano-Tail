@@ -32,4 +32,20 @@ class BrowserFetchTest {
     fun aFailedFetchIsAnIOException() {
         assertThrows(IOException::class.java) { BrowserFetch.toResponse(req, """{"error":"TypeError: Load failed"}""") }
     }
+
+    @Test
+    fun detectsCloudflareChallengesOnly() {
+        fun response(status: Int, vararg headers: Pair<String, String>) =
+            BrowserFetch.toResponse(
+                req,
+                """{"status":$status,"headers":[${headers.joinToString(",") { """["${it.first}","${it.second}"]""" }}],"body":""}""",
+            )
+
+        assertTrue(isCloudflareChallenge(response(403, "server" to "cloudflare", "cf-mitigated" to "challenge")))
+        assertTrue(isCloudflareChallenge(response(403, "server" to "cloudflare", "content-type" to "text/html; charset=UTF-8")))
+        assertTrue(isCloudflareChallenge(response(503, "server" to "cloudflare", "content-type" to "text/html")))
+        assertFalse(isCloudflareChallenge(response(403, "server" to "cloudflare", "content-type" to "application/json")))
+        assertFalse(isCloudflareChallenge(response(403, "server" to "nginx", "content-type" to "text/html")))
+        assertFalse(isCloudflareChallenge(response(200, "server" to "cloudflare", "content-type" to "text/html")))
+    }
 }

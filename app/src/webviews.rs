@@ -121,12 +121,19 @@ impl gpui::Global for Shared {}
 /// has opened yet, and the persistent store is only fully cleared by a live view.
 pub fn clear_cookies(cx: &mut gpui::App) {
     let shared = cx.try_global::<Shared>().map(|s| s.0.clone());
+    let mut cleared_live = false;
     if let Some(shared) = shared {
         shared.update(cx, |host, _| {
             for view in host.views.values() {
                 let _ = view.clear_all_browsing_data();
+                cleared_live = true;
             }
         });
+    }
+    #[cfg(target_os = "linux")]
+    if !cleared_live && !SHARED_CONTEXT.with(|c| c.borrow().is_some()) {
+        let dir = crate::portable::data().unwrap_or_else(crate::data_dir).join("webview");
+        let _ = std::fs::remove_file(dir.join("cookies"));
     }
 }
 
@@ -487,34 +494,36 @@ impl WebViewHost {
     fn build(&self, view: i64, width: f64, height: f64, _window: Option<&mut Window>) -> wry::Result<wry::WebView> {
         let ipc_host = self.host.clone();
         let load_host = self.host.clone();
-        let mut context = context();
-        let b = builder(&mut context)
-            .with_bounds(rect(width, height))
-            .with_initialization_script_for_main_only(BOOTSTRAP, false)
-            .with_ipc_handler(move |req| {
-                let Ok(mut m) = serde_json::from_str::<Value>(req.body()) else { return };
-                let kind = m["t"].as_str().unwrap_or_default().to_string();
-                if let Some(o) = m.as_object_mut() {
-                    o.remove("t");
-                }
-                m["wvEvent"] = kind.into();
-                m["view"] = view.into();
-                debug("wv<", &m.to_string());
-                ipc_host.notify(&m);
-            })
-            .with_on_page_load_handler(move |event, url| {
-                let kind = match event {
-                    wry::PageLoadEvent::Started => "pageStarted",
-                    wry::PageLoadEvent::Finished => "pageFinished",
-                };
-                debug("wv<", &format!("{kind} {view} {url}"));
-                load_host.notify(&json!({ "wvEvent": kind, "view": view, "url": url }));
-            });
-        // WebKitGTK can't be a child of gpui's window, so Linux gives each view its own GTK window.
-        #[cfg(target_os = "linux")]
-        let wv = native::build(b, width, height)?;
-        #[cfg(not(target_os = "linux"))]
-        let wv = b.build_as_child(_window.expect("the host window"))?;
+        let wv = with_context(|context| {
+            let b = builder(context)
+                .with_bounds(rect(width, height))
+                .with_initialization_script_for_main_only(BOOTSTRAP, false)
+                .with_ipc_handler(move |req| {
+                    let Ok(mut m) = serde_json::from_str::<Value>(req.body()) else { return };
+                    let kind = m["t"].as_str().unwrap_or_default().to_string();
+                    if let Some(o) = m.as_object_mut() {
+                        o.remove("t");
+                    }
+                    m["wvEvent"] = kind.into();
+                    m["view"] = view.into();
+                    debug("wv<", &m.to_string());
+                    ipc_host.notify(&m);
+                })
+                .with_on_page_load_handler(move |event, url| {
+                    let kind = match event {
+                        wry::PageLoadEvent::Started => "pageStarted",
+                        wry::PageLoadEvent::Finished => "pageFinished",
+                    };
+                    debug("wv<", &format!("{kind} {view} {url}"));
+                    load_host.notify(&json!({ "wvEvent": kind, "view": view, "url": url }));
+                });
+            // WebKitGTK can't be a child of gpui's window, so Linux gives each view its own GTK window.
+            #[cfg(target_os = "linux")]
+            let wv = native::build(b, width, height)?;
+            #[cfg(not(target_os = "linux"))]
+            let wv = b.build_as_child(_window.expect("the host window"))?;
+            wry::Result::Ok(wv)
+        })?;
         native::keep_running_hidden(&wv);
         native::prepare_image_blocker();
         Ok(wv)
@@ -1211,9 +1220,30 @@ pub(crate) mod native {
     }
 }
 
-/// Where web views keep site data. A portable copy keeps it in its own folder, though macOS ignores that.
-pub fn context() -> wry::WebContext {
-    wry::WebContext::new(crate::portable::data().map(|d| d.join("webview")))
+#[cfg(target_os = "linux")]
+thread_local! {
+    static SHARED_CONTEXT: std::cell::RefCell<Option<wry::WebContext>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with a WebContext. On Linux, shares one persistent context so all views share cookies.
+pub fn with_context<T>(f: impl FnOnce(&mut wry::WebContext) -> T) -> T {
+    #[cfg(target_os = "linux")]
+    {
+        SHARED_CONTEXT.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            let ctx = slot.get_or_insert_with(|| {
+                let dir = crate::portable::data().unwrap_or_else(crate::data_dir).join("webview");
+                let _ = std::fs::create_dir_all(&dir);
+                wry::WebContext::new(Some(dir))
+            });
+            f(ctx)
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut ctx = wry::WebContext::new(crate::portable::data().map(|d| d.join("webview")));
+        f(&mut ctx)
+    }
 }
 
 /// Every WebView Nano makes starts here. WebView2 refuses a second view whose browser options differ.
