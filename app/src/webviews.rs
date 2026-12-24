@@ -174,7 +174,7 @@ pub fn start(cx: &mut App, host: Arc<Host>) {
                                     ..Default::default()
                                 },
                                 |window, cx| {
-                                    cx.new(|cx| {
+                                    let entity = cx.new(|cx| {
                                         // Closing the captcha window means cancel. The window itself stays around.
                                         let this = cx.entity().downgrade();
                                         window.on_window_should_close(cx, move |_, cx| {
@@ -183,10 +183,10 @@ pub fn start(cx: &mut App, host: Arc<Host>) {
                                             }
                                             false
                                         });
-                                        let web = WebViewHost::new(host, cx);
-                                        cx.set_global(Shared(cx.entity()));
-                                        web
-                                    })
+                                        WebViewHost::new(host, cx)
+                                    });
+                                    cx.set_global(Shared(entity.clone()));
+                                    entity
                                 },
                             )
                         });
