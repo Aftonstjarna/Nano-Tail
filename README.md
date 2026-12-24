@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Aftonstjarna/Nano-Tail/releases"><img src="https://img.shields.io/badge/Releases-v0.4.0--beta.3-e85a3c" alt="Nano-Tail Releases"></a>
+  <a href="https://github.com/Aftonstjarna/Nano-Tail/releases"><img src="https://img.shields.io/badge/Releases-v0.4.0--beta.4-e85a3c" alt="Nano-Tail Releases"></a>
   <a href="https://discord.gg/BhgUAXHKzr"><img src="https://img.shields.io/badge/Upstream%20Nano%20Discord-join%20the%20server-e85a3c?logo=discord&logoColor=white" alt="Upstream Nano Discord"></a>
 </p>
 
@@ -112,7 +112,7 @@ Nano-Tail builds against [`Aftonstjarna/gpui`](https://github.com/Aftonstjarna/g
 
 `0.x` releases track progress toward Animetail desktop feature parity, and `v1.0.0` marks reaching full desktop parity with Animetail. Items are only marked **Parity** (and versions bumped) after human testing confirms them.
 
-Code-level comparison against Animetail (`04a2e84`), updated through `ui-rewrite` (`v0.4.0-beta.3`):
+Code-level comparison against Animetail (`04a2e84`), updated through `ui-rewrite` (`v0.4.0-beta.4`):
 
 | Area | Status | What Nano-Tail has | Open gaps |
 | --- | --- | --- | --- |
@@ -131,8 +131,8 @@ Desktop-only skips compared to Android (no equivalent needed on Linux/macOS/Wind
 
 Pre-built installers and portable archives for macOS, Windows, and Linux (`x64` and `ARM64`) are published on the [Nano-Tail Releases](https://github.com/Aftonstjarna/Nano-Tail/releases) page:
 
-- **Latest pre-release:** [`v0.4.0-beta.3`](https://github.com/Aftonstjarna/Nano-Tail/releases/tag/v0.4.0-beta.3)
-- **Previous pre-release:** [`v0.4.0-beta.2`](https://github.com/Aftonstjarna/Nano-Tail/releases/tag/v0.4.0-beta.2)
+- **Latest pre-release:** [`v0.4.0-beta.4`](https://github.com/Aftonstjarna/Nano-Tail/releases/tag/v0.4.0-beta.4)
+- **Previous pre-release:** [`v0.4.0-beta.3`](https://github.com/Aftonstjarna/Nano-Tail/releases/tag/v0.4.0-beta.3)
 
 Each package bundles the extension host and a trimmed Java runtime, so you don't need to install Java separately.
 
