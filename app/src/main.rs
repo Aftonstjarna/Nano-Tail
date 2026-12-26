@@ -919,7 +919,7 @@ impl Root {
         if panel.is_none() {
             PANEL.store(0f32.to_bits(), Ordering::Relaxed);
         }
-        let sidebar = self.sidebar(cx).into_any_element();
+        let sidebar = self.sidebar(window, cx).into_any_element();
         let room = px(content_width(window));
         flow::set_room(room);
         root.track_focus(&self.focus)
