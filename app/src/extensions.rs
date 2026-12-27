@@ -411,19 +411,12 @@ pub fn local_from(path: PathBuf, info: &Value) -> Result<Local, String> {
     Ok(Local { path, pkg, name, version, key })
 }
 
-/// Turns the icon input into a managed pointer or a URL without touching the sidecar.
-fn icon_pointer(icon: &str, data_dir: &Path) -> Result<Option<String>, String> {
-    let icon = icon.trim();
-    if icon.is_empty() { return Ok(None); }
-    if is_url(icon) { return Ok(Some(icon.to_string())); }
-    let path = Path::new(icon);
-    let bytes = read_icon_file(path)?;
-    store_icon(data_dir, &bytes).map(Some)
-}
-
-/// The icon is a URL or a file, stored in managed space when it's a file.
-pub fn install_local(local: &Local, icon: &str, data_dir: &Path) -> Result<PathBuf, String> {
-    let pointer = icon_pointer(icon, data_dir)?;
+/// The icon is optional; a bad file leaves any existing icon alone.
+pub fn install_local(local: &Local, icon: Option<&Path>, data_dir: &Path) -> Result<PathBuf, String> {
+    let pointer = icon.and_then(|p| match read_icon_file(p).and_then(|bytes| store_icon(data_dir, &bytes)) {
+        Ok(pointer) => Some(pointer),
+        Err(e) => { eprintln!("icon: {e}"); None }
+    });
     let jar = jar_path(data_dir, &local.pkg, &local.version)?;
     if jar != local.path {
         write_jar(&jar, &std::fs::read(&local.path).map_err(|e| e.to_string())?)?;
@@ -434,7 +427,7 @@ pub fn install_local(local: &Local, icon: &str, data_dir: &Path) -> Result<PathB
         atomic_write(&icon_file, pointer.as_bytes())?;
     }
     let result = finish(&local.pkg, &jar, data_dir)?;
-    if pointer.is_none() { let _ = std::fs::remove_file(&icon_file); }
+    if pointer.is_none() && icon.is_none() { let _ = std::fs::remove_file(&icon_file); }
     Ok(result)
 }
 
@@ -757,11 +750,11 @@ mod tests {
         let info = |v: &str| serde_json::json!({ "pkg": "my.ext", "version": v, "name": "Mine", "key": "ab".repeat(32) });
         let old = local_from(picked.clone(), &info("1.0-beta")).unwrap();
         assert_eq!(old.version, "1.0_beta", "a dash would break the file name");
-        install_local(&old, "", &dir).unwrap();
+        install_local(&old, None, &dir).unwrap();
         let new = local_from(picked, &info("1.1")).unwrap();
         let source = dir.join("icon.png");
         std::fs::write(&source, png()).unwrap();
-        let jar = install_local(&new, source.to_str().unwrap(), &dir).unwrap();
+        let jar = install_local(&new, Some(&source), &dir).unwrap();
         assert_eq!(installed(&dir), vec![("my.ext".to_string(), jar.clone())], "the older version is gone");
         assert_eq!(key_for(&jar), "ab".repeat(32));
         assert_eq!(icon_for(&jar, &dir).as_deref(), Some(format!("icons/{}", hash(&png())).as_str()));
@@ -929,7 +922,7 @@ mod tests {
         let dir = temp("failed-icon");
         let source = dir.join("custom.png");
         std::fs::write(&source, png_with([10, 20, 30, 255])).unwrap();
-        let v1 = install_local(&local(&dir, "my.ext", "1.0"), source.to_str().unwrap(), &dir).unwrap();
+        let v1 = install_local(&local(&dir, "my.ext", "1.0"), Some(&source), &dir).unwrap();
         let custom = icon_for(&v1, &dir).unwrap();
         let mut e = ext(1);
         e.pkg = "my.ext".into();
@@ -951,7 +944,7 @@ mod tests {
         let dir = temp("uninstall-icon");
         let source = dir.join("custom.png");
         std::fs::write(&source, png()).unwrap();
-        let jar = install_local(&local(&dir, "my.ext", "1.0"), source.to_str().unwrap(), &dir).unwrap();
+        let jar = install_local(&local(&dir, "my.ext", "1.0"), Some(&source), &dir).unwrap();
         let pointer = icon_for(&jar, &dir).unwrap();
         let other = jar_path(&dir, "other.ext", "1.0").unwrap();
         std::fs::write(other.with_extension("icon"), pointer.as_bytes()).unwrap();
@@ -968,7 +961,7 @@ mod tests {
         assert!(!jar.with_extension("icon").exists(), "uninstall removes the sidecar");
         let own_source = dir.join("own.png");
         std::fs::write(&own_source, png_with([1, 2, 3, 255])).unwrap();
-        let own = install_local(&local(&dir, "own.ext", "1.0"), own_source.to_str().unwrap(), &dir).unwrap();
+        let own = install_local(&local(&dir, "own.ext", "1.0"), Some(&own_source), &dir).unwrap();
         let own_pointer = icon_for(&own, &dir).unwrap();
         uninstall("own.ext", &dir);
         assert!(!dir.join(&own_pointer).exists(), "uninstall removes an unshared blob right away");
@@ -1016,23 +1009,26 @@ mod tests {
     }
 
     #[test]
-    fn invalid_and_oversized_icons_are_rejected_without_damaging_existing() {
+    fn invalid_and_oversized_icons_install_without_damaging_existing() {
         let dir = temp("invalid-icon");
         let source = dir.join("custom.png");
         std::fs::write(&source, png()).unwrap();
         let picked = local(&dir, "my.ext", "1.0");
-        let jar = install_local(&picked, source.to_str().unwrap(), &dir).unwrap();
+        let jar = install_local(&picked, Some(&source), &dir).unwrap();
         let before = icon_for(&jar, &dir).unwrap();
         let bad = dir.join("bad.png");
         std::fs::write(&bad, b"not an image").unwrap();
-        assert!(install_local(&picked, bad.to_str().unwrap(), &dir).is_err());
-        assert_eq!(icon_for(&jar, &dir).as_deref(), Some(before.as_str()));
+        install_local(&picked, Some(&bad), &dir).unwrap();
+        assert_eq!(icon_for(&jar, &dir).as_deref(), Some(before.as_str()), "an invalid icon keeps the previous one");
         let big = dir.join("big.png");
         std::fs::write(&big, vec![0; 5 * 1024 * 1024 + 1]).unwrap();
-        assert!(install_local(&picked, big.to_str().unwrap(), &dir).is_err());
+        install_local(&picked, Some(&big), &dir).unwrap();
         assert_eq!(icon_for(&jar, &dir).as_deref(), Some(before.as_str()));
-        assert!(install_local(&picked, dir.join("missing.png").to_str().unwrap(), &dir).is_err());
+        install_local(&picked, Some(&dir.join("missing.png")), &dir).unwrap();
         assert_eq!(icon_for(&jar, &dir).as_deref(), Some(before.as_str()));
+        install_local(&picked, None, &dir).unwrap();
+        assert_eq!(icon_for(&jar, &dir), None, "choosing no icon removes the sidecar");
+        assert!(dir.join(&before).exists(), "the stored blob is untouched");
         assert!(store_icon(&dir, b"").is_err());
         assert!(store_icon(&dir, b"not an image").is_err());
         let _ = std::fs::remove_dir_all(dir);
@@ -1044,12 +1040,12 @@ mod tests {
         let source = dir.join("first.png");
         std::fs::write(&source, png()).unwrap();
         let picked = local(&dir, "my.ext", "1.0");
-        let jar = install_local(&picked, source.to_str().unwrap(), &dir).unwrap();
+        let jar = install_local(&picked, Some(&source), &dir).unwrap();
         let new_source = dir.join("second.png");
         std::fs::write(&new_source, png_with([10, 20, 30, 255])).unwrap();
         std::fs::remove_file(jar.with_extension("icon")).unwrap();
         std::fs::create_dir(jar.with_extension("icon")).unwrap();
-        assert!(install_local(&picked, new_source.to_str().unwrap(), &dir).is_err());
+        assert!(install_local(&picked, Some(&new_source), &dir).is_err());
         assert!(jar.with_extension("icon").is_dir(), "the existing sidecar was not destroyed");
         assert_eq!(key_for(&jar), "ab".repeat(32));
         assert!(!std::fs::read_dir(icons_dir(&dir)).unwrap().flatten().any(|e| {
@@ -1063,7 +1059,7 @@ mod tests {
         let dir = temp("read-check");
         let huge = dir.join("huge.png");
         std::fs::write(&huge, vec![0; ICON_LIMIT + 1]).unwrap();
-        let err = icon_pointer(huge.to_str().unwrap(), &dir).unwrap_err();
+        let err = read_icon_file(&huge).unwrap_err();
         assert!(err.contains("too large") && err.contains("huge.png"), "{err}");
         let jar = jar_path(&dir, "my.ext", "1.0").unwrap();
         std::fs::write(&jar, b"jar").unwrap();
@@ -1096,8 +1092,8 @@ mod tests {
         assert!(managed_icon(&icons, &format!("icons/{}.img", "a".repeat(63))).is_none());
         assert!(managed_icon(&icons, &format!("icons/{}.img", "a".repeat(65))).is_none());
         assert!(managed_icon(&icons, &format!("icons/{hash}.png")).is_none());
-        let jar = install_local(&local(&dir, "my.url", "1.0"), "HTTP://I.EXAMPLE/icon.png", &dir).unwrap();
-        assert_eq!(icon_for(&jar, &dir).as_deref(), Some("HTTP://I.EXAMPLE/icon.png"));
+        let jar = install_local(&local(&dir, "my.url", "1.0"), Some(Path::new("HTTP://I.EXAMPLE/icon.png")), &dir).unwrap();
+        assert_eq!(icon_for(&jar, &dir), None, "local installs don't store URLs");
         let _ = std::fs::remove_dir_all(dir);
     }
 

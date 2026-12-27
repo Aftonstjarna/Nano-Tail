@@ -259,9 +259,9 @@ impl Registry {
         })
     }
 
-    pub fn install_local(&mut self, local: extensions::Local, icon: String, cx: &mut Context<Self>) {
+    pub fn install_local(&mut self, local: extensions::Local, icon: Option<std::path::PathBuf>, cx: &mut Context<Self>) {
         let pkg = local.pkg.clone();
-        self.run_install(pkg, move |dir| extensions::install_local(&local, &icon, dir), |_, _| {}, cx);
+        self.run_install(pkg, move |dir| extensions::install_local(&local, icon.as_deref(), dir), |_, _| {}, cx);
     }
 
     fn run_install(

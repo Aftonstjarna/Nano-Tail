@@ -15,6 +15,7 @@ use gpui::{
     ObjectFit, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription,
     Window, div, img, list, prelude::FluentBuilder, };
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 const PAD: f32 = 40.;
@@ -46,7 +47,7 @@ pub struct Catalog {
     tabs: Segmented,
     repo_error: Option<String>,
     local: Vec<extensions::Local>,
-    icon_input: Entity<TextInput>,
+    local_icon: Option<PathBuf>,
     icons: Covers,
     list: ListState,
     /// The list caches row heights, so re-measure after a zoom change.
@@ -89,11 +90,6 @@ impl Catalog {
             i.icon = false;
             i
         });
-        let icon_input = cx.new(|cx| {
-            let mut i = TextInput::new("Icon address or file (optional)", cx);
-            i.icon = false;
-            i
-        });
         let subs = vec![
             cx.observe(&registry, |this, registry, cx| {
                 for icon in registry.read(cx).icons.values() { this.icons.forget(icon); }
@@ -127,7 +123,7 @@ impl Catalog {
             tabs: Segmented::new(&["Extensions", "Repos"], 0),
             repo_error: None,
             local: vec![],
-            icon_input,
+            local_icon: None,
             icons: Covers::default(),
             zoom_seen: 0.,
             tall: gpui::px(0.),
@@ -210,6 +206,7 @@ impl Catalog {
                 this.repo_error = (!errors.is_empty()).then(|| format!("Couldn't read {}", errors.join(" · ")));
                 if !picked.is_empty() {
                     this.local = picked;
+                    this.local_icon = None;
                 }
                 cx.notify();
             });
@@ -217,15 +214,25 @@ impl Catalog {
         .detach();
     }
 
+    fn pick_icon(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Choose icon".into()) });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            if let Some(path) = paths.into_iter().next().filter(|p| p.is_file()) {
+                let _ = this.update(cx, |this, cx| {
+                    this.local_icon = Some(path);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     fn install_local(&mut self, cx: &mut Context<Self>) {
         let jars = std::mem::take(&mut self.local);
-        let icon = self.icon_input.update(cx, |i, cx| {
-            let t = i.text.clone();
-            i.clear(cx);
-            t
-        });
+        let icon = self.local_icon.take();
         // One icon can't fit several extensions
-        let icon = if jars.len() == 1 { icon } else { String::new() };
+        let icon = if jars.len() == 1 { icon } else { None };
         for local in jars {
             self.registry.update(cx, |r, cx| r.install_local(local, icon.clone(), cx));
         }
@@ -305,7 +312,18 @@ impl Catalog {
                             cx.notify();
                         }))),
                 )
-                .child(div().id("local-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.local_scroll).px(u(24.)).pb(u(24.)).children(rows).when(one, |d| d.child(div().py(u(14.)).child(self.icon_input.clone()))))
+                .child(div().id("local-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.local_scroll).px(u(24.)).pb(u(24.)).children(rows).when(one, |d| {
+                    d.child(
+                        div()
+                            .py(u(14.))
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(small_button("pick-icon", if self.local_icon.is_some() { "Change icon" } else { "Choose icon" }, false).on_click(cx.listener(|this, _, _, cx| this.pick_icon(cx))))
+                            .when_some(self.local_icon.as_ref(), |d, p| d.child(div().flex_1().min_w_0().truncate().text_size(u(12.)).text_color(rgb(FAINT)).child(p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()))))
+                            .when_some(self.local_icon.as_ref(), |d, _| d.child(small_button("clear-icon", "Clear", false).on_click(cx.listener(|this, _, _, cx| { this.local_icon = None; cx.notify(); })))),
+                    )
+                }))
                 .child(crate::scrollbar(self.local_scroll.clone()))
                 .child(
                     div()
