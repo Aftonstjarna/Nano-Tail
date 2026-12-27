@@ -508,7 +508,7 @@ impl WebViewHost {
 pub(crate) mod native {
     use objc2::MainThreadOnly;
     use objc2::rc::Retained;
-    use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSView};
+    use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSView, NSWindowCollectionBehavior};
     use objc2_foundation::{NSError, NSPoint, NSRect, NSSize, NSString, NSURL};
     use objc2_web_kit::{
         WKContentRuleList, WKContentRuleListStore, WKInactiveSchedulingPolicy, WKUserContentController,
@@ -682,6 +682,8 @@ pub(crate) mod native {
         if let Some(w) = wv.webview().window() {
             w.setAlphaValue(0.);
             w.setIgnoresMouseEvents(true);
+            // Or macOS may give it a black space of its own
+            w.setCollectionBehavior(NSWindowCollectionBehavior::FullScreenAuxiliary);
             w.orderBack(None);
         }
     }
