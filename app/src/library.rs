@@ -1090,9 +1090,12 @@ impl Library {
         div().w_full().px(u(PAD)).pt(u(above)).child(row).into_any_element()
     }
 
-    /// The number a card shows: every chapter not read yet.
+    /// The new count when sorting by new chapters, otherwise every unread one.
     fn count_of(&self, i: usize) -> (usize, &'static str) {
-        (self.stats[i].not_read, "unread")
+        match self.sort {
+            Sort::MostNew => (self.stats[i].unread, "new"),
+            _ => (self.stats[i].not_read, "unread"),
+        }
     }
 
     /// Downloaded chapters of a series, or 0 with the badge off.
