@@ -780,13 +780,13 @@ impl Library {
         match self.items.get(ix).copied() {
             Some(Item::Heading) => {
                 // Counts follow the picked categories
-                let (series, new) = (0..self.library_len)
+                let (series, unread) = (0..self.library_len)
                     .filter(|&i| self.cats.fit(&self.series[i].categories))
-                    .fold((0, 0), |(series, new), i| (series + 1, new + self.stats[i].unread));
+                    .fold((0, 0), |(series, unread), i| (series + 1, unread + self.stats[i].not_read));
                 if self.updates_page {
                     return self.title("Updates", format!("{} NEW IN YOUR LIBRARY", self.fresh_total), cx);
                 }
-                self.title("Library", format!("{series} SERIES · {new} NEW"), cx)
+                self.title("Library", format!("{series} SERIES · {unread} UNREAD"), cx)
             }
             Some(Item::Shelf) => self.shelf(cx),
             Some(Item::Controls) => self.controls(cx),
@@ -1090,12 +1090,9 @@ impl Library {
         div().w_full().px(u(PAD)).pt(u(above)).child(row).into_any_element()
     }
 
-    /// The number a card shows follows the sort.
+    /// The number a card shows: every chapter not read yet.
     fn count_of(&self, i: usize) -> (usize, &'static str) {
-        match self.sort {
-            Sort::Unread => (self.stats[i].not_read, "unread"),
-            _ => (self.stats[i].unread, "new"),
-        }
+        (self.stats[i].not_read, "unread")
     }
 
     /// Downloaded chapters of a series, or 0 with the badge off.
