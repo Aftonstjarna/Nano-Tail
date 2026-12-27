@@ -8,10 +8,13 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 /// Extensions installed before repos could be added came from keiyoushi, signed with this.
 const OLD_KEY: &str = "9add655a78e96c4ec7a53ef89dccb557cb5d767489fac5e785d671a5a75d4da2";
 const ICON_LIMIT: usize = 5 * 1024 * 1024;
+const ICON_TIMEOUT: Duration = Duration::from_secs(15);
+const ICON_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -171,8 +174,9 @@ pub fn displayed_icon(icons: &HashMap<String, String>, pkg: &str, index_url: &st
 }
 
 fn fetch_url_bytes(url: &str) -> Result<Vec<u8>, String> {
-    let mut res = ureq::get(url).call().map_err(|e| format!("{url}: {e}"))?;
-    res.body_mut().with_config().limit(ICON_LIMIT as u64).read_to_vec().map_err(|e| e.to_string())
+    let config = ureq::Agent::config_builder().timeout_global(Some(ICON_TIMEOUT)).timeout_connect(Some(ICON_CONNECT_TIMEOUT)).build();
+    let mut res = ureq::Agent::new_with_config(config).get(url).call().map_err(|e| format!("{url}: {e}"))?;
+    res.body_mut().with_config().limit(ICON_LIMIT as u64).read_to_vec().map_err(|e| format!("{url}: {e}"))
 }
 
 /// Extension icons come from managed storage or a public CDN, not through a source.
