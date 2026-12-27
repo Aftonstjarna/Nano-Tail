@@ -1132,7 +1132,7 @@ impl Library {
     fn card(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let image = self.cover_of(i, cx);
         let on_disk = self.downloads_of(i, cx);
-        let icon = self.source_icon(i, cx);
+        let icon = self.source_icon(i, cx).filter(|_| image.is_some());
         let (count, word) = self.count_of(i);
         let s = &self.series[i];
         let st = self.stats[i];
