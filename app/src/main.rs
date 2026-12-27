@@ -1063,10 +1063,10 @@ fn main() {
             gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" }, Search, None),
             gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd-\\" } else { "ctrl-\\" }, ToggleSidebar, None),
             gpui::KeyBinding::new("f11", ToggleFullscreen, None),
-            gpui::KeyBinding::new("cmd-=", ZoomIn, None),
-            gpui::KeyBinding::new("cmd-+", ZoomIn, None),
-            gpui::KeyBinding::new("cmd--", ZoomOut, None),
-            gpui::KeyBinding::new("cmd-0", ZoomReset, None),
+            gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd-=" } else { "ctrl-=" }, ZoomIn, None),
+            gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd-+" } else { "ctrl-+" }, ZoomIn, None),
+            gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd--" } else { "ctrl--" }, ZoomOut, None),
+            gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd-0" } else { "ctrl-0" }, ZoomReset, None),
             gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" }, Quit, None),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
