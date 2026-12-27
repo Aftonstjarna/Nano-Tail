@@ -364,8 +364,9 @@ pub fn install(ext: &Ext, data_dir: &Path) -> Result<PathBuf, String> {
         let bytes = get(&ext.jar_url)?.into_bytes()?;
         write_jar(&jar, &bytes)?;
     }
+    save_key(&jar, &ext.key)?;
     persist_icon(&ext.icon_url, &jar, &ext.pkg, data_dir);
-    finish(&ext.pkg, &jar, &ext.key, data_dir)
+    finish(&ext.pkg, &jar, data_dir)
 }
 
 /// An icon download is best effort; an update keeps the previous icon if none arrives.
@@ -427,11 +428,12 @@ pub fn install_local(local: &Local, icon: &str, data_dir: &Path) -> Result<PathB
     if jar != local.path {
         write_jar(&jar, &std::fs::read(&local.path).map_err(|e| e.to_string())?)?;
     }
+    save_key(&jar, &local.key)?;
     let icon_file = jar.with_extension("icon");
     if let Some(pointer) = &pointer {
         atomic_write(&icon_file, pointer.as_bytes())?;
     }
-    let result = finish(&local.pkg, &jar, &local.key, data_dir)?;
+    let result = finish(&local.pkg, &jar, data_dir)?;
     if pointer.is_none() { let _ = std::fs::remove_file(&icon_file); }
     Ok(result)
 }
@@ -447,9 +449,12 @@ fn write_jar(jar: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, jar)).map_err(|e| e.to_string())
 }
 
-fn finish(pkg: &str, jar: &Path, key: &str, data_dir: &Path) -> Result<PathBuf, String> {
+fn save_key(jar: &Path, key: &str) -> Result<(), String> {
+    atomic_write(&jar.with_extension("key"), key.as_bytes())
+}
+
+fn finish(pkg: &str, jar: &Path, data_dir: &Path) -> Result<PathBuf, String> {
     let _ = std::fs::remove_file(jar.with_extension("removed"));
-    std::fs::write(jar.with_extension("key"), key).map_err(|e| e.to_string())?;
     for (p, other) in installed(data_dir) {
         if p == pkg && other != jar {
             remove(&other, data_dir);
@@ -979,6 +984,34 @@ mod tests {
         assert!(!dir.join(&pointer).exists(), "and so is the uninstalled icon");
         sweep(&dir);
         assert!(!super::dir(&dir).join("dead.tmp0").exists(), "an interrupted sidecar temp file is removed");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn save_key_before_fetching_the_icon() {
+        use std::io::{Read, Write};
+        let dir = temp("key-before-icon");
+        let jar = jar_path(&dir, "my.ext", "1.0").unwrap();
+        std::fs::write(&jar, b"jar").unwrap();
+        let key = "cd".repeat(32);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/icon.png", listener.local_addr().unwrap());
+        let key_file = jar.with_extension("key");
+        let expected = key.clone();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0; 4096];
+            let _ = stream.read(&mut buf);
+            assert_eq!(std::fs::read_to_string(&key_file).unwrap(), expected, "the key must be saved before the icon is fetched");
+            let bytes = png();
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len());
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(&bytes).unwrap();
+        });
+        let ext = Ext { pkg: "my.ext".into(), name: "Mine".into(), version: "1.0".into(), langs: vec![], nsfw: false, mixed: false, source_ids: vec![], sites: vec![], site: None, icon_url: url, jar_url: String::new(), key };
+        install(&ext, &dir).unwrap();
+        server.join().unwrap();
+        assert!(icon_for(&jar, &dir).is_some());
         let _ = std::fs::remove_dir_all(dir);
     }
 
