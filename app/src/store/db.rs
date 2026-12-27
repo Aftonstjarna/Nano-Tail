@@ -216,10 +216,12 @@ fn settings(d: &Data) -> Settings {
             ("chapters_oldest_first", flag(p.chapters_oldest_first)),
             ("hide_cover_hero", flag(p.hide_cover_hero)),
             ("updates_off", flag(p.updates_off)),
+            ("ext_updates_off", flag(p.ext_updates_off)),
             ("migrate_skip_chapters", flag(p.migrate_skip_chapters)),
             ("migrate_skip_categories", flag(p.migrate_skip_categories)),
             ("migrate_delete_downloads", flag(p.migrate_delete_downloads)),
             ("last_update_check", int(p.last_update_check)),
+            ("last_ext_update_check", int(p.last_ext_update_check)),
             ("dismissed_update", text(&p.dismissed_update)),
             ("download_dir", text(&p.download_dir)),
             ("screenshot_dir", text(&p.screenshot_dir)),
@@ -233,6 +235,7 @@ fn settings(d: &Data) -> Settings {
             ("hide_cover_dim", flag(p.hide_cover_dim)),
             ("hide_cover_labels", flag(p.hide_cover_labels)),
             ("hide_cover_count", flag(p.hide_cover_count)),
+            ("cover_source_icon", flag(p.cover_source_icon)),
             ("last_chapter_check", int(p.last_chapter_check)),
             ("launch_check_off", flag(p.launch_check_off)),
             ("nsfw.all", flag(n.all)),
@@ -333,10 +336,12 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.chapters_oldest_first = on("chapters_oldest_first", p.chapters_oldest_first);
     p.hide_cover_hero = on("hide_cover_hero", p.hide_cover_hero);
     p.updates_off = on("updates_off", p.updates_off);
+    p.ext_updates_off = on("ext_updates_off", p.ext_updates_off);
     p.migrate_skip_chapters = on("migrate_skip_chapters", p.migrate_skip_chapters);
     p.migrate_skip_categories = on("migrate_skip_categories", p.migrate_skip_categories);
     p.migrate_delete_downloads = on("migrate_delete_downloads", p.migrate_delete_downloads);
     p.last_update_check = num("last_update_check", p.last_update_check);
+    p.last_ext_update_check = num("last_ext_update_check", p.last_ext_update_check);
     p.dismissed_update = txt("dismissed_update", &p.dismissed_update);
     p.download_dir = txt("download_dir", &p.download_dir);
     p.screenshot_dir = txt("screenshot_dir", &p.screenshot_dir);
@@ -349,6 +354,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.hide_cover_dim = on("hide_cover_dim", p.hide_cover_dim);
     p.hide_cover_labels = on("hide_cover_labels", p.hide_cover_labels);
     p.hide_cover_count = on("hide_cover_count", p.hide_cover_count);
+    p.cover_source_icon = on("cover_source_icon", p.cover_source_icon);
     p.last_chapter_check = num("last_chapter_check", p.last_chapter_check);
     p.launch_check_off = on("launch_check_off", p.launch_check_off);
     p.download_format = match scalars.get("download_format") {
@@ -975,6 +981,8 @@ mod tests {
             solver_url: "http://solver".into(),
             page_cache_mb: Some(512),
             prefs: Prefs {
+                ext_updates_off: true,
+                last_ext_update_check: 19,
                 incognito: false,
                 host_heap_mb: Some(2048),
                 vertical_reader: true,
@@ -991,6 +999,7 @@ mod tests {
                 reader_fullscreen: true,
                 chapters_oldest_first: true,
                 hide_cover_hero: true,
+                cover_source_icon: true,
                 updates_off: true,
                 migrate_skip_chapters: true,
                 migrate_skip_categories: true,
@@ -1167,6 +1176,7 @@ mod tests {
         expected.prefs.page_gap = 0;
         expected.prefs.reader_zoom = None;
         expected.prefs.hide_cover_hero = false;
+        expected.prefs.cover_source_icon = false;
         expected.prefs.start_on.clear();
         expected.prefs.screenshot_dir.clear();
         expected.prefs.theme.clear();
@@ -1176,6 +1186,8 @@ mod tests {
         (expected.prefs.hide_cover_dim, expected.prefs.hide_cover_labels, expected.prefs.hide_cover_count) = (false, false, false);
         expected.prefs.last_chapter_check = 0;
         expected.prefs.launch_check_off = false;
+        expected.prefs.ext_updates_off = false;
+        expected.prefs.last_ext_update_check = 0;
         expected.prefs.paused_sources.clear();
         expected.prefs.paused_categories.clear();
         expected.prefs.auto_by_category = false;

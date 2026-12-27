@@ -744,6 +744,9 @@ pub struct Prefs {
     /// No cover behind the series header.
     #[serde(default)]
     pub hide_cover_hero: bool,
+    /// The source's icon in the bottom right of Library covers
+    #[serde(default)]
+    pub cover_source_icon: bool,
     /// Empty for the Library, else "updates", "history" or a category id.
     #[serde(default)]
     pub start_on: String,
@@ -753,6 +756,10 @@ pub struct Prefs {
     pub last_update_check: i64,
     #[serde(default)]
     pub dismissed_update: String,
+    #[serde(default)]
+    pub ext_updates_off: bool,
+    #[serde(default)]
+    pub last_ext_update_check: i64,
     #[serde(default)]
     pub source_order: Vec<String>,
     /// Packages of the extensions kept at the top of the sidebar and the installed list
