@@ -304,7 +304,7 @@ pub enum Fetch {
     File(PathBuf),
     /// A series folder and its earliest chapter, for when the normal cover won't load
     Local(PathBuf, Option<String>),
-    Icon,
+    Icon(PathBuf),
     /// A tracker's search result, fetched without an extension
     Thumb,
 }
@@ -316,13 +316,13 @@ async fn fetch(how: Fetch, cx: &mut gpui::AsyncApp, url: &str) -> Result<Picture
         Fetch::Thumb => {
             let url = url.to_string();
             cx.background_executor()
-                .spawn(async move { images::decode_bytes(crate::extensions::fetch_icon(&url)?, images::fill(88, 128)).await })
+                .spawn(async move { images::decode_bytes(crate::extensions::fetch_icon(&url, std::path::Path::new(""))?, images::fill(88, 128)).await })
                 .await
         }
-        Fetch::Icon => {
+        Fetch::Icon(dir) => {
             let url = url.to_string();
             cx.background_executor()
-                .spawn(async move { images::decode_bytes(crate::extensions::fetch_icon(&url)?, images::fill(88, 88)).await })
+                .spawn(async move { images::decode_bytes(crate::extensions::fetch_icon(&url, &dir)?, images::fill(88, 88)).await })
                 .await
         }
         Fetch::File(path) => {
@@ -368,6 +368,11 @@ impl Covers {
             }
         }
         self.get_or_borrow(cache, how, url, folder, field, cx)
+    }
+
+    /// Clears a failed-fetch entry so a future lookup can retry.
+    pub fn forget(&mut self, url: &str) {
+        self.failed.remove(url);
     }
     /// `get`, borrowing from a downloaded series' folder once the normal cover can't be loaded
     pub fn get_or_borrow<V: 'static>(

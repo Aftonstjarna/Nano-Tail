@@ -240,7 +240,8 @@ impl Root {
             .iter()
             .map(|s| {
                 let url = icon_urls.get(&s.pkg).filter(|u| !u.is_empty());
-                self.icons.get(&self.cache, Some(crate::covers::Fetch::Icon), url.map(String::as_str), |r: &mut Root| &mut r.icons, cx)
+                let dir = self.registry.read(cx).data_dir().to_path_buf();
+                self.icons.get(&self.cache, Some(crate::covers::Fetch::Icon(dir.clone())), url.map(String::as_str), |r: &mut Root| &mut r.icons, cx)
             })
             .collect();
         let nav = |tab: Tab, jp: &'static str, en: &'static str, cx: &mut Context<Self>| {

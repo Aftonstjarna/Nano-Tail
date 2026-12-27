@@ -433,7 +433,8 @@ impl Catalog {
 
     fn icon(&mut self, e: &Ext, size: f32, cx: &mut Context<Self>) -> AnyElement {
         let url = Some(e.icon_url.as_str()).filter(|u| !u.is_empty());
-        let image = self.icons.get(&self.cache, Some(Fetch::Icon), url, |c: &mut Catalog| &mut c.icons, cx);
+        let dir = self.registry.read(cx).data_dir().to_path_buf();
+        let image = self.icons.get(&self.cache, Some(Fetch::Icon(dir)), url, |c: &mut Catalog| &mut c.icons, cx);
         div()
             .size(u(size))
             .flex_none()
