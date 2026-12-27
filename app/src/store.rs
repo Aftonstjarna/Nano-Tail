@@ -148,7 +148,7 @@ pub struct PageBookmark {
 }
 
 impl PageBookmark {
-    fn same_page(&self, other: &PageBookmark) -> bool {
+    pub(crate) fn same_page(&self, other: &PageBookmark) -> bool {
         self.chapter_url == other.chapter_url && self.page == other.page
     }
 }
@@ -458,12 +458,9 @@ impl Series {
     }
 
     /// Saves the page, or removes it if it was saved. True when it was added.
+    /// The same page always removes, wherever it's reading at.
     pub fn toggle_page_bookmark(&mut self, mark: PageBookmark) -> bool {
         match self.page_bookmarks.iter().position(|b| b.same_page(&mark)) {
-            Some(i) if (self.page_bookmarks[i].top - mark.top).abs() > 0.5 => {
-                self.page_bookmarks[i] = mark;
-                true
-            }
             Some(i) => {
                 self.page_bookmarks.remove(i);
                 false
@@ -473,6 +470,11 @@ impl Series {
                 true
             }
         }
+    }
+
+    /// The bookmark on this exact page, if there is one.
+    pub fn page_bookmark(&self, chapter_url: &str, page: usize) -> Option<&PageBookmark> {
+        self.page_bookmarks.iter().find(|b| b.chapter_url == chapter_url && b.page == page)
     }
 
     pub fn toggle_bookmark(&mut self, url: &str) {
@@ -544,7 +546,8 @@ fn moved_chapters(s: &Series, new: &[Value]) -> HashMap<String, String> {
     .collect()
 }
 
-fn move_chapters(s: &mut Series, new: &[Value]) {
+/// Remaps what a rename moved, so the caller can move the files that follow it.
+fn move_chapters(s: &mut Series, new: &[Value]) -> HashMap<String, String> {
     let moved = moved_chapters(s, new);
     for (from, to) in &moved {
         if let Some(read) = s.marks.remove(from) {
@@ -576,6 +579,7 @@ fn move_chapters(s: &mut Series, new: &[Value]) {
             }
         }
     }
+    moved
 }
 
 /// Merges a second record of the same series.
@@ -623,7 +627,7 @@ fn follow_rename(series: &mut [Series], source: &str, url: &str, site: Option<&s
         }
         return false;
     };
-    move_chapters(&mut series[ix], chapters);
+    let moved = move_chapters(&mut series[ix], chapters);
     series[ix].manga["siteUrl"] = site.into();
     let other = series.iter().position(|s| s.source == source && s.url() == site && (s.in_library || s.progress.is_some()));
     if let Some(other) = other.filter(|&o| same_chapters(&series[o].chapters, chapters)) {
@@ -640,6 +644,8 @@ fn follow_rename(series: &mut [Series], source: &str, url: &str, site: Option<&s
         }
         join(&mut series[ix], &copy, chapters);
     }
+    // The pages' thumbnails follow their chapters to the new addresses
+    crate::thumbs::remap(&series[ix].source, &moved, &series[ix].page_bookmarks);
     true
 }
 
@@ -1229,6 +1235,14 @@ impl Store {
             data.series.retain(Series::retained);
             let referenced: std::collections::HashSet<String> = data.series.iter().filter_map(|s| s.custom_cover.clone()).collect();
             crate::covers::prune_custom_covers(&referenced);
+        }
+        if loaded {
+            let keep: Vec<PathBuf> = data
+                .series
+                .iter()
+                .flat_map(|s| s.page_bookmarks.iter().filter_map(|b| crate::thumbs::path(&s.source, &b.chapter_url, b.page)))
+                .collect();
+            std::thread::spawn(move || crate::thumbs::prune(&keep));
         }
         Store {
             history_undo_gen: 0,
@@ -2278,6 +2292,19 @@ mod tests {
         new.mark(&["title/x1-new/50-chapter-5".into()], true);
         new.set_progress(Progress { chapter_url: "title/x1-new/50-chapter-5".into(), chapter_name: "".into(), page: 8, pages: 9, at: 20 });
         vec![old, new]
+    }
+
+    #[test]
+    fn a_page_bookmark_toggles_by_page_wherever_it_reads() {
+        let mut s = Series::new("1".into(), "Comix".into(), json!({ "url": "/x" }));
+        let mark = |top| PageBookmark { chapter_url: "/c1".into(), chapter_name: "Ch.1".into(), page: 2, at: 1, top };
+        assert!(s.toggle_page_bookmark(mark(0.)), "an unbookmarked page is added");
+        // The same page elsewhere on the screen still means remove
+        assert!(!s.toggle_page_bookmark(mark(4.)));
+        assert!(s.page_bookmarks.is_empty());
+        assert!(s.toggle_page_bookmark(mark(4.)));
+        assert_eq!(s.page_bookmark("/c1", 2).map(|b| b.top), Some(4.), "the mark moved with the re-add");
+        assert_eq!(s.page_bookmark("/c1", 3), None, "another page is another bookmark");
     }
 
     #[test]

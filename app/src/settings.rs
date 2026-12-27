@@ -817,7 +817,7 @@ impl Render for Settings {
         let fixed = |value: &str, label: &str| (value.to_string(), label.to_string());
         let start_chips: Vec<_> = std::iter::once(fixed("", "Library"))
             .chain(cat_list.iter().filter(|c| !data.hides_category(c.id)).map(|c| (c.id.to_string(), c.name.clone())))
-            .chain([fixed("updates", "Updates"), fixed("history", "History")])
+            .chain([fixed("updates", "Updates"), fixed("history", "History"), fixed("bookmarks", "Bookmarks")])
             .enumerate()
             .map(|(i, (value, label))| {
                 let (on, store) = (start_on == value, self.store.clone());

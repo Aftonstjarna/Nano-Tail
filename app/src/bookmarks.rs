@@ -13,7 +13,7 @@ use crate::theme::rgb;
 use crate::{ACCENT, ACCENT_TEXT, FAINT, HOVER, LINE, MUTED, RULE, SURFACE, heading, u};
 use gpui::{
     AnyElement, AppContext, Bounds, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Render, RenderImage, Stateful, StatefulInteractiveElement, Styled, Subscription,
+    MouseDownEvent, ParentElement, Pixels, Render, RenderImage, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription,
     UniformListScrollHandle, Window, canvas, div, prelude::FluentBuilder, px, uniform_list,
 };
 use serde_json::Value;
@@ -21,6 +21,7 @@ use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 const PAD: f32 = 40.;
 const GAP: f32 = 20.;
@@ -78,7 +79,10 @@ pub struct Bookmarks {
     covers: Covers,
     /// What's shown, after the filters and in the chosen order
     rows: Vec<Row>,
+    /// Every visible bookmark, before the text and series filters
     total: usize,
+    /// The ones the NSFW setting hides
+    hidden: usize,
     /// Every bookmarked series, its title and how many pages it has
     series: Vec<(Key, String, usize)>,
     picked: Option<Key>,
@@ -94,6 +98,10 @@ pub struct Bookmarks {
     view: Segmented,
     card_w: f32,
     stale: bool,
+    /// A short-lived message under the toolbar
+    notice: Option<SharedString>,
+    /// When the rows were last built, so dates and Recent refresh
+    built_at: i64,
     _sub: Subscription,
 }
 
@@ -180,6 +188,7 @@ impl Bookmarks {
             covers: Covers::default(),
             rows: vec![],
             total: 0,
+            hidden: 0,
             series: vec![],
             picked: None,
             recent: false,
@@ -194,12 +203,15 @@ impl Bookmarks {
             view: Segmented::icons(&["Grid", "List"], &["icons/grid.svg", "icons/rows.svg"], 0),
             card_w: MIN_CARD,
             stale: true,
+            notice: None,
+            built_at: 0,
             _sub: sub,
         }
     }
 
     fn build(&mut self, cx: &mut Context<Self>) {
         let store = self.store.read(cx);
+        let raw: usize = store.all_series().iter().map(|s| s.page_bookmarks.len()).sum();
         let mut rows: Vec<Row> = store
             .all_series()
             .iter()
@@ -216,6 +228,8 @@ impl Bookmarks {
             })
             .collect();
         self.total = rows.len();
+        // The NSFW setting can hide the rest
+        self.hidden = raw.saturating_sub(self.total);
         self.series.clear();
         for r in &rows {
             let key = r.key();
@@ -244,6 +258,7 @@ impl Bookmarks {
         }
         self.rows = rows;
         self.stale = false;
+        self.built_at = now_ms();
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
@@ -259,7 +274,8 @@ impl Bookmarks {
 
     fn open(&mut self, i: usize, cx: &mut Context<Self>) {
         let r = &self.rows[i];
-        let Some(source) = self.registry.read(cx).source(&r.source) else { return };
+        // A removed extension still opens what it can, like the series' own page does
+        let source = self.registry.read(cx).source_or_saved(&r.source, &r.source_name);
         let Some(s) = self.store.read(cx).get(&r.source, r.manga["url"].as_str().unwrap_or_default()) else { return };
         let find = |list: &[Value]| list.iter().position(|c| c["url"] == r.mark.chapter_url.as_str());
         // The chapter may be one the scanlator filter hides
@@ -268,11 +284,28 @@ impl Bookmarks {
             Some(index) => (visible, index),
             None => match find(&s.chapters) {
                 Some(index) => (s.chapters.to_vec(), index),
-                None => return,
+                None => return self.note("That chapter isn't listed anymore", cx),
             },
         };
         let resume = Resume { source, manga: r.manga.clone(), chapters: Arc::new(chapters), index, page: r.mark.page };
         cx.emit(OpenBookmark { resume, top: r.mark.top });
+    }
+
+    /// A short-lived message under the toolbar.
+    fn note(&mut self, msg: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let msg = msg.into();
+        self.notice = Some(msg.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(4)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.notice.as_ref() == Some(&msg) {
+                    this.notice = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn remove(&mut self, i: usize, cx: &mut Context<Self>) {
@@ -551,6 +584,10 @@ impl Bookmarks {
 
 impl Render for Bookmarks {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Dates and the Recent window go stale while the screen sits open
+        if !self.stale && now_ms().saturating_sub(self.built_at) > 60_000 {
+            self.stale = true;
+        }
         if self.stale {
             self.build(cx);
         }
@@ -578,19 +615,28 @@ impl Render for Bookmarks {
             .child(self.series_picker(cx))
             .child(recent)
             .child(div().flex_1().min_w_0().max_w(u(340.)).child(self.search.clone()))
-            .child(div().flex_1())
-            .child(self.sort_picker(cx))
+            .child(div().ml_auto().child(self.sort_picker(cx)))
             .child(self.view.render("bookmark-view", cx.listener(|this, i: &usize, _, cx| {
                 this.view.pick(*i);
                 cx.notify();
             })));
-        let empty = if self.total == 0 { "No bookmarked pages yet. Press B while reading." } else { "No bookmarks match." };
+        let empty = if self.total == 0 {
+            if self.hidden > 0 { "All bookmarked pages are hidden by the NSFW setting." } else { "No bookmarked pages yet. Press B while reading." }
+        } else {
+            "No bookmarks match."
+        };
+        // What the text filters left out, and what NSFW hides of the total
+        let mut head = if count == self.total { format!("{} SAVED", self.total) } else { format!("{count} / {} SAVED", self.total) };
+        if self.hidden > 0 {
+            head = format!("{head} · {} hidden", self.hidden);
+        }
         div()
             .size_full()
             .flex()
             .flex_col()
-            .child(div().px(u(PAD)).pt(u(28.)).pb(u(16.)).child(heading("Bookmarked pages", format!("{} SAVED", self.total))))
+            .child(div().px(u(PAD)).pt(u(28.)).pb(u(16.)).child(heading("Bookmarked pages", head)))
             .child(toolbar)
+            .children(self.notice.clone().map(|n| div().px(u(PAD)).pt(u(4.)).text_size(u(13.)).text_color(rgb(crate::theme::BAD)).child(n)))
             .children((count == 0).then(|| div().px(u(PAD)).pt(u(20.)).text_color(rgb(MUTED)).child(empty)))
             .child(
                 div().relative().flex_1().min_h_0().child(

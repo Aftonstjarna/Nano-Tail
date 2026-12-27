@@ -571,7 +571,7 @@ pub fn drop_images(cx: &mut App, mut window: Option<&mut Window>, images: Vec<Ar
     }
 }
 
-gpui::actions!(yomi, [Quit, ShowLibrary, ShowBrowse, ShowExtensions, ShowHistory, ShowSettings, Search, ToggleSidebar, ToggleFullscreen, ZoomIn, ZoomOut, ZoomReset]);
+gpui::actions!(yomi, [Quit, ShowLibrary, ShowBrowse, ShowExtensions, ShowHistory, ShowBookmarks, ShowSettings, Search, ToggleSidebar, ToggleFullscreen, ZoomIn, ZoomOut, ZoomReset]);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -668,14 +668,16 @@ impl Root {
             _ if demo().is_some() => Tab::Browse,
             "updates" => Tab::Updates,
             "history" => Tab::History,
+            "bookmarks" => Tab::Bookmarks,
             _ => Tab::Library,
         };
-        // NANO_TAB=library|browse|extensions|history|settings|search starts on that tab (for testing).
+        // NANO_TAB=library|browse|extensions|history|bookmarks|settings|search starts on that tab (for testing).
         let tab = match std::env::var("NANO_TAB").as_deref() {
             Ok("library") => Tab::Library,
             Ok("browse") => Tab::Browse,
             Ok("extensions") => Tab::Extensions,
             Ok("history") => Tab::History,
+            Ok("bookmarks") => Tab::Bookmarks,
             Ok("settings") => Tab::Settings,
             Ok("search") => Tab::Search,
             _ => tab,
@@ -1099,6 +1101,7 @@ impl Root {
             .on_action(cx.listener(|this, _: &ShowBrowse, window, cx| this.show(Tab::Browse, window, cx)))
             .on_action(cx.listener(|this, _: &ShowExtensions, window, cx| this.show(Tab::Extensions, window, cx)))
             .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.show(Tab::History, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowBookmarks, window, cx| this.show(Tab::Bookmarks, window, cx)))
             .on_action(cx.listener(|this, _: &ShowSettings, window, cx| this.show(Tab::Settings, window, cx)))
             .on_action(cx.listener(|this, _: &Search, window, cx| this.open_palette(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
@@ -1259,6 +1262,7 @@ fn main() {
             gpui::KeyBinding::new("cmd-3", ShowExtensions, None),
             gpui::KeyBinding::new("cmd-4", ShowHistory, None),
             gpui::KeyBinding::new("cmd-5", ShowSettings, None),
+            gpui::KeyBinding::new("cmd-6", ShowBookmarks, None),
             gpui::KeyBinding::new("cmd-,", ShowSettings, None),
             gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" }, Search, None),
             gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd-\\" } else { "ctrl-\\" }, ToggleSidebar, None),
