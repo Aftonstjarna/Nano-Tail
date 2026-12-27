@@ -433,8 +433,10 @@ impl Catalog {
     }
 
     fn icon(&mut self, e: &Ext, size: f32, cx: &mut Context<Self>) -> AnyElement {
-        let url = Some(e.icon_url.as_str()).filter(|u| !u.is_empty());
-        let dir = self.registry.read(cx).data_dir().to_path_buf();
+        let registry = self.registry.read(cx);
+        let url = crate::extensions::displayed_icon(&registry.icons, &e.pkg, &e.icon_url);
+        let url = Some(url.as_str()).filter(|u| !u.is_empty());
+        let dir = registry.data_dir().to_path_buf();
         let image = self.icons.get(&self.cache, Some(Fetch::Icon(dir)), url, |c: &mut Catalog| &mut c.icons, cx);
         div()
             .size(u(size))
@@ -775,9 +777,7 @@ impl Render for Catalog {
             for r in &self.expanded {
                 if is_on(r) {
                     if !flagged(r) {
-                        let mut e = r.clone();
-                        e.icon_url = crate::extensions::displayed_icon(&registry.icons, &r.pkg, &r.icon_url);
-                        self.installed.push(e);
+                        self.installed.push(r.clone());
                     }
                 } else if matches(r) {
                     self.available.push(r.clone());
