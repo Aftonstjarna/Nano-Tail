@@ -15,6 +15,8 @@ mod fonts;
 mod glide;
 mod global;
 mod history;
+mod bookmarks;
+mod thumbs;
 mod host;
 mod images;
 mod input;
@@ -47,6 +49,7 @@ mod webviews;
 use browse::{Browse, OpenManga};
 use catalog::Catalog;
 use history::History;
+use bookmarks::{Bookmarks, OpenBookmark};
 use library::{GoBrowse, Library, Resume};
 use registry::Registry;
 use scrollbar::scrollbar;
@@ -580,6 +583,7 @@ enum Tab {
     Browse,
     Extensions,
     History,
+    Bookmarks,
     Settings,
 }
 
@@ -593,6 +597,7 @@ struct Root {
     global: Entity<global::GlobalSearch>,
     catalog: Option<Entity<Catalog>>,
     history: Option<Entity<History>>,
+    bookmarks: Option<Entity<Bookmarks>>,
     saved: Option<Entity<saved::Saved>>,
     settings: Option<Entity<settings::Settings>>,
     manga: Option<(Entity<MangaView>, Subscription)>,
@@ -708,7 +713,7 @@ impl Root {
             });
         })
         .detach();
-        let mut root = Root { cache, store, registry, tab, library, browse, global, catalog: None, history: None, saved: None, settings: None, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, ext_check: None, banner, ext_updates_dismissed: Default::default(), closing: None, panel_slide: 0, sidebar_slide: 0, pin_menu: None, side_moves: Default::default(), side_scroll: Default::default(), icons: Default::default(), focus, _subs: subs };
+        let mut root = Root { cache, store, registry, tab, library, browse, global, catalog: None, history: None, bookmarks:None, saved: None, settings: None, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, ext_check: None, banner, ext_updates_dismissed: Default::default(), closing: None, panel_slide: 0, sidebar_slide: 0, pin_menu: None, side_moves: Default::default(), side_scroll: Default::default(), icons: Default::default(), focus, _subs: subs };
         // Start the same way tabs switch, so each screen's events are heard
         root.show(tab, window, cx);
         root
@@ -775,6 +780,19 @@ impl Root {
                 self._subs.push(cx.subscribe_in(&history, window, |this, _, ev: &Resume, window, cx| this.resume(ev, window, cx)));
                 self._subs.push(cx.subscribe_in(&history, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)));
                 self.history = Some(history);
+            }
+            Tab::Bookmarks if self.bookmarks.is_none() => {
+                let (store, registry, cache) = (self.store.clone(), self.registry.clone(), self.cache.clone());
+                let bookmarks = cx.new(|cx| Bookmarks::new(store, registry, cache, cx));
+                self._subs.push(cx.subscribe_in(&bookmarks, window, |this, _, ev: &OpenBookmark, window, cx| {
+                    this.resume(&ev.resume, window, cx);
+                    if let Some((reader, _)) = &this.reader {
+                        let (page, top) = (ev.resume.page, ev.top);
+                        reader.update(cx, |r, _| r.jump_to(page, top));
+                    }
+                }));
+                self._subs.push(cx.subscribe_in(&bookmarks, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)));
+                self.bookmarks = Some(bookmarks);
             }
             Tab::Saved => {
                 if let Some(saved) = &self.saved {
@@ -1042,6 +1060,7 @@ impl Root {
             Tab::Saved => self.saved.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
             Tab::Extensions => self.catalog.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
             Tab::History => self.history.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
+            Tab::Bookmarks => self.bookmarks.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
             Tab::Settings => self.settings.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
         };
         flow::tick();
@@ -1215,6 +1234,7 @@ fn main() {
     }
     covers::set_cache_dir(data_dir.join("covers"));
     covers::set_custom_dir(data_dir.join("custom_covers"));
+    thumbs::set_dir(data_dir.join("bookmark_thumbs"));
     cache_db::open(&data_dir.join("cache.db"));
     page_cache::set_dir(data_dir.join("pages"));
     downloads::set_dir(data_dir.join("downloads"));

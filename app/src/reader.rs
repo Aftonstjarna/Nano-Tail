@@ -3,7 +3,7 @@
 
 use crate::images::{self, ImageCache, Picture, picture_size};
 use crate::page_cache;
-use crate::store::{Progress, Store, now_ms};
+use crate::store::{PageBookmark, Progress, Store, now_ms};
 use crate::{BG, BODY, HOVER, LINE, MUTED, SURFACE, Source, TEXT, drop_images, pill};
 use crate::theme::rgb;
 use gpui::{
@@ -199,6 +199,8 @@ pub struct Reader {
     next_loading: bool,
     next_failed: Option<SharedString>,
     next_empty: bool,
+    /// A bookmark's page and spot, until the strip can scroll there
+    jump: Option<(usize, f32)>,
 }
 
 impl EventEmitter<ReaderEvent> for Reader {}
@@ -250,6 +252,7 @@ impl Reader {
             next_loading: false,
             next_failed: None,
             next_empty: false,
+            jump: None,
             strip: ListState::new(0, ListAlignment::Top, px(1500.)),
             track: Track::default(),
             sizes: HashMap::new(),
@@ -366,6 +369,7 @@ impl Reader {
     /// Cmd or Ctrl with the wheel zooms, and otherwise the wheel moves around a zoomed page
     fn on_wheel(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
         let delta = ev.delta.pixel_delta(px(WHEEL_STEP));
+        self.jump = None;
         if ev.modifiers.secondary(cx) {
             cx.stop_propagation();
             self.set_zoom(self.zoom * (f32::from(delta.y) / 600.).exp(), cx);
@@ -385,6 +389,7 @@ impl Reader {
     }
 
     fn glide_by(&mut self, dy: f32, cx: &mut Context<Self>) {
+        self.jump = None;
         if self.glide == 0. {
             self.glide_at = Instant::now();
         }
@@ -470,6 +475,7 @@ impl Reader {
         self.strip.reset(0);
         self.track = Track::default();
         self.sizes.clear();
+        self.jump = None;
         self.status = "Loading chapter…".into();
         cx.notify();
         let generation = self.generation;
@@ -524,6 +530,114 @@ impl Reader {
             });
         })
         .detach();
+    }
+
+    pub fn jump_to(&mut self, page: usize, top: f32) {
+        self.jump = Some((page, top));
+    }
+
+    fn apply_jump(&mut self, window: &mut Window) {
+        let Some((page, top)) = self.jump else { return };
+        if self.mode != Mode::Vertical {
+            self.jump = None;
+            return;
+        }
+        if self.pages.is_empty() {
+            return;
+        }
+        if page >= self.pages.len() {
+            self.jump = None;
+            return;
+        }
+        if self.strip.logical_scroll_top().item_ix != page {
+            self.strip.scroll_to(ListOffset { item_ix: page, offset_in_item: px(0.) });
+        }
+        if !self.sizes.contains_key(&self.key(page)) {
+            return;
+        }
+        let col = self.column_width() * self.zoom;
+        let tall = self.ratio(page) * col;
+        if self.strip.bounds_for_item(page).is_some_and(|b| f32::from(b.size.height) >= tall * 0.98) {
+            self.strip.scroll_to(ListOffset { item_ix: page, offset_in_item: px(top * col) });
+            self.jump = None;
+        }
+        window.request_animation_frame();
+    }
+
+    /// A short message in the corner.
+    fn flash(&mut self, msg: SharedString, cx: &mut Context<Self>) {
+        self.notice = Some(msg.clone());
+        self.show_chrome(Duration::from_secs(2), cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.notice.as_ref() == Some(&msg) {
+                    this.notice = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// An explicit save, so it works in Incognito too. It never adds to History.
+    fn toggle_page_bookmark(&mut self, cx: &mut Context<Self>) {
+        if self.page >= self.pages.len() {
+            return;
+        }
+        let seg = self.segment(self.page);
+        let chapter = &self.chapters[seg.chapter];
+        let at = self.strip.logical_scroll_top();
+        let width = self.column_width() * self.zoom;
+        let divider = if seg.start > 0 && self.page == seg.start { f32::from(crate::u(96.) + crate::scrollbar::line(14.)) } else { 0. };
+        let top = if self.mode == Mode::Vertical && at.item_ix == self.page && width > 0. {
+            (f32::from(at.offset_in_item) - divider).max(0.) / width
+        } else {
+            0.
+        };
+        let mark = PageBookmark {
+            chapter_url: chapter["url"].as_str().unwrap_or_default().to_string(),
+            chapter_name: chapter["name"].as_str().unwrap_or("Chapter").to_string(),
+            page: self.page.saturating_sub(seg.start),
+            at: now_ms(),
+            top,
+        };
+        if mark.chapter_url.is_empty() {
+            self.flash("Can't bookmark this page".into(), cx);
+            return;
+        }
+        let thumb = crate::thumbs::path(&self.source.id, &mark.chapter_url, mark.page);
+        let number = mark.page + 1;
+        let (source, manga, chapters) = (self.source.clone(), self.manga.clone(), self.chapters.clone());
+        let added = self.store.update(cx, |store, cx| {
+            store.update(&source.id, &source.name, &manga, cx, |s| {
+                if s.chapters.is_empty() {
+                    s.chapters = chapters;
+                }
+                s.toggle_page_bookmark(mark)
+            })
+        });
+        if let Some(path) = thumb {
+        let key = format!("thumb:{}", path.display());
+        if let Some(old) = self.cache.update(cx, |c, _| c.remove(&key)) {
+            drop_images(cx, None, old.to_vec());
+        }
+        if added {
+            if let Some(picture) = self.cache.update(cx, |c, _| c.get(&self.key(self.page))) {
+                cx.background_executor()
+                    .spawn(async move {
+                        if let Err(e) = crate::thumbs::save(&path, picture, top) {
+                            eprintln!("bookmark thumbnail: {e}");
+                        }
+                    })
+                    .detach();
+            }
+        } else {
+            crate::thumbs::remove(&path);
+        }
+    }
+        let text = if added { format!("付箋 Page {number} bookmarked") } else { format!("Removed bookmark from page {number}") };
+        self.flash(text.into(), cx);
     }
 
     fn save_screenshot(&mut self, cx: &mut Context<Self>) {
@@ -1249,6 +1363,7 @@ impl Reader {
         };
         let i = seg.start + scrub_index(t, n);
         self.scrub_at = t.clamp(0., 1.);
+        self.jump = None;
         match self.mode {
             Mode::Paged if i == self.page => return,
             Mode::Paged => {
@@ -1471,7 +1586,7 @@ impl Reader {
             Mode::Paged => &[("Turn the page", "← →")],
             Mode::Vertical => &[("Scroll", "↑ ↓"), ("Change chapter", "← →")],
         };
-        let rest = [("Zoom", "+ −"), ("Reset zoom", "0"), ("Full screen", "F"), ("Open in browser", "B"), ("Save page", "S"), ("Close", "esc")];
+        let rest = [("Zoom", "+ −"), ("Reset zoom", "0"), ("Full screen", "F"), ("Bookmark page", "B"), ("Open in browser", "W"), ("Save page", "S"), ("Close", "esc")];
         panel("keys-menu")
             .absolute()
             .right(crate::u(28.))
@@ -1556,7 +1671,8 @@ impl Reader {
             (_, "v") => self.toggle_mode(window, cx),
             (_, "g") if self.mode == Mode::Vertical || self.double_page => self.cycle_page_gap(cx),
             (_, "f") => window.toggle_fullscreen(),
-            (_, "b") => self.open_in_browser(cx),
+            (_, "b") if !ev.is_held => self.toggle_page_bookmark(cx),
+            (_, "w") => self.open_in_browser(cx),
             (_, "s" | "S") if !ev.is_held => self.save_screenshot(cx),
             (Mode::Paged, "d") => self.set_double_page(!self.double_page, window, cx),
             (Mode::Paged, "o") if self.double_page => self.toggle_shift(window, cx),
@@ -2028,6 +2144,7 @@ impl Render for Reader {
         if self.mode == Mode::Vertical {
             self.pan.x = clamp_pan(self.pan.x, self.column_width() * self.zoom, f32::from(self.viewport.width));
         }
+        self.apply_jump(window);
 
         // In vertical mode the reading position is the page at the top.
         if self.mode == Mode::Vertical && len > 0 {

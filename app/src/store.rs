@@ -59,6 +59,9 @@ pub struct Series {
     /// Bookmarked chapters, by url.
     #[serde(default)]
     pub bookmarks: std::collections::BTreeSet<String>,
+    /// Bookmarked pages, apart from the chapter bookmarks above.
+    #[serde(default)]
+    pub page_bookmarks: Vec<PageBookmark>,
     /// The categories it's in, by their `order`, as Mihon's backup does.
     #[serde(default)]
     pub categories: Vec<i64>,
@@ -133,6 +136,23 @@ pub(crate) fn category_order_from_id(categories: &[Category], id: i64) -> Option
     categories.iter().find(|c| c.id == id).map(|c| c.order)
 }
 
+/// A single page the reader saved. `page` counts from 0 inside its chapter.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct PageBookmark {
+    pub chapter_url: String,
+    pub chapter_name: String,
+    pub page: usize,
+    pub at: i64,
+    #[serde(default)]
+    pub top: f32,
+}
+
+impl PageBookmark {
+    fn same_page(&self, other: &PageBookmark) -> bool {
+        self.chapter_url == other.chapter_url && self.page == other.page
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct Progress {
     pub chapter_url: String,
@@ -174,6 +194,7 @@ impl Series {
             sync1: None,
             marks: Default::default(),
             bookmarks: Default::default(),
+            page_bookmarks: vec![],
             categories: vec![],
             tracks: vec![],
             independent_chapters: true,
@@ -191,6 +212,7 @@ impl Series {
             || self.progress.is_some()
             || !self.marks.is_empty()
             || !self.bookmarks.is_empty()
+            || !self.page_bookmarks.is_empty()
     }
 
     /// In the library, read, or with an unsynced change.
@@ -435,6 +457,24 @@ impl Series {
         }
     }
 
+    /// Saves the page, or removes it if it was saved. True when it was added.
+    pub fn toggle_page_bookmark(&mut self, mark: PageBookmark) -> bool {
+        match self.page_bookmarks.iter().position(|b| b.same_page(&mark)) {
+            Some(i) if (self.page_bookmarks[i].top - mark.top).abs() > 0.5 => {
+                self.page_bookmarks[i] = mark;
+                true
+            }
+            Some(i) => {
+                self.page_bookmarks.remove(i);
+                false
+            }
+            None => {
+                self.page_bookmarks.push(mark);
+                true
+            }
+        }
+    }
+
     pub fn toggle_bookmark(&mut self, url: &str) {
         if !self.bookmarks.remove(url) {
             self.bookmarks.insert(url.to_string());
@@ -494,7 +534,7 @@ fn moved_chapters(s: &Series, new: &[Value]) -> HashMap<String, String> {
         }
     }
     let saved: HashMap<&str, &Value> = s.chapters.iter().map(|c| (chapter_url(c), c)).collect();
-    let used = s.marks.keys().chain(&s.bookmarks).chain(s.chapter_progress.keys()).chain(s.progress.as_ref().map(|p| &p.chapter_url));
+    let used = s.marks.keys().chain(&s.bookmarks).chain(s.page_bookmarks.iter().map(|b| &b.chapter_url)).chain(s.chapter_progress.keys()).chain(s.progress.as_ref().map(|p| &p.chapter_url));
     let gone = saved.keys().copied().chain(used.map(String::as_str)).filter(|u| !u.is_empty() && !listed.contains(u));
     gone.filter_map(|u| {
         let by_tail = tails.get(tail(u)).filter(|l| l.len() == 1).map(|l| l[0]);
@@ -517,6 +557,13 @@ fn move_chapters(s: &mut Series, new: &[Value]) {
             s.chapter_progress.entry(to.clone()).or_insert(p);
         }
     }
+    for b in &mut s.page_bookmarks {
+        if let Some(to) = moved.get(&b.chapter_url) {
+            b.chapter_url = to.clone();
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    s.page_bookmarks.retain(|b| seen.insert((b.chapter_url.clone(), b.page)));
     if let Some(p) = &mut s.progress
         && let Some(to) = moved.get(&p.chapter_url)
     {
@@ -539,6 +586,11 @@ fn join(s: &mut Series, other: &Series, new: &[Value]) {
         s.marks.entry(url).and_modify(|r| *r |= read).or_insert(read);
     }
     s.bookmarks.extend(other.bookmarks);
+    for b in other.page_bookmarks {
+        if !s.page_bookmarks.iter().any(|mine| mine.same_page(&b)) {
+            s.page_bookmarks.push(b);
+        }
+    }
     for (url, p) in other.chapter_progress {
         s.chapter_progress.entry(url).or_insert(p);
     }
@@ -581,6 +633,7 @@ fn follow_rename(series: &mut [Series], source: &str, url: &str, site: Option<&s
         // A synced one stays until the removal syncs
         gone.in_library = false;
         gone.clear_progress();
+        gone.page_bookmarks.clear();
         if gone.sync.is_none() && gone.sync1.is_none() {
             gone.marks.clear();
             gone.bookmarks.clear();
@@ -870,6 +923,7 @@ pub enum Area {
     Downloaded,
     Sources,
     Extensions,
+    Bookmarks,
 }
 
 /// One switch per place NSFW can show up.
@@ -886,6 +940,7 @@ pub struct Nsfw {
     pub downloaded: bool,
     pub sources: bool,
     pub extensions: bool,
+    pub bookmarks: bool,
 }
 
 impl Default for Nsfw {
@@ -899,6 +954,7 @@ impl Default for Nsfw {
             downloaded: false,
             sources: false,
             extensions: false,
+            bookmarks: false,
         }
     }
 }
@@ -913,6 +969,7 @@ impl Nsfw {
             Area::Downloaded => self.downloaded,
             Area::Sources => self.sources,
             Area::Extensions => self.extensions,
+            Area::Bookmarks => self.bookmarks,
         }
     }
 }
