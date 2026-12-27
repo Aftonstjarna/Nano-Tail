@@ -501,6 +501,15 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn game_mode_is_known_by_what_gamescope_sets() {
+        let with = |set: &'static [(&str, &str)]| super::in_game_mode(|key| set.iter().find(|(k, _)| *k == key).map(|(_, v)| v.to_string()));
+        assert!(with(&[("XDG_CURRENT_DESKTOP", "gamescope")]));
+        assert!(with(&[("GAMESCOPE_WAYLAND_DISPLAY", "gamescope-0")]));
+        assert!(!with(&[("XDG_CURRENT_DESKTOP", "KDE")]));
+        assert!(!with(&[]));
+    }
+
+    #[test]
     fn errors_read_like_sentences() {
         assert_eq!(super::readable("eu.kanade.tachiyomi.network.HttpException: HTTP error 503\n\tat x"), "HTTP error 503");
         assert!(super::readable("eu.kanade.tachiyomi.network.HttpException: HTTP error 429").starts_with("The site is limiting"));
@@ -910,7 +919,7 @@ impl Root {
         if panel.is_none() {
             PANEL.store(0f32.to_bits(), Ordering::Relaxed);
         }
-        let sidebar = self.sidebar(cx).into_any_element();
+        let sidebar = self.sidebar(window, cx).into_any_element();
         let room = px(content_width(window));
         flow::set_room(room);
         root.track_focus(&self.focus)
@@ -995,6 +1004,21 @@ fn webkit_flags() {
     }
 }
 
+/// Steam's Game mode, by what gamescope sets for the apps in it
+#[cfg(any(target_os = "linux", test))]
+fn in_game_mode(var: impl Fn(&str) -> Option<String>) -> bool {
+    var("GAMESCOPE_WAYLAND_DISPLAY").is_some() || var("XDG_CURRENT_DESKTOP").is_some_and(|d| d.contains("gamescope"))
+}
+
+/// Game mode gives no scale, and GPUI guesses one twice too big
+#[cfg(target_os = "linux")]
+fn game_mode_scale() {
+    let var = |key: &str| std::env::var(key).ok();
+    if in_game_mode(var) && var("GPUI_X11_SCALE_FACTOR").is_none() {
+        unsafe { std::env::set_var("GPUI_X11_SCALE_FACTOR", "1") };
+    }
+}
+
 fn ask_to_update() {
     gpui_platform::application().with_assets(Assets).run(|cx: &mut App| {
         load_fonts(cx);
@@ -1025,7 +1049,10 @@ fn ask_to_update() {
 
 fn main() {
     #[cfg(target_os = "linux")]
-    webkit_flags();
+    {
+        webkit_flags();
+        game_mode_scale();
+    }
     portable::check();
     let data_dir = data_dir();
     std::fs::create_dir_all(&data_dir).expect("create data dir");
