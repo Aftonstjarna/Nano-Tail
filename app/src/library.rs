@@ -791,7 +791,8 @@ impl Library {
                 Some(ext.icon_url.clone()).filter(|u| !u.is_empty())
             })
         };
-        self.covers.get(&self.cache, Some(Fetch::Icon), url.as_deref(), |l: &mut Library| &mut l.covers, cx)
+        let dir = self.registry.read(cx).data_dir().to_path_buf();
+        self.covers.get(&self.cache, Some(Fetch::Icon(dir)), url.as_deref(), |l: &mut Library| &mut l.covers, cx)
     }
 
     fn item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {

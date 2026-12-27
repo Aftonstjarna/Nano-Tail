@@ -70,15 +70,19 @@ impl Registry {
                 .background_executor()
                 .spawn(async move {
                     extensions::sweep(&dir);
-                    extensions::installed(&dir)
+                    // shortcut: orphans from this session are swept at startup, so sweeps never race with installs.
+                    let prepared: Vec<_> = extensions::installed(&dir)
                         .into_iter()
                         .map(|(pkg, jar)| {
+                            extensions::migrate_icon(&jar, &dir);
                             let key = extensions::key_for(&jar);
                             let version = extensions::version_of(&jar);
-                            let icon = extensions::icon_for(&jar);
+                            let icon = extensions::icon_for(&jar, &dir);
                             (pkg, jar, key, version, icon)
                         })
-                        .collect()
+                        .collect();
+                    extensions::sweep_icons(&dir);
+                    prepared
                 })
                 .await;
             let loaded = futures::future::join_all(prepared.into_iter().map(|(pkg, jar, key, version, icon)| {
@@ -106,6 +110,10 @@ impl Registry {
         })
         .detach();
         this
+    }
+
+    pub fn data_dir(&self) -> &std::path::Path {
+        &self.data_dir
     }
 
     pub fn source(&self, id: &str) -> Option<Source> {
@@ -251,9 +259,9 @@ impl Registry {
         })
     }
 
-    pub fn install_local(&mut self, local: extensions::Local, icon: String, cx: &mut Context<Self>) {
+    pub fn install_local(&mut self, local: extensions::Local, icon: Option<std::path::PathBuf>, cx: &mut Context<Self>) {
         let pkg = local.pkg.clone();
-        self.run_install(pkg, move |dir| extensions::install_local(&local, &icon, dir), |_, _| {}, cx);
+        self.run_install(pkg, move |dir| extensions::install_local(&local, icon.as_deref(), dir), |_, _| {}, cx);
     }
 
     fn run_install(
@@ -269,7 +277,8 @@ impl Registry {
         cx.notify();
         let (host, dir) = (self.host.clone(), self.data_dir.clone());
         cx.spawn(async move |this, cx| {
-            let jar = cx.background_executor().spawn(async move { job(&dir) }).await;
+            let job_dir = dir.clone();
+            let jar = cx.background_executor().spawn(async move { job(&job_dir) }).await;
             match jar {
                 Ok(jar) => {
                     let was_installed = this
@@ -278,7 +287,7 @@ impl Registry {
                             r.installed.contains(&pkg)
                         })
                         .unwrap_or(false);
-                    load(&this, &host, cx, pkg.clone(), jar).await;
+                    load(&this, &host, cx, pkg.clone(), jar, dir).await;
                     if was_installed {
                         let _ = this.update(cx, |r, _| {
                             if let Some(e) = r.errors.get(&pkg).cloned() {
@@ -388,10 +397,10 @@ fn apply_loaded(r: &mut Registry, pkg: String, version: String, key: String, ico
     }
 }
 
-async fn load(this: &WeakEntity<Registry>, host: &Arc<Host>, cx: &mut AsyncApp, pkg: String, jar: PathBuf) {
+async fn load(this: &WeakEntity<Registry>, host: &Arc<Host>, cx: &mut AsyncApp, pkg: String, jar: PathBuf, dir: PathBuf) {
     let key = extensions::key_for(&jar);
     let version = extensions::version_of(&jar);
-    let icon = extensions::icon_for(&jar);
+    let icon = extensions::icon_for(&jar, &dir);
     let result = call(host, cx, "load", json!({ "jar": jar, "signingKey": key })).await;
     let _ = this.update(cx, |r, cx| {
         apply_loaded(r, pkg, version, key, icon, result);

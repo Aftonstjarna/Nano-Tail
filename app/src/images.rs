@@ -140,6 +140,26 @@ pub fn size(bytes: &[u8]) -> Option<(u32, u32)> {
     image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()
 }
 
+/// Rejects images that expand past a small decode budget.
+pub fn valid(bytes: &[u8]) -> Result<(), String> {
+    // AVIF decoding has no dimension or allocation limit, so it isn't allowed for icons.
+    if image::guess_format(bytes).is_ok_and(|f| f == image::ImageFormat::Avif) {
+        return Err("AVIF icons are not supported".into());
+    }
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(32 * 1024 * 1024);
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| format!("not an image ({e})"))?;
+    reader.limits(limits);
+    reader.decode().map(|_| ()).map_err(|e| match e {
+        image::ImageError::Limits(_) => "image exceeds the decode budget".into(),
+        e => format!("not an image ({e})"),
+    })
+}
+
 /// The image crate has no AVIF decoder, so those go through rav1d.
 fn open(bytes: &[u8]) -> Result<DynamicImage, String> {
     if image::guess_format(bytes).is_ok_and(|f| f == image::ImageFormat::Avif) {
@@ -244,6 +264,13 @@ fn to_render(img: DynamicImage) -> Arc<RenderImage> {
     }
     Arc::new(RenderImage::new(vec![image::Frame::new(rgba)]))
 }
+
+/// A PNG header claiming 30000 by 30000 pixels, for decode-limit tests.
+#[cfg(test)]
+pub const HUGE_PNG: [u8; 33] = [
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00,
+    0x75, 0x30, 0x00, 0x00, 0x75, 0x30, 0x08, 0x06, 0x00, 0x00, 0x00, 0x66, 0x27, 0xf8, 0xba,
+];
 
 #[cfg(test)]
 mod tests {
@@ -359,5 +386,15 @@ mod tests {
         assert!(matches!(tall_slot(None).now_or_never(), Some(None)));
         drop(first);
         assert!(tall_slot(tall).now_or_never().flatten().is_some());
+    }
+
+    #[test]
+    fn valid_rejects_images_that_expand_past_the_budget() {
+        assert!(valid(b"not an image").is_err());
+        assert!(valid(include_bytes!("../testdata/red.avif")).is_err(), "AVIF has no decode limit");
+        let mut small = HUGE_PNG;
+        small[16..24].copy_from_slice(&[0, 0, 0, 8, 0, 0, 0, 8]);
+        assert!(valid(&small).is_err(), "a header with no data isn't an image");
+        assert!(valid(&HUGE_PNG).unwrap_err().contains("decode budget"), "a huge image stops before it allocates");
     }
 }
