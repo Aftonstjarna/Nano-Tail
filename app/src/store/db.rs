@@ -612,6 +612,8 @@ fn settings(d: &Data) -> Settings {
             ("doh_bootstrap", text(&p.doh_bootstrap)),
             ("solver_enabled", flag(p.solver_enabled)),
             ("solver_timeout_secs", int(p.solver_timeout_secs as i64)),
+            ("torrserver_enabled", flag(p.torrserver_enabled)),
+            ("torrserver_port", int(p.torrserver_port as i64)),
             ("content_filter", text(content_filter_name(p.content_filter))),
             ("content_filter_installed", flag(p.content_filter_installed)),
             ("zoom_start", text(zoom_start_name(p.zoom_start))),
@@ -1036,6 +1038,8 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.doh_bootstrap = txt("doh_bootstrap", &p.doh_bootstrap);
     p.solver_enabled = on("solver_enabled", true);
     p.solver_timeout_secs = num("solver_timeout_secs", 60).clamp(15, 300) as u32;
+    p.torrserver_enabled = on("torrserver_enabled", true);
+    p.torrserver_port = num("torrserver_port", crate::torrserver::DEFAULT_PORT as i64).clamp(1024, 65535) as u16;
     p.content_filter = content_filter_from(&txt("content_filter", "mixed"));
     p.content_filter_installed = on("content_filter_installed", p.content_filter_installed);
     p.zoom_start = zoom_start_from(&txt("zoom_start", "automatic"));
@@ -1893,6 +1897,8 @@ mod tests {
                 doh_bootstrap: "1.1.1.1, 8.8.8.8".into(),
                 solver_enabled: false,
                 solver_timeout_secs: 90,
+                torrserver_enabled: false,
+                torrserver_port: 8091,
                 content_filter: crate::store::ContentFilter::Safe,
                 content_filter_installed: true,
                 zoom_start: crate::store::ZoomStartPosition::Center,
@@ -2210,6 +2216,8 @@ mod tests {
         expected.prefs.doh_bootstrap.clear();
         expected.prefs.solver_enabled = true;
         expected.prefs.solver_timeout_secs = 60;
+        expected.prefs.torrserver_enabled = true;
+        expected.prefs.torrserver_port = crate::torrserver::DEFAULT_PORT;
         expected.prefs.content_filter = crate::store::ContentFilter::Mixed;
         expected.prefs.content_filter_installed = false;
         expected.prefs.zoom_start = crate::store::ZoomStartPosition::Automatic;

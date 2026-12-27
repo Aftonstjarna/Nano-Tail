@@ -47,6 +47,12 @@ pub struct Settings {
     solver: Entity<TextInput>,
     solver_status: String,
     solver_testing: bool,
+    torrserver_port: Entity<TextInput>,
+    torrserver_status: String,
+    torrserver_busy: bool,
+    torrserver_running: bool,
+    torrserver_managed: bool,
+    torrserver_installed: bool,
     user_agent: Entity<TextInput>,
     doh_url: Entity<TextInput>,
     doh_bootstrap: Entity<TextInput>,
@@ -119,7 +125,7 @@ impl Settings {
             this.store.update(cx, |s, cx| s.set_solver_url(&url, cx));
         })
         .detach();
-        let (ua_text, doh_url_text, doh_boot_text, export_dir_text, init_app_theme, init_custom_theme) = {
+        let (ua_text, doh_url_text, doh_boot_text, export_dir_text, init_app_theme, init_custom_theme, init_ts_port) = {
             let p = store.read(cx).prefs();
             (
                 p.custom_user_agent.clone(),
@@ -128,8 +134,23 @@ impl Settings {
                 p.export_dir.clone(),
                 p.app_theme.clone(),
                 p.custom_theme.clone(),
+                p.torrserver_port,
             )
         };
+        let torrserver_port = plain("8090", &init_ts_port.to_string(), cx);
+        cx.observe(&torrserver_port, |this, input, cx| {
+            if input.read(cx).is_composing() {
+                return;
+            }
+            if let Ok(port) = input.read(cx).text.trim().parse::<u16>()
+                && (1024..=65535).contains(&port)
+                && this.store.read(cx).prefs().torrserver_port != port
+            {
+                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.torrserver_port = port));
+                crate::torrserver::set_port(port);
+            }
+        })
+        .detach();
         let user_agent = plain("Default (Chrome desktop)", &ua_text, cx);
         let doh_url = plain("https://dns.example/dns-query", &doh_url_text, cx);
         let doh_bootstrap = plain("Bootstrap IPs, e.g. 1.1.1.1, 1.0.0.1", &doh_boot_text, cx);
@@ -203,7 +224,7 @@ impl Settings {
             })
             .detach();
         }
-        Settings {
+        let mut s = Settings {
             store,
             host,
             tab: SettingsTab::Appearance,
@@ -216,6 +237,12 @@ impl Settings {
             solver,
             solver_status: String::new(),
             solver_testing: false,
+            torrserver_port,
+            torrserver_status: String::new(),
+            torrserver_busy: false,
+            torrserver_running: false,
+            torrserver_managed: false,
+            torrserver_installed: false,
             user_agent,
             doh_url,
             doh_bootstrap,
@@ -251,7 +278,9 @@ impl Settings {
             bg_service_note: String::new(),
             scroll: gpui::ScrollHandle::new(),
             font_scroll: Default::default(),
-        }
+        };
+        s.refresh_torrserver_status(cx);
+        s
     }
 
     fn sync_custom_slot(&mut self, slot: usize, rgb: u32, cx: &mut Context<Self>) {
@@ -616,6 +645,96 @@ impl Settings {
                 this.solver_status = match result {
                     Ok(msg) | Err(msg) => msg,
                 };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn apply_torrserver_status(&mut self, st: crate::torrserver::Status, note: Option<String>) {
+        self.torrserver_running = st.running;
+        self.torrserver_managed = st.managed;
+        self.torrserver_installed = st.installed;
+        self.torrserver_status = if let Some(msg) = note {
+            msg
+        } else if st.downloading {
+            "Downloading TorrServer…".into()
+        } else if st.running {
+            crate::torrserver::format_running(st.port, st.version.as_deref().unwrap_or_default())
+        } else if let Some(err) = st.last_error {
+            err
+        } else if st.installed {
+            "Stopped".into()
+        } else {
+            "Not downloaded".into()
+        };
+    }
+
+    fn refresh_torrserver_status(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let st = cx.background_executor().spawn(async move { crate::torrserver::inspect_status() }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.apply_torrserver_status(st, None);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn toggle_torrserver_process(&mut self, cx: &mut Context<Self>) {
+        if self.torrserver_busy {
+            return;
+        }
+        let stopping = self.torrserver_running && self.torrserver_managed;
+        self.torrserver_busy = true;
+        self.torrserver_status = if stopping { "Stopping…".into() } else { "Starting…".into() };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (msg, st) = cx
+                .background_executor()
+                .spawn(async move {
+                    let msg = if stopping {
+                        crate::torrserver::stop();
+                        Some("Stopped".into())
+                    } else {
+                        match crate::torrserver::start_manual() {
+                            Ok(ok) => Some(ok),
+                            Err(err) => Some(err),
+                        }
+                    };
+                    (msg, crate::torrserver::inspect_status())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.torrserver_busy = false;
+                this.apply_torrserver_status(st, msg);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn download_torrserver(&mut self, cx: &mut Context<Self>) {
+        if self.torrserver_busy {
+            return;
+        }
+        self.torrserver_busy = true;
+        self.torrserver_status = "Downloading TorrServer…".into();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (msg, st) = cx
+                .background_executor()
+                .spawn(async move {
+                    let msg = match crate::torrserver::download_latest() {
+                        Ok(ok) => Some(ok),
+                        Err(err) => Some(err),
+                    };
+                    (msg, crate::torrserver::inspect_status())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.torrserver_busy = false;
+                this.apply_torrserver_status(st, msg);
                 cx.notify();
             });
         })
@@ -4299,6 +4418,88 @@ impl Render for Settings {
                     .child(div().flex_none().flex().gap(u(6.)).children(solver_timeout_chips)),
             );
 
+        let torrserver_enabled = self.store.read(cx).prefs().torrserver_enabled;
+        let ts_toggle_chip = |id: &'static str, label: &'static str, value: bool| {
+            small_button(id, label, torrserver_enabled == value).on_click(cx.listener(move |this, _, _, cx| {
+                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.torrserver_enabled = value));
+                crate::torrserver::set_enabled(value);
+                if !value {
+                    this.refresh_torrserver_status(cx);
+                }
+                cx.notify();
+            }))
+        };
+        let ts_run_label = if self.torrserver_busy {
+            "Working…"
+        } else if self.torrserver_running && self.torrserver_managed {
+            "Stop"
+        } else {
+            "Start"
+        };
+        let ts_dl_label = if self.torrserver_installed { "Update" } else { "Download" };
+        let torrserver = div()
+            .w_full()
+            .border_t_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .child(
+                div()
+                    .w_full()
+                    .py(u(14.))
+                    .border_b_1()
+                    .border_color(rgb(crate::theme().outline_variant))
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(u(120.))
+                            .flex()
+                            .flex_col()
+                            .gap(u(4.))
+                            .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Built-in TorrServer"))
+                            .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
+                                "Start TorrServer on demand when an extension requests torrent streaming.",
+                            )),
+                    )
+                    .child(div().flex_none().flex().gap(u(6.)).child(ts_toggle_chip("ts-off", "Off", false)).child(ts_toggle_chip("ts-on", "On", true))),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .py(u(14.))
+                    .border_b_1()
+                    .border_color(rgb(crate::theme().outline_variant))
+                    .flex()
+                    .flex_col()
+                    .gap(u(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_4()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(u(120.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(u(4.))
+                                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Port"))
+                                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(
+                                        "Loopback HTTP port used by the managed TorrServer process.",
+                                    )),
+                            )
+                            .child(div().flex_none().w(u(100.)).child(self.torrserver_port.clone()))
+                            .child(small_button("ts-run", ts_run_label, false).on_click(cx.listener(|this, _, _, cx| this.toggle_torrserver_process(cx))))
+                            .child(small_button("ts-dl", ts_dl_label, false).on_click(cx.listener(|this, _, _, cx| this.download_torrserver(cx))))
+                            .child(small_button("ts-refresh", "Check", false).on_click(cx.listener(|this, _, _, cx| this.refresh_torrserver_status(cx)))),
+                    )
+                    .when(!self.torrserver_status.is_empty(), |d| {
+                        d.child(div().text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(self.torrserver_status.clone()))
+                    }),
+            );
+
         let doh_choices: [(&'static str, &'static str, DohProvider); 6] = [
             ("doh-off", "Off", DohProvider::Off),
             ("doh-cf", "Cloudflare", DohProvider::Cloudflare),
@@ -4653,6 +4854,7 @@ impl Render for Settings {
         let show_privacy = show(SettingsTab::Advanced, "Privacy", "privacy incognito history tracking private");
         let show_updates = crate::update::current().is_some() && show(SettingsTab::Advanced, "Updates", "update version release check");
         let show_cloudflare = show(SettingsTab::Advanced, "Cloudflare", "cloudflare solver flaresolverr byparr timeout test enable");
+        let show_torrserver = show(SettingsTab::Advanced, "Torrent server", "torrent torrserver nyaa stream port");
         let show_network = show(SettingsTab::Advanced, "Network", "network user agent ua doh dns https cloudflare google quad9 adguard cookies webview");
         let show_maintenance = show(SettingsTab::Advanced, "Maintenance", "maintenance refresh covers update titles reset viewer flags reading mode library");
         let show_troubleshooting = show(SettingsTab::Advanced, "Troubleshooting", "troubleshooting logs log viewer verbose crash dump export debug");
@@ -4840,6 +5042,7 @@ impl Render for Settings {
             || show_privacy
             || show_updates
             || show_cloudflare
+            || show_torrserver
             || show_network
             || show_maintenance
             || show_troubleshooting
@@ -4931,6 +5134,7 @@ impl Render for Settings {
                     .when(show_privacy, |d| d.child(section("Privacy")).child(privacy_row))
                     .when(show_updates, |d| d.child(section("Updates")).child(updates))
                     .when(show_cloudflare, |d| d.child(section("Cloudflare")).child(cloudflare))
+                    .when(show_torrserver, |d| d.child(section("Torrent server")).child(torrserver))
                     .when(show_network, |d| d.child(section("Network")).child(network))
                     .when(show_maintenance, |d| d.child(section("Maintenance")).child(maintenance))
                     .when(show_troubleshooting, |d| d.child(section("Troubleshooting")).child(troubleshooting))

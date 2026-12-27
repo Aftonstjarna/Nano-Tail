@@ -94,6 +94,11 @@ impl Host {
                     let _ = wv_tx.unbounded_send(msg);
                     continue;
                 }
+                if msg["service"].as_str() == Some("torrent_server") {
+                    let action = msg["action"].as_str().unwrap_or("start").to_string();
+                    std::thread::spawn(move || crate::torrserver::handle_service_action(&action));
+                    continue;
+                }
                 if let Some(token) = msg["progress"].as_u64() {
                     if let Some(slot) = reader_watched.lock().unwrap().get(&token) {
                         slot.store(msg["pct"].as_u64().unwrap_or(0).min(100) as u8, Ordering::Relaxed);

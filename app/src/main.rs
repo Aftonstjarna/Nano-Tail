@@ -78,6 +78,7 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod theme;
 pub use theme::{Theme, theme, with_alpha};
+mod torrserver;
 pub const APP_ID: &str = "io.github.aftonstjarna.NanoTail";
 
 /// Base UI zoom chosen by the user. Every UI size goes through `u` using `ui_scale() * density_scale_for(density())`.
@@ -1709,6 +1710,7 @@ fn ask_to_update() {
         .expect("open window");
         cx.activate(true);
     });
+    torrserver::stop();
 }
 
 fn main() {
@@ -1742,6 +1744,7 @@ fn main() {
     let first = Store::load(data_dir.join("library.json"));
     logs::set_verbose(first.prefs().verbose_logging);
     fonts::choose(&first.prefs().fonts);
+    torrserver::configure(data_dir.join("torrserver"), first.prefs().torrserver_enabled, first.prefs().torrserver_port);
     let heap_mb = first.prefs().host_heap_mb.unwrap_or_else(host::auto_heap_mb);
     let _ = host::LAUNCH_HEAP_MB.set(heap_mb);
     let host = Host::spawn(&host::host_bin(), &data_dir.join("host"), heap_mb)
@@ -1808,4 +1811,5 @@ fn main() {
         .expect("open window");
         cx.activate(true);
     });
+    torrserver::stop();
 }

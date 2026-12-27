@@ -396,6 +396,14 @@ pub fn run_update(data_dir: PathBuf, force: bool) -> i32 {
     solver::set_url(store.solver_url());
     solver::set_enabled(prefs.solver_enabled);
     solver::set_timeout_secs(prefs.solver_timeout_secs);
+    crate::torrserver::configure(data_dir.join("torrserver"), prefs.torrserver_enabled, prefs.torrserver_port);
+    struct TorrServerGuard;
+    impl Drop for TorrServerGuard {
+        fn drop(&mut self) {
+            crate::torrserver::stop();
+        }
+    }
+    let _torrserver_guard = TorrServerGuard;
     jxl_oxide::integration::register_image_decoding_hook();
 
     let heap_mb = prefs.host_heap_mb.unwrap_or_else(crate::host::auto_heap_mb);

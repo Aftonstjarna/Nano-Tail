@@ -1643,6 +1643,10 @@ fn default_solver_timeout() -> u32 {
     60
 }
 
+fn default_torrserver_port() -> u16 {
+    crate::torrserver::DEFAULT_PORT
+}
+
 #[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
 pub enum ZoomStartPosition {
@@ -2133,6 +2137,12 @@ pub struct Prefs {
     /// Timeout in seconds sent to FlareSolverr/Byparr (`15..=300`).
     #[serde(default = "default_solver_timeout")]
     pub solver_timeout_secs: u32,
+    /// Enables auto-starting the built-in TorrServer process when an extension requests it.
+    #[serde(default = "default_true")]
+    pub torrserver_enabled: bool,
+    /// Loopback HTTP port used by the built-in TorrServer process (`1024..=65535`).
+    #[serde(default = "default_torrserver_port")]
+    pub torrserver_port: u16,
     /// Tri-state content filter for extension repos and catalog (`Safe`, `Mixed`, `All`).
     #[serde(default)]
     pub content_filter: ContentFilter,
@@ -2313,6 +2323,8 @@ impl Default for Prefs {
             doh_bootstrap: Default::default(),
             solver_enabled: true,
             solver_timeout_secs: 60,
+            torrserver_enabled: true,
+            torrserver_port: crate::torrserver::DEFAULT_PORT,
             content_filter: ContentFilter::Mixed,
             content_filter_installed: false,
             zoom_start: ZoomStartPosition::Automatic,
