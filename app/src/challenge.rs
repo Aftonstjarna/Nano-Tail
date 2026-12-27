@@ -17,7 +17,9 @@ use std::time::Duration;
 const PAGE_PASSED_JS: &str = r#"(() => {
   const challenge = /just a moment|attention required|un instant/i.test(document.title || '')
     || !!document.querySelector('#challenge-form, #challenge-running, #challenge-stage, #cf-challenge-running, [name="cf-turnstile-response"]');
-  return document.readyState === 'complete' && !challenge && !!document.body && document.body.innerText.trim().length > 0;
+  // A picture has no words, and a check is always a page.
+  const loaded = document.contentType !== 'text/html' || !!document.body && document.body.innerText.trim().length > 0;
+  return document.readyState === 'complete' && !challenge && loaded;
 })()"#;
 
 /// The checkbox as [left, top, width, height], or [] once it's solved.
@@ -264,7 +266,7 @@ impl Check {
                     break;
                 };
                 // Read with the app unlocked, so it doesn't miss frames
-                let cookies = webview.cookies_for_url(&url).unwrap_or_default();
+                let cookies = crate::webviews::cookies_for(&webview, &url);
                 drop(webview);
                 if sign_in {
                     last = cookies;
