@@ -234,13 +234,13 @@ impl Root {
         let registry = self.registry.read(cx);
         let mut icon_urls: std::collections::HashMap<String, String> = registry.index.iter().flat_map(|i| i.iter()).map(|e| (e.pkg.clone(), e.icon_url.clone())).collect();
         for (pkg, icon) in &registry.icons {
-            icon_urls.entry(pkg.clone()).or_insert_with(|| icon.clone());
+            if !icon.is_empty() { icon_urls.insert(pkg.clone(), icon.clone()); }
         }
+        let dir = registry.data_dir().to_path_buf();
         let icons: Vec<Option<std::sync::Arc<gpui::RenderImage>>> = sources
             .iter()
             .map(|s| {
                 let url = icon_urls.get(&s.pkg).filter(|u| !u.is_empty());
-                let dir = self.registry.read(cx).data_dir().to_path_buf();
                 self.icons.get(&self.cache, Some(crate::covers::Fetch::Icon(dir.clone())), url.map(String::as_str), |r: &mut Root| &mut r.icons, cx)
             })
             .collect();

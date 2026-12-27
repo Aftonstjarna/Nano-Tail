@@ -638,7 +638,10 @@ impl Root {
             cx.subscribe_in(&menu, window, |this, _, ev: &saved::OpenSaved, window, cx| this.open_saved(ev, window, cx)),
             cx.subscribe_in(&menu, window, |this, _, ev: &Resume, window, cx| this.resume(ev, window, cx)),
             cx.subscribe(&menu, |this, _, ev: &menu::Select, cx| this.library.update(cx, |l, cx| l.pick_first((ev.0.clone(), ev.1.clone()), cx))),
-            cx.observe(&registry, |this, _, cx| this.sync_nsfw(cx)),
+            cx.observe(&registry, |this, registry, cx| {
+                this.sync_nsfw(cx);
+                for icon in registry.read(cx).icons.values() { this.icons.forget(icon); }
+            }),
             cx.subscribe_in(&browse, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
             cx.subscribe_in(&global, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
             cx.subscribe_in(&global, window, |this, _, ev: &global::SeeAll, window, cx| {
