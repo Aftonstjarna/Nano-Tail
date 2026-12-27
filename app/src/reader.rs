@@ -2440,7 +2440,7 @@ impl Render for Reader {
                     .child("Incognito"),
             );
         }
-        // Whether the page shown is bookmarked, for the idle badge and the bar's button
+        // Whether the page shown is bookmarked, for the idle badge
         let bookmarked = self.page_bookmarked(cx);
         if !self.chrome && !self.scrubbing && self.menu.is_none() {
             // f32 so 10.1 doesn't show as 10.100000381
@@ -2596,13 +2596,6 @@ impl Render for Reader {
                                 .text_size(crate::u(12.))
                                 .child(position),
                         )
-                        .child(divider())
-                        .child(button("page-bookmark", bookmarked)
-                            .child(gpui::svg().path("icons/bookmark.svg").flex_none().size(crate::u(15.)).text_color(rgb(if bookmarked { crate::theme::ON_SEL } else { BODY })))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.toggle_page_bookmark(cx);
-                            })))
                         .child(divider())
                         .child(button("zoom-out", false).child("−").when(self.zoom <= ZOOM_MIN, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
