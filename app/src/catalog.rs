@@ -305,7 +305,7 @@ impl Catalog {
                             cx.notify();
                         }))),
                 )
-                .child(div().id("local-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.local_scroll).px(u(24.)).pb(u(24.)).children(rows).when(one, |d| d.child(div().py(u(14.)).flex().child(div().flex_1().min_w_0().child(self.icon_input.clone())))))
+                .child(div().id("local-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.local_scroll).px(u(24.)).pb(u(24.)).children(rows).when(one, |d| d.child(div().py(u(14.)).child(self.icon_input.clone()))))
                 .child(crate::scrollbar(self.local_scroll.clone()))
                 .child(
                     div()
@@ -528,9 +528,7 @@ impl Catalog {
             .tooltip(move |_, cx| cx.new(|_| crate::Tip(if pinned { "Unpin" } else { "Pin to top" }.into())).into())
             .on_click(cx.listener(move |this, _, _, cx| this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.toggle_pin(&pkg_pin)))));
         let row = e.clone();
-        let remove = small_button(SharedString::from(format!("rm-{}", row_key(&e))), "Remove", false)
-            .when(registry.busy.contains(&e.pkg), |b| b.opacity(0.6))
-            .when(!registry.busy.contains(&e.pkg), |b| b.on_click(cx.listener(move |this, _, _, cx| this.remove(&row, cx))));
+        let remove = small_button(SharedString::from(format!("rm-{}", row_key(&e))), "Remove", false).on_click(cx.listener(move |this, _, _, cx| this.remove(&row, cx)));
         let body = div()
             .w_full()
             .px(u(PAD))

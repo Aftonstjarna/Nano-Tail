@@ -264,7 +264,6 @@ impl Registry {
 
     /// The host keeps the classes loaded until the next start.
     pub fn uninstall(&mut self, pkg: &str, cx: &mut Context<Self>) {
-        if self.busy.contains(pkg) { return; }
         extensions::uninstall(pkg, &self.data_dir);
         self.installed.remove(pkg);
         self.versions.remove(pkg);
