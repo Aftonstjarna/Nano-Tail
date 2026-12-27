@@ -776,6 +776,24 @@ impl Library {
         )
     }
 
+    /// The icon of the series' source, if the setting is on.
+    fn source_icon(&mut self, ix: usize, cx: &mut Context<Self>) -> Option<Arc<gpui::RenderImage>> {
+        if !self.store.read(cx).prefs().cover_source_icon {
+            return None;
+        }
+        let url = {
+            let id = &self.series[ix].source;
+            let registry = self.registry.read(cx);
+            let pkg = registry.sources.iter().find(|s| &s.id == id).map(|s| s.pkg.as_str());
+            // A jar installed by hand has its own icon, else the repo lists one
+            pkg.and_then(|p| registry.icons.get(p).cloned()).or_else(|| {
+                let ext = registry.index.as_ref()?.iter().find(|e| pkg == Some(e.pkg.as_str()) || e.source_ids.contains(id))?;
+                Some(ext.icon_url.clone()).filter(|u| !u.is_empty())
+            })
+        };
+        self.covers.get(&self.cache, Some(Fetch::Icon), url.as_deref(), |l: &mut Library| &mut l.covers, cx)
+    }
+
     fn item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         match self.items.get(ix).copied() {
             Some(Item::Heading) => {
@@ -1114,6 +1132,7 @@ impl Library {
     fn card(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let image = self.cover_of(i, cx);
         let on_disk = self.downloads_of(i, cx);
+        let icon = self.source_icon(i, cx).filter(|_| image.is_some());
         let (count, word) = self.count_of(i);
         let s = &self.series[i];
         let st = self.stats[i];
@@ -1140,6 +1159,9 @@ impl Library {
                 div()
                     .relative()
                     .child(card_cover(cover_with_downloads(image, &title, self.drawn_w, self.drawn_w * CARD_H / CARD_W, badge, on_disk), &st, shown, dim))
+                    .children(icon.map(|icon| {
+                        div().absolute().bottom(u(8.)).right(u(8.)).size(u(24.)).rounded(u(6.)).overflow_hidden().child(gpui::img(icon).size_full())
+                    }))
                     .when(picked, |d| d.child(div().absolute().top(u(-4.)).bottom(u(-4.)).left(u(-4.)).right(u(-4.)).rounded(u(8.)).border_2().border_color(rgb(ACCENT))))
                     .when(picking, |d| d.child(select::circle(picked, true).absolute().top(u(8.)).left(u(8.)))),
             )

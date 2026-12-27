@@ -956,12 +956,25 @@ impl Render for Settings {
             };
             row(title, note, div().child(chip("Off", true)).child(chip("On", false)))
         };
+
+        let icon_on = self.store.read(cx).prefs().cover_source_icon;
+        let icon_chip = |id: &'static str, label: &'static str, value: bool| {
+            let store = self.store.clone();
+            small_button(id, label, icon_on == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.cover_source_icon = value)))
+        };
+        let source_icon = row(
+            "Source icon",
+            "Show the source's icon in the bottom right of each Library cover.",
+            div().child(icon_chip("source-icon-off", "Off", false)).child(icon_chip("source-icon-on", "On", true)),
+        );
+
         let covers = {
             let p = self.store.read(cx).prefs();
             vec![
                 cover_row("cover-dim", "Dim caught up covers", "Darken series with nothing left to read.", p.hide_cover_dim, |p, v| p.hide_cover_dim = v),
                 cover_row("cover-labels", "Status labels", "Show Reading, Caught up or Finished on a cover.", p.hide_cover_labels, |p, v| p.hide_cover_labels = v),
                 cover_row("cover-count", "Chapter count", "Show how many new chapters a series has.", p.hide_cover_count, |p, v| p.hide_cover_count = v),
+                source_icon,
             ]
         };
 
