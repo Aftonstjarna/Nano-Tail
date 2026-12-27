@@ -233,6 +233,7 @@ fn settings(d: &Data) -> Settings {
             ("hide_cover_dim", flag(p.hide_cover_dim)),
             ("hide_cover_labels", flag(p.hide_cover_labels)),
             ("hide_cover_count", flag(p.hide_cover_count)),
+            ("cover_source_icon", flag(p.cover_source_icon)),
             ("last_chapter_check", int(p.last_chapter_check)),
             ("launch_check_off", flag(p.launch_check_off)),
             ("nsfw.all", flag(n.all)),
@@ -349,6 +350,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.hide_cover_dim = on("hide_cover_dim", p.hide_cover_dim);
     p.hide_cover_labels = on("hide_cover_labels", p.hide_cover_labels);
     p.hide_cover_count = on("hide_cover_count", p.hide_cover_count);
+    p.cover_source_icon = on("cover_source_icon", p.cover_source_icon);
     p.last_chapter_check = num("last_chapter_check", p.last_chapter_check);
     p.launch_check_off = on("launch_check_off", p.launch_check_off);
     p.download_format = match scalars.get("download_format") {
@@ -991,6 +993,7 @@ mod tests {
                 reader_fullscreen: true,
                 chapters_oldest_first: true,
                 hide_cover_hero: true,
+                cover_source_icon: true,
                 updates_off: true,
                 migrate_skip_chapters: true,
                 migrate_skip_categories: true,
@@ -1167,6 +1170,7 @@ mod tests {
         expected.prefs.page_gap = 0;
         expected.prefs.reader_zoom = None;
         expected.prefs.hide_cover_hero = false;
+        expected.prefs.cover_source_icon = false;
         expected.prefs.start_on.clear();
         expected.prefs.screenshot_dir.clear();
         expected.prefs.theme.clear();
