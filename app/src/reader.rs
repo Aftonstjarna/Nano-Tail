@@ -6484,7 +6484,7 @@ mod tests {
         ];
         // Reading Ch. 1 (index 4); Ch. 3 is already read, Ch. 2 is already downloaded.
         let read = vec![false, false, true, false, false];
-        let have = HashSet::from(["Ch. 2".to_string()]);
+        let have = crate::downloads::Downloaded::from_names(HashSet::from(["Ch. 2".to_string()]));
         let picked = super::ahead_chapters(&chapters, 4, 2, &read, &have);
         let names: Vec<&str> = picked.iter().map(|c| c["name"].as_str().unwrap()).collect();
         // Window of 2 unread upcoming chapters covers Ch. 2 (already downloaded) and Ch. 4.
@@ -7984,7 +7984,7 @@ fn filter_overlay_rgba(f: crate::store::ReaderFilter) -> (Option<u32>, Option<u3
 
 /// Upcoming unread chapters (chapters are newest-first, so indices `< current` going down)
 /// within the next `count` unread entries that aren't already on disk.
-fn ahead_chapters(chapters: &[Value], current: usize, count: usize, read_flags: &[bool], downloaded: &HashSet<String>) -> Vec<Value> {
+fn ahead_chapters(chapters: &[Value], current: usize, count: usize, read_flags: &[bool], downloaded: &crate::downloads::Downloaded) -> Vec<Value> {
     (0..current)
         .rev()
         .filter(|&i| !read_flags.get(i).copied().unwrap_or(false))

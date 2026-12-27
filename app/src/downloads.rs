@@ -15,6 +15,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 static DEFAULT: OnceLock<PathBuf> = OnceLock::new();
 static DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
+static QUEUE_PATH: RwLock<Option<PathBuf>> = RwLock::new(None);
 static CBZ: AtomicBool = AtomicBool::new(false);
 static HASH: AtomicBool = AtomicBool::new(false);
 static DISK_GEN: AtomicU64 = AtomicU64::new(0);
@@ -25,6 +26,87 @@ static SOURCES: AtomicU32 = AtomicU32::new(DEFAULT_SOURCES);
 static PAGES: AtomicU32 = AtomicU32::new(DEFAULT_PAGES);
 const TMP: &str = "_tmp";
 const SIDECAR: &str = "nano.json";
+
+#[derive(Clone, Default)]
+pub struct Downloaded {
+    names: HashSet<String>,
+    by_url: HashMap<String, String>,
+}
+
+impl Downloaded {
+    pub fn from_names(names: HashSet<String>) -> Self {
+        Self { names, by_url: HashMap::new() }
+    }
+
+    pub fn len(&self) -> usize {
+        self.names.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+
+    pub fn insert(&mut self, name: String) {
+        self.names.insert(name);
+    }
+
+    pub fn matching(&self, chapter: &Value) -> Option<String> {
+        matching_name(&self.names, chapter).or_else(|| {
+            let url = chapter["url"].as_str().filter(|u| !u.is_empty())?;
+            self.by_url.get(url).cloned()
+        })
+    }
+
+    pub fn has(&self, chapter: &Value) -> bool {
+        self.matching(chapter).is_some()
+    }
+}
+
+pub fn set_queue_path(path: PathBuf) {
+    *QUEUE_PATH.write().unwrap() = Some(path);
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PersistedJob {
+    pub source_id: String,
+    pub title: String,
+    pub manga: Value,
+    pub chapter: Value,
+    pub failed: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PersistedQueue {
+    pub paused: bool,
+    pub jobs: Vec<PersistedJob>,
+}
+
+fn save_queue_to(path: &Path, queue: &PersistedQueue) {
+    if queue.jobs.is_empty() && !queue.paused {
+        let _ = std::fs::remove_file(path);
+        return;
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let Ok(bytes) = serde_json::to_vec(queue) else { return };
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, bytes).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+}
+
+fn load_queue_from(path: &Path) -> PersistedQueue {
+    std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn pick_next_index_by_source(
+    items: &[(String, String)],
+    is_queued: impl Fn(&str) -> bool,
+    active_sources: &HashSet<&str>,
+) -> Option<usize> {
+    items.iter().position(|(url, source_id)| is_queued(url) && !active_sources.contains(source_id.as_str()))
+}
 
 /// How a finished chapter is stored: a folder of page images, or one CBZ archive.
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -164,8 +246,8 @@ pub fn matching_name(names: &HashSet<String>, chapter: &Value) -> Option<String>
     (alt != primary && names.contains(&alt)).then_some(alt)
 }
 
-pub fn has_chapter(names: &HashSet<String>, chapter: &Value) -> bool {
-    matching_name(names, chapter).is_some()
+pub fn has_chapter(downloaded: &Downloaded, chapter: &Value) -> bool {
+    downloaded.has(chapter)
 }
 
 /// Finished chapters in a series folder, by name: a folder of pages or a `.cbz` archive.
@@ -188,9 +270,27 @@ pub fn is_archive(p: &Path) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "cbz" | "zip"))
 }
 
-/// The finished chapters of a series, by name.
-pub fn downloaded(source: &Source, title: &str) -> HashSet<String> {
-    series_dir(source, title).map(|d| chapter_names(&d)).unwrap_or_default()
+fn downloaded_in(dir: &Path) -> Downloaded {
+    let names = chapter_names(dir);
+    let mut by_url = HashMap::new();
+    if let Ok(bytes) = std::fs::read(dir.join(SIDECAR))
+        && let Ok(saved) = serde_json::from_slice::<Value>(&bytes)
+        && let Some(chapters) = saved["chapters"].as_array()
+    {
+        for c in chapters {
+            if let Some(url) = c["url"].as_str().filter(|u| !u.is_empty())
+                && let Some(stem) = matching_name(&names, c)
+            {
+                by_url.insert(url.to_string(), stem);
+            }
+        }
+    }
+    Downloaded { names, by_url }
+}
+
+/// The finished chapters of a series, by name and sidecar URL mapping.
+pub fn downloaded(source: &Source, title: &str) -> Downloaded {
+    series_dir(source, title).map(|d| downloaded_in(&d)).unwrap_or_default()
 }
 
 /// A downloaded chapter's page files in reading order, if it's downloaded.
@@ -198,17 +298,29 @@ pub fn local_pages(source: &Source, title: &str, chapter: &Value) -> Option<Vec<
     let series = series_dir(source, title)?;
     let primary = chapter_name(chapter);
     let alt = if HASH.load(Ordering::Relaxed) { chapter_name_plain(chapter) } else { chapter_name_hashed(chapter) };
-    let candidates = std::iter::once(primary.clone()).chain((alt != primary).then_some(alt));
-    for name in candidates {
-        let dir = series.join(&name);
-        if dir.is_dir() {
-            if let Some(pages) = images_in(&dir) {
-                return Some(pages);
-            }
+    let mut candidates = vec![primary.clone()];
+    if alt != primary {
+        candidates.push(alt);
+    }
+    let find_in = |name: &str| -> Option<Vec<PathBuf>> {
+        let dir = series.join(name);
+        if dir.is_dir()
+            && let Some(pages) = images_in(&dir)
+        {
+            return Some(pages);
         }
-        if let Some(archive) = ["cbz", "zip"].iter().map(|e| series.join(format!("{name}.{e}"))).find(|p| p.is_file()) {
-            return extract(&archive);
+        let archive = ["cbz", "zip"].iter().map(|e| series.join(format!("{name}.{e}"))).find(|p| p.is_file())?;
+        extract(&archive)
+    };
+    for name in &candidates {
+        if let Some(pages) = find_in(name) {
+            return Some(pages);
         }
+    }
+    if let Some(stem) = downloaded_in(&series).matching(chapter)
+        && !candidates.contains(&stem)
+    {
+        return find_in(&stem);
     }
     None
 }
@@ -287,16 +399,37 @@ fn pack(pages: &Path, archive: &Path) -> Result<(), String> {
     zip.finish().map(drop).map_err(|e| e.to_string())
 }
 
+fn delete_in(dir: &Path, chapter: &Value) {
+    let plain = chapter_name_plain(chapter);
+    let hashed = chapter_name_hashed(chapter);
+    let mut stems = HashSet::from([plain, hashed]);
+    if let Some(stem) = downloaded_in(dir).matching(chapter) {
+        stems.insert(stem);
+    }
+    for name in stems {
+        let _ = std::fs::remove_dir_all(dir.join(&name));
+        let _ = std::fs::remove_dir_all(dir.join(format!("{name}{TMP}")));
+        let _ = std::fs::remove_file(dir.join(format!("{name}.cbz")));
+        let _ = std::fs::remove_file(dir.join(format!("{name}.zip")));
+    }
+    if let Some(url) = chapter["url"].as_str().filter(|u| !u.is_empty()) {
+        let sidecar = dir.join(SIDECAR);
+        if let Ok(bytes) = std::fs::read(&sidecar)
+            && let Ok(mut saved) = serde_json::from_slice::<Value>(&bytes)
+            && let Some(chapters) = saved["chapters"].as_array()
+        {
+            let filtered: Vec<Value> = chapters.iter().filter(|c| c["url"].as_str() != Some(url)).cloned().collect();
+            if filtered.len() != chapters.len() {
+                saved["chapters"] = Value::Array(filtered);
+                let _ = std::fs::write(sidecar, saved.to_string());
+            }
+        }
+    }
+}
+
 pub fn delete(source: &Source, title: &str, chapter: &Value) {
     if let Some(dir) = series_dir(source, title) {
-        let plain = chapter_name_plain(chapter);
-        let hashed = chapter_name_hashed(chapter);
-        for name in std::iter::once(plain.clone()).chain((hashed != plain).then_some(hashed)) {
-            let _ = std::fs::remove_dir_all(dir.join(&name));
-            let _ = std::fs::remove_dir_all(dir.join(format!("{name}{TMP}")));
-            let _ = std::fs::remove_file(dir.join(format!("{name}.cbz")));
-            let _ = std::fs::remove_file(dir.join(format!("{name}.zip")));
-        }
+        delete_in(&dir, chapter);
     }
     DISK_GEN.fetch_add(1, Ordering::Relaxed);
 }
@@ -402,13 +535,14 @@ struct Running {
     starting: bool,
 }
 
-/// Chapters of one source overlap as in Mihon.
+/// Runs at most one chapter per source at a time, and up to `limit` distinct sources at once.
 fn can_start(running: &[Running], source: &str, limit: usize) -> bool {
     let sources: HashSet<&str> = running.iter().map(|r| r.source.as_str()).collect();
-    if sources.contains(source) { !running.iter().any(|r| r.source == source && r.starting) } else { sources.len() < limit }
+    !sources.contains(source) && sources.len() < limit
 }
 
-/// The download queue. Each source has its own page slots. The speed limit, when set, paces the pages.
+/// The download queue. Runs at most one chapter per source at a time, and up to the configured source limit concurrently.
+/// Each source has its own page slots. The speed limit, when set, paces the pages.
 pub struct Downloads {
     /// Held here so the position survives the reader covering this screen
     scroll: gpui::ScrollHandle,
@@ -419,6 +553,8 @@ pub struct Downloads {
     /// These sit at the front of the queue
     running: Vec<Running>,
     slots: HashMap<String, (usize, Arc<Semaphore>)>,
+    /// Saved queue entries waiting for their extension source to finish loading.
+    pending_restore: Vec<PersistedJob>,
     /// Holds the queue: `next` won't start another chapter until resumed. The ones in flight finish.
     paused: bool,
     /// Running chapters that were cancelled.
@@ -437,7 +573,18 @@ impl Global for Shared {}
 
 pub fn init(cx: &mut App) {
     clear_scratch();
-    let entity = cx.new(|_| Downloads { scroll: Default::default(), queue: VecDeque::new(), states: HashMap::new(), completed_gen: 0, last_completed: None, running: vec![], slots: HashMap::new(), paused: false, cancelled: HashSet::new() });
+    let entity = cx.new(|_| Downloads {
+        scroll: Default::default(),
+        queue: VecDeque::new(),
+        states: HashMap::new(),
+        completed_gen: 0,
+        last_completed: None,
+        running: vec![],
+        slots: HashMap::new(),
+        pending_restore: Vec::new(),
+        paused: false,
+        cancelled: HashSet::new(),
+    });
     cx.set_global(Shared(entity));
 }
 
@@ -448,6 +595,78 @@ pub fn get(cx: &App) -> Entity<Downloads> {
 impl Downloads {
     pub fn touches_series(&self, source_id: &str, title: &str) -> bool {
         self.queue.iter().any(|j| j.source.id == source_id && j.title == title)
+    }
+
+    /// Loads the saved download queue from disk; jobs resume as their sources finish loading.
+    pub fn load_saved(&mut self) {
+        let Some(path) = QUEUE_PATH.read().unwrap().clone() else { return };
+        let saved = load_queue_from(&path);
+        self.paused = saved.paused;
+        self.pending_restore = saved.jobs;
+    }
+
+    /// Rehydrates persisted jobs whose sources are now available.
+    pub fn restore_for_sources(&mut self, sources: &[Source], cx: &mut Context<Self>) {
+        if self.pending_restore.is_empty() {
+            return;
+        }
+        let by_id: HashMap<&str, &Source> = sources.iter().filter(|s| s.installed).map(|s| (s.id.as_str(), s)).collect();
+        let mut remaining = Vec::new();
+        let mut restored = false;
+        for entry in std::mem::take(&mut self.pending_restore) {
+            if let Some(source) = by_id.get(entry.source_id.as_str()) {
+                let url = entry.chapter["url"].as_str().unwrap_or_default().to_string();
+                if !url.is_empty() && !self.queue.iter().any(|j| j.url() == url) {
+                    let state = match entry.failed {
+                        Some(msg) => State::Failed(msg),
+                        None => State::Queued,
+                    };
+                    self.states.insert(url, state);
+                    self.queue.push_back(Job {
+                        source: (*source).clone(),
+                        title: entry.title,
+                        manga: entry.manga,
+                        chapter: entry.chapter,
+                    });
+                    restored = true;
+                }
+            } else {
+                remaining.push(entry);
+            }
+        }
+        self.pending_restore = remaining;
+        if restored {
+            self.persist();
+            cx.notify();
+            self.next(cx);
+        }
+    }
+
+    fn persist(&self) {
+        let Some(path) = QUEUE_PATH.read().unwrap().clone() else { return };
+        let mut jobs: Vec<PersistedJob> = self
+            .queue
+            .iter()
+            .filter_map(|job| {
+                let url = job.url();
+                if self.cancelled.contains(&url) {
+                    return None;
+                }
+                let failed = match self.states.get(&url) {
+                    Some(State::Failed(msg)) => Some(msg.clone()),
+                    _ => None,
+                };
+                Some(PersistedJob {
+                    source_id: job.source.id.clone(),
+                    title: job.title.clone(),
+                    manga: job.manga.clone(),
+                    chapter: job.chapter.clone(),
+                    failed,
+                })
+            })
+            .collect();
+        jobs.extend(self.pending_restore.iter().cloned());
+        save_queue_to(&path, &PersistedQueue { paused: self.paused, jobs });
     }
 
     /// Applies the legacy slot count as a source limit fallback.
@@ -468,6 +687,7 @@ impl Downloads {
             self.states.insert(url, State::Queued);
             self.queue.push_back(job);
         }
+        self.persist();
         cx.notify();
         self.next(cx);
     }
@@ -481,14 +701,17 @@ impl Downloads {
             }
         }
         self.states.remove(url);
+        self.persist();
         cx.notify();
     }
 
     pub fn cancel_all(&mut self, cx: &mut Context<Self>) {
+        self.pending_restore.clear();
         let urls: Vec<String> = self.queue.iter().map(Job::url).collect();
         for url in urls {
             self.cancel(&url, cx);
         }
+        self.persist();
     }
 
     /// Puts a queued chapter next in line, after the ones already downloading.
@@ -506,6 +729,7 @@ impl Downloads {
             }
             let job = self.queue.remove(i).unwrap();
             self.queue.insert(at, job);
+            self.persist();
             cx.notify();
         }
     }
@@ -518,6 +742,7 @@ impl Downloads {
         if let Some(i) = self.queue.iter().position(|j| j.url() == url) {
             let job = self.queue.remove(i).unwrap();
             self.queue.push_back(job);
+            self.persist();
             cx.notify();
         }
     }
@@ -525,11 +750,13 @@ impl Downloads {
     /// Stops the queue from starting new chapters; the ones already downloading finish.
     pub fn pause(&mut self, cx: &mut Context<Self>) {
         self.paused = true;
+        self.persist();
         cx.notify();
     }
 
     pub fn resume(&mut self, cx: &mut Context<Self>) {
         self.paused = false;
+        self.persist();
         cx.notify();
         self.next(cx);
     }
@@ -541,25 +768,33 @@ impl Downloads {
                 self.states.insert(job.url(), State::Queued);
             }
         }
+        self.persist();
         cx.notify();
         self.next(cx);
     }
 
-    /// The first waiting chapter that may start now.
+    /// The first waiting chapter that may start now: sequential per source, up to the source limit.
     fn ready(&self) -> Option<(usize, Running)> {
         if self.paused {
             return None;
         }
         let limit = SOURCES.load(Ordering::Relaxed) as usize;
-        self.queue.iter().enumerate().skip(self.running.len()).find_map(|(i, job)| {
-            let url = job.url();
-            if !can_start(&self.running, &job.source.id, limit) || self.states.get(&url) != Some(&State::Queued) {
-                return None;
-            }
-            // Two chapters with one name would mix their pages
-            let folder = series_dir(&job.source, &job.title).map(|d| d.join(chapter_name(&job.chapter)));
-            (!self.running.iter().any(|r| r.folder == folder)).then(|| (i, Running { url, source: job.source.id.clone(), folder, starting: true }))
-        })
+        let active_sources: HashSet<&str> = self.running.iter().map(|r| r.source.as_str()).collect();
+        if active_sources.len() >= limit {
+            return None;
+        }
+        let offset = self.running.len();
+        let items: Vec<(String, String)> = self.queue.iter().skip(offset).map(|j| (j.url(), j.source.id.clone())).collect();
+        let rel = pick_next_index_by_source(&items, |url| self.states.get(url) == Some(&State::Queued), &active_sources)?;
+        let i = offset + rel;
+        let job = &self.queue[i];
+        let url = job.url();
+        if !can_start(&self.running, &job.source.id, limit) {
+            return None;
+        }
+        // Two chapters with one name would mix their pages
+        let folder = series_dir(&job.source, &job.title).map(|d| d.join(chapter_name(&job.chapter)));
+        (!self.running.iter().any(|r| r.folder == folder)).then(|| (i, Running { url, source: job.source.id.clone(), folder, starting: true }))
     }
 
     pub fn next(&mut self, cx: &mut Context<Self>) {
@@ -570,6 +805,7 @@ impl Downloads {
 
     fn start(&mut self, i: usize, running: Running, cx: &mut Context<Self>) {
         let Some(job) = self.queue.remove(i) else { return };
+        self.states.insert(job.url(), State::Running(0, 0));
         self.queue.insert(self.running.len(), job.clone());
         self.running.push(running);
         let limit = PAGES.load(Ordering::Relaxed) as usize;
@@ -599,11 +835,10 @@ impl Downloads {
                         delete(&job.source, &job.title, &job.chapter);
                     }
                     Err(e) => {
-                        // The job is no longer in the queue (next removed it), so put it back to show.
-                        this.queue.push_back(job.clone());
                         this.states.insert(url, State::Failed(e));
                     }
                 }
+                this.persist();
                 cx.notify();
                 this.next(cx);
             });
@@ -684,7 +919,7 @@ async fn download(job: &Job, slots: &Arc<Semaphore>, this: &gpui::WeakEntity<Dow
     let dir = series_dir(&job.source, &job.title).ok_or("No downloads folder")?;
     let name = chapter_name(&job.chapter);
     let done = dir.join(&name);
-    if done.is_dir() || has_chapter(&chapter_names(&dir), &job.chapter) {
+    if done.is_dir() || downloaded_in(&dir).has(&job.chapter) {
         return Ok(());
     }
     let tmp = dir.join(format!("{name}{TMP}"));
@@ -760,7 +995,7 @@ where
     let dir = series_dir(&job.source, &job.title).ok_or("No downloads folder")?;
     let name = chapter_name(&job.chapter);
     let done = dir.join(&name);
-    if done.is_dir() || has_chapter(&chapter_names(&dir), &job.chapter) {
+    if done.is_dir() || downloaded_in(&dir).has(&job.chapter) {
         return Ok(());
     }
     let tmp = dir.join(format!("{name}{TMP}"));
@@ -956,27 +1191,115 @@ mod tests {
         let no_url = json!({ "name": "Ch. 2" });
         assert_eq!(chapter_name_hashed(&no_url), "Ch. 2");
 
-        let plain_set = HashSet::from([plain.clone()]);
-        let hashed_set = HashSet::from([hashed.clone()]);
+        let plain_set = Downloaded::from_names(HashSet::from([plain.clone()]));
+        let hashed_set = Downloaded::from_names(HashSet::from([hashed.clone()]));
         assert!(has_chapter(&plain_set, &ch));
         assert!(has_chapter(&hashed_set, &ch));
-        assert_eq!(matching_name(&hashed_set, &ch), Some(hashed));
+        assert_eq!(matching_name(&hashed_set.names, &ch), Some(hashed));
     }
 
     #[test]
-    fn a_source_overlaps_chapters_once_their_pages_started() {
+    fn downloaded_matches_by_sidecar_url_when_scanlator_changes() {
+        let root = std::env::temp_dir().join(format!("nano-sidecar-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let cbz = root.join("1r0n, 149S_Vol. 1.cbz");
+        std::fs::write(&cbz, b"dummy").unwrap();
+        let saved = json!({
+            "manga": { "title": "Goodnight Punpun" },
+            "chapters": [
+                { "url": "/torrent/1575006/1/vol-1", "name": "Vol. 1", "scanlator": "1r0n, 149S" }
+            ]
+        });
+        std::fs::write(root.join(SIDECAR), saved.to_string()).unwrap();
+
+        let dl = downloaded_in(&root);
+        assert_eq!(dl.len(), 1);
+        let refreshed = json!({ "url": "/torrent/1575006/1/vol-1", "name": "Vol. 1", "scanlator": "1r0n, 134S" });
+        let stable = json!({ "url": "/torrent/1575006/1/vol-1", "name": "Vol. 1", "scanlator": "1r0n" });
+        let other = json!({ "url": "/torrent/1575006/2/vol-2", "name": "Vol. 2", "scanlator": "1r0n" });
+        assert!(dl.has(&refreshed));
+        assert!(dl.has(&stable));
+        assert!(!dl.has(&other));
+        assert_eq!(dl.matching(&refreshed).as_deref(), Some("1r0n, 149S_Vol. 1"));
+
+        delete_in(&root, &refreshed);
+        assert!(!cbz.exists());
+        let after: Value = serde_json::from_slice(&std::fs::read(root.join(SIDECAR)).unwrap()).unwrap();
+        assert_eq!(after["chapters"].as_array().unwrap().len(), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn per_source_scheduler_runs_one_chapter_per_source() {
+        let items = vec![
+            ("u1".to_string(), "srcA".to_string()),
+            ("u2".to_string(), "srcA".to_string()),
+            ("u3".to_string(), "srcB".to_string()),
+        ];
+        let mut states = HashMap::from([("u1", State::Queued), ("u2", State::Queued), ("u3", State::Queued)]);
+        let mut active: HashSet<&str> = HashSet::new();
+
+        let first = pick_next_index_by_source(&items, |u| states.get(u) == Some(&State::Queued), &active);
+        assert_eq!(first, Some(0));
+        states.insert("u1", State::Running(0, 0));
+        active.insert("srcA");
+
+        let second = pick_next_index_by_source(&items, |u| states.get(u) == Some(&State::Queued), &active);
+        assert_eq!(second, Some(2));
+        states.insert("u3", State::Running(0, 0));
+        active.insert("srcB");
+
+        let third = pick_next_index_by_source(&items, |u| states.get(u) == Some(&State::Queued), &active);
+        assert_eq!(third, None);
+
+        active.remove("srcA");
+        let fourth = pick_next_index_by_source(&items, |u| states.get(u) == Some(&State::Queued), &active);
+        assert_eq!(fourth, Some(1));
+    }
+
+    #[test]
+    fn persisted_queue_round_trips_and_clears_when_empty() {
+        let path = std::env::temp_dir().join(format!("nano-queue-test-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let queue = PersistedQueue {
+            paused: false,
+            jobs: vec![
+                PersistedJob {
+                    source_id: "srcA".into(),
+                    title: "Series".into(),
+                    manga: json!({ "url": "/s", "title": "Series" }),
+                    chapter: json!({ "url": "/c1", "name": "Ch. 1" }),
+                    failed: None,
+                },
+                PersistedJob {
+                    source_id: "srcA".into(),
+                    title: "Series".into(),
+                    manga: json!({ "url": "/s", "title": "Series" }),
+                    chapter: json!({ "url": "/c2", "name": "Ch. 2" }),
+                    failed: Some("boom".into()),
+                },
+            ],
+        };
+        save_queue_to(&path, &queue);
+        assert_eq!(load_queue_from(&path), queue);
+
+        save_queue_to(&path, &PersistedQueue::default());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_source_runs_one_chapter_at_a_time_up_to_source_limit() {
         let run = |source: &str, starting| Running { url: String::new(), source: source.into(), folder: None, starting };
         assert!(can_start(&[], "a", 1));
         assert!(!can_start(&[run("a", true)], "a", 5));
-        assert!(can_start(&[run("a", false)], "a", 1));
-        assert!(!can_start(&[run("a", false), run("a", true)], "a", 5));
+        assert!(!can_start(&[run("a", false)], "a", 5));
         assert!(can_start(&[run("a", true)], "b", 2));
         assert!(!can_start(&[run("a", false)], "b", 1));
         let many: Vec<Running> = (0..50).map(|i| run(&i.to_string(), true)).collect();
         assert!(can_start(&many, "a", sources_limit(Some(0)) as usize));
         assert!(!can_start(&many, "a", sources_limit(None) as usize));
-        // Two chapters of one source count as one
-        assert!(can_start(&[run("a", false), run("a", true)], "b", 2));
     }
 
     /// Lets the other pages run.

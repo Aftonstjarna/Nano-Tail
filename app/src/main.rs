@@ -904,8 +904,12 @@ impl Root {
         downloads::set_hash(hash);
         if dl_sources.is_some() || dl_pages.is_some() {
             downloads::set_limits(dl_sources, dl_pages);
+            downloads::get(cx).update(cx, |d, _| d.load_saved());
         } else {
-            downloads::get(cx).update(cx, |d, cx| d.set_slots(slots, cx));
+            downloads::get(cx).update(cx, |d, cx| {
+                d.load_saved();
+                d.set_slots(slots, cx);
+            });
         }
         page_cache::set_cap_mb(store.read(cx).page_cache_mb());
         solver::set_url(store.read(cx).solver_url());
@@ -920,6 +924,11 @@ impl Root {
         let registry = cx.new(|cx| Registry::new(host, data_dir.clone(), untrusted, cx));
         let repos = store.read(cx).enabled_repos();
         registry.update(cx, |r, cx| r.load_cached_index(repos, cx));
+        let loaded: Vec<Source> = {
+            let r = registry.read(cx);
+            r.sources.iter().filter_map(|s| r.source(&s.id)).collect()
+        };
+        downloads::get(cx).update(cx, |d, cx| d.restore_for_sources(&loaded, cx));
         let library = cx.new(|cx| Library::new(store.clone(), registry.clone(), cache.clone(), cx));
         cx.set_global(crate::library::Shared(library.clone()));
         let sources = cx.new(|cx| Sources::new(registry.clone(), store.clone(), cache.clone(), cx));
@@ -948,7 +957,12 @@ impl Root {
             cx.subscribe_in(&menu, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
             cx.subscribe_in(&menu, window, |this, _, ev: &saved::OpenSaved, window, cx| this.open_saved(ev, window, cx)),
             cx.subscribe_in(&menu, window, |this, _, ev: &Resume, window, cx| this.resume(ev, window, cx)),
-            cx.observe(&registry, |this, _, cx| {
+            cx.observe(&registry, |this, registry, cx| {
+                let loaded: Vec<Source> = {
+                    let r = registry.read(cx);
+                    r.sources.iter().filter_map(|s| r.source(&s.id)).collect()
+                };
+                downloads::get(cx).update(cx, |d, cx| d.restore_for_sources(&loaded, cx));
                 this.sync_nsfw(cx);
                 cx.notify();
             }),
@@ -1737,6 +1751,7 @@ fn main() {
     cache_db::open(&data_dir.join("cache.db"));
     page_cache::set_dir(data_dir.join("pages"));
     downloads::set_dir(data_dir.join("downloads"));
+    downloads::set_queue_path(data_dir.join("download-queue.json"));
     local::set_dir(data_dir.join("local"));
     // Kagane serves JPEG XL, which `image` only decodes through this hook.
     jxl_oxide::integration::register_image_decoding_hook();

@@ -94,8 +94,8 @@ pub struct MangaView {
     read: Vec<bool>,
     partial: Vec<Option<ChapterProgress>>,
     bookmarks: std::collections::BTreeSet<String>,
-    /// Folder names of the chapters on disk.
-    downloaded: std::collections::HashSet<String>,
+    /// Folder names and sidecar URL index of the chapters on disk.
+    downloaded: crate::downloads::Downloaded,
     /// The categories menu, and when it last closed so the click that closed it doesn't reopen it.
     cat_menu: bool,
     cat_closed: Option<std::time::Instant>,
