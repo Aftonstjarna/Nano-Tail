@@ -218,11 +218,27 @@ pub fn is_webview_window(cx: &App, id: gpui::WindowId) -> bool {
     cx.windows().iter().any(|w| w.window_id() == id && w.downcast::<WebViewHost>().is_some())
 }
 
+/// The cookies the browser sends to `url`.
+pub fn cookies_for(wv: &wry::WebView, url: &str) -> Vec<wry::cookie::Cookie<'static>> {
+    // On macOS wry misses those a parent site set.
+    #[cfg(target_os = "macos")]
+    return wv.cookies().unwrap_or_default().into_iter().filter(|c| c.domain().is_some_and(|d| covers(d, url))).collect();
+    #[cfg(not(target_os = "macos"))]
+    wv.cookies_for_url(url).unwrap_or_default()
+}
+
+/// Whether `url` is on `domain` or a subdomain of it.
+#[cfg(any(target_os = "macos", test))]
+fn covers(domain: &str, url: &str) -> bool {
+    let host = url.split("://").nth(1).and_then(|r| r.split(['/', ':', '?', '#']).next()).unwrap_or_default();
+    host.strip_suffix(domain).is_some_and(|sub| !host.is_empty() && (sub.is_empty() || sub.ends_with('.')))
+}
+
 /// Each view's address and its cookies
 fn cookies_of(views: &[Rc<wry::WebView>]) -> Vec<(String, Vec<String>)> {
     let read = |wv: &Rc<wry::WebView>| {
         let url = wv.url().ok()?;
-        let cookies = wv.cookies_for_url(&url).ok()?.iter().map(|c| c.to_string()).collect();
+        let cookies = cookies_for(wv, &url).iter().map(|c| c.to_string()).collect();
         Some((url, cookies))
     };
     views.iter().filter_map(read).collect()
@@ -415,6 +431,11 @@ impl WebViewHost {
                     None => script,
                 };
                 let _ = wv.evaluate_script(&js);
+            }
+            // Answers like eval, but the page can't see it.
+            "read" => {
+                let (host, cb) = (self.host.clone(), msg["cb"].clone());
+                read_page(wv, &s("script"), move |r| host.notify(&json!({ "wvEvent": "eval", "view": view, "cb": cb, "value": r })));
             }
             "addInterface" => {
                 // window.<name>.<method>(...args) calls the Java object's @JavascriptInterface method.
@@ -1260,5 +1281,14 @@ mod tests {
         assert!(c.contains(r#"location.origin === "https://comix.to""#));
         assert!(c.contains(r#"location.hostname.endsWith('.' + "example.com")"#));
         assert_eq!(super::origin_check(&[]), "false");
+    }
+
+    #[test]
+    fn a_site_shares_cookies_with_its_subdomains() {
+        assert!(super::covers("example.com", "https://example.com/"));
+        assert!(super::covers("example.com", "https://cdn.example.com:8443/1.jpg"));
+        assert!(!super::covers("cdn.example.com", "https://example.com/"));
+        assert!(!super::covers("example.com", "https://notexample.com/"));
+        assert!(!super::covers("example.com", "about:blank"));
     }
 }
