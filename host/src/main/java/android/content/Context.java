@@ -23,6 +23,8 @@ public class Context {
     }
 
     public void startActivity(Intent intent) {}
+    public ComponentName startService(Intent service) { return yomi.host.Services.startService(service); }
+    public boolean stopService(Intent service) { return yomi.host.Services.stopService(service); }
 
     public android.content.res.Resources getResources() { return android.content.res.Resources.getSystem(); }
 

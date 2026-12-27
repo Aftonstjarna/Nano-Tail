@@ -32,6 +32,8 @@ public class Intent {
     public int getFlags() { return flags; }
     public Intent setComponent(android.content.ComponentName c) { component = c; return this; }
     public android.content.ComponentName getComponent() { return component; }
+    public Intent setClassName(Context packageContext, String className) { component = new ComponentName(packageContext, className); return this; }
+    public Intent setClassName(String packageName, String className) { component = new ComponentName(packageName, className); return this; }
     public Intent setPackage(String pkg) { return this; }
     public static final int FLAG_ACTIVITY_NEW_TASK = 0x10000000, FLAG_ACTIVITY_CLEAR_TOP = 0x04000000;
 }

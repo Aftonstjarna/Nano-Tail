@@ -30,8 +30,11 @@ import java.util.concurrent.atomic.AtomicLong
 /** Replies and the host's own requests to the app share stdout, one line at a time. */
 object Protocol {
     lateinit var out: PrintStream
+    internal var sink: ((String) -> Unit)? = null
     private val lock = Any()
-    fun send(line: String) = synchronized(lock) { out.println(line) }
+    fun send(line: String) = synchronized(lock) {
+        sink?.invoke(line) ?: if (::out.isInitialized) out.println(line) else Unit
+    }
 }
 
 /** Relays Android WebViews to the app's hidden WebKit views. Events run on the main Looper, like Android's callbacks. */
