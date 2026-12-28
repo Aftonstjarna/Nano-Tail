@@ -493,6 +493,8 @@ impl WebViewHost {
         let mut context = context();
         let b = builder(&mut context)
             .with_bounds(rect(width, height))
+            // Or the hidden window takes the keyboard on Windows
+            .with_focused(false)
             .with_initialization_script_for_main_only(BOOTSTRAP, false)
             .with_ipc_handler(move |req| {
                 let Ok(mut m) = serde_json::from_str::<Value>(req.body()) else { return };
