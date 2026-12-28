@@ -8,13 +8,15 @@ use crate::migrate::chapter_number;
 use crate::{SURFACE, Source, TEXT, drop_images};
 use crate::theme::rgb;
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, IntoElement, ObjectFit, ParentElement, RenderImage, SharedString, Styled,
-    StyledImage, div, img, prelude::FluentBuilder, relative, };
+    AnyElement, Bounds, Context, Entity, FontWeight, IntoElement, ObjectFit, ParentElement, Pixels, RenderImage, SharedString, Styled,
+    StyledImage, div, img, point, px, prelude::FluentBuilder, relative, };
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -335,6 +337,118 @@ async fn fetch(how: Fetch, cx: &mut gpui::AsyncApp, url: &str) -> Result<Picture
                 .await
         }
     }
+}
+
+const NEAR: f32 = 300.;
+
+/// The most covers a page loads, leaving room for icons
+const MOST: usize = images::BUDGET_BYTES / ((CARD_W * CARD_H * 16.) as usize) * 4 / 5;
+
+/// Picks the cards near the window, as not all may fit
+#[derive(Default)]
+pub struct Near {
+    found: Rc<RefCell<HashMap<(usize, usize), bool>>>,
+    last: HashMap<(usize, usize), bool>,
+    load: HashSet<(usize, usize)>,
+    rows: Rc<RefCell<HashMap<usize, (f32, bool)>>>,
+    last_rows: HashMap<usize, (f32, bool)>,
+}
+
+impl Near {
+    pub fn start(&mut self) {
+        self.last = self.found.take();
+        self.last_rows = self.rows.take();
+        // The ones on screen come first
+        let mut cards: Vec<_> = self.last.iter().map(|(card, seen)| (!seen, *card)).collect();
+        cards.sort_unstable();
+        self.load = cards.into_iter().take(MOST).map(|(_, card)| card).collect();
+    }
+
+    pub fn has(&self, card: (usize, usize)) -> bool {
+        self.load.contains(&card)
+    }
+
+    pub fn away(&self, row: usize) -> Option<f32> {
+        self.last_rows.get(&row).filter(|(_, near)| !near).map(|(h, _)| *h)
+    }
+
+    pub fn mark(&self, card: (usize, usize)) -> impl IntoElement + use<> {
+        let (found, before) = (self.found.clone(), self.last.get(&card).copied());
+        watch(move |bounds, screen| {
+            if !bounds.intersects(&screen.dilate(u(NEAR))) {
+                return false;
+            }
+            let seen = bounds.intersects(&screen);
+            found.borrow_mut().insert(card, seen);
+            before != Some(seen)
+        })
+    }
+
+    pub fn mark_row(&self, row: usize) -> impl IntoElement + use<> {
+        let (rows, before) = (self.rows.clone(), self.last_rows.get(&row).map(|(_, near)| *near));
+        watch(move |bounds, screen| {
+            // Further out than the cards, so they're ready first
+            let near = bounds.intersects(&screen.dilate(u(NEAR * 2.)));
+            rows.borrow_mut().insert(row, (f32::from(bounds.size.height) / crate::zoom(), near));
+            near && before == Some(false)
+        })
+    }
+}
+
+fn watch(check: impl FnOnce(Bounds<Pixels>, Bounds<Pixels>) -> bool + 'static) -> impl IntoElement {
+    gpui::canvas(
+        move |bounds, window, _| {
+            if check(bounds, Bounds { origin: point(px(0.), px(0.)), size: window.viewport_size() }) {
+                window.request_animation_frame();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+#[cfg(test)]
+#[test]
+fn only_far_rows_are_left_out() {
+    let mut near = Near::default();
+    near.rows.borrow_mut().extend([(0, (200., true)), (1, (210., false))]);
+    near.start();
+    assert_eq!((near.away(0), near.away(1), near.away(2)), (None, Some(210.), None), "a new row is drawn once to measure it");
+}
+
+#[cfg(test)]
+#[test]
+fn covers_settle_when_a_page_has_more_than_fit() {
+    use crate::images::ImageCache;
+    let pixel = || -> Picture { Arc::new(vec![Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(1, 1))]))]) };
+    let fits = images::BUDGET_BYTES / (CARD_W * CARD_H * 16.) as usize;
+    let loads = |near_rows: std::ops::Range<usize>, seen_rows: std::ops::Range<usize>| {
+        let (mut cache, mut near) = (ImageCache::new(fits * 4), Near::default());
+        let loads: Vec<usize> = (0..6)
+            .map(|_| {
+                near.start();
+                let mut missing = vec![];
+                for card in (0..61).flat_map(|r| (0..20).map(move |c| (r, c))) {
+                    if near.has(card) && cache.get(&format!("{card:?}")).is_none() {
+                        missing.push(card);
+                    }
+                    if near_rows.contains(&card.0) {
+                        near.found.borrow_mut().insert(card, seen_rows.contains(&card.0));
+                    }
+                }
+                missing.iter().for_each(|card| drop(cache.insert(format!("{card:?}"), pixel())));
+                missing.len()
+            })
+            .collect();
+        (loads, seen_rows.clone().all(|r| (0..20).all(|c| near.has((r, c)))))
+    };
+    assert_eq!(loads(3..10, 4..9), (vec![0, 140, 0, 0, 0, 0], true), "only the rows near the window load, once");
+    assert_eq!(loads(3..14, 6..13), (vec![0, MOST, 0, 0, 0, 0], true), "the rows on screen come first");
+    assert_eq!(loads(0..61, 0..61), (vec![0, MOST, 0, 0, 0, 0], false), "a huge window stops short instead of flashing");
+    assert!(MOST < fits);
 }
 
 #[derive(Default)]

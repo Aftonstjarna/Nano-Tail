@@ -1,7 +1,7 @@
 //! One search across every source you browse, each source's first page as a row of covers.
 
 use crate::browse::OpenManga;
-use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover};
+use crate::covers::{CARD_H, CARD_W, Covers, Fetch, Near, cover};
 use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput};
 use crate::registry::Registry;
@@ -37,6 +37,7 @@ pub struct GlobalSearch {
     /// The arrow slide running on each row
     slides: HashMap<usize, Task<()>>,
     covers: Covers,
+    near: Near,
     /// Bumped per search so late answers from the last one are dropped.
     generation: u64,
     _subs: Vec<Subscription>,
@@ -61,7 +62,7 @@ impl GlobalSearch {
             }),
             cx.observe(&store, |_, _, cx| cx.notify()),
         ];
-        GlobalSearch { registry, store, cache, input, query: String::new(), rows: vec![], scroll: ScrollHandle::new(), shelves: vec![], slides: Default::default(), covers: Covers::default(), generation: 0, _subs: subs }
+        GlobalSearch { registry, store, cache, input, query: String::new(), rows: vec![], scroll: ScrollHandle::new(), shelves: vec![], slides: Default::default(), covers: Covers::default(), near: Near::default(), generation: 0, _subs: subs }
     }
 
     pub fn search(&mut self, query: String, cx: &mut Context<Self>) {
@@ -112,6 +113,7 @@ impl GlobalSearch {
             Results::Loading => div().h(u(CARD * CARD_H / CARD_W)).flex().items_center().text_color(rgb(FAINT)).child("Searching…").into_any_element(),
             Results::Failed(e) => div().text_size(u(13.)).text_color(rgb(crate::theme::BAD)).child(e.clone()).into_any_element(),
             Results::Found(list) if list.is_empty() => div().text_size(u(13.)).text_color(rgb(FAINT)).child("Nothing found").into_any_element(),
+            Results::Found(_) if let Some(h) = self.near.away(i) => div().relative().h(u(h)).child(self.near.mark_row(i)).into_any_element(),
             Results::Found(list) => {
                 let list = list.clone();
                 let cards: Vec<AnyElement> = list
@@ -125,15 +127,19 @@ impl GlobalSearch {
                             .read(cx)
                             .get(&source.id, manga["url"].as_str().unwrap_or_default())
                             .and_then(|s| s.custom_cover.clone());
-                        let image = self.covers.get_custom(
-                            &self.cache,
-                            custom.as_deref(),
-                            Some(Fetch::Cover(source.clone())),
-                            url.as_deref(),
-                            None,
-                            |g: &mut GlobalSearch| &mut g.covers,
-                            cx,
-                        );
+                        let image = if self.near.has((i, j)) {
+                            self.covers.get_custom(
+                                &self.cache,
+                                custom.as_deref(),
+                                Some(Fetch::Cover(source.clone())),
+                                url.as_deref(),
+                                None,
+                                |g: &mut GlobalSearch| &mut g.covers,
+                                cx,
+                            )
+                        } else {
+                            None
+                        };
                         let source = source.clone();
                         let (menu_source, menu_manga) = (source.clone(), manga.clone());
                         div()
@@ -147,6 +153,7 @@ impl GlobalSearch {
                             .on_mouse_down(gpui::MouseButton::Right, move |ev, _, cx| crate::menu::show(menu_source.clone(), menu_manga.clone(), None, ev.position, cx))
                             .child(cover(image, &title, CARD, CARD * CARD_H / CARD_W, 0))
                             .child(div().text_size(u(12.5)).font_weight(FontWeight::MEDIUM).line_clamp(2).child(title))
+                            .child(self.near.mark((i, j)))
                             .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenManga { source: source.clone(), manga: manga.clone() })))
                             .into_any_element()
                     })
@@ -170,6 +177,7 @@ impl GlobalSearch {
                     .child(div().id(SharedString::from(format!("g-row-{i}"))).flex_1().min_w_0().flex().gap(u(14.)).overflow_x_scroll().restrict_scroll_to_axis().track_scroll(&self.shelves[i]).pb(u(6.)).children(cards))
                     .child(back)
                     .child(on)
+                    .child(self.near.mark_row(i))
                     .into_any_element()
             }
         };
@@ -211,6 +219,7 @@ impl Render for GlobalSearch {
             Results::Loading => 1,
             _ => 2,
         });
+        self.near.start();
         let rows: Vec<AnyElement> = order.into_iter().map(|i| self.row(i, cx)).collect();
         let page = div()
             .id("global-search")

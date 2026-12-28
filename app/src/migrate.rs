@@ -1,7 +1,7 @@
 //! Migration, as in Mihon: move or copy a saved series to another source, keeping your place.
 
 use crate::catalog::{chip, small_button};
-use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover};
+use crate::covers::{CARD_H, CARD_W, Covers, Fetch, Near, cover};
 use crate::ext_settings::{Close, ExtSettings};
 use crate::extensions::{site_of, split_sites};
 use crate::filters::{self, Filtered, Path};
@@ -163,6 +163,7 @@ pub struct Migrate {
     picked: Option<(usize, usize)>,
     query: Entity<TextInput>,
     covers: Covers,
+    near: Near,
     previews: HashMap<Key, Preview>,
     draft: Option<Draft>,
     /// The open settings drawer, and its source
@@ -193,7 +194,7 @@ impl Migrate {
             cx.subscribe(&query, |this, _, _: &InputEvent, cx| this.search(cx)),
             cx.observe(&store, |_, _, cx| cx.notify()),
         ];
-        let mut this = Migrate { scroll: Default::default(), registry: registry.clone(), store, cache, from, old, downloaded, side, side_scroll: ScrollHandle::new(), targets, picked: None, query, covers: Covers::default(), previews: HashMap::new(), draft: None, settings: None, pending: None, status: "".into(), busy: false, _subs: subs };
+        let mut this = Migrate { scroll: Default::default(), registry: registry.clone(), store, cache, from, old, downloaded, side, side_scroll: ScrollHandle::new(), targets, picked: None, query, covers: Covers::default(), near: Near::default(), previews: HashMap::new(), draft: None, settings: None, pending: None, status: "".into(), busy: false, _subs: subs };
         this.search(cx);
         this
     }
@@ -852,6 +853,7 @@ impl Render for Migrate {
         let (w, h) = (CARD_W * CARD, CARD_H * CARD);
         let picked = self.picked;
         let mut rows = vec![];
+        self.near.start();
         for t in 0..self.targets.len() {
             let target = &self.targets[t];
             let (id, name) = (target.source.id.clone(), target.source.name.clone());
@@ -878,6 +880,7 @@ impl Render for Migrate {
                     .child(small_button(("search-again", t), "Try again", false).on_click(cx.listener(move |this, _, _, cx| this.search_one(t, cx))))
                     .into_any_element(),
                 Found::Results(list) if list.is_empty() => div().text_size(u(13.)).text_color(rgb(FAINT)).child("nothing found").into_any_element(),
+                Found::Results(_) if let Some(h) = self.near.away(t) => div().relative().h(u(h)).child(self.near.mark_row(t)).into_any_element(),
                 Found::Results(list) => {
                     let list = list.clone();
                     let source = self.targets[t].source.clone();
@@ -892,15 +895,19 @@ impl Render for Migrate {
                                 .read(cx)
                                 .get(&source.id, m["url"].as_str().unwrap_or_default())
                                 .and_then(|s| s.custom_cover.clone());
-                            let image = self.covers.get_custom(
-                                &self.cache,
-                                custom.as_deref(),
-                                Some(Fetch::Cover(source.clone())),
-                                url.as_deref(),
-                                None,
-                                |v: &mut Migrate| &mut v.covers,
-                                cx,
-                            );
+                            let image = if self.near.has((t, r)) {
+                                self.covers.get_custom(
+                                    &self.cache,
+                                    custom.as_deref(),
+                                    Some(Fetch::Cover(source.clone())),
+                                    url.as_deref(),
+                                    None,
+                                    |v: &mut Migrate| &mut v.covers,
+                                    cx,
+                                )
+                            } else {
+                                None
+                            };
                             let on = picked == Some((t, r));
                             div()
                                 .id(("pick", t * 1000 + r))
@@ -916,6 +923,7 @@ impl Render for Migrate {
                                 .on_click(cx.listener(move |this, _, _, cx| this.pick(t, r, cx)))
                                 .child(cover(image, &title, w, h, 0))
                                 .child(div().w(u(w)).text_size(u(12.5)).line_clamp(2).child(title))
+                                .child(self.near.mark((t, r)))
                         })
                         .collect();
                     let group = SharedString::from(format!("m-shelf-{t}"));
@@ -938,6 +946,7 @@ impl Render for Migrate {
                         .child(div().id(("results", t)).flex_1().min_w_0().flex().gap(u(12.)).overflow_x_scroll().restrict_scroll_to_axis().track_scroll(&self.targets[t].shelf).children(cards))
                         .child(back)
                         .child(on)
+                        .child(self.near.mark_row(t))
                         .into_any_element()
                 }
             };
