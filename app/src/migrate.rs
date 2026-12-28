@@ -8,7 +8,7 @@ use crate::filters::{self, Filtered, Path};
 use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput};
 use crate::registry::{Registry, SourceInfo};
-use crate::store::{Progress, Series, Store, ago, default_visible, now_ms, scanlator_counts};
+use crate::store::{Progress, Series, Store, ago, default_visible, now_ms, scanlator_counts, PageBookmark};
 use crate::theme::{BAD, PANEL_BG};
 use crate::{FAINT, HOVER, LINE, MUTED, RULE, Source, TEXT, heading, u};
 use crate::theme::rgb;
@@ -113,6 +113,7 @@ struct Carried {
     bookmarks: Vec<String>,
     /// The read chapters in words, like "Chapters up to 29"
     note: Option<String>,
+    pages: Vec<(PageBookmark, PageBookmark)>,
 }
 
 impl Carried {
@@ -122,7 +123,7 @@ impl Carried {
         let is_read = |c: &&Value| c["url"].as_str().is_some_and(|u| urls.contains(u));
         let top = chapters.iter().filter(is_read).max_by(|a, b| chapter_number(a).unwrap_or(-1.).total_cmp(&chapter_number(b).unwrap_or(-1.)));
         let note = top.map(|c| if urls.len() == chapters.len() && count > 1 { format!("All {count} chapters") } else { format!("Chapters up to {}", label(c).trim_start_matches("Chapter ")) });
-        Carried { progress: from.progress.as_ref().and_then(|p| map_progress(p, &from.chapters, chapters)), read, bookmarks, note }
+        Carried { progress: from.progress.as_ref().and_then(|p| map_progress(p, &from.chapters, chapters)), read, bookmarks, note, pages: carry_pages(from, chapters) }
     }
 }
 
@@ -439,6 +440,11 @@ impl Migrate {
                     }
                     s.mark(&carried.read, true);
                     s.bookmarks.extend(carried.bookmarks.iter().cloned());
+                    for (_, new) in &carried.pages {
+                        if !s.page_bookmarks.iter().any(|m| m.same_page(new)) {
+                            s.page_bookmarks.push(new.clone());
+                        }
+                    }
                 }
                 if with_categories {
                     s.categories = from.categories.clone();
@@ -458,10 +464,22 @@ impl Migrate {
                     // Reading history stays on the old series when it wasn't carried over
                     if with_chapters {
                         s.clear_progress();
+                        s.page_bookmarks.retain(|m| !carried.pages.iter().any(|(old, _)| old.same_page(m)));
                     }
                 });
             }
         });
+        if with_chapters {
+            for (old, new) in &carried.pages {
+                let a = crate::thumbs::path(&from.source, &old.chapter_url, old.page);
+                let b = crate::thumbs::path(&source.id, &new.chapter_url, new.page);
+                if let (Some(a), Some(b)) = (a, b)
+                    && !b.is_file()
+                {
+                    let _ = std::fs::copy(a, b);
+                }
+            }
+        }
         if delete {
             for chapter in from.chapters.iter() {
                 crate::downloads::delete(&self.old, from.title(), chapter);
@@ -792,6 +810,24 @@ fn carry(from: &Series, chapters: &[Value]) -> (Vec<String>, Vec<String>) {
     let bookmarked: Vec<f64> = from.chapters.iter().filter(|c| from.bookmarks.contains(&url(c))).filter_map(chapter_number).collect();
     let pick = |keep: &dyn Fn(f64) -> bool| chapters.iter().filter(|c| chapter_number(c).is_some_and(keep)).map(url).collect();
     (pick(&|n| read_to.is_some_and(|to| n <= to)), pick(&|n| bookmarked.contains(&n)))
+}
+
+/// Page bookmarks matched by chapter number, like the chapter bookmarks
+fn carry_pages(from: &Series, chapters: &[Value]) -> Vec<(PageBookmark, PageBookmark)> {
+    from.page_bookmarks
+        .iter()
+        .filter_map(|mark| {
+            let old = from.chapters.iter().find(|c| c["url"] == mark.chapter_url.as_str());
+            let number = old.and_then(chapter_number).or_else(|| name_number(&mark.chapter_name))?;
+            let hit = chapters.iter().find(|c| chapter_number(c).is_some_and(|n| (n - number).abs() < 0.001))?;
+            let new = PageBookmark {
+                chapter_url: hit["url"].as_str()?.to_string(),
+                chapter_name: hit["name"].as_str().unwrap_or("Chapter").to_string(),
+                ..mark.clone()
+            };
+            Some((mark.clone(), new))
+        })
+        .collect()
 }
 
 /// Finds the chapter with the same number, or else the same name.

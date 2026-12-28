@@ -93,6 +93,7 @@ pub struct Bookmarks {
     sort: Sort,
     ascending: bool,
     menu: Option<Menu>,
+    menu_prev: Option<gpui::FocusHandle>,
     series_button: Rc<Cell<Bounds<Pixels>>>,
     sort_button: Rc<Cell<Bounds<Pixels>>>,
     view: Segmented,
@@ -198,6 +199,7 @@ impl Bookmarks {
             sort: Sort::Date,
             ascending: false,
             menu: None,
+            menu_prev: None,
             series_button: Default::default(),
             sort_button: Default::default(),
             view: Segmented::icons(&["Grid", "List"], &["icons/grid.svg", "icons/rows.svg"], 0),
@@ -269,6 +271,15 @@ impl Bookmarks {
 
     fn toggle_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
         self.menu = if self.menu == Some(menu) { None } else { Some(menu) };
+        cx.notify();
+    }
+
+    pub fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typing = self.series_search.read(cx).is_focused(window);
+        if let Some(prev) = self.menu_prev.take().filter(|_| typing) {
+            window.focus(&prev, cx);
+        }
+        self.menu = None;
         cx.notify();
     }
 
@@ -476,6 +487,10 @@ impl Bookmarks {
             .child(div().max_w(u(180.)).truncate().child(label))
             .child(chevron())
             .on_click(cx.listener(|this, _, window, cx| {
+                if this.menu == Some(Menu::Series) {
+                    return this.close_menu(window, cx);
+                }
+                this.menu_prev = window.focused(cx);
                 this.toggle_menu(Menu::Series, cx);
                 if this.menu.is_some() {
                     this.series_search.update(cx, |i, cx| {
@@ -487,8 +502,9 @@ impl Bookmarks {
         let menu = (self.menu == Some(Menu::Series)).then(|| {
             let query = self.series_search.read(cx).text.trim().to_lowercase();
             let all = query.is_empty().then(|| {
-                entry("bookmark-series-all", format!("All series ({})", self.total), self.picked.is_none()).on_click(cx.listener(|this, _, _, cx| {
+                entry("bookmark-series-all", format!("All series ({})", self.total), self.picked.is_none()).on_click(cx.listener(|this, _, window, cx| {
                     this.picked = None;
+                    this.close_menu(window, cx);
                     this.changed(cx);
                 }))
             });
@@ -499,8 +515,9 @@ impl Bookmarks {
                 .filter(|(_, (_, title, _))| title.to_lowercase().contains(&query))
                 .map(|(n, (key, title, count))| {
                     let (key, on) = (key.clone(), self.picked.as_ref() == Some(key));
-                    entry(("bookmark-series-item", n), format!("{title} ({count})"), on).on_click(cx.listener(move |this, _, _, cx| {
+                    entry(("bookmark-series-item", n), format!("{title} ({count})"), on).on_click(cx.listener(move |this, _, window, cx| {
                         this.picked = Some(key.clone());
+                        this.close_menu(window, cx);
                         this.changed(cx);
                     }))
                 })
@@ -514,11 +531,10 @@ impl Bookmarks {
                     .gap(u(5.))
                     .child(self.series_search.clone())
                     .child(div().id("bookmark-series-list").max_h(u(300.)).overflow_y_scroll().flex().flex_col().children(all).children(items))
-                    .on_mouse_down_out(cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    .on_mouse_down_out(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                         // The button closes it by itself
                         if !this.series_button.get().contains(&ev.position) {
-                            this.menu = None;
-                            cx.notify();
+                            this.close_menu(window, cx);
                         }
                     })),
             )
@@ -610,16 +626,24 @@ impl Render for Bookmarks {
             .px(u(PAD))
             .pb(u(10.))
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(u(10.))
             .child(self.series_picker(cx))
             .child(recent)
-            .child(div().flex_1().min_w_0().max_w(u(340.)).child(self.search.clone()))
-            .child(div().ml_auto().child(self.sort_picker(cx)))
-            .child(self.view.render("bookmark-view", cx.listener(|this, i: &usize, _, cx| {
-                this.view.pick(*i);
-                cx.notify();
-            })));
+            .child(div().flex_1().min_w(u(200.)).max_w(u(340.)).child(self.search.clone()))
+            .child(
+                div()
+                    .ml_auto()
+                    .flex()
+                    .items_center()
+                    .gap(u(10.))
+                    .child(self.sort_picker(cx))
+                    .child(self.view.render("bookmark-view", cx.listener(|this, i: &usize, _, cx| {
+                        this.view.pick(*i);
+                        cx.notify();
+                    }))),
+            );
         let empty = if self.total == 0 {
             if self.hidden > 0 { "All bookmarked pages are hidden by the NSFW setting." } else { "No bookmarked pages yet. Press B while reading." }
         } else {

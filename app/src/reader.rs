@@ -203,6 +203,8 @@ pub struct Reader {
     next_empty: bool,
     /// A bookmark's page and spot, until the strip can scroll there
     jump: Option<(usize, f32, Option<Instant>)>,
+    /// Set while only looking at a bookmark: how far it has scrolled from there
+    peek: Option<f32>,
     /// A bookmark made before its page decoded, so its thumbnail can save once it does
     pending_thumb: Option<PendingThumb>,
 }
@@ -267,6 +269,7 @@ impl Reader {
             next_failed: None,
             next_empty: false,
             jump: None,
+            peek: None,
             pending_thumb: None,
             strip: ListState::new(0, ListAlignment::Top, px(1500.)),
             track: Track::default(),
@@ -398,13 +401,14 @@ impl Reader {
                 cx.stop_propagation();
                 self.glide_by(-f32::from(delta.y), cx);
             }
-            Mode::Vertical => {}
+            Mode::Vertical => self.peek_scroll(-f32::from(delta.y), cx),
         }
         cx.notify();
     }
 
     fn glide_by(&mut self, dy: f32, cx: &mut Context<Self>) {
         self.jump = None;
+        self.peek_scroll(dy, cx);
         if self.glide == 0. {
             self.glide_at = Instant::now();
         }
@@ -491,6 +495,7 @@ impl Reader {
         self.track = Track::default();
         self.sizes.clear();
         self.jump = None;
+        self.peek = None;
         self.pending_thumb = None;
         self.status = "Loading chapter…".into();
         cx.notify();
@@ -554,6 +559,23 @@ impl Reader {
 
         pub fn jump_to(&mut self, page: usize, top: f32) {
         self.jump = Some((page, top, None));
+        self.peek = Some(0.);
+    }
+
+    /// The person moved on from a bookmark, so progress follows them again
+    fn start_reading(&mut self, cx: &mut Context<Self>) {
+        if !self.pages.is_empty() && self.peek.take().is_some() {
+            self.save_progress(cx);
+        }
+    }
+
+    /// A screenful away from the bookmark counts as reading on
+    fn peek_scroll(&mut self, dy: f32, cx: &mut Context<Self>) {
+        let Some(moved) = &mut self.peek else { return };
+        *moved += dy;
+        if moved.abs() > f32::from(self.viewport.height) {
+            self.start_reading(cx);
+        }
     }
 
     /// Waits for the page's real height, or the list would cut the offset short
@@ -1028,6 +1050,7 @@ impl Reader {
     }
 
     fn step_single(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_reading(cx);
         if self.pages.is_empty() {
             return;
         }
@@ -1047,6 +1070,7 @@ impl Reader {
     }
 
     fn go(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_reading(cx);
         if self.pages.is_empty() {
             return;
         }
@@ -1205,7 +1229,7 @@ impl Reader {
 
     /// Saving the position also puts the series in History.
     fn save_progress(&mut self, cx: &mut Context<Self>) {
-        if self.store.read(cx).prefs().incognito {
+        if self.peek.is_some() || self.store.read(cx).prefs().incognito {
             return;
         }
         let seg = self.segment(self.page);
@@ -1238,7 +1262,7 @@ impl Reader {
     }
 
     fn mark_finished(&mut self, last_on_screen: usize, cx: &mut Context<Self>) {
-        if self.store.read(cx).prefs().incognito {
+        if self.peek.is_some() || self.store.read(cx).prefs().incognito {
             return;
         }
         let done = finished_chapters(&self.segments, self.page, last_on_screen);
@@ -1435,6 +1459,7 @@ impl Reader {
         let i = seg.start + scrub_index(t, n);
         self.scrub_at = t.clamp(0., 1.);
         self.jump = None;
+        self.start_reading(cx);
         match self.mode {
             Mode::Paged if i == self.page => return,
             Mode::Paged => {
@@ -1742,8 +1767,8 @@ impl Reader {
             (_, "v") => self.toggle_mode(window, cx),
             (_, "g") if self.mode == Mode::Vertical || self.double_page => self.cycle_page_gap(cx),
             (_, "f") => window.toggle_fullscreen(),
-            (_, "b") if !ev.is_held => self.toggle_page_bookmark(cx),
-            (_, "w") => self.open_in_browser(cx),
+            (_, "b") if !ev.is_held && !ev.keystroke.modifiers.modified() => self.toggle_page_bookmark(cx),
+            (_, "w") if !ev.is_held && !ev.keystroke.modifiers.modified() => self.open_in_browser(cx),
             (_, "s" | "S") if !ev.is_held => self.save_screenshot(cx),
             (Mode::Paged, "d") => self.set_double_page(!self.double_page, window, cx),
             (Mode::Paged, "o") if self.double_page => self.toggle_shift(window, cx),

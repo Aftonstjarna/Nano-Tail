@@ -768,6 +768,9 @@ impl Root {
             l.on_disk.clear();
             cx.notify();
         });
+        if let Some(bookmarks) = &self.bookmarks {
+            bookmarks.update(cx, |b, cx| b.close_menu(window, cx));
+        }
         self.close_manga(cx);
         self.migrate = None;
         match tab {
