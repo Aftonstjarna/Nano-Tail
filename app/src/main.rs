@@ -15,6 +15,8 @@ mod fonts;
 mod glide;
 mod global;
 mod history;
+mod bookmarks;
+mod thumbs;
 mod host;
 mod images;
 mod input;
@@ -47,6 +49,7 @@ mod webviews;
 use browse::{Browse, OpenManga};
 use catalog::Catalog;
 use history::History;
+use bookmarks::{Bookmarks, OpenBookmark};
 use library::{GoBrowse, Library, Resume};
 use registry::Registry;
 use scrollbar::scrollbar;
@@ -568,7 +571,7 @@ pub fn drop_images(cx: &mut App, mut window: Option<&mut Window>, images: Vec<Ar
     }
 }
 
-gpui::actions!(yomi, [Quit, ShowLibrary, ShowBrowse, ShowExtensions, ShowHistory, ShowSettings, Search, ToggleSidebar, ToggleFullscreen, ZoomIn, ZoomOut, ZoomReset]);
+gpui::actions!(yomi, [Quit, ShowLibrary, ShowBrowse, ShowExtensions, ShowHistory, ShowBookmarks, ShowSettings, Search, ToggleSidebar, ToggleFullscreen, ZoomIn, ZoomOut, ZoomReset]);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -580,6 +583,7 @@ enum Tab {
     Browse,
     Extensions,
     History,
+    Bookmarks,
     Settings,
 }
 
@@ -593,6 +597,7 @@ struct Root {
     global: Entity<global::GlobalSearch>,
     catalog: Option<Entity<Catalog>>,
     history: Option<Entity<History>>,
+    bookmarks: Option<Entity<Bookmarks>>,
     saved: Option<Entity<saved::Saved>>,
     settings: Option<Entity<settings::Settings>>,
     manga: Option<(Entity<MangaView>, Subscription)>,
@@ -664,14 +669,16 @@ impl Root {
             _ if demo().is_some() => Tab::Browse,
             "updates" => Tab::Updates,
             "history" => Tab::History,
+            "bookmarks" => Tab::Bookmarks,
             _ => Tab::Library,
         };
-        // NANO_TAB=library|browse|extensions|history|settings|search starts on that tab (for testing).
+        // NANO_TAB=library|browse|extensions|history|bookmarks|settings|search starts on that tab (for testing).
         let tab = match std::env::var("NANO_TAB").as_deref() {
             Ok("library") => Tab::Library,
             Ok("browse") => Tab::Browse,
             Ok("extensions") => Tab::Extensions,
             Ok("history") => Tab::History,
+            Ok("bookmarks") => Tab::Bookmarks,
             Ok("settings") => Tab::Settings,
             Ok("search") => Tab::Search,
             _ => tab,
@@ -709,7 +716,7 @@ impl Root {
             });
         })
         .detach();
-        let mut root = Root { cache, store, registry, tab, library, browse, global, catalog: None, history: None, saved: None, settings: None, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, ext_check: None, banner, ext_updates_dismissed: Default::default(), closing: None, panel_slide: 0, sidebar_slide: 0, pin_menu: None, side_moves: Default::default(), side_scroll: Default::default(), icons: Default::default(), focus, _subs: subs };
+        let mut root = Root { cache, store, registry, tab, library, browse, global, catalog: None, history: None, bookmarks:None, saved: None, settings: None, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, ext_check: None, banner, ext_updates_dismissed: Default::default(), closing: None, panel_slide: 0, sidebar_slide: 0, pin_menu: None, side_moves: Default::default(), side_scroll: Default::default(), icons: Default::default(), focus, _subs: subs };
         // Start the same way tabs switch, so each screen's events are heard
         root.show(tab, window, cx);
         root
@@ -762,6 +769,9 @@ impl Root {
             l.on_disk.clear();
             cx.notify();
         });
+        if let Some(bookmarks) = &self.bookmarks {
+            bookmarks.update(cx, |b, cx| b.close_menu(window, cx));
+        }
         self.close_manga(cx);
         self.migrate = None;
         match tab {
@@ -776,6 +786,19 @@ impl Root {
                 self._subs.push(cx.subscribe_in(&history, window, |this, _, ev: &Resume, window, cx| this.resume(ev, window, cx)));
                 self._subs.push(cx.subscribe_in(&history, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)));
                 self.history = Some(history);
+            }
+            Tab::Bookmarks if self.bookmarks.is_none() => {
+                let (store, registry, cache) = (self.store.clone(), self.registry.clone(), self.cache.clone());
+                let bookmarks = cx.new(|cx| Bookmarks::new(store, registry, cache, cx));
+                self._subs.push(cx.subscribe_in(&bookmarks, window, |this, _, ev: &OpenBookmark, window, cx| {
+                    this.resume(&ev.resume, window, cx);
+                    if let Some((reader, _)) = &this.reader {
+                        let (page, top) = (ev.resume.page, ev.top);
+                        reader.update(cx, |r, _| r.jump_to(page, top));
+                    }
+                }));
+                self._subs.push(cx.subscribe_in(&bookmarks, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)));
+                self.bookmarks = Some(bookmarks);
             }
             Tab::Saved => {
                 if let Some(saved) = &self.saved {
@@ -1043,6 +1066,7 @@ impl Root {
             Tab::Saved => self.saved.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
             Tab::Extensions => self.catalog.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
             Tab::History => self.history.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
+            Tab::Bookmarks => self.bookmarks.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
             Tab::Settings => self.settings.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
         };
         flow::tick();
@@ -1081,6 +1105,7 @@ impl Root {
             .on_action(cx.listener(|this, _: &ShowBrowse, window, cx| this.show(Tab::Browse, window, cx)))
             .on_action(cx.listener(|this, _: &ShowExtensions, window, cx| this.show(Tab::Extensions, window, cx)))
             .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.show(Tab::History, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowBookmarks, window, cx| this.show(Tab::Bookmarks, window, cx)))
             .on_action(cx.listener(|this, _: &ShowSettings, window, cx| this.show(Tab::Settings, window, cx)))
             .on_action(cx.listener(|this, _: &Search, window, cx| this.open_palette(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
@@ -1216,6 +1241,7 @@ fn main() {
     }
     covers::set_cache_dir(data_dir.join("covers"));
     covers::set_custom_dir(data_dir.join("custom_covers"));
+    thumbs::set_dir(data_dir.join("bookmark_thumbs"));
     cache_db::open(&data_dir.join("cache.db"));
     page_cache::set_dir(data_dir.join("pages"));
     downloads::set_dir(data_dir.join("downloads"));
@@ -1240,6 +1266,7 @@ fn main() {
             gpui::KeyBinding::new("cmd-3", ShowExtensions, None),
             gpui::KeyBinding::new("cmd-4", ShowHistory, None),
             gpui::KeyBinding::new("cmd-5", ShowSettings, None),
+            gpui::KeyBinding::new("cmd-6", ShowBookmarks, None),
             gpui::KeyBinding::new("cmd-,", ShowSettings, None),
             gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" }, Search, None),
             gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd-\\" } else { "ctrl-\\" }, ToggleSidebar, None),

@@ -3,7 +3,7 @@
 
 use crate::images::{self, ImageCache, Picture, picture_size};
 use crate::page_cache;
-use crate::store::{Progress, Store, now_ms};
+use crate::store::{PageBookmark, Progress, Store, now_ms};
 use crate::{BG, BODY, HOVER, LINE, MUTED, SURFACE, Source, TEXT, drop_images, pill};
 use crate::theme::rgb;
 use gpui::{
@@ -42,6 +42,8 @@ const RETRY_AFTER: Duration = Duration::from_secs(3);
 /// Held until the host reports progress.
 const NO_PROGRESS: u8 = u8::MAX;
 pub const PAGE_GAPS: [(u32, &str); 4] = [(0, "None"), (8, "Small"), (16, "Medium"), (24, "Large")];
+/// How long a bookmark's jump may wait for the strip to measure.
+const JUMP_FOR: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mode {
@@ -199,6 +201,22 @@ pub struct Reader {
     next_loading: bool,
     next_failed: Option<SharedString>,
     next_empty: bool,
+    /// A bookmark's page and spot, until the strip can scroll there
+    jump: Option<(usize, f32, Option<Instant>)>,
+    /// Set while only looking at a bookmark: how far it has scrolled from there
+    peek: Option<f32>,
+    /// A bookmark made before its page decoded, so its thumbnail can save once it does
+    pending_thumb: Option<PendingThumb>,
+}
+
+/// A bookmark whose thumbnail waits for its page to decode.
+struct PendingThumb {
+    /// The page's key in the image cache
+    key: String,
+    path: PathBuf,
+    chapter_url: String,
+    page: usize,
+    top: f32,
 }
 
 impl EventEmitter<ReaderEvent> for Reader {}
@@ -250,6 +268,9 @@ impl Reader {
             next_loading: false,
             next_failed: None,
             next_empty: false,
+            jump: None,
+            peek: None,
+            pending_thumb: None,
             strip: ListState::new(0, ListAlignment::Top, px(1500.)),
             track: Track::default(),
             sizes: HashMap::new(),
@@ -366,6 +387,7 @@ impl Reader {
     /// Cmd or Ctrl with the wheel zooms, and otherwise the wheel moves around a zoomed page
     fn on_wheel(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
         let delta = ev.delta.pixel_delta(px(WHEEL_STEP));
+        self.jump = None;
         if ev.modifiers.secondary(cx) {
             cx.stop_propagation();
             self.set_zoom(self.zoom * (f32::from(delta.y) / 600.).exp(), cx);
@@ -379,12 +401,14 @@ impl Reader {
                 cx.stop_propagation();
                 self.glide_by(-f32::from(delta.y), cx);
             }
-            Mode::Vertical => {}
+            Mode::Vertical => self.peek_scroll(-f32::from(delta.y), cx),
         }
         cx.notify();
     }
 
     fn glide_by(&mut self, dy: f32, cx: &mut Context<Self>) {
+        self.jump = None;
+        self.peek_scroll(dy, cx);
         if self.glide == 0. {
             self.glide_at = Instant::now();
         }
@@ -470,6 +494,9 @@ impl Reader {
         self.strip.reset(0);
         self.track = Track::default();
         self.sizes.clear();
+        self.jump = None;
+        self.peek = None;
+        self.pending_thumb = None;
         self.status = "Loading chapter…".into();
         cx.notify();
         let generation = self.generation;
@@ -510,6 +537,10 @@ impl Reader {
                             } else {
                                 start.min(this.pages.len() - 1)
                             };
+                            // A bookmark's page wins over the unread reset
+                            if let Some(&(page, ..)) = this.jump.as_ref() {
+                                this.page = page.min(this.pages.len() - 1);
+                            }
                             this.strip.reset(this.pages.len() + 1);
                             if this.page > 0 {
                                 this.strip.scroll_to(ListOffset { item_ix: this.page, offset_in_item: px(0.) });
@@ -521,6 +552,172 @@ impl Reader {
                     Err(e) => this.status = e.into(),
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+        pub fn jump_to(&mut self, page: usize, top: f32) {
+        self.jump = Some((page, top, None));
+        self.peek = Some(0.);
+    }
+
+    /// The person moved on from a bookmark, so progress follows them again
+    fn start_reading(&mut self, cx: &mut Context<Self>) {
+        if !self.pages.is_empty() && self.peek.take().is_some() {
+            self.save_progress(cx);
+        }
+    }
+
+    /// A screenful away from the bookmark counts as reading on
+    fn peek_scroll(&mut self, dy: f32, cx: &mut Context<Self>) {
+        let Some(moved) = &mut self.peek else { return };
+        *moved += dy;
+        if moved.abs() > f32::from(self.viewport.height) {
+            self.start_reading(cx);
+        }
+    }
+
+    /// Waits for the page's real height, or the list would cut the offset short
+    fn apply_jump(&mut self, window: &mut Window) {
+        let Some((page, top, since)) = self.jump else { return };
+        if self.pages.is_empty() {
+            return;
+        }
+        let since = since.unwrap_or_else(Instant::now);
+        self.jump = Some((page, top, Some(since)));
+        if since.elapsed() > JUMP_FOR || self.mode != Mode::Vertical || page >= self.pages.len() {
+            self.jump = None;
+            return;
+        }
+        if self.strip.logical_scroll_top().item_ix != page {
+            self.strip.scroll_to(ListOffset { item_ix: page, offset_in_item: px(0.) });
+        }
+        if !self.sizes.contains_key(&self.key(page)) {
+            return;
+        }
+        let col = self.column_width() * self.zoom;
+        let tall = self.ratio(page) * col;
+        if self.strip.bounds_for_item(page).is_some_and(|b| f32::from(b.size.height) >= tall * 0.98) {
+            self.strip.scroll_to(ListOffset { item_ix: page, offset_in_item: px(top * col) });
+            self.jump = None;
+        }
+        window.request_animation_frame();
+    }
+
+    /// A short message in the corner.
+    fn flash(&mut self, msg: SharedString, cx: &mut Context<Self>) {
+        self.notice = Some(msg.clone());
+        self.show_chrome(Duration::from_secs(2), cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.notice.as_ref() == Some(&msg) {
+                    this.notice = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// An explicit save, so it works in Incognito too. It never adds to History.
+    fn toggle_page_bookmark(&mut self, cx: &mut Context<Self>) {
+        if self.page >= self.pages.len() {
+            return;
+        }
+        let seg = self.segment(self.page);
+        let chapter = &self.chapters[seg.chapter];
+        let at = self.strip.logical_scroll_top();
+        let width = self.column_width() * self.zoom;
+        let divider = if seg.start > 0 && self.page == seg.start { f32::from(crate::u(96.) + crate::scrollbar::line(14.)) } else { 0. };
+        let top = if self.mode == Mode::Vertical && at.item_ix == self.page && width > 0. {
+            (f32::from(at.offset_in_item) - divider).max(0.) / width
+        } else {
+            0.
+        };
+        let mark = PageBookmark {
+            chapter_url: chapter["url"].as_str().unwrap_or_default().to_string(),
+            chapter_name: chapter["name"].as_str().unwrap_or("Chapter").to_string(),
+            page: self.page.saturating_sub(seg.start),
+            at: now_ms(),
+            top,
+        };
+        if mark.chapter_url.is_empty() {
+            self.flash("Can't bookmark this page".into(), cx);
+            return;
+        }
+        let thumb = crate::thumbs::path(&self.source.id, &mark.chapter_url, mark.page);
+        let number = mark.page + 1;
+        let (chapter_url, page, top) = (mark.chapter_url.clone(), mark.page, mark.top);
+        let (source, manga, chapters) = (self.source.clone(), self.manga.clone(), self.chapters.clone());
+        let added = self.store.update(cx, |store, cx| {
+            store.update(&source.id, &source.name, &manga, cx, |s| {
+                if s.chapters.is_empty() {
+                    s.chapters = chapters;
+                }
+                s.toggle_page_bookmark(mark)
+            })
+        });
+        if let Some(path) = thumb {
+            let key = format!("thumb:{}", path.display());
+            if let Some(old) = self.cache.update(cx, |c, _| c.remove(&key)) {
+                drop_images(cx, None, old.to_vec());
+            }
+            if added {
+                self.save_or_wait_thumb(PendingThumb { key: self.key(self.page), path, chapter_url, page, top }, cx);
+            } else {
+                crate::thumbs::remove(&path);
+                // A save still waiting on this page is no longer wanted
+                self.pending_thumb = self.pending_thumb.take().filter(|p| p.chapter_url != chapter_url || p.page != page);
+            }
+        }
+        let text = if added { format!("付箋 Page {number} bookmarked") } else { format!("Removed bookmark from page {number}") };
+        self.flash(text.into(), cx);
+    }
+
+    /// Saves the thumbnail at once, or waits for the page to decode first.
+    fn save_or_wait_thumb(&mut self, pending: PendingThumb, cx: &mut Context<Self>) {
+        if let Some(picture) = self.cache.update(cx, |c, _| c.get(&pending.key)) {
+            self.save_thumb(pending, picture, cx);
+        } else {
+            self.pending_thumb = Some(pending);
+        }
+    }
+
+    /// Saves a thumbnail that was waiting for its page to decode.
+    fn flush_pending_thumb(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending_thumb.take() else { return };
+        let still = self.store.read(cx)
+            .get(&self.source.id, self.manga["url"].as_str().unwrap_or_default())
+            .is_some_and(|s| s.page_bookmark(&pending.chapter_url, pending.page).is_some());
+        if still {
+            self.save_or_wait_thumb(pending, cx);
+        }
+    }
+
+    /// Saves the page's thumbnail off the main thread, dropping the file if the bookmark went away while it saved.
+    fn save_thumb(&mut self, pending: PendingThumb, picture: Picture, cx: &mut Context<Self>) {
+        let (source, manga) = (self.source.id.clone(), self.manga.clone());
+        let PendingThumb { path, chapter_url, page, top, .. } = pending;
+        let saving = path.clone();
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let saved = cx.background_executor().spawn(async move { crate::thumbs::save(&saving, picture, top) }).await;
+            if let Err(e) = &saved {
+                eprintln!("bookmark thumbnail: {e}");
+                let _ = this.update(cx, |this, cx| this.flash("Couldn't save the thumbnail".into(), cx));
+            }
+            // The store outlives the reader, so this runs even after it closes
+            let _ = store.update(cx, |store, cx| {
+                let still = store
+                    .get(&source, manga["url"].as_str().unwrap_or_default())
+                    .is_some_and(|s| s.page_bookmark(&chapter_url, page).is_some());
+                if !still {
+                    crate::thumbs::remove(&path);
+                } else if saved.is_ok() {
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -843,7 +1040,17 @@ impl Reader {
         if self.showing_pair(cx) { self.page + 1 } else { self.page }
     }
 
+    /// Whether the page shown is one the series bookmarked.
+    fn page_bookmarked(&self, cx: &Context<Self>) -> bool {
+        let seg = self.segment(self.page);
+        let Some(url) = self.chapters.get(seg.chapter).and_then(|c| c["url"].as_str()) else { return false };
+        self.store.read(cx)
+            .get(&self.source.id, self.manga["url"].as_str().unwrap_or_default())
+            .is_some_and(|s| s.page_bookmark(url, self.page.saturating_sub(seg.start)).is_some())
+    }
+
     fn step_single(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_reading(cx);
         if self.pages.is_empty() {
             return;
         }
@@ -863,6 +1070,7 @@ impl Reader {
     }
 
     fn go(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_reading(cx);
         if self.pages.is_empty() {
             return;
         }
@@ -1021,7 +1229,7 @@ impl Reader {
 
     /// Saving the position also puts the series in History.
     fn save_progress(&mut self, cx: &mut Context<Self>) {
-        if self.store.read(cx).prefs().incognito {
+        if self.peek.is_some() || self.store.read(cx).prefs().incognito {
             return;
         }
         let seg = self.segment(self.page);
@@ -1054,7 +1262,7 @@ impl Reader {
     }
 
     fn mark_finished(&mut self, last_on_screen: usize, cx: &mut Context<Self>) {
-        if self.store.read(cx).prefs().incognito {
+        if self.peek.is_some() || self.store.read(cx).prefs().incognito {
             return;
         }
         let done = finished_chapters(&self.segments, self.page, last_on_screen);
@@ -1173,6 +1381,7 @@ impl Reader {
                         }
                         let evicted = this.cache.update(cx, |c, _| c.insert(key, picture));
                         drop_images(cx, None, evicted);
+                        this.flush_pending_thumb(cx);
                         if this.mode == Mode::Vertical {
                             this.strip.remeasure_items(i..i + 1);
                         } else if this.double_page && i == this.page + 1 && this.last_visible(cx) + 1 >= this.pages.len() {
@@ -1249,6 +1458,8 @@ impl Reader {
         };
         let i = seg.start + scrub_index(t, n);
         self.scrub_at = t.clamp(0., 1.);
+        self.jump = None;
+        self.start_reading(cx);
         match self.mode {
             Mode::Paged if i == self.page => return,
             Mode::Paged => {
@@ -1471,7 +1682,7 @@ impl Reader {
             Mode::Paged => &[("Turn the page", "← →")],
             Mode::Vertical => &[("Scroll", "↑ ↓"), ("Change chapter", "← →")],
         };
-        let rest = [("Zoom", "+ −"), ("Reset zoom", "0"), ("Full screen", "F"), ("Open in browser", "B"), ("Save page", "S"), ("Close", "esc")];
+        let rest = [("Zoom", "+ −"), ("Reset zoom", "0"), ("Full screen", "F"), ("Bookmark page", "B"), ("Open in browser", "W"), ("Save page", "S"), ("Close", "esc")];
         panel("keys-menu")
             .absolute()
             .right(crate::u(28.))
@@ -1556,7 +1767,8 @@ impl Reader {
             (_, "v") => self.toggle_mode(window, cx),
             (_, "g") if self.mode == Mode::Vertical || self.double_page => self.cycle_page_gap(cx),
             (_, "f") => window.toggle_fullscreen(),
-            (_, "b") => self.open_in_browser(cx),
+            (_, "b") if !ev.is_held && !ev.keystroke.modifiers.modified() => self.toggle_page_bookmark(cx),
+            (_, "w") if !ev.is_held && !ev.keystroke.modifiers.modified() => self.open_in_browser(cx),
             (_, "s" | "S") if !ev.is_held => self.save_screenshot(cx),
             (Mode::Paged, "d") => self.set_double_page(!self.double_page, window, cx),
             (Mode::Paged, "o") if self.double_page => self.toggle_shift(window, cx),
@@ -2028,6 +2240,7 @@ impl Render for Reader {
         if self.mode == Mode::Vertical {
             self.pan.x = clamp_pan(self.pan.x, self.column_width() * self.zoom, f32::from(self.viewport.width));
         }
+        self.apply_jump(window);
 
         // In vertical mode the reading position is the page at the top.
         if self.mode == Mode::Vertical && len > 0 {
@@ -2252,6 +2465,8 @@ impl Render for Reader {
                     .child("Incognito"),
             );
         }
+        // Whether the page shown is bookmarked, for the idle badge
+        let bookmarked = self.page_bookmarked(cx);
         if !self.chrome && !self.scrubbing && self.menu.is_none() {
             // f32 so 10.1 doesn't show as 10.100000381
             let number = self.chapters.get(self.chapter).and_then(crate::migrate::chapter_number).map(|n| format!("Ch. {}", n as f32));
@@ -2273,7 +2488,15 @@ impl Render for Reader {
                         .text_color(rgb(MUTED))
                         .whitespace_nowrap()
                         .child(div().max_w(crate::u(200.)).truncate().child(number.map_or(chapter, Into::into)))
-                        .child(div().text_color(rgb(BODY)).child(format!("{} {position}", if last_local > local_page { "Pages" } else { "Page" }))),
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(crate::u(4.))
+                                .text_color(rgb(BODY))
+                                .when(bookmarked, |d| d.child(gpui::svg().path("icons/bookmark.svg").flex_none().size(crate::u(10.)).text_color(rgb(crate::ACCENT))))
+                                .child(format!("{} {position}", if last_local > local_page { "Pages" } else { "Page" })),
+                        ),
                 )
             });
         }

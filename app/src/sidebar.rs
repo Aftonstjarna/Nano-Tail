@@ -7,7 +7,7 @@ use gpui::{Animation, AnimationExt, AnimationPhase, SpringAnimation, SpringConfi
 pub const WIDE: f32 = 232.;
 pub const NARROW: f32 = 64.;
 /// Under this height the sources would get less than two rows
-const SHORT: f32 = 620.;
+const SHORT: f32 = 654.;
 
 struct Tip(SharedString);
 
@@ -443,6 +443,7 @@ impl Root {
             .child(nav(Tab::Library, "書庫", "Library", cx))
             .child(nav(Tab::Updates, "新着", "Updates", cx))
             .child(nav(Tab::History, "履歴", "History", cx))
+            .child(nav(Tab::Bookmarks, "付箋", "Bookmarks", cx))
             .child(nav(Tab::Saved, "取得", "Downloaded", cx));
         let title = (!narrow && !source_rows.is_empty()).then(|| label(if pinned > 0 { "PINNED" } else { "SOURCES" }));
         let rows = div().id("side-sources").flex().flex_col().gap(u(2.)).children(source_rows);

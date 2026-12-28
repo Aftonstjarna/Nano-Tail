@@ -745,10 +745,11 @@ impl Render for Settings {
             let row = checkbox(id, title, note, on, locked, nested);
             if locked { row } else { row.on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| flip(&mut p.nsfw)))) }
         };
-        let parts: [(&'static str, &'static str, &'static str, crate::store::Area, fn(&mut crate::store::Nsfw)); 6] = [
+        let parts: [(&'static str, &'static str, &'static str, crate::store::Area, fn(&mut crate::store::Nsfw)); 7] = [
             ("nsfw-library", "Library", "", crate::store::Area::Library, |n| n.library = !n.library),
             ("nsfw-updates", "Updates", "", crate::store::Area::Updates, |n| n.updates = !n.updates),
             ("nsfw-history", "History", "and Continue reading", crate::store::Area::History, |n| n.history = !n.history),
+            ("nsfw-bookmarks", "Bookmarks", "", crate::store::Area::Bookmarks, |n| n.bookmarks = !n.bookmarks),
             ("nsfw-downloaded", "Downloaded", "", crate::store::Area::Downloaded, |n| n.downloaded = !n.downloaded),
             ("nsfw-sources", "Sources", "sidebar, Browse, search and palette", crate::store::Area::Sources, |n| n.sources = !n.sources),
             ("nsfw-extensions", "Installed extensions", "", crate::store::Area::Extensions, |n| n.extensions = !n.extensions),
@@ -816,7 +817,7 @@ impl Render for Settings {
         let fixed = |value: &str, label: &str| (value.to_string(), label.to_string());
         let start_chips: Vec<_> = std::iter::once(fixed("", "Library"))
             .chain(cat_list.iter().filter(|c| !data.hides_category(c.id)).map(|c| (c.id.to_string(), c.name.clone())))
-            .chain([fixed("updates", "Updates"), fixed("history", "History")])
+            .chain([fixed("updates", "Updates"), fixed("history", "History"), fixed("bookmarks", "Bookmarks")])
             .enumerate()
             .map(|(i, (value, label))| {
                 let (on, store) = (start_on == value, self.store.clone());

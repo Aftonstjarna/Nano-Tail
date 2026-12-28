@@ -280,6 +280,10 @@ impl Msg {
         self.set(n, Val::Bytes(s.as_bytes().to_vec()));
     }
 
+    fn set_f32(&mut self, n: u32, v: f32) {
+        self.set(n, Val::Fixed32(v.to_bits()));
+    }
+
     fn push(&mut self, n: u32, m: &Msg) {
         self.0.push((n, Val::Bytes(m.encode())));
     }
@@ -312,6 +316,13 @@ const M_HISTORY: u32 = 104;
 const M_MODIFIED: u32 = 106;
 const M_VERSION: u32 = 109;
 const M_MEMO: u32 = 112;
+/// Nano's own field, so backups carry page bookmarks the way a phone's never do.
+const M_PAGEMARKS: u32 = 9113;
+const PM_CHAPTER: u32 = 1;
+const PM_PAGE: u32 = 2;
+const PM_NAME: u32 = 3;
+const PM_AT: u32 = 4;
+const PM_TOP: u32 = 5;
 const C_URL: u32 = 1;
 const C_NAME: u32 = 2;
 const C_SCANLATOR: u32 = 3;
@@ -616,7 +627,7 @@ fn incoming_from(
         .position(|s| s.source == source && s.url() == url)
     {
         Some(ix) => ix,
-        None if favorite || (history && m.all(M_HISTORY).next().is_some()) => {
+        None if favorite || (history && (m.all(M_HISTORY).next().is_some() || m.all(M_PAGEMARKS).next().is_some())) => {
             let genre: Vec<String> = m
                 .all(M_GENRE)
                 .map(|g| String::from_utf8_lossy(g).into_owned())
@@ -704,6 +715,22 @@ fn incoming_from(
                 s.chapter_progress.remove(&url);
             }
             _ => {}
+        }
+    }
+    // Nano's own backup field, never one a server sends
+    if history {
+        for pm in m.all(M_PAGEMARKS).filter_map(Msg::parse) {
+            let b = crate::store::PageBookmark {
+                chapter_url: pm.str(PM_CHAPTER),
+                chapter_name: pm.str(PM_NAME),
+                page: pm.int(PM_PAGE).max(0) as usize,
+                at: pm.int(PM_AT),
+                top: pm.f32(PM_TOP),
+            };
+            // A series here keeps its own; the file's are only added
+            if !b.chapter_url.is_empty() && !s.page_bookmarks.iter().any(|mine| mine.same_page(&b)) {
+                s.page_bookmarks.push(b);
+            }
         }
     }
     if !v1 {
@@ -1120,6 +1147,15 @@ fn backup_manga(s: &Series, raw: Option<Raw>, categories: &[Category]) -> Msg {
         }
         m.push(M_CHAPTERS, &ch);
     }
+    for b in &s.page_bookmarks {
+        let mut pm = Msg::default();
+        pm.set_str(PM_CHAPTER, &b.chapter_url);
+        pm.set_int(PM_PAGE, b.page as i64);
+        pm.set_str(PM_NAME, &b.chapter_name);
+        pm.set_int(PM_AT, b.at);
+        pm.set_f32(PM_TOP, b.top);
+        m.push(M_PAGEMARKS, &pm);
+    }
     if let Some(p) = p {
         let mut h = Msg::default();
         h.set_str(H_URL, &p.chapter_url);
@@ -1161,6 +1197,11 @@ fn restore_series(
                 s.marks
                     .extend(old.marks.into_iter().filter(|(_, read)| *read));
                 s.bookmarks.extend(old.bookmarks);
+                for b in old.page_bookmarks {
+                    if !s.page_bookmarks.iter().any(|m| m.same_page(&b)) {
+                        s.page_bookmarks.push(b);
+                    }
+                }
                 s.sync = old.sync;
             }
             taken += 1;
@@ -1177,7 +1218,7 @@ impl Store {
         let mut sources = HashMap::new();
         let mut count = 0;
         let categories = self.categories();
-        for s in self.all_series().iter().filter(|s| !s.url().is_empty() && (s.in_library || s.progress.is_some())) {
+        for s in self.all_series().iter().filter(|s| !s.url().is_empty() && (s.in_library || s.progress.is_some() || !s.page_bookmarks.is_empty())) {
             let raw = s.sync.as_ref().and_then(|_| Raw::load(&dir, &s.source, s.url()));
             body.push(B_MANGA, &backup_manga(s, raw, &categories));
             sources.insert(s.source.clone(), s.source_name.clone());
@@ -1464,6 +1505,29 @@ mod tests {
         let mut s = Series::new("7537715367149829912".into(), "Comix".into(), json!({ "url": "/m", "title": "T" }));
         s.chapters = Arc::new((0..4).rev().map(|i| json!({ "url": format!("/c{i}"), "name": format!("Ch.{i}") })).collect());
         s
+    }
+
+    #[test]
+    fn backups_carry_page_bookmarks_and_restores_only_add() {
+        let mut s = series();
+        s.in_library = false;
+        s.page_bookmarks.push(crate::store::PageBookmark { chapter_url: "/c1".into(), chapter_name: "Ch.1".into(), page: 3, at: 7, top: 0.5 });
+        let m = backup_manga(&s, None, &categories());
+        assert_eq!(m.all(M_PAGEMARKS).count(), 1);
+
+        // A fresh device brings the series in on its page bookmarks alone
+        let mut fresh: Vec<Series> = vec![];
+        incoming(&mut fresh, &m, None, &HashMap::new(), true, &categories()).unwrap();
+        assert_eq!(fresh[0].page_bookmarks.len(), 1);
+        assert_eq!(fresh[0].page_bookmark("/c1", 3).map(|b| b.top), Some(0.5));
+
+        // A device with its own keeps it and only gains the backup's
+        let mut mine = fresh[0].clone();
+        mine.page_bookmarks.clear();
+        mine.page_bookmarks.push(crate::store::PageBookmark { chapter_url: "/c9".into(), chapter_name: "Other".into(), page: 0, at: 9, top: 0. });
+        let mut list = vec![mine];
+        restore_series(&mut list, &[m], &HashMap::new(), &categories());
+        assert_eq!(list[0].page_bookmarks.len(), 2, "a restore never replaces local page bookmarks");
     }
 
     #[test]

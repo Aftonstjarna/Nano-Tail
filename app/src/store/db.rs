@@ -3,7 +3,7 @@
 //! A field added to `Data`, `Series` or anything inside them has to be added here as well, or it is lost on restart.
 //! The round trip test builds every struct without `..Default::default()`, so a new field stops it compiling until it is filled in, and then it fails until it is saved.
 
-use super::{Category, ChapterProgress, Data, Progress, Series, Track};
+use super::{Category, ChapterProgress, Data, PageBookmark, Progress, Series, Track};
 use crate::downloads::Format;
 use crate::extensions::Repo;
 use crate::sync::{Meta, Snapshot};
@@ -85,6 +85,8 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE series ADD COLUMN reader_zoom REAL;",
     "ALTER TABLE series ADD COLUMN auto_download INTEGER;",
     "ALTER TABLE series ADD COLUMN custom_cover TEXT;",
+    "CREATE TABLE IF NOT EXISTS page_bookmarks (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, chapter TEXT NOT NULL, page INTEGER NOT NULL, name TEXT NOT NULL, at INTEGER NOT NULL, pos INTEGER NOT NULL, PRIMARY KEY (key, chapter, page)) WITHOUT ROWID;",
+    "ALTER TABLE page_bookmarks ADD COLUMN top REAL NOT NULL DEFAULT 0;",
 ];
 
 const SCHEMA: &str = "
@@ -105,6 +107,7 @@ CREATE TABLE IF NOT EXISTS hidden_scanlators (key TEXT NOT NULL REFERENCES serie
 CREATE TABLE IF NOT EXISTS sent (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, in_library INTEGER NOT NULL, read_url TEXT, read_page INTEGER, read_at INTEGER, PRIMARY KEY (key, kind)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS marks (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, chapter TEXT NOT NULL, read INTEGER NOT NULL, PRIMARY KEY (key, kind, chapter)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS bookmarks (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, chapter TEXT NOT NULL, PRIMARY KEY (key, kind, chapter)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS page_bookmarks (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, chapter TEXT NOT NULL, page INTEGER NOT NULL, name TEXT NOT NULL, at INTEGER NOT NULL, pos INTEGER NOT NULL, top REAL NOT NULL DEFAULT 0, PRIMARY KEY (key, chapter, page)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS chapter_progress (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, chapter TEXT NOT NULL, page INTEGER NOT NULL, pages INTEGER NOT NULL, PRIMARY KEY (key, chapter)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS series_categories (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, pos INTEGER NOT NULL, category INTEGER NOT NULL, PRIMARY KEY (key, kind, pos)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS sent_category_orders (
@@ -243,6 +246,7 @@ fn settings(d: &Data) -> Settings {
             ("nsfw.library", flag(n.library)),
             ("nsfw.updates", flag(n.updates)),
             ("nsfw.history", flag(n.history)),
+            ("nsfw.bookmarks", flag(n.bookmarks)),
             ("nsfw.downloaded", flag(n.downloaded)),
             ("nsfw.sources", flag(n.sources)),
             ("nsfw.extensions", flag(n.extensions)),
@@ -368,6 +372,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     n.library = on("nsfw.library", n.library);
     n.updates = on("nsfw.updates", n.updates);
     n.history = on("nsfw.history", n.history);
+    n.bookmarks = on("nsfw.bookmarks", n.bookmarks);
     n.downloaded = on("nsfw.downloaded", n.downloaded);
     n.sources = on("nsfw.sources", n.sources);
     n.extensions = on("nsfw.extensions", n.extensions);
@@ -501,7 +506,7 @@ fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<()> 
         s.auto_download,
         s.custom_cover.as_deref(),
     ])?;
-    for table in ["hidden_scanlators", "sent", "marks", "bookmarks", "chapter_progress", "series_categories", "sent_category_orders", "tracks"] {
+    for table in ["hidden_scanlators", "sent", "marks", "bookmarks", "page_bookmarks", "chapter_progress", "series_categories", "sent_category_orders", "tracks"] {
         tx.prepare_cached(&format!("DELETE FROM {table} WHERE key = ?1"))?.execute([key])?;
     }
     let mut hidden = tx.prepare_cached("INSERT INTO hidden_scanlators(key, pos, name) VALUES(?1, ?2, ?3)")?;
@@ -545,6 +550,10 @@ fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<()> 
         for (i, t) in v.tracks.iter().enumerate() {
             track.execute(params![key, v.kind, i as i64, t.tracker, t.library_id, t.media_id, t.url, t.title, t.last_read as f64, t.total, t.score as f64, t.status, t.started, t.finished, t.private])?;
         }
+    }
+    let mut pb = tx.prepare_cached("INSERT INTO page_bookmarks(key, chapter, page, name, at, pos, top) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)")?;
+    for (i, b) in s.page_bookmarks.iter().enumerate() {
+        pb.execute(params![key, b.chapter_url, b.page as i64, b.chapter_name, b.at, i as i64, b.top as f64])?;
     }
     let mut cp = tx.prepare_cached("INSERT INTO chapter_progress(key, chapter, page, pages) VALUES(?1, ?2, ?3, ?4)")?;
     for (chapter, p) in &s.chapter_progress {
@@ -756,6 +765,23 @@ impl Db {
                 p.bookmarks.insert(chapter);
             }
         }
+        for row in conn.prepare("SELECT key, chapter, page, name, at, top FROM page_bookmarks ORDER BY key, pos")?.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                PageBookmark {
+                    chapter_url: r.get(1)?,
+                    page: r.get::<_, i64>(2)?.max(0) as usize,
+                    chapter_name: r.get(3)?,
+                    at: r.get(4)?,
+                    top: r.get::<_, f64>(5)? as f32,
+                },
+            ))
+        })? {
+            let (key, b) = row?;
+            if let Some(&i) = index.get(key.as_str()) {
+                data.series[i].page_bookmarks.push(b);
+            }
+        }
         for row in conn.prepare("SELECT key, chapter, page, pages FROM chapter_progress")?.query_map([], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
         })? {
@@ -951,6 +977,7 @@ mod tests {
             tracks: vec![track(n)],
         };
         let series = Series {
+        page_bookmarks: vec![crate::store::PageBookmark { chapter_url: "/c1".into(), chapter_name: "Ch. 1".into(), page: 3, at: 7, top:0.5 }],
             source: "9".into(),
             source_name: "Source".into(),
             manga: json!({ "url": "/full", "title": "Full", "extra": { "nested": [1, 2] } }),
@@ -1024,7 +1051,7 @@ mod tests {
                 launch_check_off: true,
                 paused_sources: vec!["8".into()],
                 paused_categories: vec![2],
-                nsfw: Nsfw { all: true, mixed: true, library: true, updates: true, history: true, downloaded: true, sources: true, extensions: true },
+                nsfw: Nsfw { all: true, mixed: true, library: true, updates: true, history: true, downloaded: true, sources: true, extensions: true, bookmarks: true },
                 nsfw_sources: vec!["5".into(), "6".into()],
                 mixed_sources: vec!["7".into()],
                 nsfw_categories: vec![2],
@@ -1187,6 +1214,7 @@ mod tests {
         expected.prefs.last_chapter_check = 0;
         expected.prefs.launch_check_off = false;
         expected.prefs.ext_updates_off = false;
+        expected.prefs.nsfw.bookmarks = false;
         expected.prefs.last_ext_update_check = 0;
         expected.prefs.paused_sources.clear();
         expected.prefs.paused_categories.clear();
@@ -1201,6 +1229,7 @@ mod tests {
         s.reader_zoom = None;
         s.auto_download = None;
         s.custom_cover = None;
+        s.page_bookmarks.clear();
         s.chapter_progress.clear();
         if let Some(p) = &s.progress {
             s.chapter_progress.insert(p.chapter_url.clone(), ChapterProgress { page: p.page, pages: p.pages });
