@@ -26,7 +26,9 @@ use std::time::{Duration, Instant};
 /// Webtoons read better as a column than stretched across a wide window.
 const COLUMN_MAX: f32 = 900.;
 const KEY_STEP: f32 = 120.;
-const WHEEL_STEP: f32 = 80.;
+/// Per line, and only Macs send one line a notch
+const WHEEL_STEP: f32 = if cfg!(target_os = "macos") { 80. } else { 100. / 3. };
+const WHEEL_ZOOM_STEP: f32 = 80.;
 const ZOOM_MIN: f32 = 0.5;
 const ZOOM_MAX: f32 = 3.;
 const ZOOM_STEP: f32 = 0.25;
@@ -34,6 +36,7 @@ const ZOOM_STEP: f32 = 0.25;
 const PAGE_RATIO: f32 = 1.42;
 /// The default zooms Settings offers, in percent
 pub const ZOOMS: [u32; 6] = [50, 75, 100, 125, 150, 200];
+pub const WHEEL_PERCENTS: [u32; 5] = [50, 100, 150, 200, 250];
 /// How long one page may take before it's given up on.
 const PAGE_TIMEOUT: Duration = Duration::from_secs(45);
 /// How many pages download at once.
@@ -386,22 +389,28 @@ impl Reader {
 
     /// Cmd or Ctrl with the wheel zooms, and otherwise the wheel moves around a zoomed page
     fn on_wheel(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
-        let delta = ev.delta.pixel_delta(px(WHEEL_STEP));
         self.jump = None;
         if ev.modifiers.secondary(cx) {
             cx.stop_propagation();
-            self.set_zoom(self.zoom * (f32::from(delta.y) / 600.).exp(), cx);
+            let by = ev.delta.pixel_delta(px(WHEEL_ZOOM_STEP));
+            self.set_zoom(self.zoom * (f32::from(by.y) / 600.).exp(), cx);
             return;
+        }
+        let percent = self.store.read(cx).prefs().wheel_percent.unwrap_or(100);
+        let delta = ev.delta.pixel_delta(px(WHEEL_STEP * percent as f32 / 100.));
+        let mut dy = f32::from(delta.y);
+        if !cfg!(target_os = "macos") && !ev.delta.precise() {
+            dy = within_screen(dy, f32::from(self.viewport.height));
         }
         self.pan.x += f32::from(delta.x);
         match self.mode {
-            Mode::Paged => self.pan.y += f32::from(delta.y),
-            // GPUI scrolls 20 px per wheel notch, so notches glide and trackpads stay native
+            Mode::Paged => self.pan.y += dy,
+            // Notches glide and trackpads stay native
             Mode::Vertical if !ev.delta.precise() => {
                 cx.stop_propagation();
-                self.glide_by(-f32::from(delta.y), cx);
+                self.glide_by(-dy, cx);
             }
-            Mode::Vertical => self.peek_scroll(-f32::from(delta.y), cx),
+            Mode::Vertical => self.peek_scroll(-dy, cx),
         }
         cx.notify();
     }
@@ -2006,6 +2015,11 @@ fn finished_chapters(segments: &[Segment], current_page: usize, last_on_screen: 
         .collect()
 }
 
+/// A notch can't pass part of a page unseen
+fn within_screen(dy: f32, view: f32) -> f32 {
+    dy.clamp(-view * 0.85, view * 0.85)
+}
+
 fn glide_step(remaining: f32, dt: f32) -> f32 {
     remaining * (1. - (-dt.min(0.05) / 0.09).exp())
 }
@@ -2690,6 +2704,14 @@ mod tests {
             at: 200,
         });
         assert_eq!(super::start_page(Some(&s), "/c1", 5), 5);
+    }
+
+    #[test]
+    fn a_wheel_notch_stays_within_the_screen() {
+        assert_eq!(super::within_screen(-100., 1000.), -100.);
+        assert_eq!(super::within_screen(-1200., 1000.), -850.);
+        // Windows sends this for one screen at a time
+        assert_eq!(super::within_screen(u32::MAX as f32 * 80., 1000.), 850.);
     }
 
     #[test]
