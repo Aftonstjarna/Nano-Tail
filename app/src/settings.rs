@@ -911,6 +911,20 @@ impl Render for Settings {
             "How large pages open. Zooming in the reader is remembered for that series, and its zoom button or 0 goes back to this.",
             div().children(zoom_chips),
         );
+        let wheel = prefs.wheel_percent.unwrap_or(100);
+        let wheel_chips: Vec<_> = crate::reader::WHEEL_PERCENTS
+            .into_iter()
+            .map(|percent| {
+                let store = self.store.clone();
+                small_button(("wheel-percent", percent as usize), format!("{percent}%"), wheel == percent)
+                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.wheel_percent = Some(percent))))
+            })
+            .collect();
+        let wheel_distance = row(
+            "Mouse wheel distance",
+            "How far one notch of the wheel scrolls in the reader. Trackpads aren't affected.",
+            div().children(wheel_chips),
+        );
         let full = self.store.read(cx).prefs().reader_fullscreen;
         let full_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
             small_button(id, label, full == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_fullscreen = value)))
@@ -1328,7 +1342,7 @@ impl Render for Settings {
         let many = |rows: Vec<gpui::Div>| card(rows.into_iter().map(IntoElement::into_any_element).collect());
         let sections: Vec<gpui::Div> = match self.page {
             0 => {
-                let paged = [Some(reading), paged_mode.then_some(page_layout), (paged_mode && double).then_some(page_offset), Some(page_spacing), Some(default_zoom)];
+                let paged = [Some(reading), paged_mode.then_some(page_layout), (paged_mode && double).then_some(page_offset), Some(page_spacing), Some(default_zoom), Some(wheel_distance)];
                 vec![
                     section("Pages", "", many(paged.into_iter().flatten().collect())),
                     section("Screen", "", one(fullscreen)),

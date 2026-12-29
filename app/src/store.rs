@@ -790,6 +790,9 @@ pub struct Prefs {
     /// Space in px between side-by-side pages (double mode) and stacked pages (vertical mode).
     #[serde(default)]
     pub page_gap: u32,
+    /// How far the reader's wheel goes, in percent
+    #[serde(default)]
+    pub wheel_percent: Option<u32>,
     /// Default page zoom, for series without their own
     #[serde(default)]
     pub reader_zoom: Option<f32>,
