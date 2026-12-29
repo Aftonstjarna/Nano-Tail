@@ -71,7 +71,7 @@ impl Root {
             .map(|s| Entry {
                 group: "YOUR SERIES",
                 label: s.title().into(),
-                hint: match s.unread() {
+                hint: match store.stats(s).unread {
                     0 => s.source_name.clone(),
                     n => format!("{n} new"),
                 },

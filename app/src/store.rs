@@ -248,21 +248,26 @@ impl Series {
 
     /// One group's release of each number, a read one first.
     pub fn counted(&self) -> Vec<Value> {
+        self.counted_by(false)
+    }
+
+    /// `counted`, or as if hidden scanlators had nothing out.
+    pub fn counted_by(&self, skip_hidden: bool) -> Vec<Value> {
         if !self.scanlators_chosen {
             return self.visible();
         }
         let shown = |c: &Value| !self.hidden_scanlators.iter().any(|h| h == scanlator(c));
         let numbers: Vec<Option<i64>> = self.chapters.iter().map(number_key).collect();
-        let visible: std::collections::HashSet<i64> = self.chapters.iter().zip(&numbers).filter(|(c, _)| shown(c)).filter_map(|(_, n)| *n).collect();
-        let newest = visible.iter().max().copied();
         let flags = self.read_flags(&self.chapters);
         let reading = self.progress.as_ref().map(|p| p.chapter_url.as_str());
 
         // Each group's rank for a number, where the lowest wins
         let mut ranks: std::collections::HashMap<(i64, &str), (bool, bool, bool, usize)> = Default::default();
         for (i, c) in self.chapters.iter().enumerate() {
-            // Older numbers only a hidden group has don't count
-            let Some(n) = numbers[i].filter(|n| visible.contains(n) || newest.is_none_or(|top| *n > top)) else { continue };
+            let Some(n) = numbers[i] else { continue };
+            if skip_hidden && !shown(c) {
+                continue;
+            }
             let rank = ranks.entry((n, scanlator(c))).or_insert((false, !shown(c), true, i));
             // One group can use a number twice, for parts
             rank.0 |= !flags[i];
@@ -315,6 +320,7 @@ impl Series {
     /// An unstarted series has nothing new, so its whole list isn't a backlog.
     /// Whether each chapter counts as new: explicitly marked unread, or unread and newer than the latest read chapter.
     /// An unstarted series without manual unread marks has nothing new, so its whole list isn't a backlog.
+    #[cfg(test)]
     pub fn new_flags(&self, list: &[Value]) -> Vec<bool> {
         let flags = self.read_flags(list);
         let latest_read = flags.iter().position(|r| *r);
@@ -334,11 +340,13 @@ impl Series {
         (self.progress.is_some() || !self.marks.is_empty()) && !list.is_empty() && self.read_flags(&list).iter().all(|r| *r)
     }
 
+    #[cfg(test)]
     pub fn unread(&self) -> usize {
         self.new_flags(&self.counted()).iter().filter(|n| **n).count()
     }
 
     /// What the library shows for this series.
+    #[cfg(test)]
     pub fn stats(&self) -> Stats {
         self.stats_of(&self.counted())
     }
@@ -854,6 +862,9 @@ pub struct Prefs {
     pub hide_cover_labels: bool,
     #[serde(default)]
     pub hide_cover_count: bool,
+    /// Hidden scanlators' chapters don't count as new or read
+    #[serde(default)]
+    pub skip_hidden_scanlators: bool,
     /// When the library was last checked for chapters
     #[serde(default)]
     pub last_chapter_check: i64,
@@ -1983,6 +1994,11 @@ impl Store {
         &self.data.prefs
     }
 
+    /// What the library shows for a series, by the settings.
+    pub fn stats(&self, s: &Series) -> Stats {
+        s.stats_of(&s.counted_by(self.data.prefs.skip_hidden_scanlators))
+    }
+
     pub fn edit_prefs(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Prefs)) {
         f(&mut self.data.prefs);
         self.save_soon(cx);
@@ -2867,20 +2883,38 @@ mod tests {
     }
 
     #[test]
-    fn older_numbers_only_a_hidden_group_has_are_left_out() {
+    fn hidden_groups_can_be_left_out_of_the_count() {
+        let ch = |url: &str, g: &str, n: f64| json!({ "url": url, "scanlator": g, "chapterNumber": n });
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
+        s.hidden_scanlators = vec!["B".into()];
+        s.scanlators_chosen = true;
+        s.chapters = Arc::new(vec![ch("/b2", "B", 2.), ch("/a1", "A", 1.)]);
+        s.mark(&["/a1".into()], true);
+        let stats = |s: &Series| s.stats_of(&s.counted_by(true));
+        assert!(!s.stats().caught_up);
+        assert!(stats(&s).caught_up);
+
+        // Reading the hidden release doesn't cover the one you want
+        s.mark(&["/b2".into()], true);
+        s.chapters = Arc::new(vec![ch("/a2", "A", 2.), ch("/b2", "B", 2.), ch("/a1", "A", 1.)]);
+        assert!(s.stats().caught_up);
+        assert_eq!(stats(&s), Stats { unread: 1, not_read: 1, caught_up: false, read_fraction: None });
+        s.mark(&["/a2".into()], true);
+        assert!(stats(&s).caught_up);
+    }
+
+    #[test]
+    fn older_numbers_only_a_hidden_group_has_count_too() {
         let ch = |url: &str, g: &str, n: f64| json!({ "url": url, "scanlator": g, "chapterNumber": n });
         let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
         s.chapters = Arc::new(vec![ch("/a3", "A", 3.), ch("/b2.5", "B", 2.5), ch("/b2", "B", 2.), ch("/a1", "A", 1.)]);
         s.hidden_scanlators = vec!["B".into()];
         s.scanlators_chosen = true;
         s.mark(&["/a1".into(), "/a3".into()], true);
-        assert_eq!(s.stats(), Stats { unread: 0, not_read: 0, caught_up: true, read_fraction: None });
-
-        // A newer one still counts
-        let mut list = vec![ch("/b4", "B", 4.)];
-        list.extend(s.chapters.iter().cloned());
-        s.chapters = Arc::new(list);
-        assert_eq!(s.stats(), Stats { unread: 1, not_read: 1, caught_up: false, read_fraction: None });
+        assert_eq!(s.stats(), Stats { unread: 0, not_read: 2, caught_up: false, read_fraction: None });
+        assert!(s.stats_of(&s.counted_by(true)).caught_up);
+        s.mark(&["/b2".into(), "/b2.5".into()], true);
+        assert!(s.stats().caught_up);
     }
 
     #[test]

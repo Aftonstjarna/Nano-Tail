@@ -189,6 +189,16 @@ impl Settings {
             div().child(switch("launch-check-off", "Off", true)).child(switch("launch-check-on", "On", false)),
         );
 
+        let hidden_chip = |id: &'static str, label: &'static str, skip: bool| {
+            let store = self.store.clone();
+            small_button(id, label, prefs.skip_hidden_scanlators == skip).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.skip_hidden_scanlators = skip)))
+        };
+        let hidden = row(
+            "Count hidden scanlators",
+            "Include scanlators you've hidden when counting new and read chapters.",
+            div().child(hidden_chip("count-hidden-off", "Off", true)).child(hidden_chip("count-hidden-on", "On", false)),
+        );
+
         // Sources with series, and any paused from the sidebar
         let mut sources: Vec<(String, String, usize)> = registry.sources.iter().filter(|s| prefs.paused_sources.contains(&s.id)).map(|s| (s.id.clone(), s.label(), 0)).collect();
         for s in &library {
@@ -226,6 +236,7 @@ impl Settings {
         let missing = library.iter().filter(|s| !prefs.pauses(s) && registry.orphaned(&s.source)).count();
         let mut rows = vec![
             opening,
+            hidden,
             chip_block("Paused sources", "Click a source to leave its series out. You can also right-click it in the sidebar.", source_chips, "No sources yet."),
             chip_block("Paused categories", "A series is left out if any of its categories is paused.", category_chips, "No categories yet."),
         ];
