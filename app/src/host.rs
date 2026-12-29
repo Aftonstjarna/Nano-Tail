@@ -210,9 +210,10 @@ pub const HEAP_CHOICES_MB: [u32; 4] = [64, 128, 256, 512];
 pub fn auto_heap_mb() -> u32 {
     static CACHED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *CACHED.get_or_init(|| {
-        let mut sys = sysinfo::System::new();
-        sys.refresh_memory();
-        heap_for(sys.total_memory())
+        heap_for(sysinfo::System::new().map_or(0, |mut sys| {
+            sys.refresh_memory();
+            sys.total_memory()
+        }))
     })
 }
 

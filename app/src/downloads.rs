@@ -243,8 +243,8 @@ fn extract(archive: &Path) -> Option<Vec<PathBuf>> {
     let mut entries: Vec<(String, usize)> = (0..zip.len())
         .filter_map(|i| {
             let file = zip.by_index(i).ok()?;
-            (!file.is_dir() && is_image(Path::new(file.name())))
-                .then(|| (file.name().to_string(), i))
+            let name = file.name().ok()?.into_owned();
+            (!file.is_dir() && is_image(Path::new(&name))).then_some((name, i))
         })
         .collect();
     entries.sort_by(|a, b| natural(&a.0, &b.0));
