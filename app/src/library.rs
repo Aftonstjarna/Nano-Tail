@@ -22,9 +22,54 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 use std::sync::Arc;
 
+static BAR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Room the selection bar takes at the bottom of the window, or 0.
+pub fn bar_room() -> f32 {
+    BAR.load(std::sync::atomic::Ordering::Relaxed) as f32
+}
 /// How many recent chapters the Updates page lists.
 const UPDATES: usize = 100;
 const CONTINUE_READING_SIZE: usize = 10;
+/// Failures in a row before a check gives up on a source.
+const TRIES: usize = 3;
+
+/// A source that failed during a check
+#[derive(Clone)]
+struct Failing {
+    id: String,
+    name: String,
+    /// Failures in a row
+    run: usize,
+    error: String,
+    /// Addresses of its series that weren't checked
+    left: Vec<String>,
+}
+
+impl Failing {
+    /// Whether to skip this series, noting it if so
+    fn skips(all: &mut [Failing], source: &str, url: &str) -> bool {
+        let Some(f) = all.iter_mut().find(|f| f.id == source && f.run >= TRIES) else { return false };
+        f.left.push(url.into());
+        true
+    }
+
+    fn note(all: &mut Vec<Failing>, id: &str, name: &str, url: &str, error: Option<&str>) {
+        let i = all.iter().position(|f| f.id == id).unwrap_or_else(|| {
+            all.push(Failing { id: id.into(), name: name.into(), run: 0, error: String::new(), left: vec![] });
+            all.len() - 1
+        });
+        match error {
+            // A removed series says nothing about the site
+            Some(e) if !e.contains("HTTP error 404") && !e.contains("HTTP error 410") => {
+                all[i].run += 1;
+                all[i].error = e.into();
+                all[i].left.push(url.into());
+            }
+            _ => all[i].run = 0,
+        }
+    }
+}
 
 #[derive(Clone)]
 struct DraggedTab(i64);
@@ -186,6 +231,8 @@ enum Item {
     Day(usize),
     /// A row of drops from one day, as an index into `drop_rows`.
     Drops(usize),
+    /// Extra bottom space for the selection bar.
+    Foot,
 }
 
 const DISPLAY_MODES: [(LibraryDisplayMode, &str); 4] = [
@@ -907,7 +954,9 @@ impl Library {
             cx.observe(&registry, |this, registry, cx| {
                 if registry.read(cx).ready && !this.checked {
                     this.checked = true;
-                    this.check_for_updates(false, cx);
+                    if !this.store.read(cx).prefs().launch_check_off {
+                        this.check_for_updates(false, cx);
+                    }
                 }
                 cx.notify();
             }),
@@ -996,6 +1045,51 @@ impl Library {
         }
     }
 
+    pub fn pick_first(&mut self, key: (String, String), cx: &mut Context<Self>) {
+        if let Some(i) = self.series.iter().position(|s| s.source == key.0 && s.url() == key.1) {
+            self.selecting = true;
+            self.selected.clear();
+            self.selected.insert(i);
+            self.move_menu = None;
+            BAR.store(62, std::sync::atomic::Ordering::Relaxed);
+            cx.notify();
+        }
+    }
+
+    pub fn stop_picking(&mut self, cx: &mut Context<Self>) {
+        self.selecting = false;
+        self.selected.clear();
+        self.move_menu = None;
+        BAR.store(0, std::sync::atomic::Ordering::Relaxed);
+        cx.notify();
+    }
+
+    pub fn close_menu(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.display_open = false;
+        self.sort_open = false;
+        self.group_open = false;
+        self.filters_open = false;
+        self.cat_menu = None;
+        self.move_menu = None;
+        cx.notify();
+    }
+
+    pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.display_open || self.sort_open || self.group_open || self.filters_open || self.cat_menu.is_some() || self.move_menu.is_some() {
+            self.close_menu(window, cx);
+            return true;
+        }
+        if self.cat_edit.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if self.selecting {
+            self.stop_picking(cx);
+            return true;
+        }
+        false
+    }
+
     fn effective_display_mode(&self, cx: &Context<Self>) -> LibraryDisplayMode {
         if self.list_override {
             LibraryDisplayMode::List
@@ -1008,7 +1102,7 @@ impl Library {
         self.disk_seen = crate::downloads::disk_gen().wrapping_add(1);
     }
 
-    /// Checks for new chapters, respecting the interval and update rules unless forced.
+    /// Checks for new chapters, respecting the interval, paused sources/categories, and update rules unless forced.
     fn check_for_updates(&mut self, force: bool, cx: &mut Context<Self>) {
         let (hours, checked, include, exclude, skip_unread, skip_unstarted, skip_completed) = {
             let p = self.store.read(cx).prefs();
@@ -1029,10 +1123,12 @@ impl Library {
         self.store.update(cx, |s, cx| s.save_prefs(cx, |p| p.library_update_check = now));
         let targets: Vec<(Source, Value, Arc<Vec<Value>>)> = {
             let registry = self.registry.read(cx);
-            self.store
-                .read(cx)
+            let store = self.store.read(cx);
+            let prefs = store.prefs();
+            store
                 .library()
                 .iter()
+                .filter(|s| !prefs.pauses(s))
                 .filter(|s| should_update_series(s, &include, &exclude, skip_unread, skip_unstarted, skip_completed))
                 .filter_map(|s| Some((registry.source(&s.source)?, s.manga.clone(), s.chapters.clone())))
                 .collect()
@@ -1043,10 +1139,17 @@ impl Library {
         let total = targets.len();
         cx.spawn(async move |this, cx| {
             for (done, (source, manga, existing_chapters)) in targets.into_iter().enumerate() {
-                let _ = this.update(cx, |this, cx| {
+                let url = manga["url"].as_str().unwrap_or_default();
+                let wanted = this.update(cx, |this, cx| {
                     this.checking = Some((done, total));
                     cx.notify();
+                    // It may have been paused since the check began
+                    let store = this.store.read(cx);
+                    store.get(&source.id, url).is_some_and(|s| !store.prefs().pauses(s))
                 });
+                if !wanted.unwrap_or(false) {
+                    continue;
+                }
                 let result = source.call(cx, "update", json!({ "manga": manga, "chapters": existing_chapters.as_slice(), "needsDetails": false })).await;
                 let Ok(v) = result else { continue };
                 let chapters = v["chapters"].as_array().cloned().unwrap_or_default();
@@ -1056,13 +1159,19 @@ impl Library {
                         if store.get(&source.id, url).is_none() {
                             return (vec![], String::new());
                         }
-                        let auto = store.prefs().auto_download;
+                        store.follow_rename(&source.id, url, v["siteUrl"].as_str().or(manga["siteUrl"].as_str()), &chapters, cx);
+                        let series_override = store.get(&source.id, url).and_then(|s| s.auto_download);
+                        let auto = series_override.unwrap_or(store.prefs().auto_download);
                         let unread_only = store.prefs().auto_download_unread_only;
                         let include = store.prefs().auto_download_include.clone();
                         let exclude = store.prefs().auto_download_exclude.clone();
                         store.update(&source.id, &source.name, &manga, cx, |s| {
                             let dl_title = s.download_title().to_string();
-                            let out = new_chapters_for_download(s, &chapters, auto, unread_only, &include, &exclude);
+                            let out = if series_override == Some(false) {
+                                vec![]
+                            } else {
+                                new_chapters_for_download(s, &chapters, auto, unread_only, &include, &exclude)
+                            };
                             s.chapters = Arc::new(chapters);
                             (out, dl_title)
                         })
@@ -1108,11 +1217,61 @@ impl Library {
         crate::menu::show(source, s.manga.clone(), None, at, cx);
     }
 
+    /// The menu for a card or line, which can start selecting
+    fn card_menu(&self, ix: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.selecting {
+            return;
+        }
+        let s = &self.series[ix];
+        let source = self.registry.read(cx).source_or_saved(&s.source, &s.source_name);
+        crate::menu::show_with_select(source, s.manga.clone(), at, cx);
+    }
+
+    /// Opens a series, or picks it while selecting
+    fn click(&mut self, ix: usize, ev: &ClickEvent, cx: &mut Context<Self>) {
+        let keys = ev.modifiers();
+        if self.selecting || keys.shift || keys.secondary(cx) {
+            if !self.selecting {
+                self.selecting = true;
+            }
+            self.toggle_selected(ix, cx);
+        } else {
+            self.open(ix, cx);
+        }
+    }
+
     fn cover_of(&mut self, ix: usize, cx: &mut Context<Self>) -> Option<Arc<gpui::RenderImage>> {
         let s = &self.series[ix];
         let source = self.registry.read(cx).source(&s.source);
         let url = crate::covers::cover_url_for(&s.source, &s.manga);
-        self.covers.get(&self.cache, source.map(Fetch::Cover), url.as_deref(), |l: &mut Library| &mut l.covers, cx)
+        let custom = s.custom_cover.clone();
+        self.covers.get_custom(
+            &self.cache,
+            custom.as_deref(),
+            source.map(Fetch::Cover),
+            url.as_deref(),
+            None,
+            |l: &mut Library| &mut l.covers,
+            cx,
+        )
+    }
+
+    /// The icon of the series' source, if the setting is on.
+    fn source_icon(&mut self, ix: usize, cx: &mut Context<Self>) -> Option<Arc<gpui::RenderImage>> {
+        if !self.store.read(cx).prefs().cover_source_icon {
+            return None;
+        }
+        let url = {
+            let id = &self.series[ix].source;
+            let registry = self.registry.read(cx);
+            let pkg = registry.sources.iter().find(|s| &s.id == id).map(|s| s.pkg.as_str());
+            pkg.and_then(|p| registry.icons.get(p).cloned()).or_else(|| {
+                let ext = registry.index.as_ref()?.iter().find(|e| pkg == Some(e.pkg.as_str()) || e.source_ids.contains(id))?;
+                Some(ext.icon_url.clone()).filter(|u| !u.is_empty())
+            })
+        };
+        let dir = self.registry.read(cx).data_dir().to_path_buf();
+        self.source_icons.get(&self.cache, Some(Fetch::Icon(dir)), url.as_deref(), |l: &mut Library| &mut l.source_icons, cx)
     }
 
     fn item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -1140,18 +1299,18 @@ impl Library {
                     (p.library_source_buttons, p.library_source_buttons_pinned_only, p.hide_komga_source_name)
                 };
                 let source_buttons: Vec<AnyElement> = if show_sources {
-                    let (sources, icon_map) = {
+                    let (sources, icon_map, icon_dir) = {
                         let registry = self.registry.read(cx);
                         let store = self.store.read(cx);
                         let filtered = filter_library_source_buttons(registry.browsable(store), &store.prefs().pinned, pinned_only);
-                        (filtered, crate::sources::icon_urls(registry))
+                        (filtered, crate::sources::icon_urls(registry), registry.data_dir().to_path_buf())
                     };
                     let touch = crate::density().is_touch();
                     sources
                         .into_iter()
                         .map(|s| {
                             let url = icon_map.get(&s.pkg).filter(|u| !u.is_empty()).map(String::as_str);
-                            let image = self.source_icons.get(&self.cache, Some(Fetch::Icon), url, |l: &mut Library| &mut l.source_icons, cx);
+                            let image = self.source_icons.get(&self.cache, Some(Fetch::Icon(icon_dir.clone())), url, |l: &mut Library| &mut l.source_icons, cx);
                             let id = s.id.clone();
                             let label = crate::sources::display_name(&s, hide_komga);
                             let initial = label.chars().next().unwrap_or('?').to_uppercase().to_string();
@@ -1303,6 +1462,7 @@ impl Library {
                 let cards: Vec<AnyElement> = row.into_iter().map(|i| div().w(u(w)).flex_none().child(self.drop_card(i, cx)).into_any_element()).collect();
                 div().w_full().px(u(crate::page_pad())).pb(u(12.)).flex().gap(u(12.)).children(cards).into_any_element()
             }
+            Some(Item::Foot) => div().h(u(bar_room())).into_any_element(),
             None => div().into_any_element(),
         }
     }
@@ -1450,7 +1610,7 @@ impl Library {
             vec![]
         };
 
-        let undo_count = self.undo_count;
+        let (undo_count, picking) = (self.undo_count, self.selecting);
 
         div()
             .w_full()
@@ -1460,11 +1620,12 @@ impl Library {
             .flex_col()
             .gap(u(14.))
             .when(!cards.is_empty(), |d| {
-                d.child(Self::section_title("CONTINUE READING"))
+                d.child(div().when(picking, |d| d.opacity(0.4)).child(Self::section_title("CONTINUE READING")))
                     .child(
                         div()
                             .w_full()
                             .relative()
+                            .when(picking, |d| d.opacity(0.4))
                             .flex()
                             .flex_row()
                             .group("continue-reading")
@@ -1504,6 +1665,8 @@ impl Library {
                                     }),
                                 )
                             )
+                            // Not part of a selection, so it can't be clicked
+                            .when(picking, |d| d.child(div().absolute().inset_0().block_mouse_except_scroll()))
                         )
             })
             .when(undo_count > 0, |d| {
@@ -2410,9 +2573,7 @@ impl Library {
             (s.source.clone(), s.url().to_string())
         }).collect();
         self.store.update(cx, |store, cx| {
-            for (source, url) in &targets {
-                store.remove_from_library(source, url, cx);
-            }
+            store.remove_from_library(&targets, cx);
         });
         crate::sync::run(self.store.clone(), cx);
         self.end_selection(cx);
@@ -2874,9 +3035,10 @@ impl Library {
             })
             .into_any_element()
     }
-
     fn line(&mut self, row: usize, cx: &mut Context<Self>) -> AnyElement {
         let i = self.shown[row];
+        // Keeps the first cover as far down as in the grid
+        let above = if row == 0 { 16. } else { 0. };
         let image = self.cover_of(i, cx);
         let badges = self.store.read(cx).prefs().library_badges;
         let hide_komga = self.store.read(cx).prefs().hide_komga_source_name;
@@ -2887,7 +3049,7 @@ impl Library {
         let is_local = s.source == crate::local::ID;
         let chapter = s.progress.as_ref().map_or_else(|| format!("{} chapters", s.chapters.len()), |p| p.chapter_name.clone());
         let when = s.progress.as_ref().map_or(String::new(), |p| ago(p.at, now_ms()));
-        let unread = self.stats[i].unread;
+        let unread = self.stats[i].unread_chapters;
         let caught_up = self.stats[i].caught_up;
         let (selecting, selected) = (self.selecting, self.selected.contains(&i));
         let row = div()
@@ -2964,11 +3126,12 @@ impl Library {
                     this.open(i, cx);
                 }
             }));
-        div().w_full().px(u(crate::page_pad())).child(row).into_any_element()
+        div().w_full().px(u(crate::page_pad())).pt(u(above)).child(row).into_any_element()
     }
 
     fn card(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let image = self.cover_of(i, cx);
+        let icon = self.source_icon(i, cx).filter(|_| image.is_some());
         let mode = self.effective_display_mode(cx);
         let badges = self.store.read(cx).prefs().library_badges;
         let hide_komga = self.store.read(cx).prefs().hide_komga_source_name;
@@ -2999,7 +3162,7 @@ impl Library {
                     .child(card_cover(
                         cover(image, &title, self.card_w, self.card_w * CARD_H / CARD_W, 0),
                         &title,
-                        if badges.unread { st.unread } else { 0 },
+                        if badges.unread { st.unread_chapters } else { 0 },
                         if badges.downloaded { dl } else { 0 },
                         badges.local && is_local,
                         if badges.language { &lang } else { "" },
@@ -3008,6 +3171,9 @@ impl Library {
                         mode == LibraryDisplayMode::CompactGrid,
                         selecting,
                     ))
+                    .children(icon.map(|icon| {
+                        div().absolute().bottom(u(8.)).right(u(8.)).size(u(24.)).rounded(u(6.)).overflow_hidden().child(gpui::img(icon).size_full())
+                    }))
                     .when(selecting, |d| d.child(Self::select_check(selected, i))),
             )
             .when(mode == LibraryDisplayMode::ComfortableGrid, |d| {
@@ -3627,6 +3793,9 @@ impl Render for Library {
                 } else {
                     items.extend((0..self.shown.len().div_ceil(self.cols)).map(Item::Row));
                 }
+                if self.selecting {
+                    items.push(Item::Foot);
+                }
             }
         }
         let est_row_h = estimated_row_height(self.updates_page, mode, self.card_w);
@@ -3667,6 +3836,7 @@ impl Render for Library {
         }
         self.controls_sticky = sticky;
 
+        BAR.store(if self.selecting && !self.updates_page { 62 } else { 0 }, std::sync::atomic::Ordering::Relaxed);
         let dialog = self.cat_edit.as_ref().map(|edit| {
             let adding = edit.order.is_none();
             div()

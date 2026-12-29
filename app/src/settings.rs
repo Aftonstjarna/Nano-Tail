@@ -26,6 +26,13 @@ enum SettingsTab {
     Advanced,
 }
 
+struct Renaming {
+    order: i64,
+    input: Entity<TextInput>,
+    before: Option<gpui::FocusHandle>,
+    _subs: [gpui::Subscription; 2],
+}
+
 pub struct Settings {
     store: Entity<Store>,
     host: Arc<Host>,
@@ -49,6 +56,7 @@ pub struct Settings {
     logs_open: bool,
     log_note: String,
     new_category: Entity<TextInput>,
+    renaming: Option<Renaming>,
     /// The tracker waiting on the browser, and what the last sign-in said.
     signing_in: Option<i64>,
     track_note: String,
@@ -215,6 +223,7 @@ impl Settings {
             network_note: String::new(),
             maintenance_note: String::new(),
             logs_open: false,
+            renaming: None,
             log_note: String::new(),
             new_category,
             signing_in: None,
@@ -292,6 +301,68 @@ impl Settings {
         crate::sync::run(self.store.clone(), cx);
     }
 
+    fn start_rename(&mut self, order: i64, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.renaming.take().map_or_else(|| window.focused(cx), |r| r.before);
+        let input = cx.new(|cx| {
+            let mut t = TextInput::new("Category name", cx);
+            t.text = name.to_string();
+            t.icon = false;
+            t
+        });
+        input.update(cx, |i, cx| i.focus(window, cx));
+        let _subs = [
+            cx.subscribe_in(&input, window, |this, _, _: &InputEvent, window, cx| this.save_rename(window, cx)),
+            cx.observe(&input, |_, _, cx| cx.notify()),
+        ];
+        self.renaming = Some(Renaming { order, input, before, _subs });
+        cx.notify();
+    }
+
+    fn save_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(r) = &self.renaming else { return };
+        let (order, name) = (r.order, r.input.read(cx).text.clone());
+        if name.trim().is_empty() || self.store.read(cx).category_name_taken(order, &name) {
+            return;
+        }
+        self.store.update(cx, |s, cx| s.rename_category(order, &name, cx));
+        self.stop_rename(window, cx);
+        crate::sync::run(self.store.clone(), cx);
+    }
+
+    fn stop_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(before) = self.renaming.take().and_then(|r| r.before) {
+            before.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn rename_row(&self, order: i64, input: Entity<TextInput>, cx: &mut Context<Self>) -> gpui::Div {
+        let name = input.read(cx).text.clone();
+        let taken = self.store.read(cx).category_name_taken(order, &name);
+        let ready = !taken && !name.trim().is_empty();
+        let save = small_button("rename-save", "Save", true);
+        div()
+            .w_full()
+            .py(u(6.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" && this.renaming.as_ref().is_some_and(|r| !r.input.read(cx).is_composing()) {
+                    cx.stop_propagation();
+                    this.stop_rename(window, cx);
+                }
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(u(12.))
+                    .child(div().flex_1().min_w_0().child(input))
+                    .child(if ready { save.on_click(cx.listener(|this, _, window, cx| this.save_rename(window, cx))) } else { save.opacity(0.45).cursor_default() })
+                    .child(small_button("rename-cancel", "Cancel", false).on_click(cx.listener(|this, _, window, cx| this.stop_rename(window, cx)))),
+            )
+            .children(taken.then(|| div().pt(u(6.)).text_size(u(12.)).text_color(rgb(crate::theme().warning)).child(format!("You already have a category called {}", name.trim()))))
+    }
     /// Sends what's typed in the sign-in form to Kitsu or MangaUpdates.
     fn password_sign_in(&mut self, cx: &mut Context<Self>) {
         let Some(tracker) = self.login_open.filter(|_| self.signing_in.is_none()) else { return };
@@ -665,8 +736,14 @@ impl Render for Settings {
                     crate::store::DEFAULT_CATEGORY => usize::MAX,
                     o => o as usize,
                 };
+                if !builtin
+                    && let Some(input) = self.renaming.as_ref().filter(|r| r.order == tab_id).map(|r| r.input.clone())
+                {
+                    return Some(self.rename_row(tab_id, input, cx).into_any_element());
+                }
                 let prev = (i > 0).then(|| tab_order[i - 1]);
                 let next = (i + 1 < tab_len).then(|| tab_order[i + 1]);
+                let rename_name = name.clone();
                 Some(
                     div()
                         .py(u(10.))
@@ -702,12 +779,16 @@ impl Render for Settings {
                                     })))
                                 })
                                 .when(!builtin, |d| {
-                                    d.child(small_button(("delete-category", id_key), "Delete", false).on_click(cx.listener(move |this, _, _, cx| {
+                                    d.child(small_button(("rename-category", id_key), "Rename", false).on_click(cx.listener(move |this, _, window, cx| {
+                                        this.start_rename(tab_id, &rename_name, window, cx);
+                                    })))
+                                    .child(small_button(("delete-category", id_key), "Delete", false).on_click(cx.listener(move |this, _, _, cx| {
                                         this.store.update(cx, |s, cx| s.remove_category(tab_id, cx));
                                         crate::sync::run(this.store.clone(), cx);
                                     })))
                                 }),
-                        ),
+                        )
+                        .into_any_element(),
                 )
             })
             .collect::<Vec<_>>();
@@ -842,6 +923,24 @@ impl Render for Settings {
             "Download format",
             "Pages is a folder of images, as Mihon keeps them. CBZ is one archive per chapter. Applies to new downloads, and both read the same.".into(),
             div().child(format_chip("format-pages", "Pages", crate::downloads::Format::Pages, self.store.clone())).child(format_chip("format-cbz", "CBZ", crate::downloads::Format::Cbz, self.store.clone())),
+        );
+        let (at_once, pages_at_once) = { let p = self.store.read(cx).prefs(); (p.download_sources.unwrap_or(crate::downloads::DEFAULT_SOURCES), p.download_pages.unwrap_or(crate::downloads::DEFAULT_PAGES)) };
+        let unlimited = at_once == 0;
+        let set_sources = { let store = self.store.clone(); move |n: u32, cx: &mut gpui::App| set_downloads(&store, cx, |p| p.download_sources = Some(n)) };
+        let set_pages = { let store = self.store.clone(); move |n: u32, cx: &mut gpui::App| set_downloads(&store, cx, |p| p.download_pages = Some(n)) };
+        let shown = if unlimited { crate::downloads::DEFAULT_SOURCES } else { at_once };
+        let toggle = { let set = set_sources.clone(); move |cx: &mut gpui::App| set(if unlimited { shown } else { 0 }, cx) };
+        let sources_limit = row(
+            "Sources at once",
+            "How many sources download side by side.".into(),
+            div()
+                .child(small_button("sources-unlimited", "No limit", unlimited).on_click(move |_, _, cx| toggle(cx)))
+                .child(stepper("sources", shown, 10, unlimited, set_sources)),
+        );
+        let pages_limit = row(
+            "Pages at once",
+            "How many pages each source downloads together.".into(),
+            div().child(stepper("pages", pages_at_once, 15, false, set_pages)),
         );
         let hash = self.store.read(cx).prefs().download_filename_hash;
         let hash_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
@@ -1115,6 +1214,7 @@ impl Render for Settings {
             .chain([
                 ("updates".to_string(), "Updates".to_string()),
                 ("history".to_string(), "History".to_string()),
+                ("bookmarks".to_string(), "Bookmarks".to_string()),
                 ("sources".to_string(), "Sources".to_string()),
             ])
             .collect();
@@ -1370,10 +1470,11 @@ impl Render for Settings {
             let row = checkbox(id, title, note, on, locked, nested);
             if locked { row } else { row.on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| flip(&mut p.nsfw)))) }
         };
-        let parts: [(&'static str, &'static str, &'static str, crate::store::Area, fn(&mut crate::store::Nsfw)); 6] = [
+        let parts: [(&'static str, &'static str, &'static str, crate::store::Area, fn(&mut crate::store::Nsfw)); 7] = [
             ("nsfw-library", "Library", "", crate::store::Area::Library, |n| n.library = !n.library),
             ("nsfw-updates", "Updates", "", crate::store::Area::Updates, |n| n.updates = !n.updates),
             ("nsfw-history", "History", "and Continue reading", crate::store::Area::History, |n| n.history = !n.history),
+            ("nsfw-bookmarks", "Bookmarks", "", crate::store::Area::Bookmarks, |n| n.bookmarks = !n.bookmarks),
             ("nsfw-downloaded", "Downloaded", "", crate::store::Area::Downloaded, |n| n.downloaded = !n.downloaded),
             ("nsfw-sources", "Sources", "sidebar, Browse, search and palette", crate::store::Area::Sources, |n| n.sources = !n.sources),
             ("nsfw-extensions", "Installed extensions", "", crate::store::Area::Extensions, |n| n.extensions = !n.extensions),
@@ -2618,6 +2719,20 @@ impl Render for Settings {
                 small_button(("chapter-transition", i), label, show_chapter_transition == on).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_chapter_transition = on)))
             })),
         );
+        let zoom = prefs.reader_zoom.unwrap_or(1.);
+        let zoom_chips: Vec<_> = crate::reader::ZOOMS
+            .into_iter()
+            .map(|percent| {
+                let (store, value) = (self.store.clone(), percent as f32 / 100.);
+                small_button(("reader-zoom", percent as usize), format!("{percent}%"), zoom == value)
+                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_zoom = Some(value))))
+            })
+            .collect();
+        let default_zoom = setting_row(
+            "Default zoom",
+            "How large pages open. Zooming in the reader is remembered for that series, and its zoom button or 0 goes back to this.",
+            div().flex_none().flex().gap(u(6.)).children(zoom_chips),
+        );
         let full = self.store.read(cx).prefs().reader_fullscreen;
         let full_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
             small_button(id, label, full == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_fullscreen = value)))
@@ -2652,6 +2767,16 @@ impl Render for Settings {
             })),
         );
 
+        let icon_on = self.store.read(cx).prefs().cover_source_icon;
+        let icon_chip = |id: &'static str, label: &'static str, value: bool| {
+            let store = self.store.clone();
+            small_button(id, label, icon_on == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.cover_source_icon = value)))
+        };
+        let source_icon_row = row(
+            "Source icon on covers",
+            "Show the source's icon in the bottom right of each Library cover.".into(),
+            div().child(icon_chip("source-icon-off", "Off", false)).child(icon_chip("source-icon-on", "On", true)),
+        );
         let (wheel_turn, wheel_invert, wheel_sens) = {
             let p = self.store.read(cx).prefs();
             (p.wheel_turn_pages, p.wheel_turn_invert, p.wheel_sensitivity())
@@ -3420,6 +3545,12 @@ impl Render for Settings {
                 let store = self.store.clone();
                 small_button(id, label, off == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.updates_off = value)))
             };
+            let ext_off = s.prefs().ext_updates_off;
+            let ext_chip = |id: &'static str, label: &'static str, value: bool| {
+                let store = self.store.clone();
+                small_button(id, label, ext_off == value)
+                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.ext_updates_off = value)))
+            };
             let status = match &found {
                 Some(u) => format!("Nano-Tail {} is available", u.version),
                 None if note.is_empty() => format!("You have Nano-Tail {have}"),
@@ -3451,6 +3582,27 @@ impl Render for Settings {
                                 .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Look for a new Nano-Tail release when the app starts, at most once a day. A banner links to the download. Nothing is installed for you.")),
                         )
                         .child(div().flex_none().flex().gap(u(6.)).child(chip("updates-off", "Off", true)).child(chip("updates-on", "On", false))),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .py(u(14.))
+                        .border_t_1()
+                        .border_color(rgb(crate::theme().outline_variant))
+                        .flex()
+                        .items_center()
+                        .gap_4()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(u(120.))
+                                .flex()
+                                .flex_col()
+                                .gap(u(4.))
+                                .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Check extension updates daily"))
+                                .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Check your repos once a day in the background.")),
+                        )
+                        .child(div().flex_none().flex().gap(u(6.)).child(ext_chip("ext-check-off", "Off", true)).child(ext_chip("ext-check-on", "On", false))),
                 )
                 .child(
                     div()
@@ -4563,6 +4715,7 @@ impl Render for Settings {
         reading_rows.push(("long tap menu page actions export save cover", long_tap_row.into_any_element()));
         reading_rows.push(("export folder downloads save page spread cover directory path", export_dir_row.into_any_element()));
         reading_rows.push(("save pages in series folders export subfolder manga", folder_per_manga_row.into_any_element()));
+        reading_rows.push(("default zoom reader scale percent", default_zoom.into_any_element()));
         reading_rows.push(("fullscreen window", fullscreen.into_any_element()));
         reading_rows.push(("reader background theme black gray white automatic auto", bg_row.into_any_element()));
         reading_rows.push(("auto scroll autoscroll interval speed", autoscroll_interval_row.into_any_element()));
@@ -4614,6 +4767,7 @@ impl Render for Settings {
                     ("open nano-tail on startup launch initial screen category library updates history sources", start_on_row.into_any_element()),
                     ("display mode grid list compact comfortable cover only", library_display_row.into_any_element()),
                     ("cover badges unread downloaded local language", library_badges_row.into_any_element()),
+                    ("source icon badge cover bottom right library", source_icon_row.into_any_element()),
                     ("source buttons library header continue reading shortcuts pinned only all", library_source_buttons_row.into_any_element()),
                     ("hide komga source name prefix custom names", hide_komga_row.into_any_element()),
                     ("continue reading bar shelf hide show recent library", continue_reading_row.into_any_element()),
@@ -4636,6 +4790,8 @@ impl Render for Settings {
                     ("download format cbz pages archive", kind.into_any_element()),
                     ("chapter filename hash url collision", hash_row.into_any_element()),
                     ("download slots concurrent", slots_row.into_any_element()),
+                    ("sources at once parallel concurrent download speed", sources_limit.into_any_element()),
+                    ("pages at once parallel concurrent download speed", pages_limit.into_any_element()),
                     ("speed limit rate kib mib", speed_row.into_any_element()),
                     ("download ahead queue reading", ahead_row.into_any_element()),
                     ("remove after read delete", remove_read_row.into_any_element()),
@@ -4858,17 +5014,52 @@ fn icon_action(id: impl Into<gpui::ElementId>, icon: &'static str, text: &'stati
         .child(text)
 }
 
+/// A number with a minus and a plus. Faded when unused.
+fn stepper(id: &'static str, n: u32, max: u32, faded: bool, set: impl Fn(u32, &mut gpui::App) + Clone + 'static) -> gpui::Div {
+    let side = |i: usize, icon: &'static str, to: u32| {
+        let set = set.clone();
+        let ends = !faded && !(1..=max).contains(&to);
+        div()
+            .id((id, i))
+            .w(u(34.))
+            .h_full()
+            .rounded(u(15.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(gpui::svg().path(icon).size(u(14.)).text_color(rgb(crate::theme().on_surface_variant)))
+            .when(ends, |d| d.opacity(0.35))
+            .when(!ends, |d| d.cursor_pointer().hover(|s| s.bg(rgb(crate::theme().surface_container_highest))).on_click(move |_, _, cx| set(if faded { n } else { to }, cx)))
+    };
+    div()
+        .h(u(30.))
+        .rounded(u(15.))
+        .flex()
+        .items_center()
+        .border_1()
+        .border_color(rgb(crate::theme().outline))
+        .when(faded, |d| d.opacity(0.45))
+        .child(side(0, "icons/minus.svg", n.saturating_sub(1)))
+        .child(div().w(u(28.)).flex().justify_center().text_size(u(13.)).font_weight(FontWeight::SEMIBOLD).child(n.to_string()))
+        .child(side(1, "icons/plus.svg", n + 1))
+}
+
 /// Saves a download setting and applies it to the queue straight away.
 fn set_downloads(store: &Entity<Store>, cx: &mut gpui::App, f: impl FnOnce(&mut crate::store::Prefs)) {
     store.update(cx, |s, cx| s.edit_prefs(cx, f));
-    let (dir, format, speed, slots, hash) = {
+    let (dir, format, speed, slots, hash, dl_sources, dl_pages) = {
         let p = store.read(cx).prefs();
-        (p.download_dir.clone(), p.download_format, p.download_speed_limit, p.download_slots, p.download_filename_hash)
+        (p.download_dir.clone(), p.download_format, p.download_speed_limit, p.download_slots, p.download_filename_hash, p.download_sources, p.download_pages)
     };
     crate::downloads::apply(&dir, format);
     crate::downloads::set_speed(speed);
     crate::downloads::set_hash(hash);
-    crate::downloads::get(cx).update(cx, |d, cx| d.set_slots(slots, cx));
+    if dl_sources.is_some() || dl_pages.is_some() {
+        crate::downloads::set_limits(dl_sources, dl_pages);
+        crate::downloads::get(cx).update(cx, |d, cx| d.next(cx));
+    } else {
+        crate::downloads::get(cx).update(cx, |d, cx| d.set_slots(slots, cx));
+    }
 }
 
 /// A checkbox row. A nested one is a compact line with its note beside the title. A locked one shows its state greyed out and can't be changed.

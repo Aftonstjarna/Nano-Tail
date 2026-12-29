@@ -449,6 +449,7 @@ impl Root {
                                     .child(nav(Tab::Library, "書庫", "icons/nav-library.svg", "Library", 0, cx))
                                     .child(nav(Tab::Updates, "新着", "icons/nav-updates.svg", "Updates", updates_badge, cx))
                                     .child(nav(Tab::History, "履歴", "icons/nav-history.svg", "History", 0, cx))
+                                    .child(nav(Tab::Bookmarks, "栞", "icons/bookmark.svg", "Bookmarks", 0, cx))
                                     .child(nav(Tab::Saved, "取得", "icons/nav-downloaded.svg", "Downloaded", 0, cx))
                                     .child(nav(Tab::Downloads, "保存", "icons/nav-downloads.svg", "Downloads", 0, cx)),
                             )

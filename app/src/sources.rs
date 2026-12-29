@@ -149,25 +149,9 @@ impl Sources {
     }
 
     fn open_settings(&mut self, pkg: &str, source_id: &str, cx: &mut Context<Self>) {
-        let registry = self.registry.read(cx);
-        let enabled = registry.enabled_languages(pkg, self.store.read(cx));
-        let mut infos: Vec<_> = registry.sources.iter().filter(|s| s.pkg == pkg).cloned().collect();
-        infos.sort_by_key(|s| (!enabled.contains(&s.lang), s.lang.clone(), s.name.clone()));
-        let sources: Vec<_> = infos.iter().filter_map(|s| registry.source(&s.id)).collect();
-        if sources.is_empty() {
+        let Some(view) = crate::ext_settings::ExtSettings::open(&self.registry, &self.store, pkg, None, Some(source_id), cx) else {
             return;
-        }
-        let view = cx.new(|cx| {
-            crate::ext_settings::ExtSettings::new(
-                sources,
-                enabled,
-                pkg.to_string(),
-                self.store.clone(),
-                self.registry.clone(),
-                Some(source_id),
-                cx,
-            )
-        });
+        };
         let sub = cx.subscribe(&view, |this, _, _: &crate::ext_settings::Close, cx| {
             this.settings = None;
             cx.notify();
@@ -214,7 +198,8 @@ impl Sources {
     ) -> AnyElement {
         let hide_komga = self.store.read(cx).prefs().hide_komga_source_name;
         let visible_title = visible_name(&s.name, hide_komga).to_string();
-        let image = self.icons.get(&self.cache, Some(Fetch::Icon), icon_url, |this: &mut Sources| &mut this.icons, cx);
+        let icon_dir = self.registry.read(cx).data_dir().to_path_buf();
+        let image = self.icons.get(&self.cache, Some(Fetch::Icon(icon_dir)), icon_url, |this: &mut Sources| &mut this.icons, cx);
         let icon = self.source_icon(&visible_title, image, 36.);
         let id = s.id.clone();
         let pkg = s.pkg.clone();
@@ -387,7 +372,8 @@ impl Sources {
     }
 
     fn disabled_row(&mut self, s: &SourceInfo, icon_url: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
-        let image = self.icons.get(&self.cache, Some(Fetch::Icon), icon_url, |this: &mut Sources| &mut this.icons, cx);
+        let icon_dir = self.registry.read(cx).data_dir().to_path_buf();
+        let image = self.icons.get(&self.cache, Some(Fetch::Icon(icon_dir)), icon_url, |this: &mut Sources| &mut this.icons, cx);
         let icon = self.source_icon(&s.name, image, 32.);
         let (id, pkg) = (s.id.clone(), s.pkg.clone());
         let lang_tag = if s.lang.is_empty() { String::new() } else { s.lang.to_uppercase() };

@@ -2,12 +2,13 @@
 //! Values live in the host under `source_<id>`, where Mihon keeps them too.
 
 use crate::catalog::{chip, small_button};
+use crate::extensions::site_of;
 use crate::input::{InputEvent, TextInput};
 use crate::registry::Registry;
 use crate::store::{SourceRating, Store};
 use crate::{Source, u};
 use gpui::{
-    AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, rgb,
 };
 use serde_json::{Value, json};
@@ -41,35 +42,80 @@ pub struct ExtSettings {
     registry: Entity<Registry>,
     pkg: String,
     shown: Vec<String>,
+    /// Off means picking a language uses only that one
+    several: bool,
     prefs: Vec<Value>,
     status: SharedString,
     scroll: gpui::ScrollHandle,
     texts: HashMap<String, Entity<TextInput>>,
+    /// The setting saved last, and whether it worked
+    saved: Option<(String, bool)>,
+    /// Whether anything was changed since it opened
+    pub changed: bool,
+    /// A line under the title
+    pub note: SharedString,
     _subs: Vec<Subscription>,
 }
 
 impl EventEmitter<Close> for ExtSettings {}
 
 impl ExtSettings {
-    pub fn new(
-        sources: Vec<Source>,
-        shown: Vec<String>,
-        pkg: String,
-        store: Entity<Store>,
-        registry: Entity<Registry>,
-        initial_source_id: Option<&str>,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let picked = initial_source_id
-            .and_then(|id| sources.iter().position(|s| s.id == id))
-            .unwrap_or(0);
-        let mut this = ExtSettings { sources, picked, store, registry, pkg, shown, prefs: vec![], status: "Loading…".into(), scroll: gpui::ScrollHandle::new(), texts: HashMap::new(), _subs: vec![] };
-        this.load(cx);
-        this
+    /// `site` keeps to one of its sites, `at` starts on a source
+    pub fn open(registry: &Entity<Registry>, store: &Entity<Store>, pkg: &str, site: Option<&str>, at: Option<&str>, cx: &mut App) -> Option<Entity<Self>> {
+        let r = registry.read(cx);
+        let shown = r.enabled_languages(pkg, store.read(cx));
+        let mut infos: Vec<_> = r.sources.iter().filter(|s| s.pkg == pkg && site.is_none_or(|n| site_of(&s.name) == n)).cloned().collect();
+        infos.sort_by_key(|s| (!shown.contains(&s.lang), s.lang.clone(), s.name.clone()));
+        let sources: Vec<_> = infos.iter().filter_map(|s| r.source(&s.id)).collect();
+        if sources.is_empty() {
+            return None;
+        }
+        let picked = sources.iter().position(|s| Some(s.id.as_str()) == at).unwrap_or(0);
+        let offered: Vec<&str> = sources.iter().map(|s| s.lang.as_str()).collect();
+        // One site's pick would hide the others
+        let several = site.is_some() || shows_several(&offered, &shown);
+        let (store, registry, pkg) = (store.clone(), registry.clone(), pkg.to_string());
+        Some(cx.new(|cx| {
+            let mut this = ExtSettings { scroll: gpui::ScrollHandle::new(), sources, picked, store, registry, pkg, shown, several, prefs: vec![], status: "Loading…".into(), texts: HashMap::new(), saved: None, changed: false, note: "".into(), _subs: vec![] };
+            this.load(cx);
+            this
+        }))
     }
 
     fn source(&self) -> Source {
         self.sources[self.picked].clone()
+    }
+
+    fn show(&mut self, langs: Vec<String>, cx: &mut Context<Self>) {
+        // Keep at least one language or the extension disappears from Browse.
+        if !langs.is_empty() && langs != self.shown {
+            self.shown = langs.clone();
+            self.changed = true;
+            let pkg = self.pkg.clone();
+            self.store.update(cx, |s, cx| s.set_languages(&pkg, langs, cx));
+        }
+        cx.notify();
+    }
+
+    fn pick(&mut self, i: usize, cx: &mut Context<Self>) {
+        if self.picked != i {
+            self.picked = i;
+            self.prefs.clear();
+            self.status = "Loading…".into();
+            self.load(cx);
+        }
+        if !self.several {
+            self.show(vec![self.source().lang], cx);
+        }
+        cx.notify();
+    }
+
+    fn set_several(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.several = on;
+        if !on {
+            self.show(vec![self.source().lang], cx);
+        }
+        cx.notify();
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -95,6 +141,7 @@ impl ExtSettings {
     fn set_prefs(&mut self, list: Vec<Value>, cx: &mut Context<Self>) {
         self.texts.clear();
         self._subs.clear();
+        self.saved = None;
         for p in list.iter().filter(|p| p["type"] == "text") {
             let key = p["key"].as_str().unwrap_or_default().to_string();
             let value = p["value"].as_str().unwrap_or_default().to_string();
@@ -104,6 +151,7 @@ impl ExtSettings {
                 i.icon = false;
                 i
             });
+            self._subs.push(cx.observe(&input, |_, _, cx| cx.notify()));
             let k = key.clone();
             self._subs.push(cx.subscribe(&input, move |this, input, _: &InputEvent, cx| {
                 let text = input.read(cx).text.clone();
@@ -121,10 +169,16 @@ impl ExtSettings {
         if let Some(p) = self.prefs.iter_mut().find(|p| p["key"] == key.as_str()) {
             p["value"] = value.clone();
         }
+        self.saved = None;
+        self.changed = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = source.call(cx, "setSetting", json!({ "key": key, "value": value })).await;
             let _ = this.update(cx, |this, cx| {
+                if this.source().id != source.id {
+                    return; // switched language meanwhile
+                }
+                this.saved = Some((key, !matches!(result, Ok(Value::Bool(false)) | Err(_))));
                 if let Ok(reply) = &result {
                     apply_enabled(&mut this.prefs, reply);
                 }
@@ -208,6 +262,15 @@ impl ExtSettings {
             },
             _ => div().into_any_element(),
         };
+        // The field's own hint is gone once it has text
+        let note = self.texts.get(&key).filter(|_| enabled && kind == "text").and_then(|input| {
+            let saved = self.saved.as_ref().filter(|(k, _)| *k == key).map(|(_, ok)| *ok);
+            save_note(&input.read(cx).text, p["value"].as_str().unwrap_or_default(), saved)
+        });
+        let note = note.map(|text| {
+            let color = if text == NOT_SAVED { crate::theme().warning } else { crate::theme().on_surface_variant };
+            div().flex_none().flex().items_center().gap(u(5.)).text_size(u(12.)).text_color(rgb(color)).when(text == SAVED, |d| d.child(crate::check(12., crate::theme().primary_text))).child(text)
+        });
         div()
             .py(u(14.))
             .flex()
@@ -216,7 +279,7 @@ impl ExtSettings {
             .border_b_1()
             .border_color(rgb(crate::theme().outline_variant))
             .when(!enabled, |d| d.opacity(0.5))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(div().flex().items_center().gap_3().child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).child(title)).children(note))
             .when(!summary.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(summary)))
             .when_some(p["message"].as_str().filter(|_| kind == "text"), |d, m| d.child(div().text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).child(m.to_string())))
             .when(!enabled, |d| d.child(div().text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).child("Not available yet. Another option may need to be on first, or browse the source once so the extension can load it.")))
@@ -236,19 +299,20 @@ impl Render for ExtSettings {
         let is_komga = self.sources.iter().any(|s| crate::sources::is_komga_name(&s.name));
         let languages = (self.sources.len() > 1).then(|| {
             div().flex().flex_wrap().gap(u(6.)).pb(u(8.)).children(picker_labels.into_iter().enumerate().map(|(i, label)| {
-                chip(SharedString::from(format!("ext-lang-{i}")), label, i == self.picked).on_click(cx.listener(move |this, _, _, cx| {
-                    if this.picked != i {
-                        this.picked = i;
-                        this.prefs.clear();
-                        this.texts.clear();
-                        this.status = "Loading…".into();
-                        this.load(cx);
-                        cx.notify();
-                    }
-                }))
+                chip(SharedString::from(format!("ext-lang-{i}")), label, i == self.picked).on_click(cx.listener(move |this, _, _, cx| this.pick(i, cx)))
             }))
         });
-        let in_browse = multi_langs.then(|| {
+        let several = (self.sources.len() > 1).then(|| {
+            let on = self.several;
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .pb(u(8.))
+                .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Show several languages in Browse"))
+                .child(chip("several-languages", if on { "on" } else { "off" }, on).on_click(cx.listener(move |this, _, _, cx| this.set_several(!on, cx))))
+        });
+        let in_browse = (self.sources.len() > 1 && self.several && multi_langs).then(|| {
             let lang = self.source().lang;
             let on = self.shown.contains(&lang);
             div()
@@ -264,13 +328,7 @@ impl Render for ExtSettings {
                     } else {
                         langs.push(lang.clone());
                     }
-                    // Keep at least one language or the extension disappears from Browse.
-                    if !langs.is_empty() {
-                        this.shown = langs.clone();
-                        let pkg = this.pkg.clone();
-                        this.store.update(cx, |s, cx| s.set_languages(&pkg, langs, cx));
-                        cx.notify();
-                    }
+                    this.show(langs, cx);
                 })))
         });
         let bulk = multi_langs.then(|| {
@@ -441,6 +499,7 @@ impl Render for ExtSettings {
                     .child(div().flex_1().min_w_0().truncate().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(crate::theme().on_surface)).child(format!("{name} settings")))
                     .child(small_button("ext-settings-close", "Close", false).on_click(cx.listener(|_, _, _, cx| cx.emit(Close)))),
             )
+            .when(!self.note.is_empty(), |d| d.child(div().px(u(24.)).pb(u(12.)).text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(self.note.clone())))
             .child(
                 div()
                     .relative()
@@ -455,6 +514,7 @@ impl Render for ExtSettings {
                             .px(u(24.))
                             .pb(u(24.))
                             .children(languages)
+                            .children(several)
                             .children(bulk)
                             .children(in_browse)
                             .child(source_enabled)
@@ -473,6 +533,22 @@ impl Render for ExtSettings {
     }
 }
 
+/// Counts only languages the extension still offers.
+fn shows_several(offered: &[&str], shown: &[String]) -> bool {
+    shown.iter().filter(|l| offered.contains(&l.as_str())).count() > 1
+}
+
+const SAVED: &str = "Saved";
+const NOT_SAVED: &str = "Not saved";
+
+/// What to say about a text field's value.
+fn save_note(typed: &str, value: &str, saved: Option<bool>) -> Option<&'static str> {
+    if typed != value {
+        return Some("Press Enter to save");
+    }
+    saved.map(|ok| if ok { SAVED } else { NOT_SAVED })
+}
+
 /// A saved option can switch others on or off, so take their new state from the host's reply.
 fn apply_enabled(prefs: &mut [Value], reply: &Value) {
     let Some(flags) = reply["enabled"].as_object() else { return };
@@ -485,8 +561,26 @@ fn apply_enabled(prefs: &mut [Value], reply: &Value) {
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_enabled, source_picker_labels};
+    use super::{apply_enabled, save_note, shows_several, source_picker_labels};
     use serde_json::json;
+
+    #[test]
+    fn a_text_field_says_whether_it_saved() {
+        assert_eq!(save_note("a", "a", None), None);
+        assert_eq!(save_note("ab", "a", None), Some("Press Enter to save"));
+        assert_eq!(save_note("ab", "ab", Some(true)), Some("Saved"));
+        assert_eq!(save_note("ab", "ab", Some(false)), Some("Not saved"));
+        // Editing again hides the last result
+        assert_eq!(save_note("abc", "ab", Some(true)), Some("Press Enter to save"));
+    }
+
+    #[test]
+    fn several_languages_count_only_when_still_offered() {
+        let shown = ["en".to_string(), "ja".to_string()];
+        assert!(shows_several(&["all", "en", "ja"], &shown));
+        assert!(!shows_several(&["all", "en"], &shown));
+        assert!(!shows_several(&["en", "en"], &shown[..1]));
+    }
 
     #[test]
     fn a_saved_option_updates_the_enabled_state_of_the_others() {

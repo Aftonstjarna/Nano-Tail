@@ -3,7 +3,7 @@
 //! A field added to `Data`, `Series` or anything inside them has to be added here as well, or it is lost on restart.
 //! The round trip test builds every struct without `..Default::default()`, so a new field stops it compiling until it is filled in, and then it fails until it is saved.
 
-use super::{Category, ChapterProgress, CustomSeriesInfo, Data, Progress, Series, Track};
+use super::{Category, ChapterProgress, CustomSeriesInfo, Data, PageBookmark, Progress, Series, Track};
 use crate::downloads::Format;
 use crate::extensions::Repo;
 use crate::sync::{Meta, Snapshot};
@@ -32,6 +32,11 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE series ADD COLUMN reading_mode TEXT NOT NULL DEFAULT '';",
     "ALTER TABLE series ADD COLUMN custom_info TEXT NOT NULL DEFAULT '';",
     "ALTER TABLE categories ADD COLUMN modified INTEGER NOT NULL DEFAULT 0;",
+    "ALTER TABLE series ADD COLUMN reader_zoom REAL;",
+    "ALTER TABLE series ADD COLUMN auto_download INTEGER;",
+    "ALTER TABLE series ADD COLUMN custom_cover TEXT;",
+    "CREATE TABLE IF NOT EXISTS page_bookmarks (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, chapter TEXT NOT NULL, page INTEGER NOT NULL, name TEXT NOT NULL, at INTEGER NOT NULL, pos INTEGER NOT NULL, PRIMARY KEY (key, chapter, page)) WITHOUT ROWID;",
+    "ALTER TABLE page_bookmarks ADD COLUMN top REAL NOT NULL DEFAULT 0;",
 ];
 
 const SCHEMA: &str = "
@@ -44,7 +49,7 @@ CREATE TABLE IF NOT EXISTS trackers (tracker INTEGER PRIMARY KEY, access TEXT NO
 CREATE TABLE IF NOT EXISTS series (
     key TEXT PRIMARY KEY, pos INTEGER NOT NULL, source TEXT NOT NULL, source_name TEXT NOT NULL, manga TEXT NOT NULL,
     in_library INTEGER NOT NULL, added_at INTEGER NOT NULL, scanlators_chosen INTEGER NOT NULL, independent_chapters INTEGER NOT NULL,
-    history_cleared_at INTEGER NOT NULL, read_url TEXT, read_name TEXT, read_page INTEGER, read_pages INTEGER, read_at INTEGER, reading_mode TEXT NOT NULL DEFAULT '', custom_info TEXT NOT NULL DEFAULT '');
+    history_cleared_at INTEGER NOT NULL, read_url TEXT, read_name TEXT, read_page INTEGER, read_pages INTEGER, read_at INTEGER, reading_mode TEXT NOT NULL DEFAULT '', custom_info TEXT NOT NULL DEFAULT '', reader_zoom REAL, auto_download INTEGER, custom_cover TEXT);
 CREATE INDEX IF NOT EXISTS series_pos ON series(pos);
 CREATE TABLE IF NOT EXISTS chapters (key TEXT PRIMARY KEY REFERENCES series(key) ON DELETE CASCADE, list TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS hidden_scanlators (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, pos INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (key, pos)) WITHOUT ROWID;
@@ -52,6 +57,7 @@ CREATE TABLE IF NOT EXISTS hidden_scanlators (key TEXT NOT NULL REFERENCES serie
 CREATE TABLE IF NOT EXISTS sent (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, in_library INTEGER NOT NULL, read_url TEXT, read_page INTEGER, read_at INTEGER, PRIMARY KEY (key, kind)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS marks (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, chapter TEXT NOT NULL, read INTEGER NOT NULL, PRIMARY KEY (key, kind, chapter)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS bookmarks (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, chapter TEXT NOT NULL, PRIMARY KEY (key, kind, chapter)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS page_bookmarks (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, chapter TEXT NOT NULL, page INTEGER NOT NULL, name TEXT NOT NULL, at INTEGER NOT NULL, pos INTEGER NOT NULL, top REAL NOT NULL DEFAULT 0, PRIMARY KEY (key, chapter, page)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS chapter_progress (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, chapter TEXT NOT NULL, page INTEGER NOT NULL, pages INTEGER NOT NULL, PRIMARY KEY (key, chapter)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS series_categories (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, pos INTEGER NOT NULL, category INTEGER NOT NULL, PRIMARY KEY (key, kind, pos)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS tracks (
@@ -357,6 +363,7 @@ fn flash_color_from(s: &str) -> crate::store::FlashColor {
 fn settings(d: &Data) -> Settings {
     let (p, n, s) = (&d.prefs, &d.prefs.nsfw, &d.sync);
     let opt = |v: Option<u32>| v.map_or(Sql::Null, |v| int(v as i64));
+    let real = |v: Option<f32>| v.map_or(Sql::Null, |v| Sql::Real(v as f64));
     let mut out = Settings {
         scalars: vec![
             ("host_heap_mb", opt(p.host_heap_mb)),
@@ -507,6 +514,7 @@ fn settings(d: &Data) -> Settings {
                 crate::store::ReaderBarButton::PageGap => "page_gap",
                 crate::store::ReaderBarButton::Zoom => "zoom",
             }).collect::<Vec<_>>().join(","))),
+            ("reader_zoom", real(p.reader_zoom)),
             ("sidebar_collapsed", flag(p.sidebar_collapsed)),
             ("sidebar_icons", flag(p.sidebar_icons)),
             ("window_maximized", flag(p.window_maximized)),
@@ -516,6 +524,7 @@ fn settings(d: &Data) -> Settings {
             ("auto_download", flag(p.auto_download)),
             ("remove_after_read", flag(p.remove_after_read)),
             ("auto_download_unread_only", flag(p.auto_download_unread_only)),
+            ("auto_by_category", flag(p.auto_by_category)),
             ("auto_update_track", flag(p.auto_update_track)),
             ("auto_update_track_on_mark_read", text(auto_track_mark_name(p.auto_update_track_on_mark_read))),
             ("no_smart_track_sync", flag(p.no_smart_track_sync)),
@@ -530,6 +539,7 @@ fn settings(d: &Data) -> Settings {
             ("chapters_oldest_first", flag(p.chapters_oldest_first)),
             ("hide_cover_hero", flag(p.hide_cover_hero)),
             ("updates_off", flag(p.updates_off)),
+            ("ext_updates_off", flag(p.ext_updates_off)),
             ("library_update_interval_hours", int(p.library_update_interval_hours)),
             ("library_update_check", int(p.library_update_check)),
             ("background_skip_busy", flag(p.background_skip_busy)),
@@ -551,18 +561,25 @@ fn settings(d: &Data) -> Settings {
             ("migrate_skip_categories", flag(p.migrate_skip_categories)),
             ("migrate_delete_downloads", flag(p.migrate_delete_downloads)),
             ("last_update_check", int(p.last_update_check)),
+            ("last_ext_update_check", int(p.last_ext_update_check)),
             ("dismissed_update", text(&p.dismissed_update)),
             ("download_dir", text(&p.download_dir)),
             ("download_format", text(format_name(p.download_format))),
+            ("download_sources", opt(p.download_sources)),
+            ("download_pages", opt(p.download_pages)),
+            ("cover_source_icon", flag(p.cover_source_icon)),
+            ("last_chapter_check", int(p.last_chapter_check)),
+            ("launch_check_off", flag(p.launch_check_off)),
             ("nsfw.all", flag(n.all)),
             ("nsfw.mixed", flag(n.mixed)),
             ("nsfw.library", flag(n.library)),
             ("nsfw.updates", flag(n.updates)),
             ("nsfw.history", flag(n.history)),
+            ("nsfw.bookmarks", flag(n.bookmarks)),
             ("nsfw.downloaded", flag(n.downloaded)),
             ("nsfw.sources", flag(n.sources)),
             ("nsfw.extensions", flag(n.extensions)),
-            ("zoom", d.zoom.map_or(Sql::Null, |z| Sql::Real(z as f64))),
+            ("zoom", real(d.zoom)),
             ("solver_url", text(&d.solver_url)),
             ("page_cache_mb", opt(d.page_cache_mb)),
             ("categories_changed", flag(d.categories_changed)),
@@ -620,6 +637,7 @@ fn settings(d: &Data) -> Settings {
         ("pinned", strings(&p.pinned)),
         ("nsfw_sources", strings(&p.nsfw_sources)),
         ("mixed_sources", strings(&p.mixed_sources)),
+        ("paused_sources", strings(&p.paused_sources)),
         ("disabled_sources", strings(&p.disabled_sources)),
         ("disabled_repos", strings(&p.disabled_repos)),
         ("incognito_extensions", strings(&p.incognito_extensions)),
@@ -654,6 +672,15 @@ fn settings(d: &Data) -> Settings {
     if !p.library_update_exclude.is_empty() {
         list("library_update_exclude", "", p.library_update_exclude.iter().map(|c| int(*c)).collect());
     }
+    if !p.paused_categories.is_empty() {
+        list("paused_categories", "", p.paused_categories.iter().map(|c| int(*c)).collect());
+    }
+    if !p.auto_categories.is_empty() {
+        list("auto_categories", "", p.auto_categories.iter().map(|c| int(*c)).collect());
+    }
+    if !d.renamed_categories.is_empty() {
+        list("renamed_categories", "", d.renamed_categories.iter().map(|c| int(*c)).collect());
+    }
     for (key, map) in [("languages", &d.languages), ("sites", &d.sites)] {
         for (name, values) in map {
             list(key, name, strings(values));
@@ -684,6 +711,11 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     };
     let opt = |k: &str, d: Option<u32>| match scalars.get(k) {
         Some(Sql::Integer(v)) => Some(*v as u32),
+        Some(Sql::Null) => None,
+        _ => d,
+    };
+    let real = |k: &str, d: Option<f32>| match scalars.get(k) {
+        Some(Sql::Real(v)) => Some(*v as f32),
         Some(Sql::Null) => None,
         _ => d,
     };
@@ -898,6 +930,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
             })
             .collect();
     }
+    p.reader_zoom = real("reader_zoom", p.reader_zoom);
     p.sidebar_collapsed = on("sidebar_collapsed", p.sidebar_collapsed);
     p.sidebar_icons = on("sidebar_icons", p.sidebar_icons);
     p.window_maximized = on("window_maximized", p.window_maximized);
@@ -910,6 +943,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.auto_download = on("auto_download", p.auto_download);
     p.remove_after_read = on("remove_after_read", p.remove_after_read);
     p.auto_download_unread_only = on("auto_download_unread_only", p.auto_download_unread_only);
+    p.auto_by_category = on("auto_by_category", p.auto_by_category);
     p.auto_update_track = on("auto_update_track", p.auto_update_track);
     p.auto_update_track_on_mark_read = auto_track_mark_from(&txt("auto_update_track_on_mark_read", "never"));
     p.no_smart_track_sync = on("no_smart_track_sync", p.no_smart_track_sync);
@@ -924,6 +958,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.chapters_oldest_first = on("chapters_oldest_first", p.chapters_oldest_first);
     p.hide_cover_hero = on("hide_cover_hero", p.hide_cover_hero);
     p.updates_off = on("updates_off", p.updates_off);
+    p.ext_updates_off = on("ext_updates_off", p.ext_updates_off);
     p.library_update_interval_hours = num("library_update_interval_hours", p.library_update_interval_hours);
     p.library_update_check = num("library_update_check", p.library_update_check);
     p.background_skip_busy = on("background_skip_busy", true);
@@ -945,8 +980,14 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.migrate_skip_categories = on("migrate_skip_categories", p.migrate_skip_categories);
     p.migrate_delete_downloads = on("migrate_delete_downloads", p.migrate_delete_downloads);
     p.last_update_check = num("last_update_check", p.last_update_check);
+    p.last_ext_update_check = num("last_ext_update_check", p.last_ext_update_check);
     p.dismissed_update = txt("dismissed_update", &p.dismissed_update);
     p.download_dir = txt("download_dir", &p.download_dir);
+    p.download_sources = opt("download_sources", p.download_sources);
+    p.download_pages = opt("download_pages", p.download_pages);
+    p.cover_source_icon = on("cover_source_icon", p.cover_source_icon);
+    p.last_chapter_check = num("last_chapter_check", p.last_chapter_check);
+    p.launch_check_off = on("launch_check_off", p.launch_check_off);
     p.download_format = match scalars.get("download_format") {
         Some(Sql::Text(v)) if v == "cbz" => Format::Cbz,
         Some(Sql::Text(_)) => Format::Pages,
@@ -958,14 +999,11 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     n.library = on("nsfw.library", n.library);
     n.updates = on("nsfw.updates", n.updates);
     n.history = on("nsfw.history", n.history);
+    n.bookmarks = on("nsfw.bookmarks", n.bookmarks);
     n.downloaded = on("nsfw.downloaded", n.downloaded);
     n.sources = on("nsfw.sources", n.sources);
     n.extensions = on("nsfw.extensions", n.extensions);
-    d.zoom = match scalars.get("zoom") {
-        Some(Sql::Real(z)) => Some(*z as f32),
-        Some(Sql::Null) => None,
-        _ => d.zoom,
-    };
+    d.zoom = real("zoom", d.zoom);
     d.solver_url = txt("solver_url", &d.solver_url);
     d.page_cache_mb = opt("page_cache_mb", d.page_cache_mb);
     d.categories_changed = on("categories_changed", d.categories_changed);
@@ -1015,6 +1053,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
             "pinned" => d.prefs.pinned.extend(word()),
             "nsfw_sources" => d.prefs.nsfw_sources.extend(word()),
             "mixed_sources" => d.prefs.mixed_sources.extend(word()),
+            "paused_sources" => d.prefs.paused_sources.extend(word()),
             "disabled_sources" => d.prefs.disabled_sources.extend(word()),
             "disabled_repos" => d.prefs.disabled_repos.extend(word()),
             "incognito_extensions" => d.prefs.incognito_extensions.extend(word()),
@@ -1058,6 +1097,21 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
             "library_update_exclude" => {
                 if let Sql::Integer(c) = value {
                     d.prefs.library_update_exclude.push(c);
+                }
+            }
+            "paused_categories" => {
+                if let Sql::Integer(c) = value {
+                    d.prefs.paused_categories.push(c);
+                }
+            }
+            "auto_categories" => {
+                if let Sql::Integer(c) = value {
+                    d.prefs.auto_categories.push(c);
+                }
+            }
+            "renamed_categories" => {
+                if let Sql::Integer(c) = value {
+                    d.renamed_categories.push(c);
                 }
             }
             "languages" | "sites" => {
@@ -1142,11 +1196,12 @@ fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<()> 
         _ => String::new(),
     };
     tx.prepare_cached(
-        "INSERT INTO series(key, pos, source, source_name, manga, in_library, added_at, scanlators_chosen, independent_chapters, history_cleared_at, read_url, read_name, read_page, read_pages, read_at, reading_mode, custom_info)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+        "INSERT INTO series(key, pos, source, source_name, manga, in_library, added_at, scanlators_chosen, independent_chapters, history_cleared_at, read_url, read_name, read_page, read_pages, read_at, reading_mode, custom_info, reader_zoom, auto_download, custom_cover)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
          ON CONFLICT(key) DO UPDATE SET pos = excluded.pos, source = excluded.source, source_name = excluded.source_name, manga = excluded.manga, in_library = excluded.in_library,
             added_at = excluded.added_at, scanlators_chosen = excluded.scanlators_chosen, independent_chapters = excluded.independent_chapters, history_cleared_at = excluded.history_cleared_at,
-            read_url = excluded.read_url, read_name = excluded.read_name, read_page = excluded.read_page, read_pages = excluded.read_pages, read_at = excluded.read_at, reading_mode = excluded.reading_mode, custom_info = excluded.custom_info",
+            read_url = excluded.read_url, read_name = excluded.read_name, read_page = excluded.read_page, read_pages = excluded.read_pages, read_at = excluded.read_at, reading_mode = excluded.reading_mode, custom_info = excluded.custom_info,
+            reader_zoom = excluded.reader_zoom, auto_download = excluded.auto_download, custom_cover = excluded.custom_cover",
     )?
     .execute(params![
         key,
@@ -1166,8 +1221,11 @@ fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<()> 
         read.map(|p| p.at),
         reading_mode,
         custom_info,
+        s.reader_zoom,
+        s.auto_download,
+        s.custom_cover.as_deref(),
     ])?;
-    for table in ["hidden_scanlators", "sent", "marks", "bookmarks", "chapter_progress", "series_categories", "tracks"] {
+    for table in ["hidden_scanlators", "sent", "marks", "bookmarks", "page_bookmarks", "chapter_progress", "series_categories", "tracks"] {
         tx.prepare_cached(&format!("DELETE FROM {table} WHERE key = ?1"))?.execute([key])?;
     }
     let mut hidden = tx.prepare_cached("INSERT INTO hidden_scanlators(key, pos, name) VALUES(?1, ?2, ?3)")?;
@@ -1199,6 +1257,10 @@ fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<()> 
         for (i, t) in v.tracks.iter().enumerate() {
             track.execute(params![key, v.kind, i as i64, t.tracker, t.library_id, t.media_id, t.url, t.title, t.last_read as f64, t.total, t.score as f64, t.status, t.started, t.finished, t.private])?;
         }
+    }
+    let mut pb = tx.prepare_cached("INSERT INTO page_bookmarks(key, chapter, page, name, at, pos, top) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)")?;
+    for (i, b) in s.page_bookmarks.iter().enumerate() {
+        pb.execute(params![key, b.chapter_url, b.page as i64, b.chapter_name, b.at, i as i64, b.top as f64])?;
     }
     let mut cp = tx.prepare_cached("INSERT INTO chapter_progress(key, chapter, page, pages) VALUES(?1, ?2, ?3, ?4)")?;
     for (chapter, p) in &s.chapter_progress {
@@ -1347,7 +1409,7 @@ impl Db {
         {
             let mut stmt = conn.prepare(
                 "SELECT s.key, s.source, s.source_name, s.manga, s.in_library, s.added_at, s.scanlators_chosen, s.independent_chapters, s.history_cleared_at,
-                        s.read_url, s.read_name, s.read_page, s.read_pages, s.read_at, c.list, s.reading_mode, s.custom_info
+                        s.read_url, s.read_name, s.read_page, s.read_pages, s.read_at, c.list, s.reading_mode, s.custom_info, s.reader_zoom, s.auto_download, s.custom_cover
                  FROM series s LEFT JOIN chapters c ON c.key = s.key ORDER BY s.pos",
             )?;
             let rows = stmt.query_map([], |r| {
@@ -1366,6 +1428,9 @@ impl Db {
                     "vertical" => crate::store::SeriesReadingMode::Vertical,
                     _ => crate::store::SeriesReadingMode::Default,
                 };
+                s.reader_zoom = r.get(17)?;
+                s.auto_download = r.get(18)?;
+                s.custom_cover = r.get(19)?;
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(3)?, r.get::<_, Option<String>>(14)?, r.get::<_, String>(16)?, s))
             })?;
             for row in rows {
@@ -1415,6 +1480,23 @@ impl Db {
             let (key, kind, chapter) = row?;
             if let Some(p) = index.get(key.as_str()).and_then(|&i| part(&mut data.series[i], kind)) {
                 p.bookmarks.insert(chapter);
+            }
+        }
+        for row in conn.prepare("SELECT key, chapter, page, name, at, top FROM page_bookmarks ORDER BY key, pos")?.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                PageBookmark {
+                    chapter_url: r.get(1)?,
+                    page: r.get::<_, i64>(2)?.max(0) as usize,
+                    chapter_name: r.get(3)?,
+                    at: r.get(4)?,
+                    top: r.get::<_, f64>(5)? as f32,
+                },
+            ))
+        })? {
+            let (key, b) = row?;
+            if let Some(&i) = index.get(key.as_str()) {
+                data.series[i].page_bookmarks.push(b);
             }
         }
         for row in conn.prepare("SELECT key, chapter, page, pages FROM chapter_progress")?.query_map([], |r| {
@@ -1630,6 +1712,7 @@ mod tests {
             tracks: vec![track(n)],
         };
         let series = Series {
+        page_bookmarks: vec![crate::store::PageBookmark { chapter_url: "/c1".into(), chapter_name: "Ch. 1".into(), page: 3, at: 7, top:0.5 }],
             source: "9".into(),
             source_name: "Source".into(),
             manga: json!({ "url": "/full", "title": "Full", "extra": { "nested": [1, 2] } }),
@@ -1664,6 +1747,9 @@ mod tests {
                 source_genre: Some(json!("Action")),
                 source_status: Some(1),
             }),
+            reader_zoom: Some(1.75),
+            auto_download: Some(false),
+            custom_cover: Some("custom-1.png".into()),
         };
         Data {
             series: vec![series],
@@ -1673,6 +1759,8 @@ mod tests {
             solver_url: "http://solver".into(),
             page_cache_mb: Some(512),
             prefs: Prefs {
+                ext_updates_off: true,
+                last_ext_update_check: 19,
                 host_heap_mb: Some(2048),
                 density: crate::store::Density::Classic,
                 theme_mode: crate::store::ThemeMode::Light,
@@ -1747,6 +1835,7 @@ mod tests {
                 reader_bar_vertical_width: 80,
                 reader_bar_vertical_height: 420,
                 reader_bar_hidden: vec![crate::store::ReaderBarButton::PageGap, crate::store::ReaderBarButton::Zoom],
+                reader_zoom: Some(1.5),
                 sidebar_collapsed: true,
                 sidebar_icons: !crate::store::default_sidebar_icons(),
                 window_maximized: true,
@@ -1759,6 +1848,8 @@ mod tests {
                 remove_after_read_offset: 2,
                 remove_exclude_categories: vec![1, 2],
                 auto_download_unread_only: true,
+                auto_by_category: true,
+                auto_categories: vec![0, 2],
                 auto_update_track: true,
                 auto_update_track_on_mark_read: crate::store::AutoTrackOnMarkRead::Ask,
                 no_smart_track_sync: true,
@@ -1781,6 +1872,7 @@ mod tests {
                 reader_fullscreen: true,
                 chapters_oldest_first: true,
                 hide_cover_hero: true,
+                cover_source_icon: true,
                 updates_off: true,
                 migrate_skip_chapters: true,
                 migrate_skip_categories: true,
@@ -1813,7 +1905,13 @@ mod tests {
                 background_skip_busy: false,
                 download_dir: "/dl".into(),
                 download_format: Format::Cbz,
-                nsfw: Nsfw { all: true, mixed: true, library: true, updates: true, history: true, downloaded: true, sources: true, extensions: true },
+                download_sources: Some(3),
+                download_pages: Some(10),
+                last_chapter_check: 18,
+                launch_check_off: true,
+                paused_sources: vec!["8".into()],
+                paused_categories: vec![2],
+                nsfw: Nsfw { all: true, mixed: true, library: true, updates: true, history: true, downloaded: true, sources: true, extensions: true, bookmarks: true },
                 nsfw_sources: vec!["5".into(), "6".into()],
                 mixed_sources: vec!["7".into()],
                 source_ratings: [("komga-2".into(), crate::store::SourceRating::Mixed), ("komga-3".into(), crate::store::SourceRating::Nsfw)].into(),
@@ -1868,6 +1966,7 @@ mod tests {
             categories_changed: true,
             deleted_categories: vec!["Old".into(), "Older".into()],
             pending_deleted_category_uids: vec![9, 10],
+            renamed_categories: vec![2],
             trackers: [(1, Login { access: "a".into(), refresh: "r".into(), expires: 16, user: "u".into(), user_id: 17, score_format: "POINT_100".into() })].into(),
         }
     }
@@ -1969,6 +2068,23 @@ mod tests {
     }
 
     #[test]
+    fn custom_cover_round_trips_and_can_be_cleared() {
+        let path = dir("custom-cover").join("library.db");
+        let mut db = Db::new(path.clone());
+        let mut d = data();
+        d.series[0].custom_cover = Some("abc123.png".into());
+        db.save(d).unwrap();
+        let back = Db::new(path.clone()).load().unwrap().unwrap();
+        assert_eq!(back.series[0].custom_cover.as_deref(), Some("abc123.png"));
+        let mut db = Db::new(path.clone());
+        let mut loaded = db.load().unwrap().unwrap();
+        loaded.series[0].custom_cover = None;
+        db.save(loaded).unwrap();
+        let back = Db::new(path).load().unwrap().unwrap();
+        assert_eq!(back.series[0].custom_cover, None);
+    }
+
+    #[test]
     fn a_layout_2_database_still_loads() {
         let path = layout_2();
         let mut db = Db::new(path.clone());
@@ -2000,6 +2116,7 @@ mod tests {
         expected.prefs.download_speed_limit = 0;
         expected.prefs.download_ahead = 0;
         expected.prefs.download_filename_hash = false;
+        expected.renamed_categories.clear();
         expected.prefs.double_page = false;
         expected.prefs.page_layout = crate::store::PageLayout::Single;
         expected.prefs.invert_double_pages = false;
@@ -2057,6 +2174,18 @@ mod tests {
         expected.prefs.reader_filter = Default::default();
         expected.prefs.reader_background = Default::default();
         expected.prefs.hide_cover_hero = false;
+        expected.prefs.cover_source_icon = false;
+        expected.prefs.reader_zoom = None;
+        (expected.prefs.download_sources, expected.prefs.download_pages) = (None, None);
+        expected.prefs.last_chapter_check = 0;
+        expected.prefs.launch_check_off = false;
+        expected.prefs.ext_updates_off = false;
+        expected.prefs.nsfw.bookmarks = false;
+        expected.prefs.last_ext_update_check = 0;
+        expected.prefs.paused_sources.clear();
+        expected.prefs.paused_categories.clear();
+        expected.prefs.auto_by_category = false;
+        expected.prefs.auto_categories.clear();
         expected.prefs.show_page_number = false;
         expected.prefs.page_number_position = Default::default();
         expected.prefs.image_scale = Default::default();
@@ -2105,6 +2234,10 @@ mod tests {
         let s = &mut expected.series[0];
         s.reading_mode = Default::default();
         s.custom_info = None;
+        s.reader_zoom = None;
+        s.auto_download = None;
+        s.custom_cover = None;
+        s.page_bookmarks.clear();
         s.chapter_progress.clear();
         if let Some(p) = &s.progress {
             s.chapter_progress.insert(p.chapter_url.clone(), ChapterProgress { page: p.page, pages: p.pages });

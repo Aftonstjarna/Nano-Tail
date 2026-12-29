@@ -20,6 +20,13 @@ pub struct SourceInfo {
     pub base_url: String,
 }
 
+impl SourceInfo {
+    /// The name, with the language when it isn't English
+    pub fn label(&self) -> String {
+        if self.lang.is_empty() || self.lang == "all" || self.lang == "en" { self.name.clone() } else { format!("{} · {}", self.name, self.lang) }
+    }
+}
+
 pub struct Registry {
     host: Arc<Host>,
     data_dir: PathBuf,
@@ -39,6 +46,7 @@ pub struct Registry {
     pub index: Option<Arc<Vec<Ext>>>,
     pub status: SharedString,
     pub index_errors: Vec<String>,
+    pub update_errors: std::collections::HashMap<String, String>,
 }
 
 impl Registry {
@@ -51,6 +59,7 @@ impl Registry {
             versions: Default::default(),
             icons: Default::default(),
             keys: Default::default(),
+            update_errors: Default::default(),
             untrusted: untrusted.clone(),
             ready: false,
             busy: HashSet::new(),
@@ -65,15 +74,19 @@ impl Registry {
                 .background_executor()
                 .spawn(async move {
                     extensions::sweep(&dir);
-                    extensions::installed(&dir)
+                    // shortcut: orphans from this session are swept at startup, so sweeps never race with installs.
+                    let prepared: Vec<_> = extensions::installed(&dir)
                         .into_iter()
                         .map(|(pkg, jar)| {
+                            extensions::migrate_icon(&jar, &dir);
                             let key = extensions::key_for(&jar);
                             let version = extensions::version_of(&jar);
-                            let icon = extensions::icon_for(&jar);
+                            let icon = extensions::icon_for(&jar, &dir);
                             (pkg, jar, key, version, icon)
                         })
-                        .collect()
+                        .collect();
+                    extensions::sweep_icons(&dir);
+                    prepared
                 })
                 .await;
             let (loadable, skipped): (Vec<_>, Vec<_>) = prepared.into_iter().partition(|(pkg, ..)| !untrusted.contains(pkg));
@@ -112,8 +125,17 @@ impl Registry {
         this
     }
 
+    pub fn data_dir(&self) -> &std::path::Path {
+        &self.data_dir
+    }
+
     pub fn source(&self, id: &str) -> Option<Source> {
         self.sources.iter().find(|s| s.id == id).map(|s| Source { host: self.host.clone(), id: s.id.clone(), name: s.name.clone(), lang: s.lang.clone(), base_url: s.base_url.clone(), pkg: s.pkg.clone(), installed: true })
+    }
+
+    /// Whether the extension behind a saved series is gone
+    pub fn orphaned(&self, id: &str) -> bool {
+        self.ready && !self.sources.iter().any(|s| s.id == id)
     }
 
     /// The installed source whose downloads folder is named `dir`, like "MangaDex (EN)".
@@ -175,13 +197,14 @@ impl Registry {
         self.untrusted.remove(pkg);
         let pkg = pkg.to_string();
         let (host, dir) = (self.host.clone(), self.data_dir.clone());
+        let dir2 = dir.clone();
         cx.spawn(async move |this, cx| {
             let jar = cx
                 .background_executor()
                 .spawn(async move { extensions::installed(&dir).into_iter().find(|(p, _)| *p == pkg).map(|(p, j)| (p, j)) })
                 .await;
             if let Some((pkg, jar)) = jar {
-                load(&this, &host, cx, pkg, jar).await;
+                load(&this, &host, cx, pkg, jar, dir2).await;
             }
         })
         .detach();
@@ -207,7 +230,10 @@ impl Registry {
     pub fn refresh_index(&mut self, repos: Vec<Repo>, cx: &mut Context<Self>) {
         let dir = self.data_dir.clone();
         cx.spawn(async move |this, cx| {
-            let cached = { let (dir, repos) = (dir.clone(), repos.clone()); cx.background_executor().spawn(async move { extensions::cached_index(&repos, &dir) }).await };
+            let cached = {
+                let (dir, repos) = (dir.clone(), repos.clone());
+                cx.background_executor().spawn(async move { extensions::cached_index(&repos, &dir) }).await
+            };
             let _ = this.update(cx, |r, cx| {
                 r.index = Some(Arc::new(cached));
                 cx.notify();
@@ -216,6 +242,31 @@ impl Registry {
             let _ = this.update(cx, |r, cx| {
                 r.index = Some(Arc::new(fresh));
                 r.index_errors = errors;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn refresh_index_daily(&mut self, store: Entity<Store>, cx: &mut Context<Self>) {
+        let repos = store.read(cx).repos().to_vec();
+        let dir = self.data_dir.clone();
+        cx.spawn(async move |this, cx| {
+            let (fresh, errors) = cx
+                .background_executor()
+                .spawn(async move { extensions::fetch_index(&repos, &dir) })
+                .await;
+            let _ = this.update(cx, |r, cx| {
+                r.index = Some(Arc::new(fresh));
+                let ok = errors.is_empty();
+                r.index_errors = errors;
+                if ok {
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as i64)
+                        .unwrap_or(0);
+                    store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.last_ext_update_check = now_ms));
+                }
                 cx.notify();
             });
         })
@@ -250,9 +301,9 @@ impl Registry {
         })
     }
 
-    pub fn install_local(&mut self, local: extensions::Local, icon: String, cx: &mut Context<Self>) {
+    pub fn install_local(&mut self, local: extensions::Local, icon: Option<std::path::PathBuf>, cx: &mut Context<Self>) {
         let pkg = local.pkg.clone();
-        self.run_install(pkg, move |dir| extensions::install_local(&local, &icon, dir), |_, _| {}, cx);
+        self.run_install(pkg, move |dir| extensions::install_local(&local, icon.as_deref(), dir), |_, _| {}, cx);
     }
 
     fn run_install(
@@ -268,11 +319,32 @@ impl Registry {
         cx.notify();
         let (host, dir) = (self.host.clone(), self.data_dir.clone());
         cx.spawn(async move |this, cx| {
-            let jar = cx.background_executor().spawn(async move { job(&dir) }).await;
+            let job_dir = dir.clone();
+            let jar = cx.background_executor().spawn(async move { job(&job_dir) }).await;
             match jar {
-                Ok(jar) => load(&this, &host, cx, pkg.clone(), jar).await,
+                Ok(jar) => {
+                    let was_installed = this
+                        .update(cx, |r, _| {
+                            r.update_errors.remove(&pkg);
+                            r.installed.contains(&pkg)
+                        })
+                        .unwrap_or(false);
+                    load(&this, &host, cx, pkg.clone(), jar, dir).await;
+                    if was_installed {
+                        let _ = this.update(cx, |r, _| {
+                            if let Some(e) = r.errors.get(&pkg).cloned() {
+                                r.update_errors.insert(pkg.clone(), e);
+                            }
+                        });
+                    }
+                }
                 Err(e) => {
-                    let _ = this.update(cx, |r, _| r.status = e.into());
+                    let _ = this.update(cx, |r, _| {
+                        r.status = e.clone().into();
+                        if r.installed.contains(&pkg) {
+                            r.update_errors.insert(pkg.clone(), e);
+                        }
+                    });
                 }
             }
             let _ = this.update(cx, |r, cx| {
@@ -289,11 +361,46 @@ impl Registry {
         extensions::uninstall(pkg, &self.data_dir);
         self.installed.remove(pkg);
         self.versions.remove(pkg);
-        self.icons.remove(pkg);
         self.keys.remove(pkg);
+        self.icons.remove(pkg);
         self.untrusted.remove(pkg);
         self.sources.retain(|s| s.pkg != pkg);
+        self.update_errors.remove(pkg);
         cx.notify();
+    }
+
+    pub fn same_key(&self, e: &Ext) -> bool {
+        self.keys.get(&e.pkg).is_none_or(|k| e.key.eq_ignore_ascii_case(k))
+    }
+
+    /// Installed extensions with a newer version in the index, and how many are updating.
+    pub fn updates(&self) -> (Vec<Ext>, usize) {
+        let Some(index) = self.index.as_deref() else {
+            return (vec![], 0);
+        };
+        let mut best: std::collections::HashMap<&str, &Ext> = std::collections::HashMap::new();
+        for e in index {
+            if !self.installed.contains(&e.pkg) || !self.same_key(e) {
+                continue;
+            }
+            let have = self.versions.get(&e.pkg).map_or(e.version.as_str(), |v| v.as_str());
+            if !e.is_update_over(have) {
+                continue;
+            }
+            let slot = best.entry(e.pkg.as_str()).or_insert(e);
+            if e.is_update_over(&slot.version) {
+                *slot = e;
+            }
+        }
+        let (mut todo, mut running) = (vec![], 0);
+        for (pkg, e) in best {
+            if self.busy.contains(pkg) {
+                running += 1;
+            } else {
+                todo.push(e.clone());
+            }
+        }
+        (todo, running)
     }
 }
 
@@ -333,10 +440,10 @@ fn apply_loaded(r: &mut Registry, pkg: String, version: String, icon: Option<Str
     }
 }
 
-async fn load(this: &WeakEntity<Registry>, host: &Arc<Host>, cx: &mut AsyncApp, pkg: String, jar: PathBuf) {
+async fn load(this: &WeakEntity<Registry>, host: &Arc<Host>, cx: &mut AsyncApp, pkg: String, jar: PathBuf, dir: PathBuf) {
     let key = extensions::key_for(&jar);
     let version = extensions::version_of(&jar);
-    let icon = extensions::icon_for(&jar);
+    let icon = extensions::icon_for(&jar, &dir);
     let result = call(host, cx, "load", json!({ "jar": jar, "signingKey": key })).await;
     let _ = this.update(cx, |r, cx| {
         apply_loaded(r, pkg, version, icon, key, result);

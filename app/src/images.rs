@@ -12,8 +12,11 @@ use std::sync::Arc;
 // Fixed for now. Could scale with RAM.
 pub const BUDGET_BYTES: usize = 128 * 1024 * 1024;
 
-/// Long webtoon strips are split into tiles no taller than this.
-pub const TILE_H: u32 = 4096;
+/// Pages up to this tall are drawn in one piece.
+const WHOLE_H: u32 = 4096;
+
+/// Taller ones are cut into tiles of this height.
+const TILE_H: u32 = 1024;
 
 pub type Picture = Arc<Vec<Arc<RenderImage>>>;
 
@@ -106,6 +109,17 @@ impl ImageCache {
 /// A full-size page can take 15+ MB while it decodes.
 static DECODE_SLOTS: async_lock::Semaphore = async_lock::Semaphore::new(2);
 
+/// A tall page can take 100 MB while it decodes.
+static TALL_SLOT: async_lock::Semaphore = async_lock::Semaphore::new(1);
+
+/// Waits while another tall page decodes. Hold it until done.
+pub async fn tall_slot(size: Option<(u32, u32)>) -> Option<async_lock::SemaphoreGuard<'static>> {
+    if size?.1 <= WHOLE_H {
+        return None;
+    }
+    Some(TALL_SLOT.acquire().await)
+}
+
 /// Reads and deletes a file the host downloaded, then decodes it. Run it off the main thread.
 pub async fn decode_file(
     path: PathBuf,
@@ -126,12 +140,64 @@ pub async fn decode_bytes(
     Ok(Arc::new(decode(image).into_iter().map(to_render).collect()))
 }
 
+/// Width and height from the header. AVIF has none here.
+pub fn size(bytes: &[u8]) -> Option<(u32, u32)> {
+    image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()
+}
+
+/// Rejects images that expand past a small decode budget.
+pub fn valid(bytes: &[u8]) -> Result<(), String> {
+    // AVIF decoding has no dimension or allocation limit, so it isn't allowed for icons.
+    if image::guess_format(bytes).is_ok_and(|f| f == image::ImageFormat::Avif) {
+        return Err("AVIF icons are not supported".into());
+    }
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(32 * 1024 * 1024);
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| format!("not an image ({e})"))?;
+    reader.limits(limits);
+    reader.decode().map(|_| ()).map_err(|e| match e {
+        image::ImageError::Limits(_) => "image exceeds the decode budget".into(),
+        e => format!("not an image ({e})"),
+    })
+}
+
 /// The image crate has no AVIF decoder, so those go through rav1d.
 pub fn open(bytes: &[u8]) -> Result<DynamicImage, String> {
     if image::guess_format(bytes).is_ok_and(|f| f == image::ImageFormat::Avif) {
         return avif(bytes);
     }
     image::load_from_memory(bytes).map_err(|e| format!("not an image ({e})"))
+}
+
+fn is_jxl(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xff, 0x0a]) || bytes.starts_with(b"\x00\x00\x00\x0CJXL \x0D\x0A\x87\x0A")
+}
+
+fn extension_of(bytes: &[u8]) -> Option<&'static str> {
+    if is_jxl(bytes) {
+        return Some("jxl");
+    }
+    match image::guess_format(bytes).ok()? {
+        image::ImageFormat::Png => Some("png"),
+        image::ImageFormat::Jpeg => Some("jpg"),
+        image::ImageFormat::Gif => Some("gif"),
+        image::ImageFormat::WebP => Some("webp"),
+        image::ImageFormat::Avif => Some("avif"),
+        _ => None,
+    }
+}
+
+/// Decodes the image with the same decoder the reader uses, returning its real file extension.
+pub fn validate_image(bytes: &[u8]) -> Result<&'static str, String> {
+    let image = open(bytes)?;
+    if image.width() == 0 || image.height() == 0 {
+        return Err("not an image (empty size)".into());
+    }
+    extension_of(bytes).ok_or_else(|| "not a supported image".into())
 }
 
 fn avif(bytes: &[u8]) -> Result<DynamicImage, String> {
@@ -201,7 +267,7 @@ pub fn crop_borders(img: DynamicImage) -> DynamicImage {
 pub fn fit_width(w: u32) -> impl FnOnce(DynamicImage) -> Vec<DynamicImage> {
     move |img| {
         let img = if img.width() > w { img.thumbnail(w, u32::MAX) } else { img };
-        if img.height() <= TILE_H {
+        if img.height() <= WHOLE_H {
             return vec![img];
         }
         (0..img.height()).step_by(TILE_H as usize).map(|y| img.crop_imm(0, y, img.width(), TILE_H.min(img.height() - y))).collect()
@@ -450,6 +516,13 @@ fn to_render(img: DynamicImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![image::Frame::new(rgba)]))
 }
 
+/// A PNG header claiming 30000 by 30000 pixels, for decode-limit tests.
+#[cfg(test)]
+pub const HUGE_PNG: [u8; 33] = [
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00,
+    0x75, 0x30, 0x00, 0x00, 0x75, 0x30, 0x08, 0x06, 0x00, 0x00, 0x00, 0x66, 0x27, 0xf8, 0xba,
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -494,8 +567,41 @@ mod tests {
         assert_eq!((sparse.width(), sparse.height()), (200, 300));
     }
 
+    fn encoded(img: DynamicImage, format: image::ImageFormat) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, format).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn validate_image_decodes_and_names_real_format() {
+        assert_eq!(validate_image(include_bytes!("../testdata/red.avif")).unwrap(), "avif");
+        for (format, ext) in [
+            (image::ImageFormat::Png, "png"),
+            (image::ImageFormat::Jpeg, "jpg"),
+            (image::ImageFormat::Gif, "gif"),
+            (image::ImageFormat::WebP, "webp"),
+        ] {
+            let bytes = encoded(red(4, 4), format);
+            assert_eq!(validate_image(&bytes).unwrap(), ext, "{format:?}");
+        }
+        assert!(validate_image(b"not an image").is_err());
+        assert!(validate_image(b"").is_err());
+        assert_eq!(extension_of(&[0xff, 0x0a]), Some("jxl"));
+        assert_eq!(extension_of(b"\x00\x00\x00\x0CJXL \x0D\x0A\x87\x0A"), Some("jxl"));
+    }
+
     fn solid(w: u32, h: u32) -> Picture {
         Arc::new(vec![to_render(red(w, h))])
+    }
+
+    #[test]
+    fn sizes_come_from_the_header() {
+        let mut png = std::io::Cursor::new(vec![]);
+        DynamicImage::new_rgb8(9, 135).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let png = png.into_inner();
+        assert_eq!(size(&png), Some((9, 135)));
+        assert_eq!(size(b"<html>not found</html>"), None);
     }
 
     #[test]
@@ -545,6 +651,30 @@ mod tests {
         assert!(tiles.iter().all(|t| t.width() == 720 && t.height() <= TILE_H));
         assert_eq!(tiles.iter().map(|t| t.height()).sum::<u32>(), 9000); // 10000 * 720/800
         assert_eq!(fit_width(720)(red(500, 700)).len(), 1);
+        assert_eq!(fit_width(720)(red(720, WHOLE_H)).len(), 1, "an ordinary page has no joins");
+    }
+
+    #[test]
+    fn tall_pages_decode_one_at_a_time() {
+        use futures::FutureExt;
+        let tall = Some((800, 13_500));
+        let first = tall_slot(tall).now_or_never().flatten();
+        assert!(first.is_some());
+        assert!(tall_slot(tall).now_or_never().is_none(), "the second waits");
+        assert!(matches!(tall_slot(Some((800, 1475))).now_or_never(), Some(None)), "an ordinary page doesn't");
+        assert!(matches!(tall_slot(None).now_or_never(), Some(None)));
+        drop(first);
+        assert!(tall_slot(tall).now_or_never().flatten().is_some());
+    }
+
+    #[test]
+    fn valid_rejects_images_that_expand_past_the_budget() {
+        assert!(valid(b"not an image").is_err());
+        assert!(valid(include_bytes!("../testdata/red.avif")).is_err(), "AVIF has no decode limit");
+        let mut small = HUGE_PNG;
+        small[16..24].copy_from_slice(&[0, 0, 0, 8, 0, 0, 0, 8]);
+        assert!(valid(&small).is_err(), "a header with no data isn't an image");
+        assert!(valid(&HUGE_PNG).unwrap_err().contains("decode budget"), "a huge image stops before it allocates");
     }
 
     #[test]

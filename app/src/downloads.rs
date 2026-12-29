@@ -3,19 +3,26 @@
 //! Chapters download into `<name>_tmp` and get renamed when done, so a half-finished one never looks complete.
 
 use crate::Source;
+use async_lock::Semaphore;
+use futures::{StreamExt, future::Either, stream::FuturesUnordered};
 use gpui::{App, AppContext, AsyncApp, Context, Entity, Global};
 use serde_json::{Value, json};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{OnceLock, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
 
 static DEFAULT: OnceLock<PathBuf> = OnceLock::new();
 static DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
 static CBZ: AtomicBool = AtomicBool::new(false);
 static HASH: AtomicBool = AtomicBool::new(false);
 static DISK_GEN: AtomicU64 = AtomicU64::new(0);
+/// Mihon's defaults
+pub const DEFAULT_SOURCES: u32 = 5;
+pub const DEFAULT_PAGES: u32 = 5;
+static SOURCES: AtomicU32 = AtomicU32::new(DEFAULT_SOURCES);
+static PAGES: AtomicU32 = AtomicU32::new(DEFAULT_PAGES);
 const TMP: &str = "_tmp";
 const SIDECAR: &str = "nano.json";
 
@@ -45,7 +52,20 @@ pub fn apply(folder: &str, format: Format) {
     DISK_GEN.fetch_add(1, Ordering::Relaxed);
 }
 
-/// Goes up when downloaded chapters on disk may have changed.
+/// 0 sources means no limit.
+pub fn set_limits(sources: Option<u32>, pages: Option<u32>) {
+    SOURCES.store(sources_limit(sources), Ordering::Relaxed);
+    PAGES.store(pages.unwrap_or(DEFAULT_PAGES).max(1), Ordering::Relaxed);
+}
+
+fn sources_limit(chosen: Option<u32>) -> u32 {
+    match chosen.unwrap_or(DEFAULT_SOURCES) {
+        0 => u32::MAX,
+        n => n,
+    }
+}
+
+/// Goes up when the chapters on disk may have changed.
 pub fn disk_gen() -> u64 {
     DISK_GEN.load(Ordering::Relaxed)
 }
@@ -373,8 +393,22 @@ pub enum State {
     Failed(String),
 }
 
-/// The download queue. Several chapters download at once, one page at a time each, so sources
-/// aren't hammered. The speed limit, when set, paces the pages.
+/// A chapter being downloaded.
+struct Running {
+    url: String,
+    source: String,
+    folder: Option<PathBuf>,
+    /// Some of its pages are still waiting for a slot
+    starting: bool,
+}
+
+/// Chapters of one source overlap as in Mihon.
+fn can_start(running: &[Running], source: &str, limit: usize) -> bool {
+    let sources: HashSet<&str> = running.iter().map(|r| r.source.as_str()).collect();
+    if sources.contains(source) { !running.iter().any(|r| r.source == source && r.starting) } else { sources.len() < limit }
+}
+
+/// The download queue. Each source has its own page slots. The speed limit, when set, paces the pages.
 pub struct Downloads {
     /// Held here so the position survives the reader covering this screen
     scroll: gpui::ScrollHandle,
@@ -382,12 +416,12 @@ pub struct Downloads {
     pub states: HashMap<String, State>,
     pub completed_gen: u64,
     pub last_completed: Option<(String, String, String)>,
-    /// The chapters downloading now, one per slot.
-    running: HashSet<String>,
-    slots: u32,
+    /// These sit at the front of the queue
+    running: Vec<Running>,
+    slots: HashMap<String, (usize, Arc<Semaphore>)>,
     /// Holds the queue: `next` won't start another chapter until resumed. The ones in flight finish.
     paused: bool,
-    /// Set when a running chapter is cancelled.
+    /// Running chapters that were cancelled.
     cancelled: HashSet<String>,
 }
 
@@ -403,7 +437,7 @@ impl Global for Shared {}
 
 pub fn init(cx: &mut App) {
     clear_scratch();
-    let entity = cx.new(|_| Downloads { scroll: Default::default(), queue: VecDeque::new(), states: HashMap::new(), completed_gen: 0, last_completed: None, running: HashSet::new(), slots: 1, paused: false, cancelled: HashSet::new() });
+    let entity = cx.new(|_| Downloads { scroll: Default::default(), queue: VecDeque::new(), states: HashMap::new(), completed_gen: 0, last_completed: None, running: vec![], slots: HashMap::new(), paused: false, cancelled: HashSet::new() });
     cx.set_global(Shared(entity));
 }
 
@@ -416,17 +450,19 @@ impl Downloads {
         self.queue.iter().any(|j| j.source.id == source_id && j.title == title)
     }
 
-    /// Applies the saved slot count at launch and when it changes.
+    /// Applies the legacy slot count as a source limit fallback.
     pub fn set_slots(&mut self, slots: u32, cx: &mut Context<Self>) {
-        self.slots = slots.clamp(1, 5);
+        let clamped = slots.clamp(1, 5);
+        SOURCES.store(clamped, Ordering::Relaxed);
         cx.notify();
         self.next(cx);
     }
 
     pub fn enqueue(&mut self, jobs: Vec<Job>, cx: &mut Context<Self>) {
+        let mut waiting: HashSet<String> = self.queue.iter().map(Job::url).collect();
         for job in jobs {
             let url = job.url();
-            if self.queue.iter().any(|j| j.url() == url) {
+            if !waiting.insert(url.clone()) {
                 continue;
             }
             self.states.insert(url, State::Queued);
@@ -437,10 +473,12 @@ impl Downloads {
     }
 
     pub fn cancel(&mut self, url: &str, cx: &mut Context<Self>) {
-        if self.running.contains(url) {
-            self.cancelled.insert(url.to_string());
-        } else if let Some(i) = self.queue.iter().position(|j| j.url() == url) {
-            self.queue.remove(i);
+        if let Some(i) = self.queue.iter().position(|j| j.url() == url) {
+            if self.running.iter().any(|r| r.url == url) {
+                self.cancelled.insert(url.to_string());
+            } else {
+                self.queue.remove(i);
+            }
         }
         self.states.remove(url);
         cx.notify();
@@ -455,11 +493,14 @@ impl Downloads {
 
     /// Puts a queued chapter next in line, after the ones already downloading.
     pub fn move_to_top(&mut self, url: &str, cx: &mut Context<Self>) {
-        if self.running.contains(url) {
+        if self.running.iter().any(|r| r.url == url) {
             return;
         }
         if let Some(i) = self.queue.iter().position(|j| j.url() == url) {
-            let at = self.queue.iter().filter(|j| self.running.contains(&j.url())).count();
+            let at = self.queue.iter().filter(|j| {
+                let u = j.url();
+                self.running.iter().any(|r| r.url == u)
+            }).count();
             if i <= at {
                 return;
             }
@@ -471,7 +512,7 @@ impl Downloads {
 
     /// Puts a queued chapter at the back of the queue.
     pub fn move_to_bottom(&mut self, url: &str, cx: &mut Context<Self>) {
-        if self.running.contains(url) {
+        if self.running.iter().any(|r| r.url == url) {
             return;
         }
         if let Some(i) = self.queue.iter().position(|j| j.url() == url) {
@@ -504,23 +545,46 @@ impl Downloads {
         self.next(cx);
     }
 
-    /// Starts queued chapters while slots are free and the queue isn't paused.
-    fn next(&mut self, cx: &mut Context<Self>) {
-        while !self.paused && self.running.len() < self.slots as usize {
-            let Some(i) = self.queue.iter().position(|j| self.states.get(&j.url()) == Some(&State::Queued)) else { break };
-            let job = self.queue.remove(i).unwrap();
+    /// The first waiting chapter that may start now.
+    fn ready(&self) -> Option<(usize, Running)> {
+        if self.paused {
+            return None;
+        }
+        let limit = SOURCES.load(Ordering::Relaxed) as usize;
+        self.queue.iter().enumerate().skip(self.running.len()).find_map(|(i, job)| {
             let url = job.url();
-            self.running.insert(url.clone());
-            self.spawn(job, cx);
+            if !can_start(&self.running, &job.source.id, limit) || self.states.get(&url) != Some(&State::Queued) {
+                return None;
+            }
+            // Two chapters with one name would mix their pages
+            let folder = series_dir(&job.source, &job.title).map(|d| d.join(chapter_name(&job.chapter)));
+            (!self.running.iter().any(|r| r.folder == folder)).then(|| (i, Running { url, source: job.source.id.clone(), folder, starting: true }))
+        })
+    }
+
+    pub fn next(&mut self, cx: &mut Context<Self>) {
+        while let Some((i, running)) = self.ready() {
+            self.start(i, running, cx);
         }
     }
 
-    fn spawn(&mut self, job: Job, cx: &mut Context<Self>) {
-        let url = job.url();
+    fn start(&mut self, i: usize, running: Running, cx: &mut Context<Self>) {
+        let Some(job) = self.queue.remove(i) else { return };
+        self.queue.insert(self.running.len(), job.clone());
+        self.running.push(running);
+        let limit = PAGES.load(Ordering::Relaxed) as usize;
+        let slots = self.slots.entry(job.source.id.clone()).or_insert_with(|| (limit, Arc::new(Semaphore::new(limit))));
+        // A changed limit applies from the next chapter
+        if slots.0 != limit {
+            *slots = (limit, Arc::new(Semaphore::new(limit)));
+        }
+        let slots = slots.1.clone();
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = download(&job, &this, cx).await;
+            let url = job.url();
+            let result = download(&job, &slots, &this, cx).await;
             let _ = this.update(cx, |this, cx| {
-                this.running.remove(&url);
+                this.running.retain(|r| r.url != url);
                 let cancelled = this.cancelled.remove(&url);
                 match result {
                     Ok(()) => {
@@ -548,7 +612,75 @@ impl Downloads {
     }
 }
 
-async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncApp) -> Result<(), String> {
+/// Runs each page once it gets a slot, until one fails.
+async fn in_slots<F: Future<Output = Result<(), String>>>(slots: &Arc<Semaphore>, pages: impl Iterator<Item = F>, stop: impl Fn() -> bool, started: impl FnOnce()) -> Result<(), String> {
+    let mut active = FuturesUnordered::new();
+    let mut result = Ok(());
+    'pages: for page in pages {
+        let mut slot = std::pin::pin!(slots.acquire_arc());
+        let slot = loop {
+            if active.is_empty() {
+                break slot.await;
+            }
+            match futures::future::select(slot.as_mut(), active.next()).await {
+                Either::Left((slot, _)) => break slot,
+                Either::Right((Some(Err(e)), _)) => {
+                    result = Err(e);
+                    break 'pages;
+                }
+                Either::Right(_) => {}
+            }
+        };
+        if stop() {
+            break;
+        }
+        active.push(async move {
+            let _slot = slot;
+            page.await
+        });
+    }
+    started();
+    loop {
+        // The other pages would each open the check again
+        if result.as_ref().is_err_and(|e| e == crate::CHECK_CLOSED) {
+            return result;
+        }
+        match active.next().await {
+            Some(page) => result = result.and(page),
+            None => return result,
+        }
+    }
+}
+
+async fn save_page(job: &Job, page: &Value, tmp: &Path, stem: &str, cx: &mut AsyncApp) -> Result<(), String> {
+    let bytes = match crate::page_cache::get(&page.to_string()) {
+        Some(bytes) => bytes,
+        None => {
+            let path = job.source.call(cx, "download", json!({ "page": page })).await?;
+            let path = PathBuf::from(path.as_str().ok_or("no file from host")?);
+            // Pages from the local folder are the user's files; leave them where they are.
+            let ephemeral = job.source.id != crate::local::ID;
+            cx.background_executor()
+                .spawn(async move {
+                    let bytes = std::fs::read(&path).map_err(|e| e.to_string());
+                    if ephemeral {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                    bytes
+                })
+                .await?
+        }
+    };
+    let limit = SPEED.load(std::sync::atomic::Ordering::Relaxed);
+    if limit > 0 {
+        cx.background_executor().timer(std::time::Duration::from_secs_f64(bytes.len() as f64 / (limit as f64 * 1024.0))).await;
+    }
+    let ext = image::guess_format(&bytes).ok().and_then(|f| f.extensions_str().first().copied()).ok_or("A page isn't an image")?;
+    let file = tmp.join(format!("{stem}.{ext}"));
+    cx.background_executor().spawn(async move { std::fs::write(file, bytes) }).await.map_err(|e| e.to_string())
+}
+
+async fn download(job: &Job, slots: &Arc<Semaphore>, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncApp) -> Result<(), String> {
     let dir = series_dir(&job.source, &job.title).ok_or("No downloads folder")?;
     let name = chapter_name(&job.chapter);
     let done = dir.join(&name);
@@ -564,44 +696,38 @@ async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncA
     }
     let digits = pages.len().to_string().len().max(3);
     let url = job.url();
-    for (i, page) in pages.iter().enumerate() {
-        if this.read_with(cx, |d, _| d.cancelled.contains(&url)).unwrap_or(true) {
-            return Err("Cancelled".into());
-        }
-        let stem = format!("{:0digits$}", i + 1);
-        // A retry keeps the pages it already has.
-        let have = std::fs::read_dir(&tmp).ok().into_iter().flatten().flatten().any(|e| e.path().file_stem().is_some_and(|s| s == stem.as_str()));
-        if !have {
-            let bytes = match crate::page_cache::get(&page.to_string()) {
-                Some(bytes) => bytes,
-                None => {
-                    let path = job.source.call(cx, "download", json!({ "page": page })).await?;
-                    let path = PathBuf::from(path.as_str().ok_or("no file from host")?);
-                    // Pages from the local folder are the user's files; leave them where they are.
-                    let ephemeral = job.source.id != crate::local::ID;
-                    cx.background_executor()
-                        .spawn(async move {
-                            let bytes = std::fs::read(&path).map_err(|e| e.to_string());
-                            if ephemeral {
-                                let _ = std::fs::remove_file(&path);
-                            }
-                            bytes
-                        })
-                        .await?
-                }
-            };
-            let limit = SPEED.load(std::sync::atomic::Ordering::Relaxed);
-            if limit > 0 {
-                cx.background_executor().timer(std::time::Duration::from_secs_f64(bytes.len() as f64 / (limit as f64 * 1024.0))).await;
+    // A retry keeps the pages it already has.
+    let have: HashSet<String> = std::fs::read_dir(&tmp).ok().into_iter().flatten().flatten().filter_map(|e| Some(e.path().file_stem()?.to_str()?.to_string())).collect();
+    let total = pages.len();
+    let missing: Vec<(String, Value)> = pages.into_iter().enumerate().map(|(i, page)| (format!("{:0digits$}", i + 1), page)).filter(|(stem, _)| !have.contains(stem)).collect();
+    let done_pages = std::cell::Cell::new(total - missing.len());
+    let app = cx.clone();
+    let cancelled = || this.read_with(&app, |d, _| d.cancelled.contains(&url)).unwrap_or(true);
+    let jobs = missing.into_iter().map(|(stem, page)| {
+        let (mut cx, tmp, url, done_pages, cancelled) = (app.clone(), &tmp, &url, &done_pages, &cancelled);
+        async move {
+            save_page(job, &page, tmp, &stem, &mut cx).await?;
+            done_pages.set(done_pages.get() + 1);
+            if !cancelled() {
+                let _ = this.update(&mut cx, |d, cx| {
+                    d.states.insert(url.clone(), State::Running(done_pages.get(), total));
+                    cx.notify();
+                });
             }
-            let ext = image::guess_format(&bytes).ok().and_then(|f| f.extensions_str().first().copied()).ok_or("A page isn't an image")?;
-            let file = tmp.join(format!("{stem}.{ext}"));
-            cx.background_executor().spawn(async move { std::fs::write(file, bytes) }).await.map_err(|e| e.to_string())?;
+            Ok(())
         }
-        let _ = this.update(cx, |d, cx| {
-            d.states.insert(url.clone(), State::Running(i + 1, pages.len()));
-            cx.notify();
+    });
+    let started = || {
+        let _ = this.update(&mut app.clone(), |d, cx| {
+            if let Some(r) = d.running.iter_mut().find(|r| r.url == url) {
+                r.starting = false;
+            }
+            d.next(cx);
         });
+    };
+    in_slots(slots, jobs, cancelled, started).await?;
+    if cancelled() {
+        return Err("Cancelled".into());
     }
     if CBZ.load(Ordering::Relaxed) {
         let (part, archive) = (dir.join(format!("{name}.cbz.part")), dir.join(format!("{name}.cbz")));
@@ -730,11 +856,12 @@ impl gpui::Render for Downloads {
         };
         let rows = self.queue.iter().enumerate().map(|(i, job)| {
             let url = job.url();
-            let state = self.states.get(&url).cloned().unwrap_or(State::Queued);
-            let (text, fraction, color) = match &state {
-                State::Queued => ("Waiting".to_string(), 0., crate::theme().on_surface_faint),
-                State::Running(d, n) => (format!("{d} of {n} pages"), *d as f32 / (*n).max(1) as f32, crate::theme().on_surface_variant),
-                State::Failed(e) => (e.clone(), 0., crate::theme().primary_text),
+            let (text, fraction, color) = match self.states.get(&url) {
+                // Cancelled, with its last pages still coming in
+                None => ("Stopping".to_string(), 0., crate::theme().on_surface_faint),
+                Some(State::Queued) => ("Waiting".to_string(), 0., crate::theme().on_surface_faint),
+                Some(State::Running(d, n)) => (format!("{d} of {n} pages"), *d as f32 / (*n).max(1) as f32, crate::theme().on_surface_variant),
+                Some(State::Failed(e)) => (e.clone(), 0., crate::theme().warning),
             };
             div()
                 .py(u(12.))
@@ -834,6 +961,82 @@ mod tests {
         assert!(has_chapter(&plain_set, &ch));
         assert!(has_chapter(&hashed_set, &ch));
         assert_eq!(matching_name(&hashed_set, &ch), Some(hashed));
+    }
+
+    #[test]
+    fn a_source_overlaps_chapters_once_their_pages_started() {
+        let run = |source: &str, starting| Running { url: String::new(), source: source.into(), folder: None, starting };
+        assert!(can_start(&[], "a", 1));
+        assert!(!can_start(&[run("a", true)], "a", 5));
+        assert!(can_start(&[run("a", false)], "a", 1));
+        assert!(!can_start(&[run("a", false), run("a", true)], "a", 5));
+        assert!(can_start(&[run("a", true)], "b", 2));
+        assert!(!can_start(&[run("a", false)], "b", 1));
+        let many: Vec<Running> = (0..50).map(|i| run(&i.to_string(), true)).collect();
+        assert!(can_start(&many, "a", sources_limit(Some(0)) as usize));
+        assert!(!can_start(&many, "a", sources_limit(None) as usize));
+        // Two chapters of one source count as one
+        assert!(can_start(&[run("a", false), run("a", true)], "b", 2));
+    }
+
+    /// Lets the other pages run.
+    async fn turn() {
+        let mut waited = false;
+        futures::future::poll_fn(|cx| {
+            if std::mem::replace(&mut waited, true) {
+                return std::task::Poll::Ready(());
+            }
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
+        })
+        .await
+    }
+
+    /// Gives the result, pages finished and most at once.
+    fn run_pages(slots: usize, pages: Vec<Result<(), String>>, stop_after: usize) -> (Result<(), String>, usize, usize) {
+        use std::cell::Cell;
+        let (now, most, done, started) = (Cell::new(0), Cell::new(0), Cell::new(0), Cell::new(false));
+        let jobs = pages.into_iter().map(|result| {
+            let (now, most, done) = (&now, &most, &done);
+            async move {
+                now.set(now.get() + 1);
+                most.set(most.get().max(now.get()));
+                if result.is_ok() {
+                    for _ in 0..3 {
+                        turn().await;
+                    }
+                }
+                now.set(now.get() - 1);
+                done.set(done.get() + result.is_ok() as usize);
+                result
+            }
+        });
+        let slots = Arc::new(Semaphore::new(slots));
+        let result = futures::executor::block_on(in_slots(&slots, jobs, || done.get() >= stop_after, || started.set(true)));
+        assert!(started.get());
+        (result, done.get(), most.get())
+    }
+
+    #[test]
+    fn pages_share_the_slots() {
+        assert_eq!(run_pages(5, vec![Ok(()); 12], 99), (Ok(()), 12, 5));
+        assert_eq!(run_pages(1, vec![Ok(()); 4], 99), (Ok(()), 4, 1));
+        assert_eq!(run_pages(5, vec![], 99), (Ok(()), 0, 0));
+    }
+
+    #[test]
+    fn a_failure_or_cancel_stops_new_pages() {
+        let mut pages = vec![Ok(()); 20];
+        pages[1] = Err("HTTP error 404".to_string());
+        // Pages already coming in still finish
+        let (result, done, _) = run_pages(3, pages.clone(), 99);
+        assert_eq!(result, Err("HTTP error 404".to_string()));
+        assert!((1..=3).contains(&done), "{done}");
+        // A closed check drops them, so it doesn't open again
+        pages[1] = Err(crate::CHECK_CLOSED.to_string());
+        assert_eq!(run_pages(3, pages, 99), (Err(crate::CHECK_CLOSED.to_string()), 0, 2));
+        let (result, done, _) = run_pages(3, vec![Ok(()); 20], 4);
+        assert!(result.is_ok() && (4..=7).contains(&done), "{done}");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! SyncYomi sync. Nano only changes its own fields, so everything else on the server survives.
 
-use crate::store::{Progress, Series, Store, Track, now_ms};
+use crate::store::{Progress, Series, Store, Track, has_memo, now_ms};
 use gpui::{App, Entity};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -350,6 +350,10 @@ impl Msg {
         self.set(n, Val::Bytes(s.as_bytes().to_vec()));
     }
 
+    fn set_f32(&mut self, n: u32, v: f32) {
+        self.set(n, Val::Fixed32(v.to_bits()));
+    }
+
     fn push(&mut self, n: u32, m: &Msg) {
         self.0.push((n, Val::Bytes(m.encode())));
     }
@@ -390,6 +394,14 @@ const M_FAVORITE: u32 = 100;
 const M_HISTORY: u32 = 104;
 const M_MODIFIED: u32 = 106;
 const M_VERSION: u32 = 109;
+const M_MEMO: u32 = 112;
+/// Nano's own field, so backups carry page bookmarks the way a phone's never do.
+const M_PAGEMARKS: u32 = 9113;
+const PM_CHAPTER: u32 = 1;
+const PM_PAGE: u32 = 2;
+const PM_NAME: u32 = 3;
+const PM_AT: u32 = 4;
+const PM_TOP: u32 = 5;
 const C_URL: u32 = 1;
 const C_NAME: u32 = 2;
 const C_SCANLATOR: u32 = 3;
@@ -401,6 +413,7 @@ const C_NUMBER: u32 = 9;
 const C_ORDER: u32 = 10;
 const C_MODIFIED: u32 = 11;
 const C_VERSION: u32 = 12;
+const C_MEMO: u32 = 13;
 const M_TRACKING: u32 = 18;
 const T_SYNC_ID: u32 = 1;
 const T_LIBRARY_ID: u32 = 2;
@@ -465,6 +478,17 @@ impl Raw {
     }
 }
 
+/// The extension's own data, such as a site id.
+fn memo_of(m: &Msg, field: u32) -> Option<Value> {
+    serde_json::from_str(&m.str(field)).ok().filter(has_memo)
+}
+
+fn put_memo(m: &mut Msg, field: u32, memo: &Value) {
+    if has_memo(memo) {
+        m.set_str(field, &memo.to_string());
+    }
+}
+
 fn new_manga(s: &Series) -> Msg {
     let mut m = Msg::default();
     let text = |k: &str| s.manga[k].as_str().unwrap_or("").to_string();
@@ -480,6 +504,7 @@ fn new_manga(s: &Series) -> Msg {
         m.0.push((M_GENRE, Val::Bytes(g.as_bytes().to_vec())));
     }
     m.set_int(M_STATUS, s.manga["status"].as_i64().unwrap_or(0));
+    put_memo(&mut m, M_MEMO, &s.manga["memo"]);
     m
 }
 
@@ -493,6 +518,7 @@ fn new_chapter(c: &Value, order: usize) -> Msg {
     m.set_int(C_UPLOAD, c["dateUpload"].as_i64().unwrap_or(0));
     m.set(C_NUMBER, Val::Fixed32((c["chapterNumber"].as_f64().unwrap_or(-1.) as f32).to_bits()));
     m.set_int(C_ORDER, order as i64);
+    put_memo(&mut m, C_MEMO, &c["memo"]);
     m
 }
 
@@ -515,6 +541,9 @@ fn outgoing_since(s: &Series, old: Option<&Snapshot>, raw: Option<Raw>, now: i64
 fn outgoing_since_with(s: &Series, old: Option<&Snapshot>, raw: Option<Raw>, now: i64, opts: SyncOptions) -> (Msg, Raw) {
     let secs = now / 1000;
     let mut raw = raw.unwrap_or_else(|| Raw { manga: new_manga(s), chapters: HashMap::new() });
+    if memo_of(&raw.manga, M_MEMO).is_none() {
+        put_memo(&mut raw.manga, M_MEMO, &s.manga["memo"]);
+    }
     if old.is_none_or(|o| o.in_library != s.in_library) {
         let m = &mut raw.manga;
         m.set_int(M_FAVORITE, s.in_library as i64);
@@ -684,7 +713,7 @@ fn incoming_from(
         .position(|s| s.source == source && s.url() == url)
     {
         Some(ix) => ix,
-        None if favorite || (history && m.all(M_HISTORY).next().is_some()) => {
+        None if favorite || (history && (m.all(M_HISTORY).next().is_some() || m.all(M_PAGEMARKS).next().is_some())) => {
             let genre: Vec<String> = m
                 .all(M_GENRE)
                 .map(|g| String::from_utf8_lossy(g).into_owned())
@@ -705,6 +734,10 @@ fn incoming_from(
     };
     let mut raw = raw.unwrap_or_default();
     let s = &mut series[ix];
+    // Custom covers are local files, never part of sync or backup messages, so keep the one here.
+    if let Some(memo) = memo_of(m, M_MEMO) {
+        s.manga["memo"] = memo;
+    }
     let synced = if v1 { s.sync1.is_some() } else { s.sync.is_some() };
     let had = |field| -> HashSet<String> { raw.chapters.iter().filter(|(_, c)| synced && c.bool(field) == Some(true)).map(|(url, _)| url.clone()).collect() };
     let (had_read, had_bookmark) = if opts.sync_chapters() {
@@ -718,7 +751,7 @@ fn incoming_from(
         list.sort_by_key(|c| c.int(C_ORDER));
         s.chapters = Arc::new(
             list.iter()
-                .map(|c| json!({ "url": c.str(C_URL), "name": c.str(C_NAME), "scanlator": c.str(C_SCANLATOR), "chapterNumber": c.f32(C_NUMBER), "dateUpload": c.int(C_UPLOAD) }))
+                .map(|c| json!({ "url": c.str(C_URL), "name": c.str(C_NAME), "scanlator": c.str(C_SCANLATOR), "chapterNumber": c.f32(C_NUMBER), "dateUpload": c.int(C_UPLOAD), "memo": memo_of(c, C_MEMO).unwrap_or_else(|| json!({})) }))
                 .collect(),
         );
     }
@@ -786,6 +819,22 @@ fn incoming_from(
                     }
                 }
                 _ => {}
+            }
+        }
+    }
+    // Nano's own backup field, never one a server sends
+    if history {
+        for pm in m.all(M_PAGEMARKS).filter_map(Msg::parse) {
+            let b = crate::store::PageBookmark {
+                chapter_url: pm.str(PM_CHAPTER),
+                chapter_name: pm.str(PM_NAME),
+                page: pm.int(PM_PAGE).max(0) as usize,
+                at: pm.int(PM_AT),
+                top: pm.f32(PM_TOP),
+            };
+            // A series here keeps its own; the file's are only added
+            if !b.chapter_url.is_empty() && !s.page_bookmarks.iter().any(|mine| mine.same_page(&b)) {
+                s.page_bookmarks.push(b);
             }
         }
     }
@@ -1339,6 +1388,7 @@ fn run_inner(store: Entity<Store>, manual: bool, cx: &mut App) {
             s.show_sync_toast(crate::store::SyncToastKind::Syncing, "Syncing…", cx);
         });
     }
+    store.update(cx, |s, cx| s.restore_memos_once(cx));
     cx.spawn(async move |cx| {
         let started = std::time::Instant::now();
         // Yield once so GPUI renders the Syncing state before synchronous diffing starts.
@@ -1671,6 +1721,7 @@ fn category_msg(c: &crate::store::Category, version: i64) -> Msg {
 fn backup_manga(s: &Series, raw: Option<Raw>) -> Msg {
     let Raw { manga, chapters } = raw.unwrap_or_else(|| Raw { manga: new_manga(s), chapters: HashMap::new() });
     let mut m = manga.without(&[M_CATEGORIES, M_CHAPTERS, M_HISTORY]);
+    put_memo(&mut m, M_MEMO, &s.manga["memo"]);
     m.set_int(M_FAVORITE, s.in_library as i64);
     if s.added_at > 0 {
         m.set_int(M_ADDED, s.added_at);
@@ -1690,12 +1741,22 @@ fn backup_manga(s: &Series, raw: Option<Raw>) -> Msg {
     for (i, c) in s.chapters.iter().enumerate() {
         let url = c["url"].as_str().unwrap_or("");
         let mut ch = chapters.get(url).cloned().unwrap_or_else(|| new_chapter(c, i));
+        put_memo(&mut ch, C_MEMO, &c["memo"]);
         ch.set_int(C_READ, read[i] as i64);
         ch.set_int(C_BOOKMARK, s.bookmarks.contains(url) as i64);
         if let Some(p) = p.filter(|p| p.chapter_url == url) {
             ch.set_int(C_PAGE, p.page as i64);
         }
         m.push(M_CHAPTERS, &ch);
+    }
+    for b in &s.page_bookmarks {
+        let mut pm = Msg::default();
+        pm.set_str(PM_CHAPTER, &b.chapter_url);
+        pm.set_int(PM_PAGE, b.page as i64);
+        pm.set_str(PM_NAME, &b.chapter_name);
+        pm.set_int(PM_AT, b.at);
+        pm.set_f32(PM_TOP, b.top);
+        m.push(M_PAGEMARKS, &pm);
     }
     if let Some(p) = p {
         let mut h = Msg::default();
@@ -1724,6 +1785,8 @@ fn restore_series(
             let s = &mut series[ix];
             if let Some(old) = before {
                 s.in_library |= old.in_library;
+                // Custom covers are device-local, so restoring a backup never replaces the local choice.
+                s.custom_cover = old.custom_cover;
                 let added: Vec<i64> = s
                     .categories
                     .iter()
@@ -1735,6 +1798,11 @@ fn restore_series(
                 s.marks
                     .extend(old.marks.into_iter().filter(|(_, read)| *read));
                 s.bookmarks.extend(old.bookmarks);
+                for b in old.page_bookmarks {
+                    if !s.page_bookmarks.iter().any(|m| m.same_page(&b)) {
+                        s.page_bookmarks.push(b);
+                    }
+                }
                 s.sync = old.sync;
             }
             taken += 1;
@@ -1750,7 +1818,7 @@ impl Store {
         let mut body = Msg::default();
         let mut sources = HashMap::new();
         let mut count = 0;
-        for s in self.all_series().iter().filter(|s| !s.url().is_empty() && (s.in_library || s.progress.is_some())) {
+        for s in self.all_series().iter().filter(|s| !s.url().is_empty() && (s.in_library || s.progress.is_some() || !s.page_bookmarks.is_empty())) {
             let raw = s.sync.as_ref().and_then(|_| Raw::load(&dir, &s.source, s.url()));
             body.push(B_MANGA, &backup_manga(s, raw));
             sources.insert(s.source.clone(), s.source_name.clone());
@@ -1889,13 +1957,35 @@ fn v1_merge_with(series: &[Series], remote: &Msg, now: i64, opts: SyncOptions) -
     (body, sent)
 }
 
+/// Fills in dropped ids from the phone's copies.
+fn restore_memos(series: &mut [Series], dir: &Path) {
+    for s in series.iter_mut().filter(|s| s.sync.is_some()) {
+        if let Some(memo) = Raw::load(dir, &s.source, s.url()).and_then(|raw| memo_of(&raw.manga, M_MEMO)) {
+            s.manga["memo"] = memo;
+        }
+    }
+}
+
 impl Store {
+    fn restore_memos_once(&mut self, cx: &mut gpui::Context<Self>) {
+        let dir = self.sync_dir();
+        let done = dir.join("memos-restored");
+        if done.exists() {
+            return;
+        }
+        self.edit_series(cx, |series| restore_memos(series, &dir));
+        if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&done, "")) {
+            eprintln!("sync: save {}: {e}", done.display());
+        }
+    }
+
     pub(crate) fn sync_dirty(&self, opts: SyncOptions) -> bool {
+        let categories = self.categories();
         (opts.categories
             && (self.categories_changed()
                 || !self.pending_deleted_category_uids().is_empty()
                 || !self.pending_deleted_category_names().is_empty()
-                || self.categories().iter().any(|c| c.modified == 0)))
+                || categories.iter().any(|c| c.modified == 0)))
             || (opts.library_entries && self.all_series().iter().any(|s| dirty(s, opts)))
     }
 
@@ -2126,6 +2216,73 @@ mod tests {
         let mut s = Series::new("7537715367149829912".into(), "Comix".into(), json!({ "url": "/m", "title": "T" }));
         s.chapters = Arc::new((0..4).rev().map(|i| json!({ "url": format!("/c{i}"), "name": format!("Ch.{i}") })).collect());
         s
+    }
+
+    #[test]
+    fn backups_carry_page_bookmarks_and_restores_only_add() {
+        let mut s = series();
+        s.in_library = false;
+        s.page_bookmarks.push(crate::store::PageBookmark { chapter_url: "/c1".into(), chapter_name: "Ch.1".into(), page: 3, at: 7, top: 0.5 });
+        let m = backup_manga(&s, None);
+        assert_eq!(m.all(M_PAGEMARKS).count(), 1);
+
+        // A fresh device brings the series in on its page bookmarks alone
+        let mut fresh: Vec<Series> = vec![];
+        incoming(&mut fresh, &m, None, &HashMap::new(), true).unwrap();
+        assert_eq!(fresh[0].page_bookmarks.len(), 1);
+        assert_eq!(fresh[0].page_bookmark("/c1", 3).map(|b| b.top), Some(0.5));
+
+        // A device with its own keeps it and only gains the backup's
+        let mut mine = fresh[0].clone();
+        mine.page_bookmarks.clear();
+        mine.page_bookmarks.push(crate::store::PageBookmark { chapter_url: "/c9".into(), chapter_name: "Other".into(), page: 0, at: 9, top: 0. });
+        let mut list = vec![mine];
+        restore_series(&mut list, &[m], &HashMap::new());
+        assert_eq!(list[0].page_bookmarks.len(), 2, "a restore never replaces local page bookmarks");
+    }
+
+    /// The headers `merge` sends.
+    fn merge_headers(full: bool, deleted: &[i64]) -> String {
+        use std::io::BufRead;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut reader = std::io::BufReader::new(conn.try_clone().unwrap());
+            let (mut head, mut length) = (String::new(), 0);
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
+                head.push_str(&line.to_lowercase());
+            }
+            std::io::copy(&mut reader.take(length), &mut std::io::sink()).unwrap();
+            conn.write_all(b"HTTP/1.1 200 OK\r\nX-Sync-Cursor: 7\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            head
+        });
+        let cfg = Config { host, key: "k".into(), device_id: "d".into(), ..Default::default() };
+        merge(&cfg, &Msg::default(), full, deleted, true, true).unwrap();
+        server.join().unwrap()
+    }
+
+    #[test]
+    fn a_merge_names_the_fields_it_knows_and_the_categories_deleted() {
+        let head = merge_headers(false, &[22, 33]);
+        assert!(head.contains("x-sync-deleted-categories: 22,33\r\n"), "{head}");
+        assert!(head.contains("x-sync-known-fields: manga=1,2,17,106,109\r\n"), "{head}");
+        assert!(head.contains("x-sync-full: false\r\n"), "{head}");
+        assert!(!merge_headers(false, &[]).contains("x-sync-deleted-categories"));
+    }
+
+    #[test]
+    fn a_full_merge_says_so_and_starts_from_the_beginning() {
+        let head = merge_headers(true, &[]);
+        assert!(head.contains("x-sync-full: true\r\n") && head.contains("x-sync-cursor: 0\r\n"), "{head}");
     }
 
     #[test]
@@ -2426,6 +2583,48 @@ mod tests {
     }
 
     #[test]
+    fn source_ids_survive_a_backup_and_a_sync() {
+        let id = json!({ "id": "66f1" });
+        let mut s = series();
+        s.in_library = true;
+        s.manga["memo"] = id.clone();
+        Arc::make_mut(&mut s.chapters)[0]["memo"] = json!({ "c": 1 });
+        for m in [backup_manga(&s, None), outgoing(&s, None, 1000).0] {
+            // Mihon's field number
+            assert_eq!(m.str(112), r#"{"id":"66f1"}"#);
+            let mut list = vec![];
+            incoming(&mut list, &m, None, &HashMap::new(), false).unwrap();
+            assert_eq!(list[0].manga["memo"], id);
+        }
+        let mut list = vec![];
+        incoming(&mut list, &backup_manga(&s, None), None, &HashMap::new(), false).unwrap();
+        assert!(list[0].chapters.iter().any(|c| c["memo"] == json!({ "c": 1 })));
+
+        let mut wrong = series();
+        wrong.manga["memo"] = json!({ "id": "other" });
+        let mut list = vec![wrong];
+        restore_series(&mut list, &[backup_manga(&s, None)], &HashMap::new());
+        assert_eq!(list[0].manga["memo"], id);
+        restore_series(&mut list, &[backup_manga(&series(), None)], &HashMap::new());
+        assert_eq!(list[0].manga["memo"], id);
+    }
+
+    #[test]
+    fn dropped_ids_come_back_from_the_phones_copy() {
+        let dir = std::env::temp_dir().join(format!("nano-memos-{}", std::process::id()));
+        let mut s = series();
+        s.manga["memo"] = json!({ "id": "66f1" });
+        Raw { manga: new_manga(&s), chapters: HashMap::new() }.save(&dir, &s.source, s.url());
+        let mut synced = series();
+        synced.sync = Some(Meta::default());
+        let mut list = vec![synced, series()];
+        restore_memos(&mut list, &dir);
+        assert_eq!(list[0].manga["memo"], json!({ "id": "66f1" }));
+        assert!(list[1].manga["memo"].is_null(), "never synced");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn restoring_an_old_backup_removes_nothing() {
         // The backup has the series out of the library, in category 1.
         let mut old = series();
@@ -2447,6 +2646,26 @@ mod tests {
         assert_eq!(list[0].marks.get("/c0"), Some(&true), "read here stays read");
         assert!(list[0].bookmarks.contains("/c2"));
         assert!(list[0].sync.is_none(), "still unsynced, so it goes up next sync");
+    }
+
+    #[test]
+    fn custom_covers_stay_device_local_through_sync_and_backup() {
+        let mut s = series();
+        s.in_library = true;
+        let name = "secret-cover-0123456789.png";
+        s.custom_cover = Some(name.into());
+        let has = |bytes: &[u8]| bytes.windows(name.len()).any(|w| w == name.as_bytes());
+        for msg in [backup_manga(&s, None), outgoing(&s, None, 1000).0] {
+            assert!(!has(&msg.encode()), "the local filename must not be transmitted");
+        }
+
+        let mut list = vec![s.clone()];
+        incoming(&mut list, &backup_manga(&s, None), None, &HashMap::new(), false).unwrap();
+        assert_eq!(list[0].custom_cover.as_deref(), Some(name));
+
+        let mut list = vec![s.clone()];
+        restore_series(&mut list, &[backup_manga(&series(), None)], &HashMap::new());
+        assert_eq!(list[0].custom_cover.as_deref(), Some(name), "a restore keeps the local cover");
     }
 
     #[test]

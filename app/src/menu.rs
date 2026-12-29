@@ -1,14 +1,15 @@
 //! The right-click menu for a series, shared by every list of them.
 
 use crate::browse::OpenManga;
+use crate::images::ImageCache;
 use crate::library::Resume;
 use crate::saved::OpenSaved;
 use crate::store::{Series, Store, now_ms};
 use crate::{Source, u};
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Entity, EventEmitter, Global, InteractiveElement, IntoElement,
-    MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollHandle, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, prelude::FluentBuilder, px, rgb,
+    MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Window, div, prelude::FluentBuilder, px, rgb,
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -21,7 +22,12 @@ struct Target {
     manga: Value,
     /// The chapters on disk, when it was opened from Downloaded
     local: Option<Vec<Value>>,
+    /// Whether the menu offers Select
+    select: bool,
 }
+
+/// Starts selecting in the library with this series
+pub struct Select(pub String, pub String);
 
 impl Target {
     fn url(&self) -> &str {
@@ -31,7 +37,9 @@ impl Target {
 
 pub struct SeriesMenu {
     store: Entity<Store>,
+    cache: Entity<ImageCache>,
     open: Option<(Target, Point<Pixels>)>,
+    error: Option<SharedString>,
     menu_categories: bool,
     /// "Delete all chapters" takes a second click
     confirm_delete: bool,
@@ -45,15 +53,18 @@ pub struct SeriesMenu {
 impl EventEmitter<OpenManga> for SeriesMenu {}
 impl EventEmitter<OpenSaved> for SeriesMenu {}
 impl EventEmitter<Resume> for SeriesMenu {}
+impl EventEmitter<Select> for SeriesMenu {}
 
 struct Shared(Entity<SeriesMenu>);
 impl Global for Shared {}
 
-pub fn init(store: Entity<Store>, cx: &mut App) -> Entity<SeriesMenu> {
+pub fn init(store: Entity<Store>, cache: Entity<ImageCache>, cx: &mut App) -> Entity<SeriesMenu> {
     let menu = cx.new(|cx| SeriesMenu {
         _sub: cx.observe(&store, |_, _, cx| cx.notify()),
         store,
+        cache,
         open: None,
+        error: None,
         menu_categories: false,
         confirm_delete: false,
         categories_scroll: ScrollHandle::new(),
@@ -65,8 +76,17 @@ pub fn init(store: Entity<Store>, cx: &mut App) -> Entity<SeriesMenu> {
 }
 
 pub fn show(source: Source, manga: Value, local: Option<Vec<Value>>, at: Point<Pixels>, cx: &mut App) {
+    open(Target { source, manga, local, select: false }, at, cx);
+}
+
+pub fn show_with_select(source: Source, manga: Value, at: Point<Pixels>, cx: &mut App) {
+    open(Target { source, manga, local: None, select: true }, at, cx);
+}
+
+fn open(target: Target, at: Point<Pixels>, cx: &mut App) {
     cx.global::<Shared>().0.clone().update(cx, |m, cx| {
-        m.open = Some((Target { source, manga, local }, at));
+        m.open = Some((target, at));
+        m.error = None;
         m.menu_categories = false;
         m.confirm_delete = false;
         m.categories_scroll = ScrollHandle::new();
@@ -167,6 +187,77 @@ impl SeriesMenu {
         }
         self.close(cx);
     }
+    fn evict_custom_cover(&mut self, name: &str, cx: &mut Context<Self>) {
+        let key = format!("custom:{name}");
+        let evicted = self.cache.update(cx, |cache, _| cache.remove(&key));
+        if let Some(picture) = evicted {
+            crate::drop_images(cx, None, picture.to_vec());
+        }
+    }
+
+    fn show_error(&mut self, message: String, cx: &mut Context<Self>) {
+        eprintln!("cover: {message}");
+        self.error = Some(message.into());
+        cx.notify();
+    }
+
+    fn change_cover(&mut self, cx: &mut Context<Self>) {
+        let Some((t, _)) = self.open.clone() else { return };
+        self.close(cx);
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose cover".into()),
+        });
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let paths = match rx.await {
+                Ok(Ok(Some(paths))) => paths,
+                Ok(Ok(None)) => return,
+                Ok(Err(e)) => {
+                    let _ = this.update(cx, |this, cx| this.show_error(format!("Couldn't choose a cover: {e}"), cx));
+                    return;
+                }
+                Err(_) => return,
+            };
+            let Some(path) = paths.into_iter().next() else { return };
+            let key = format!("{}:{}", t.source.id, t.url());
+            let saved = cx.background_executor().spawn(async move { crate::covers::save_custom(&path, &key) }).await;
+            let name = match saved {
+                Ok(name) => name,
+                Err(e) => {
+                    let _ = this.update(cx, |this, cx| this.show_error(format!("Couldn't set cover: {e}"), cx));
+                    return;
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                let old = store.read(cx).get(&t.source.id, t.url()).and_then(|s| s.custom_cover.clone());
+                let new_name = name.clone();
+                store.update(cx, |store, cx| {
+                    store.update(&t.source.id, &t.source.name, &t.manga, cx, |s| s.custom_cover = Some(new_name));
+                });
+                if let Some(old) = old.filter(|old| old != &name) {
+                    this.evict_custom_cover(&old, cx);
+                    store.read(cx).remove_custom_cover_if_unused(&old);
+                }
+                this.error = None;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn reset_cover(&mut self, cx: &mut Context<Self>) {
+        let Some((t, _)) = self.open.clone() else { return };
+        let old = self.store.read(cx).get(&t.source.id, t.url()).and_then(|s| s.custom_cover.clone());
+        self.edit(cx, |s| s.custom_cover = None);
+        if let Some(old) = old {
+            self.evict_custom_cover(&old, cx);
+            self.store.read(cx).remove_custom_cover_if_unused(&old);
+        }
+        self.close(cx);
+    }
 }
 
 /// Watches the whole window, since the pointer can leave the Categories row and its list for anywhere
@@ -197,16 +288,18 @@ fn measure(into: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
 }
 
 impl SeriesMenu {
-    /// Offers to undo a removal from the library
+    /// Says what changed in the library, with Undo
     fn undo_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let store = self.store.read(cx);
-        let message = match store.library_undo() {
-            [] => return None,
-            [one] => format!("Removed {} from library.", one.title()),
-            many => format!("Removed {} series from library.", many.len()),
+        let (message, can_undo) = match (store.group_note(), store.library_undo()) {
+            (Some(note), _) => (note.text.clone(), !note.marked.is_empty()),
+            (_, []) => return None,
+            (_, [one]) => (format!("Removed {} from library.", one.title()), true),
+            (_, many) => (format!("Removed {} series from library.", many.len()), true),
         };
-        // Stays clear of the update notice in the same corner
-        let bottom = if crate::update::pending(store).is_some() { 76. } else { 24. };
+        // Stays clear of the update notice and the selection bar
+        let bottom = crate::library::bar_room()
+            + if crate::update::pending(store).is_some() || crate::ext_banner_visible() { 76. } else { 24. };
         let (undo, dismiss) = (self.store.clone(), self.store.clone());
         Some(
             div()
@@ -228,10 +321,12 @@ impl SeriesMenu {
                 .bg(rgb(crate::theme().surface_container_high))
                 .shadow_lg()
                 .child(div().min_w_0().truncate().text_size(u(13.)).text_color(rgb(crate::theme().body)).child(message))
-                .child(crate::catalog::small_button("library-undo-button", "Undo", true).on_click(move |_, _, cx| {
-                    undo.update(cx, |s, cx| s.undo_library_removal(cx));
-                    crate::sync::run(undo.clone(), cx);
-                }))
+                .when(can_undo, |d| {
+                    d.child(crate::catalog::small_button("library-undo-button", "Undo", true).on_click(move |_, _, cx| {
+                        undo.update(cx, |s, cx| if s.group_note().is_some() { s.undo_group(cx) } else { s.undo_library_removal(cx) });
+                        crate::sync::run(undo.clone(), cx);
+                    }))
+                })
                 .child(
                     div()
                         .id("library-undo-dismiss")
@@ -245,7 +340,64 @@ impl SeriesMenu {
                         .text_color(rgb(crate::theme().on_surface_variant))
                         .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(crate::theme().on_surface)))
                         .child(gpui::svg().path("icons/win-close.svg").size(u(12.)).text_color(rgb(crate::theme().on_surface_variant)))
-                        .on_click(move |_, _, cx| dismiss.update(cx, |s, cx| s.dismiss_library_undo(cx))),
+                        .on_click(move |_, _, cx| {
+                            dismiss.update(cx, |s, cx| {
+                                s.dismiss_group_note(cx);
+                                s.dismiss_library_undo(cx);
+                            })
+                        }),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+impl SeriesMenu {
+    fn error_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let message = self.error.clone()?;
+        let store = self.store.read(cx);
+        let mut bottom = crate::library::bar_room()
+            + if crate::update::pending(store).is_some() || crate::ext_banner_visible() { 76. } else { 24. };
+        if store.group_note().is_some() || !store.library_undo().is_empty() {
+            bottom += 64.; // the undo pill's 52 and a gap
+        }
+        Some(
+            div()
+                .id("cover-error")
+                .occlude()
+                .absolute()
+                .bottom(u(bottom))
+                .right(u(24.))
+                .h(u(48.))
+                .max_w(u(480.))
+                .pl(u(18.))
+                .pr(u(10.))
+                .flex()
+                .items_center()
+                .gap(u(12.))
+                .rounded(u(24.))
+                .border_1()
+                .border_color(rgb(crate::theme().outline))
+                .bg(rgb(crate::theme().surface_container))
+                .shadow_lg()
+                .child(div().min_w_0().truncate().text_size(u(13.)).text_color(rgb(crate::theme().warning)).child(message))
+                .child(
+                    div()
+                        .id("cover-error-dismiss")
+                        .flex_none()
+                        .size(u(24.))
+                        .rounded(u(12.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .text_color(rgb(crate::theme().on_surface_variant))
+                        .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(crate::theme().on_surface)))
+                        .child(gpui::svg().path("icons/win-close.svg").size(u(12.)).text_color(rgb(crate::theme().on_surface_variant)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.error = None;
+                            cx.notify();
+                        })),
                 )
                 .into_any_element(),
         )
@@ -254,7 +406,14 @@ impl SeriesMenu {
 
 impl Render for SeriesMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().absolute().top_0().left_0().size_full().children(self.undo_pill(cx)).children(self.panel(window, cx))
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .children(self.undo_pill(cx))
+            .children(self.error_pill(cx))
+            .children(self.panel(window, cx))
     }
 }
 
@@ -268,6 +427,7 @@ impl SeriesMenu {
         let has_chapters = !chapters.is_empty();
         let started = saved.is_some_and(|s| s.progress.is_some());
         let in_library = saved.is_some_and(|s| s.in_library);
+        let has_custom_cover = saved.is_some_and(|s| s.custom_cover.is_some());
         let unread = flags.contains(&false);
         let any_read = flags.contains(&true);
         let mine = saved.map(|s| s.categories.clone()).unwrap_or_default();
@@ -390,6 +550,17 @@ impl SeriesMenu {
                 d.child(item("resume", if started { "Continue reading" } else { "Start reading" }).on_click(cx.listener(|this, _, _, cx| this.resume(cx))))
             })
             .child(item("open", "Open series").on_click(cx.listener(|this, _, _, cx| this.open_series(cx))))
+            .child(item("change-cover", "Change cover").on_click(cx.listener(|this, _, _, cx| this.change_cover(cx))))
+            .when(has_custom_cover, |d| {
+                d.child(item("reset-cover", "Reset cover").on_click(cx.listener(|this, _, _, cx| this.reset_cover(cx))))
+            })
+            .when(t.select, |d| {
+                d.child(item("select", "Select").on_click(cx.listener(|this, _, _, cx| {
+                    let Some((t, _)) = this.open.take() else { return };
+                    cx.emit(Select(t.source.id.clone(), t.url().to_string()));
+                    cx.notify();
+                })))
+            })
             .when(has_chapters, |d| {
                 d.child(rule())
                     .when(unread, |d| d.child(item("mark-read", "Mark all as read").on_click(cx.listener(move |this, _, _, cx| this.mark_all(&all_read, true, cx)))))
@@ -415,6 +586,7 @@ impl SeriesMenu {
                 d.child(item("forget", "Remove from history").on_click(cx.listener(|this, _, _, cx| {
                     let Some((t, _)) = this.open.take() else { return };
                     this.store.update(cx, |store, cx| store.remove_from_history(&t.source.id, t.url(), cx));
+                    crate::sync::run(this.store.clone(), cx);
                     cx.notify();
                 })))
             })
@@ -422,7 +594,7 @@ impl SeriesMenu {
                 if in_library {
                     d.child(item("remove", "Remove from library").text_color(rgb(crate::theme().primary_text)).on_click(cx.listener(|this, _, _, cx| {
                         let Some((t, _)) = this.open.take() else { return };
-                        this.store.update(cx, |store, cx| store.remove_from_library(&t.source.id, t.url(), cx));
+                        this.store.update(cx, |store, cx| store.remove_from_library(&[(t.source.id.clone(), t.url().to_string())], cx));
                         crate::sync::run(this.store.clone(), cx);
                         cx.notify();
                     })))

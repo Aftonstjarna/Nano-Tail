@@ -42,7 +42,9 @@ class BrowserFetchTest {
             )
 
         assertTrue(isCloudflareChallenge(response(403, "server" to "cloudflare", "cf-mitigated" to "challenge")))
+        assertTrue(isCloudflareChallenge(response(403, "server" to "cloudflare", "cf-mitigated" to "challenge"), inBrowser = true))
         assertTrue(isCloudflareChallenge(response(403, "server" to "cloudflare", "content-type" to "text/html; charset=UTF-8")))
+        assertFalse(isCloudflareChallenge(response(403, "server" to "cloudflare", "content-type" to "text/html; charset=UTF-8"), inBrowser = true))
         assertTrue(isCloudflareChallenge(response(503, "server" to "cloudflare", "content-type" to "text/html")))
         assertFalse(isCloudflareChallenge(response(403, "server" to "cloudflare", "content-type" to "application/json")))
         assertFalse(isCloudflareChallenge(response(403, "server" to "nginx", "content-type" to "text/html")))

@@ -20,6 +20,8 @@ struct Row {
     manga: Value,
     chapters: Vec<Value>,
     folder: Folder,
+    /// The library record this folder was matched to, which may have a different URL than the sidecar.
+    library: Option<(String, String)>,
 }
 
 pub struct Saved {
@@ -33,6 +35,7 @@ pub struct Saved {
     /// Indexes into `rows` that aren't hidden as NSFW.
     shown: Vec<usize>,
     scanned: bool,
+    disk_seen: u64,
     cols: usize,
     card_w: f32,
     _subs: Vec<Subscription>,
@@ -50,14 +53,20 @@ impl EventEmitter<OpenSaved> for Saved {}
 impl Saved {
     pub fn new(store: Entity<Store>, registry: Entity<Registry>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
         let downloads = crate::downloads::get(cx);
-        let subs = vec![cx.observe(&downloads, |this, _, cx| this.rescan(cx)), cx.observe(&store, |_, _, cx| cx.notify())];
-        let mut this = Saved { grid: UniformListScrollHandle::new(), store, registry, cache, covers: Covers::default(), rows: vec![], shown: vec![], scanned: false, cols: 1, card_w: CARD_W, _subs: subs };
+        let subs = vec![cx.observe(&downloads, |this, _, cx| {
+            // Page progress notifies too, and changes nothing here
+            if this.disk_seen != crate::downloads::disk_gen() {
+                this.rescan(cx);
+            }
+        }), cx.observe(&store, |_, _, cx| cx.notify())];
+        let mut this = Saved { grid: UniformListScrollHandle::new(), store, registry, cache, covers: Covers::default(), rows: vec![], shown: vec![], scanned: false, disk_seen: 0, cols: 1, card_w: CARD_W, _subs: subs };
         this.rescan(cx);
         this
     }
 
     /// Looks at the disk again, off the main thread.
     pub fn rescan(&mut self, cx: &mut Context<Self>) {
+        self.disk_seen = crate::downloads::disk_gen();
         cx.spawn(async move |this, cx| {
             let found = cx.background_executor().spawn(async { crate::downloads::scan().into_iter().map(|f| (local_key(&f.dir), f)).collect::<Vec<_>>() }).await;
             let _ = this.update(cx, |this, cx| {
@@ -98,8 +107,9 @@ impl Saved {
         rest.sort();
         chapters.extend(rest.into_iter().map(|n| json!({ "name": n, "url": format!("local:{}/{}/{}", found.source_dir, title, n), "scanlator": "" })));
         newest_first(&mut chapters, &listed);
+        let library = from_library.map(|s| (s.source.clone(), s.url().to_string()));
         let folder = Folder { chapter: earliest_chapter(&chapters), dir: found.dir, key: local_key };
-        Row { source, manga, chapters, folder }
+        Row { source, manga, chapters, folder, library }
     }
 
     fn card(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -108,15 +118,26 @@ impl Saved {
         let url = crate::covers::cover_url_for(&row.source.id, &row.manga);
         let title = row.manga["title"].as_str().unwrap_or_default().to_string();
         let count = row.chapters.len();
+        let custom = library_series(self.store.read(cx), row).and_then(|s| s.custom_cover.clone());
         let field: fn(&mut Saved) -> &mut Covers = |s| &mut s.covers;
-        let image = self.covers.get_or_borrow(&self.cache, how, url.as_deref(), Some(&row.folder), field, cx);
+        let image = self.covers.get_custom(
+            &self.cache,
+            custom.as_deref(),
+            how,
+            url.as_deref(),
+            Some(&row.folder),
+            field,
+            cx,
+        );
         let w = self.card_w;
         div()
             .id(("saved", i))
             .relative()
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                 let row = &this.rows[i];
-                crate::menu::show(row.source.clone(), row.manga.clone(), Some(row.chapters.clone()), ev.position, cx);
+                let manga = library_series(this.store.read(cx), row)
+                    .map_or_else(|| row.manga.clone(), |s| s.manga.clone());
+                crate::menu::show(row.source.clone(), manga, Some(row.chapters.clone()), ev.position, cx);
             }))
             .child(crate::long_press_target(cx.listener(move |this, ev: &gpui::LongPressEvent, _, cx| {
                 let row = &this.rows[i];
@@ -144,7 +165,7 @@ impl Render for Saved {
         let store = self.store.read(cx);
         self.shown = (0..self.rows.len()).filter(|&i| {
             let row = &self.rows[i];
-            let saved = store.get(&row.source.id, row.manga["url"].as_str().unwrap_or_default());
+            let saved = library_series(store, row);
             !(store.hides(crate::store::Area::Downloaded, &row.source.id) || saved.is_some_and(|s| store.hides_series(crate::store::Area::Downloaded, s)))
         }).collect();
         let (count, cols) = (self.shown.len(), self.cols);
@@ -183,6 +204,18 @@ impl Render for Saved {
                     )),
             )
     }
+}
+
+/// Finds the library record for a downloaded folder, even when its sidecar has another or no URL.
+fn library_series<'a>(store: &'a Store, row: &Row) -> Option<&'a crate::store::Series> {
+    row.library
+        .as_ref()
+        .and_then(|(source, url)| store.get(source, url))
+        .or_else(|| store.get(&row.source.id, row.manga["url"].as_str().unwrap_or_default()))
+        .or_else(|| {
+            let title = row.manga["title"].as_str().unwrap_or_default();
+            store.all_series().iter().find(|s| s.source == row.source.id && s.title() == title)
+        })
 }
 
 fn newest_first(chapters: &mut [Value], listed: &[Value]) {

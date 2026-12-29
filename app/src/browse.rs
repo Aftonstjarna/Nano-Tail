@@ -1,9 +1,8 @@
 //! One source's popular, latest or search results as a cover grid that only builds the rows on screen.
 
 use crate::u;
-use crate::catalog::small_button;
 use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover, grid};
-use crate::filters::{self, Path};
+use crate::filters::{self, Filtered, Path};
 use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput};
 use crate::segmented::Segmented;
@@ -205,36 +204,9 @@ impl Browse {
         .detach();
     }
 
-    pub(crate) fn set_filter(&mut self, p: Path, value: usize, cx: &mut Context<Self>) {
-        if let Some(f) = filters::get_mut(&mut self.filters, p) {
-            f["state"] = filters::next_state(f, value);
-            cx.notify();
-        }
-    }
-
-    fn sync_filter_texts(&mut self, cx: &mut Context<Self>) {
-        for (p, input) in &self.filter_inputs {
-            let text = input.read(cx).text.clone();
-            if let Some(f) = filters::get_mut(&mut self.filters, *p) {
-                f["state"] = json!(text);
-            }
-        }
-    }
-
-    fn apply_filters(&mut self, cx: &mut Context<Self>) {
-        self.filters_open = false;
-        self.show(Listing::Search, cx);
-    }
-
-    fn reset_filters(&mut self, cx: &mut Context<Self>) {
-        self.filters = self.filter_defaults.clone();
-        self.filter_inputs = filters::text_inputs(&self.filters, cx);
-        cx.notify();
-    }
-
     fn show(&mut self, listing: Listing, cx: &mut Context<Self>) {
         if listing == Listing::Search {
-            self.sync_filter_texts(cx);
+            filters::sync_texts(&mut self.filters, &self.filter_inputs, cx);
         }
         self.listing = listing;
         self.generation += 1;
@@ -316,7 +288,19 @@ impl Browse {
     fn card(&mut self, i: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let title = self.mangas[i]["title"].as_str().unwrap_or("Untitled").to_string();
         let url = self.mangas[i]["thumbnailUrl"].as_str().map(str::to_string);
-        let image = self.covers.get(&self.cache, self.source.clone().map(Fetch::Cover), url.as_deref(), |b: &mut Browse| &mut b.covers, cx);
+        let custom = self.source.as_ref().and_then(|source| {
+            let url = self.mangas[i]["url"].as_str().unwrap_or_default();
+            self.store.read(cx).get(&source.id, url).and_then(|s| s.custom_cover.clone())
+        });
+        let image = self.covers.get_custom(
+            &self.cache,
+            custom.as_deref(),
+            self.source.clone().map(Fetch::Cover),
+            url.as_deref(),
+            None,
+            |b: &mut Browse| &mut b.covers,
+            cx,
+        );
         div()
             .id(("card", i))
             .relative()
@@ -342,6 +326,31 @@ impl Browse {
             }))
             .child(cover(image, &title, self.card_w, self.card_w * CARD_H / CARD_W, 0))
             .child(div().text_size(u(13.5)).font_weight(FontWeight::MEDIUM).truncate().child(title))
+    }
+}
+
+impl Filtered for Browse {
+    fn set_filter(&mut self, p: Path, value: usize, cx: &mut Context<Self>) {
+        if let Some(f) = filters::get_mut(&mut self.filters, p) {
+            f["state"] = filters::next_state(f, value);
+            cx.notify();
+        }
+    }
+
+    fn apply_filters(&mut self, cx: &mut Context<Self>) {
+        self.filters_open = false;
+        self.show(Listing::Search, cx);
+    }
+
+    fn reset_filters(&mut self, cx: &mut Context<Self>) {
+        self.filters = self.filter_defaults.clone();
+        self.filter_inputs = filters::text_inputs(&self.filters, cx);
+        cx.notify();
+    }
+
+    fn close_filters(&mut self, cx: &mut Context<Self>) {
+        self.filters_open = false;
+        cx.notify();
     }
 }
 
@@ -397,61 +406,7 @@ impl Render for Browse {
         let at = self.listings.iter().position(|l| *l == listing).unwrap_or(0);
         self.listing_switch.set(&labels, at);
 
-        let drawer = self.filters_open.then(|| {
-            let body = filters::list(&self.filters, &self.filter_inputs, cx);
-            div()
-                .id("filters-panel")
-                .occlude()
-                .absolute()
-                .top_0()
-                .right_0()
-                .bottom_0()
-                .w(u(400.))
-                .bg(rgb(crate::theme().surface_container_high))
-                .border_l_1()
-                .border_color(rgb(crate::theme().outline))
-                .flex()
-                .flex_col()
-                .child(div().px(u(24.)).pt(u(24.)).pb(u(12.)).flex().items_center().child(div().flex_1().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).child("Filters")).child(
-                    small_button("filters-close", "Close", false).on_click(cx.listener(|this, _, _, cx| {
-                        this.filters_open = false;
-                        cx.notify();
-                    })),
-                ))
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_h_0()
-                        .child(
-                            div()
-                                .id("filters-scroll")
-                                .size_full()
-                                .overflow_y_scroll()
-                                .track_scroll(&self.filters_scroll)
-                                .px(u(24.))
-                                .pb(u(24.))
-                                .child(body),
-                        )
-                        .child(crate::scrollbar::vertical(
-                            "browse-filters-sb",
-                            crate::scrollbar::ScrollTarget::Handle(self.filters_scroll.clone()),
-                            gpui::px(0.),
-                        )),
-                )
-                .child(
-                    div()
-                        .px(u(24.))
-                        .py(u(16.))
-                        .border_t_1()
-                        .border_color(rgb(crate::theme().outline))
-                        .flex()
-                        .justify_end()
-                        .gap(u(10.))
-                        .child(small_button("filters-reset", "Reset", false).on_click(cx.listener(|this, _, _, cx| this.reset_filters(cx))))
-                        .child(small_button("filters-apply", "Apply", true).on_click(cx.listener(|this, _, _, cx| this.apply_filters(cx)))),
-                )
-        });
+        let drawer = self.filters_open.then(|| filters::drawer("Filters".into(), "".into(), "Apply", &self.filters, &self.filter_inputs, &self.filters_scroll, cx));
 
         let refresh = self.source.is_some().then(|| {
             let icon = gpui::svg().path("icons/refresh.svg").size(u(16.)).text_color(rgb(crate::theme().on_surface_variant)).group_hover("browse-refresh", |s| s.text_color(rgb(crate::theme().on_surface)));
@@ -531,7 +486,7 @@ impl Render for Browse {
                     .flex_wrap()
                     .items_end()
                     .gap_4()
-                    .child(small_button("back-to-sources", "← Sources", false).on_click(cx.listener(|_, _, _, cx| cx.emit(BackToSources))))
+                    .child(crate::catalog::small_button("back-to-sources", "← Sources", false).on_click(cx.listener(|_, _, _, cx| cx.emit(BackToSources))))
                     .child(div().flex_none().max_w_full().child(heading(&title, note)))
                     .child(div().ml_auto().flex().gap_2().children(refresh).child(self.listing_switch.render("listing", cx.listener(|this, i: &usize, _, cx| {
                         this.listing_switch.pick(*i);

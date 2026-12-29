@@ -15,6 +15,7 @@ use gpui::{
     Window, div, img, list, prelude::FluentBuilder, rgb,
 };
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 const CARD_MIN: f32 = 300.;
@@ -44,7 +45,7 @@ pub struct Catalog {
     tabs: Segmented,
     repo_error: Option<String>,
     local: Vec<extensions::Local>,
-    icon_input: Entity<TextInput>,
+    local_icon: Option<PathBuf>,
     icons: Covers,
     list: ListState,
     repos_scroll: gpui::ScrollHandle,
@@ -82,13 +83,9 @@ impl Catalog {
             i.icon = false;
             i
         });
-        let icon_input = cx.new(|cx| {
-            let mut i = TextInput::new("Icon address or file (optional)", cx);
-            i.icon = false;
-            i
-        });
         let subs = vec![
-            cx.observe(&registry, |this, _, cx| {
+            cx.observe(&registry, |this, registry, cx| {
+                for icon in registry.read(cx).icons.values() { this.icons.forget(icon); }
                 this.data_gen += 1;
                 cx.notify();
             }),
@@ -117,7 +114,7 @@ impl Catalog {
             tabs: Segmented::new(&["Extensions", "Repos"], 0),
             repo_error: None,
             local: vec![],
-            icon_input,
+            local_icon: None,
             icons: Covers::default(),
             zoom_seen: 0.,
             list: ListState::new(0, ListAlignment::Top, u(600.)),
@@ -198,6 +195,7 @@ impl Catalog {
                 this.repo_error = (!errors.is_empty()).then(|| format!("Couldn't read {}", errors.join(" · ")));
                 if !picked.is_empty() {
                     this.local = picked;
+                    this.local_icon = None;
                 }
                 cx.notify();
             });
@@ -205,15 +203,25 @@ impl Catalog {
         .detach();
     }
 
+    fn pick_icon(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Choose icon".into()) });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            if let Some(path) = paths.into_iter().next().filter(|p| p.is_file()) {
+                let _ = this.update(cx, |this, cx| {
+                    this.local_icon = Some(path);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     fn install_local(&mut self, cx: &mut Context<Self>) {
         let jars = std::mem::take(&mut self.local);
-        let icon = self.icon_input.update(cx, |i, cx| {
-            let t = i.text.clone();
-            i.clear(cx);
-            t
-        });
+        let icon = self.local_icon.take();
         // One icon can't fit several extensions
-        let icon = if jars.len() == 1 { icon } else { String::new() };
+        let icon = if jars.len() == 1 { icon } else { None };
         for local in jars {
             self.registry.update(cx, |r, cx| r.install_local(local, icon.clone(), cx));
         }
@@ -307,7 +315,18 @@ impl Catalog {
                                 .px(u(24.))
                                 .pb(u(24.))
                                 .children(rows)
-                                .when(one, |d| d.child(div().py(u(14.)).child(self.icon_input.clone()))),
+                                .when(one, |d| {
+                                    d.child(
+                                        div()
+                                            .py(u(14.))
+                                            .flex()
+                                            .items_center()
+                                            .gap_3()
+                                            .child(small_button("pick-icon", if self.local_icon.is_some() { "Change icon" } else { "Choose icon" }, false).on_click(cx.listener(|this, _, _, cx| this.pick_icon(cx))))
+                                            .when_some(self.local_icon.as_ref(), |d, p| d.child(div().flex_1().min_w_0().truncate().text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).child(p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()))))
+                                            .when_some(self.local_icon.as_ref(), |d, _| d.child(small_button("clear-icon", "Clear", false).on_click(cx.listener(|this, _, _, cx| { this.local_icon = None; cx.notify(); })))),
+                                    )
+                                }),
                         )
                         .child(crate::scrollbar::vertical(
                             "catalog-local-sb",
@@ -437,19 +456,8 @@ impl Catalog {
             .into_any_element()
     }
 
-    /// Every language the extension offers has its own settings, enabled ones first.
     fn open_settings(&mut self, pkg: &str, site: Option<&str>, cx: &mut Context<Self>) {
-        let registry = self.registry.read(cx);
-        let enabled = registry.enabled_languages(pkg, self.store.read(cx));
-        let mut infos: Vec<_> = registry.sources.iter().filter(|s| s.pkg == pkg && site.is_none_or(|n| extensions::site_of(&s.name) == n)).cloned().collect();
-        infos.sort_by_key(|s| (!enabled.contains(&s.lang), s.lang.clone(), s.name.clone()));
-        let sources: Vec<_> = infos.iter().filter_map(|s| registry.source(&s.id)).collect();
-        if sources.is_empty() {
-            return;
-        }
-        let (store, registry) = (self.store.clone(), self.registry.clone());
-        let (pkg, shown) = (pkg.to_string(), enabled);
-        let view = cx.new(|cx| crate::ext_settings::ExtSettings::new(sources, shown, pkg, store, registry, None, cx));
+        let Some(view) = crate::ext_settings::ExtSettings::open(&self.registry, &self.store, pkg, site, None, cx) else { return };
         let sub = cx.subscribe(&view, |this, _, _: &crate::ext_settings::Close, cx| {
             this.settings = None;
             cx.notify();
@@ -497,7 +505,7 @@ impl Catalog {
         let (mut todo, mut running) = (vec![], 0);
         for e in &self.installed {
             let have = registry.versions.get(&e.pkg).map_or(e.version.as_str(), |v| v.as_str());
-            if registry.untrusted.contains(&e.pkg) || !e.is_update_over(have) || !seen.insert(e.pkg.as_str()) {
+            if registry.untrusted.contains(&e.pkg) || !registry.same_key(e) || !e.is_update_over(have) || !seen.insert(e.pkg.as_str()) {
                 continue;
             }
             if registry.busy.contains(&e.pkg) {
@@ -507,6 +515,10 @@ impl Catalog {
             }
         }
         (todo, running)
+    }
+
+    fn updates(&self, cx: &Context<Self>) -> (Vec<Ext>, usize) {
+        self.registry.read(cx).updates()
     }
 
     fn update_all_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -532,8 +544,11 @@ impl Catalog {
     }
 
     fn icon(&mut self, e: &Ext, size: f32, cx: &mut Context<Self>) -> AnyElement {
-        let url = Some(e.icon_url.as_str()).filter(|u| !u.is_empty());
-        let image = self.icons.get(&self.cache, Some(Fetch::Icon), url, |c: &mut Catalog| &mut c.icons, cx);
+        let registry = self.registry.read(cx);
+        let url = crate::extensions::displayed_icon(&registry.icons, &e.pkg, &e.icon_url);
+        let url = Some(url.as_str()).filter(|u| !u.is_empty());
+        let dir = registry.data_dir().to_path_buf();
+        let image = self.icons.get(&self.cache, Some(Fetch::Icon(dir)), url, |c: &mut Catalog| &mut c.icons, cx);
         div()
             .size(u(size))
             .flex_none()
@@ -571,9 +586,14 @@ impl Catalog {
             (prefs.incognito_extensions.contains(&e.pkg), all_off, ids)
         };
         // Drop the stack trace the host adds.
-        let error = registry.errors.get(&e.pkg).map(|err| format!("Couldn't load: {}", err.lines().next().unwrap_or(err)));
+        let error = registry
+            .update_errors
+            .get(&e.pkg)
+            .map(|err| ("Update failed", err))
+            .or_else(|| registry.errors.get(&e.pkg).map(|err| ("Couldn't load", err)))
+            .map(|(what, err)| format!("{what}: {}", err.lines().next().unwrap_or(err)));
         let have = registry.versions.get(&e.pkg).cloned().unwrap_or_else(|| e.version.clone());
-        let update = (!untrusted && e.is_update_over(&have)).then(|| {
+        let update = (!untrusted && registry.same_key(&e) && e.is_update_over(&have)).then(|| {
             let id = SharedString::from(format!("up-{}", row_key(&e)));
             if registry.busy.contains(&e.pkg) {
                 small_button(id, "Updating…", false).opacity(0.6)

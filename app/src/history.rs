@@ -48,7 +48,16 @@ impl History {
     fn card(&mut self, i: usize, now: i64, cx: &mut Context<Self>) -> AnyElement {
         let source = self.registry.read(cx).source(&self.rows[i].source);
         let url = crate::covers::cover_url_for(&self.rows[i].source, &self.rows[i].manga);
-        let image = self.covers.get(&self.cache, source.map(Fetch::Cover), url.as_deref(), |h: &mut History| &mut h.covers, cx);
+        let custom = self.rows[i].custom_cover.clone();
+        let image = self.covers.get_custom(
+            &self.cache,
+            custom.as_deref(),
+            source.map(Fetch::Cover),
+            url.as_deref(),
+            None,
+            |h: &mut History| &mut h.covers,
+            cx,
+        );
         let s = &self.rows[i];
         let Some(p) = s.progress.clone() else { return div().into_any_element() };
         let w = self.card_w;

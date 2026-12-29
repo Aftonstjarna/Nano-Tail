@@ -159,19 +159,19 @@ private fun passedWithUnknownBrowser(host: String): Boolean {
     return !Regex("Chrome/|Chromium/|Firefox/|\\((iPhone|iPad|iPod|Macintosh);").containsMatchIn(ua)
 }
 
-internal fun isCloudflareChallenge(res: okhttp3.Response): Boolean =
+internal fun isCloudflareChallenge(res: okhttp3.Response, inBrowser: Boolean = false): Boolean =
     res.code in setOf(403, 503) &&
         res.header("Server").orEmpty().startsWith("cloudflare", ignoreCase = true) &&
         (res.header("cf-mitigated").equals("challenge", ignoreCase = true) ||
-            res.header("Content-Type").orEmpty().startsWith("text/html", ignoreCase = true))
+            !inBrowser && res.header("Content-Type").orEmpty().startsWith("text/html", ignoreCase = true))
 
 /** Reports a Cloudflare challenge page instead of handing its HTML to the extension. */
 class CloudflareInterceptor : okhttp3.Interceptor {
     override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
         val req = chain.request()
-        if (BrowserFetch.handles(req.url.host) || passedWithUnknownBrowser(req.url.host)) return BrowserFetch.fetch(req)
-        val res = chain.proceed(req)
-        if (isCloudflareChallenge(res)) {
+        val inBrowser = BrowserFetch.handles(req.url.host) || passedWithUnknownBrowser(req.url.host)
+        val res = if (inBrowser) BrowserFetch.fetch(req) else chain.proceed(req)
+        if (isCloudflareChallenge(res, inBrowser)) {
             res.close()
             val net = Injekt.get<NetworkHelper>()
             val ua = net.userAgents.forHost(req.url.host) ?: req.header("User-Agent") ?: net.defaultUserAgent

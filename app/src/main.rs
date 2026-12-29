@@ -16,6 +16,8 @@ mod filters;
 mod fonts;
 mod global;
 mod history;
+mod bookmarks;
+mod thumbs;
 mod host;
 mod images;
 mod input;
@@ -50,6 +52,7 @@ mod webviews;
 use browse::{BackToSources, Browse, OpenManga};
 use catalog::Catalog;
 use history::History;
+use bookmarks::{Bookmarks, OpenBookmark};
 use library::{GoBrowse, Library, Resume};
 use registry::Registry;
 use sources::{OpenExtensions, OpenGlobalSearch, OpenSource, Sources};
@@ -211,6 +214,12 @@ pub(crate) fn set_sidebar_width(w: f32) {
 /// The series panel's width right now, which changes while it slides.
 static PANEL: AtomicU32 = AtomicU32::new(0);
 
+static EXT_BANNER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn ext_banner_visible() -> bool {
+    EXT_BANNER.load(Ordering::Relaxed)
+}
+
 /// The window's width minus the sidebar and the series panel, as they are this frame, for sizing grids.
 pub fn content_width(window: &Window) -> f32 {
     let taken = f32::from_bits(SIDEBAR.load(Ordering::Relaxed)) + f32::from_bits(PANEL.load(Ordering::Relaxed));
@@ -222,8 +231,14 @@ pub const SLIDE: std::time::Duration = std::time::Duration::from_millis(240);
 
 struct Assets;
 
-const ICONS: [(&str, &[u8]); 44] = [
+const ICONS: [(&str, &[u8]); 51] = [
+    ("icons/arrow-down.svg", include_bytes!("../assets/icons/arrow-down.svg")),
+    ("icons/grid.svg", include_bytes!("../assets/icons/grid.svg")),
+    ("icons/rows.svg", include_bytes!("../assets/icons/rows.svg")),
     ("icons/archive.svg", include_bytes!("../assets/icons/archive.svg")),
+    ("icons/minus.svg", include_bytes!("../assets/icons/minus.svg")),
+    ("icons/pause.svg", include_bytes!("../assets/icons/pause.svg")),
+    ("icons/plus.svg", include_bytes!("../assets/icons/plus.svg")),
     ("icons/upload.svg", include_bytes!("../assets/icons/upload.svg")),
     ("icons/eye.svg", include_bytes!("../assets/icons/eye.svg")),
     ("icons/eye-off.svg", include_bytes!("../assets/icons/eye-off.svg")),
@@ -263,6 +278,7 @@ const ICONS: [(&str, &[u8]); 44] = [
     ("icons/check.svg", include_bytes!("../assets/icons/check.svg")),
     ("icons/sidebar.svg", include_bytes!("../assets/icons/sidebar.svg")),
     ("icons/download.svg", include_bytes!("../assets/icons/download.svg")),
+    ("icons/warning.svg", include_bytes!("../assets/icons/warning.svg")),
     ("icons/win-min.svg", include_bytes!("../assets/icons/win-min.svg")),
     ("icons/win-max.svg", include_bytes!("../assets/icons/win-max.svg")),
     ("icons/win-restore.svg", include_bytes!("../assets/icons/win-restore.svg")),
@@ -518,6 +534,9 @@ pub async fn call_no_challenge(host: &Arc<Host>, cx: &mut AsyncApp, op: &str, pa
 /// Shown when a site wants a sign-in or its own check. Browse offers to open the site on this text.
 pub const NEEDS_SITE: &str = "The site wants you signed in or checked first. Open it, finish there, then try again.";
 
+/// Shown when the site check was closed before it passed.
+pub const CHECK_CLOSED: &str = "Verification was cancelled";
+
 /// Host errors arrive as Java exceptions with a stack trace. Keep the message.
 fn readable(e: &str) -> String {
     let line = e.lines().next().unwrap_or("").trim();
@@ -663,7 +682,7 @@ async fn call_raw_inner(host: &Arc<Host>, cx: &mut AsyncApp, op: &str, params: V
                     other => other.map_err(|e| e.to_string()),
                 }
             } else {
-                Err("Verification was cancelled".into())
+                Err(CHECK_CLOSED.into())
             }
         }
         other => other.map_err(|e| e.to_string()),
@@ -674,6 +693,15 @@ async fn call_raw_inner(host: &Arc<Host>, cx: &mut AsyncApp, op: &str, params: V
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    #[test]
+    fn game_mode_is_known_by_what_gamescope_sets() {
+        let with = |set: &'static [(&str, &str)]| super::in_game_mode(|key| set.iter().find(|(k, _)| *k == key).map(|(_, v)| v.to_string()));
+        assert!(with(&[("XDG_CURRENT_DESKTOP", "gamescope")]));
+        assert!(with(&[("GAMESCOPE_WAYLAND_DISPLAY", "gamescope-0")]));
+        assert!(!with(&[("XDG_CURRENT_DESKTOP", "KDE")]));
+        assert!(!with(&[]));
+    }
 
     #[test]
     fn errors_read_like_sentences() {
@@ -791,7 +819,7 @@ pub(crate) fn apply_host_network_config(host: Arc<Host>, prefs: crate::store::Pr
     .detach();
 }
 
-gpui::actions!(yomi, [Quit, ShowLibrary, ShowBrowse, ShowExtensions, ShowHistory, ShowSettings, Search, ToggleSidebar, ToggleFullscreen, ZoomIn, ZoomOut, ZoomReset]);
+gpui::actions!(yomi, [Quit, ShowLibrary, ShowBrowse, ShowExtensions, ShowHistory, ShowBookmarks, ShowSettings, Search, ToggleSidebar, ToggleFullscreen, ZoomIn, ZoomOut, ZoomReset]);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -804,6 +832,7 @@ enum Tab {
     Browse,
     Extensions,
     History,
+    Bookmarks,
     Settings,
 }
 
@@ -819,6 +848,7 @@ struct Root {
     global: Entity<global::GlobalSearch>,
     catalog: Option<Entity<Catalog>>,
     history: Option<Entity<History>>,
+    bookmarks: Option<Entity<Bookmarks>>,
     saved: Option<Entity<saved::Saved>>,
     settings: Option<Entity<settings::Settings>>,
     manga: Option<(Entity<MangaView>, Subscription)>,
@@ -832,11 +862,14 @@ struct Root {
     /// An extension's own check view, shown over the window while it wants a tap.
     ext_check: Option<(i64, Entity<challenge::Check>, Subscription)>,
     banner: Entity<update::Banner>,
+    ext_updates_dismissed: std::collections::HashSet<(String, String)>,
     /// The series panel that's sliding shut, kept until it's out of sight.
     closing: Option<Entity<MangaView>>,
     /// Bumped each time the panel opens or closes, or the sidebar folds, so their slides start over.
     panel_moves: usize,
     sidebar_moves: usize,
+    /// The right-clicked source, its package, and where
+    pin_menu: Option<(String, String, gpui::Point<gpui::Pixels>)>,
     side_scroll: gpui::ScrollHandle,
     pub(crate) updates_count: usize,
     focus: gpui::FocusHandle,
@@ -852,12 +885,14 @@ impl Root {
         set_density(store.read(cx).prefs().density);
         theme::apply(&store.read(cx).prefs(), theme::system_dark(window));
         downloads::apply(&store.read(cx).prefs().download_dir, store.read(cx).prefs().download_format);
-        let (speed, slots, hash, solver_enabled, solver_timeout, verbose_logging, untrusted_list) = {
+        let (speed, slots, hash, dl_sources, dl_pages, solver_enabled, solver_timeout, verbose_logging, untrusted_list) = {
             let p = store.read(cx).prefs();
             (
                 p.download_speed_limit,
                 p.download_slots,
                 p.download_filename_hash,
+                p.download_sources,
+                p.download_pages,
                 p.solver_enabled,
                 p.solver_timeout_secs,
                 p.verbose_logging,
@@ -866,7 +901,11 @@ impl Root {
         };
         downloads::set_speed(speed);
         downloads::set_hash(hash);
-        downloads::get(cx).update(cx, |d, cx| d.set_slots(slots, cx));
+        if dl_sources.is_some() || dl_pages.is_some() {
+            downloads::set_limits(dl_sources, dl_pages);
+        } else {
+            downloads::get(cx).update(cx, |d, cx| d.set_slots(slots, cx));
+        }
         page_cache::set_cap_mb(store.read(cx).page_cache_mb());
         solver::set_url(store.read(cx).solver_url());
         solver::set_enabled(solver_enabled);
@@ -885,7 +924,7 @@ impl Root {
         let sources = cx.new(|cx| Sources::new(registry.clone(), store.clone(), cache.clone(), cx));
         let browse = cx.new(|cx| Browse::new(registry.clone(), store.clone(), cache.clone(), cx));
         let global = cx.new(|cx| global::GlobalSearch::new(registry.clone(), store.clone(), cache.clone(), cx));
-        let menu = menu::init(store.clone(), cx);
+        let menu = menu::init(store.clone(), cache.clone(), cx);
         let subs = vec![
             cx.observe(&store, |this, store, cx| {
                 this.updates_count = library::unread_updates_count(store.read(cx));
@@ -908,7 +947,11 @@ impl Root {
             cx.subscribe_in(&menu, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
             cx.subscribe_in(&menu, window, |this, _, ev: &saved::OpenSaved, window, cx| this.open_saved(ev, window, cx)),
             cx.subscribe_in(&menu, window, |this, _, ev: &Resume, window, cx| this.resume(ev, window, cx)),
-            cx.observe(&registry, |this, _, cx| this.sync_nsfw(cx)),
+            cx.observe(&registry, |this, _, cx| {
+                this.sync_nsfw(cx);
+                cx.notify();
+            }),
+            cx.subscribe(&menu, |this, _, ev: &menu::Select, cx| this.library.update(cx, |l, cx| l.pick_first((ev.0.clone(), ev.1.clone()), cx))),
             cx.subscribe_in(&sources, window, |this, _, ev: &OpenSource, window, cx| {
                 this.show(Tab::Browse, window, cx);
                 this.browse.update(cx, |b, cx| {
@@ -949,15 +992,17 @@ impl Root {
             "updates" => Tab::Updates,
             "history" => Tab::History,
             "sources" => Tab::Sources,
+            "bookmarks" => Tab::Bookmarks,
             _ => Tab::Library,
         };
-        // NANO_TAB=library|sources|browse|extensions|history|settings|search starts on that tab (for testing).
+        // NANO_TAB=library|sources|browse|extensions|history|bookmarks|settings|search starts on that tab (for testing).
         let tab = match std::env::var("NANO_TAB").as_deref() {
             Ok("library") => Tab::Library,
             Ok("sources") => Tab::Sources,
             Ok("browse") => Tab::Browse,
             Ok("extensions") => Tab::Extensions,
             Ok("history") => Tab::History,
+            Ok("bookmarks") => Tab::Bookmarks,
             Ok("settings") => Tab::Settings,
             Ok("search") => Tab::Search,
             _ => tab,
@@ -973,8 +1018,30 @@ impl Root {
             }
         })
         .detach();
-        let mut root = Root { cache, store, host: host_for_root, registry, tab, library, sources, browse, global, catalog: None, history: None, saved: None, settings: None, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, ext_check: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, side_scroll: Default::default(), updates_count, focus, _subs: subs };
-        // Initialize startup tabs via `show` so lazy tabs (History, Settings, Extensions) register their subscriptions.
+        let registry_bg = registry.clone();
+        let store_bg = store.clone();
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
+            let _ = cx.update(|cx| {
+                let (off, last, repos) = {
+                    let s = store_bg.read(cx);
+                    let p = s.prefs();
+                    (p.ext_updates_off, p.last_ext_update_check, s.repos().to_vec())
+                };
+                let day_ms: i64 = 24 * 60 * 60 * 1000;
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                if off || now_ms - last < day_ms || repos.is_empty() {
+                    return;
+                }
+                registry_bg.update(cx, |r, cx| r.refresh_index_daily(store_bg.clone(), cx));
+            });
+        })
+        .detach();
+        let mut root = Root { cache, store, host: host_for_root, registry, tab, library, sources, browse, global, catalog: None, history: None, bookmarks: None, saved: None, settings: None, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, ext_check: None, banner, ext_updates_dismissed: Default::default(), closing: None, panel_moves: 0, sidebar_moves: 0, pin_menu: None, side_scroll: Default::default(), updates_count, focus, _subs: subs };
+        // Initialize startup tabs via `show` so lazy tabs (History, Bookmarks, Settings, Extensions) register their subscriptions.
         root.show(tab, window, cx);
         root
     }
@@ -1023,8 +1090,13 @@ impl Root {
             if tab == Tab::Library {
                 l.refresh_downloads();
             }
+            l.stop_picking(cx);
+            l.close_menu(window, cx);
             cx.notify();
         });
+        if let Some(bookmarks) = &self.bookmarks {
+            bookmarks.update(cx, |b, cx| b.close_menu(window, cx));
+        }
         self.close_manga(cx);
         self.migrate = None;
         match tab {
@@ -1039,6 +1111,19 @@ impl Root {
                 self._subs.push(cx.subscribe_in(&history, window, |this, _, ev: &Resume, window, cx| this.resume(ev, window, cx)));
                 self._subs.push(cx.subscribe_in(&history, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)));
                 self.history = Some(history);
+            }
+            Tab::Bookmarks if self.bookmarks.is_none() => {
+                let (store, registry, cache) = (self.store.clone(), self.registry.clone(), self.cache.clone());
+                let bookmarks = cx.new(|cx| Bookmarks::new(store, registry, cache, cx));
+                self._subs.push(cx.subscribe_in(&bookmarks, window, |this, _, ev: &OpenBookmark, window, cx| {
+                    this.resume(&ev.resume, window, cx);
+                    if let Some((reader, _)) = &this.reader {
+                        let (page, top) = (ev.resume.page, ev.top);
+                        reader.update(cx, |r, _| r.jump_to(page, top));
+                    }
+                }));
+                self._subs.push(cx.subscribe_in(&bookmarks, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)));
+                self.bookmarks = Some(bookmarks);
             }
             Tab::Saved => {
                 if let Some(saved) = &self.saved {
@@ -1124,6 +1209,7 @@ impl Root {
             }
             cx.notify();
         });
+        self.library.update(cx, |l, cx| l.stop_picking(cx));
         self.migrate = Some((view, sub));
         cx.notify();
     }
@@ -1240,6 +1326,126 @@ impl Root {
         self.check.iter().chain(self.ext_check.iter().map(|c| &c.1)).any(|c| c.read(cx).is_open())
     }
 
+    fn extension_update_banner(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        EXT_BANNER.store(false, Ordering::Relaxed);
+        if self.tab == Tab::Extensions
+            || self.store.read(cx).prefs().ext_updates_off
+            || self.migrate.is_some()
+            || self.checking(cx)
+            || update::pending(self.store.read(cx)).is_some()
+        {
+            return None;
+        }
+     let (todo, running) = self.registry.read(cx).updates();
+     let failed = self.registry.read(cx).update_errors.len();
+     if todo.is_empty() && running == 0 && failed == 0 {
+         return None;
+     }
+     let updating = todo.is_empty() && running > 0;
+     let show_error = failed > 0 && !updating;
+     if !updating
+         && !show_error
+         && todo.iter().all(|e| {
+             self.ext_updates_dismissed
+                 .contains(&(e.pkg.clone(), e.version.clone()))
+         })
+     {
+         return None;
+     }
+     let count = todo.len();
+     let label = if show_error {
+         if failed == 1 { "1 extension failed to update".to_string() } else { format!("{failed} extensions failed to update") }
+     } else if updating {
+         "Updating extensions…".to_string()
+     } else if count == 1 {
+         "1 extension update available".to_string()
+     } else {
+         format!("{count} extension updates available")
+     };
+     EXT_BANNER.store(true, Ordering::Relaxed);
+        Some(
+            div()
+                .id("ext-update-banner")
+                .absolute()
+                .bottom(u(24. + library::bar_room()))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .occlude()
+                        .flex()
+                        .items_center()
+                        .gap(u(18.))
+                        .h(u(48.))
+                        .pl(u(20.))
+                        .pr(u(12.))
+                        .when(updating, |d| d.pr(u(20.)))
+                        .rounded(u(12.))
+                        .bg(rgb(crate::theme().surface_container))
+                        .border_1()
+                        .border_color(rgb(crate::theme().outline))
+                        .text_size(u(13.))
+                        .child(div().flex_none().size(u(8.)).rounded_full().bg(rgb(crate::theme().primary)))
+                        .child(div().text_color(rgb(crate::theme().on_surface)).whitespace_nowrap().child(label))
+                        .when(!updating, |d| {
+                            d.child(
+                                div()
+                                    .id("ext-update-dismiss")
+                                    .px(u(8.))
+                                    .py(u(4.))
+                                    .rounded(u(8.))
+                                    .cursor_pointer()
+                                    .text_color(rgb(crate::theme().on_surface_variant))
+                                    .hover(|s| s.text_color(rgb(crate::theme().on_surface)).bg(rgb(crate::theme().surface_container_highest)))
+                                    .child("Dismiss")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        let (todo, _) = this.registry.update(cx, |r, _| {
+                                            r.update_errors.clear();
+                                            r.updates()
+                                        });
+                                        this.ext_updates_dismissed.extend(
+                                            todo.into_iter().map(|e| (e.pkg, e.version)),
+                                        );
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("ext-update-all")
+                                    .h(u(30.))
+                                    .px(u(14.))
+                                    .flex()
+                                    .items_center()
+                                    .rounded(u(8.))
+                                    .cursor_pointer()
+                                    .bg(rgb(crate::theme().primary))
+                                    .text_color(rgb(crate::theme().background))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .hover(|s| s.bg(rgb(crate::theme().primary_text)))
+                                    .child(if show_error { "View in Extensions" } else { "Update all" })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        if show_error {
+                                            this.show(Tab::Extensions, window, cx);
+                                        } else {
+                                            let (todo, _) = this.registry.read(cx).updates();
+                                            this.registry.update(cx, |r, cx| {
+                                                for ext in todo {
+                                                    r.install(ext, cx);
+                                                }
+                                            });
+                                        }
+                                    })),
+                            )
+                        }),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         window.set_rem_size(u(16.));
         let root = div().relative().size_full().flex().bg(rgb(crate::theme().background)).text_color(rgb(crate::theme().on_surface)).font_family(fonts::sans()).text_size(u(14.))
@@ -1257,6 +1463,7 @@ impl Root {
             Tab::Saved => self.saved.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
             Tab::Extensions => self.catalog.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
             Tab::History => self.history.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
+            Tab::Bookmarks => self.bookmarks.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
             Tab::Settings => self.settings.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
         };
         // In touch densities, open series take the full content area instead of Classic's slide-over panel.
@@ -1304,6 +1511,7 @@ impl Root {
             .on_action(cx.listener(|this, _: &ShowBrowse, window, cx| this.show(Tab::Sources, window, cx)))
             .on_action(cx.listener(|this, _: &ShowExtensions, window, cx| this.show(Tab::Extensions, window, cx)))
             .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.show(Tab::History, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowBookmarks, window, cx| this.show(Tab::Bookmarks, window, cx)))
             .on_action(cx.listener(|this, _: &ShowSettings, window, cx| this.show(Tab::Settings, window, cx)))
             .on_action(cx.listener(|this, _: &Search, window, cx| this.open_palette(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
@@ -1323,6 +1531,8 @@ impl Root {
                     if !manga.update(cx, |m, cx| m.close_overlay(cx)) {
                         this.close_manga(cx);
                     }
+                } else if this.library.update(cx, |l, cx| l.escape(window, cx)) {
+                    cx.stop_propagation();
                 } else if !cfg!(target_os = "macos") && window.is_fullscreen() && !this.checking(cx) {
                     // macOS does this by itself
                     cx.stop_propagation();
@@ -1337,6 +1547,7 @@ impl Root {
             .children(self.ext_check.as_ref().map(|c| c.1.clone()))
             .children((!self.checking(cx)).then(|| self.banner.clone()))
             .children(self.sync_toast(cx))
+            .children(self.extension_update_banner(cx))
     }
 }
 
@@ -1463,6 +1674,21 @@ fn maybe_run_cli(args: &[String], data_dir: PathBuf) -> Option<i32> {
     None
 }
 
+/// Steam's Game mode, by what gamescope sets for the apps in it
+#[cfg(any(target_os = "linux", test))]
+fn in_game_mode(var: impl Fn(&str) -> Option<String>) -> bool {
+    var("GAMESCOPE_WAYLAND_DISPLAY").is_some() || var("XDG_CURRENT_DESKTOP").is_some_and(|d| d.contains("gamescope"))
+}
+
+/// Game mode gives no scale, and GPUI guesses one twice too big
+#[cfg(target_os = "linux")]
+fn game_mode_scale() {
+    let var = |key: &str| std::env::var(key).ok();
+    if in_game_mode(var) && var("GPUI_X11_SCALE_FACTOR").is_none() {
+        unsafe { std::env::set_var("GPUI_X11_SCALE_FACTOR", "1") };
+    }
+}
+
 fn ask_to_update() {
     gpui_platform::application().with_assets(Assets).run(|cx: &mut App| {
         load_fonts(cx);
@@ -1487,6 +1713,8 @@ fn ask_to_update() {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(target_os = "linux")]
+    game_mode_scale();
     portable::check();
     let data_dir = data_dir();
     std::fs::create_dir_all(&data_dir).expect("create data dir");
@@ -1502,6 +1730,8 @@ fn main() {
     webkit_flags();
     logs::install_panic_hook(data_dir.clone());
     covers::set_cache_dir(data_dir.join("covers"));
+    covers::set_custom_dir(data_dir.join("custom_covers"));
+    thumbs::set_dir(data_dir.join("bookmark_thumbs"));
     cache_db::open(&data_dir.join("cache.db"));
     page_cache::set_dir(data_dir.join("pages"));
     downloads::set_dir(data_dir.join("downloads"));
@@ -1528,14 +1758,15 @@ fn main() {
             gpui::KeyBinding::new("cmd-3", ShowExtensions, None),
             gpui::KeyBinding::new("cmd-4", ShowHistory, None),
             gpui::KeyBinding::new("cmd-5", ShowSettings, None),
+            gpui::KeyBinding::new("cmd-6", ShowBookmarks, None),
             gpui::KeyBinding::new("cmd-,", ShowSettings, None),
             gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" }, Search, None),
             gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd-\\" } else { "ctrl-\\" }, ToggleSidebar, None),
             gpui::KeyBinding::new("f11", ToggleFullscreen, None),
-            gpui::KeyBinding::new("cmd-=", ZoomIn, None),
-            gpui::KeyBinding::new("cmd-+", ZoomIn, None),
-            gpui::KeyBinding::new("cmd--", ZoomOut, None),
-            gpui::KeyBinding::new("cmd-0", ZoomReset, None),
+            gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd-=" } else { "ctrl-=" }, ZoomIn, None),
+            gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd-+" } else { "ctrl-+" }, ZoomIn, None),
+            gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd--" } else { "ctrl--" }, ZoomOut, None),
+            gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd-0" } else { "ctrl-0" }, ZoomReset, None),
             gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" }, Quit, None),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
