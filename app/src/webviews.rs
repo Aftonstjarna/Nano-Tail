@@ -1152,8 +1152,28 @@ pub(crate) mod native {
                 && webview
                     .add_WebResourceRequested(&handler, &mut token)
                     .is_ok();
-            if !ok || webview.Navigate(&HSTRING::from(base)).is_err() {
+            if !ok {
                 let _ = wv.load_html(html);
+                return;
+            }
+            let (view, url, html) = (webview.clone(), HSTRING::from(base), HSTRING::from(html));
+            let go = move || {
+                view.Navigate(&url)
+                    .or_else(|_| view.NavigateToString(&html))
+            };
+            // The site's service worker would answer first, so skip it.
+            let enabled =
+                CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+            let _ = webview.CallDevToolsProtocolMethod(w!("Network.enable"), w!("{}"), &enabled);
+            let then = go.clone();
+            let skipped =
+                CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, _| then()));
+            let skip = w!("Network.setBypassServiceWorker");
+            if webview
+                .CallDevToolsProtocolMethod(skip, w!(r#"{"bypass":true}"#), &skipped)
+                .is_err()
+            {
+                let _ = go();
             }
         }
     }
