@@ -238,6 +238,7 @@ fn settings(d: &Data) -> Settings {
             ("hide_cover_dim", flag(p.hide_cover_dim)),
             ("hide_cover_labels", flag(p.hide_cover_labels)),
             ("hide_cover_count", flag(p.hide_cover_count)),
+            ("skip_hidden_scanlators", flag(p.skip_hidden_scanlators)),
             ("cover_source_icon", flag(p.cover_source_icon)),
             ("last_chapter_check", int(p.last_chapter_check)),
             ("launch_check_off", flag(p.launch_check_off)),
@@ -358,6 +359,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.hide_cover_dim = on("hide_cover_dim", p.hide_cover_dim);
     p.hide_cover_labels = on("hide_cover_labels", p.hide_cover_labels);
     p.hide_cover_count = on("hide_cover_count", p.hide_cover_count);
+    p.skip_hidden_scanlators = on("skip_hidden_scanlators", p.skip_hidden_scanlators);
     p.cover_source_icon = on("cover_source_icon", p.cover_source_icon);
     p.last_chapter_check = num("last_chapter_check", p.last_chapter_check);
     p.launch_check_off = on("launch_check_off", p.launch_check_off);
@@ -1047,6 +1049,7 @@ mod tests {
                 hide_cover_dim: true,
                 hide_cover_labels: true,
                 hide_cover_count: true,
+                skip_hidden_scanlators: true,
                 last_chapter_check: 18,
                 launch_check_off: true,
                 paused_sources: vec!["8".into()],
@@ -1211,6 +1214,7 @@ mod tests {
         (expected.prefs.download_sources, expected.prefs.download_pages) = (None, None);
         expected.prefs.download_badge = false;
         (expected.prefs.hide_cover_dim, expected.prefs.hide_cover_labels, expected.prefs.hide_cover_count) = (false, false, false);
+        expected.prefs.skip_hidden_scanlators = false;
         expected.prefs.last_chapter_check = 0;
         expected.prefs.launch_check_off = false;
         expected.prefs.ext_updates_off = false;

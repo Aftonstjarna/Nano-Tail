@@ -479,7 +479,7 @@ impl Library {
             let (registry, store) = (self.registry.read(cx), self.store.read(cx));
             let wanted = |s: &&&Series| !store.prefs().pauses(s) && retry.as_ref().is_none_or(|r| r.id == s.source && r.left.iter().any(|url| url == s.url()));
             // A caught up series may have ended since
-            let may_end = |s: &Series| s.manga["status"].as_i64() != Some(COMPLETED) && s.stats().caught_up;
+            let may_end = |s: &Series| s.manga["status"].as_i64() != Some(COMPLETED) && store.stats(s).caught_up;
             store.library().iter().filter(wanted).filter_map(|s| Some((registry.source(&s.source)?, s.manga.clone(), s.chapters.clone(), may_end(s)))).collect()
         };
         if retry.is_some() {
@@ -520,16 +520,17 @@ impl Library {
                         let site = if details { &v["siteUrl"] } else { &manga["siteUrl"] };
                         store.follow_rename(&source.id, manga["url"].as_str().unwrap_or_default(), site.as_str(), &chapters, cx);
                         let auto = store.get(&source.id, manga["url"].as_str().unwrap_or_default()).is_some_and(|s| store.prefs().downloads(s));
+                        let skip_hidden = store.prefs().skip_hidden_scanlators;
                         store.update(&source.id, &source.name, &manga, cx, |s| {
                             let known: std::collections::HashSet<String> = s.chapters.iter().filter_map(|c| c["url"].as_str().map(str::to_string)).collect();
                             // Only when the list was known before, or a first check would download everything.
                             let fresh = if auto && s.in_library && !known.is_empty() { chapters.iter().filter(|c| c["url"].as_str().is_some_and(|u| !known.contains(u))).cloned().collect() } else { vec![] };
-                            let before = s.counted().len();
+                            let before = s.counted_by(skip_hidden).len();
                             s.chapters = Arc::new(chapters);
                             if let Some(status) = status {
                                 s.manga["status"] = json!(status);
                             }
-                            let more = if known.is_empty() { 0 } else { s.counted().len().saturating_sub(before) };
+                            let more = if known.is_empty() { 0 } else { s.counted_by(skip_hidden).len().saturating_sub(before) };
                             // Within the scanlator filter, oldest first.
                             let visible = s.visible();
                             (fresh.into_iter().filter(|c: &Value| visible.iter().any(|v| v["url"] == c["url"])).rev().collect::<Vec<Value>>(), more)
@@ -1357,7 +1358,7 @@ impl Render for Library {
             let area = if self.updates_page { crate::store::Area::Updates } else { crate::store::Area::Library };
             (self.series, self.stats) = store.library().into_iter().filter(|s| !store.hides_series(area, s)).cloned().map(|mut s| {
                 // Counted before filtering, which drops chapters only a hidden scanlator has
-                let stats = s.stats();
+                let stats = store.stats(&s);
                 // Chapters after the scanlator filter. Not saved.
                 s.chapters = Arc::new(s.visible());
                 s.hidden_scanlators.clear();
