@@ -185,7 +185,7 @@ impl Catalog {
             let Ok(tasks) = this.update(cx, |this, cx| {
                 this.repo_error = None;
                 let names = paths.iter().map(|p| p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()));
-                let tasks = paths.iter().cloned().map(|p| this.registry.update(cx, |r, cx| r.inspect(p, cx)));
+                let tasks = paths.iter().map(|p| this.registry.update(cx, |r, cx| r.inspect(p.clone(), cx)));
                 names.zip(tasks).collect::<Vec<_>>()
             }) else { return };
             let (names, tasks): (Vec<_>, Vec<_>) = tasks.into_iter().unzip();

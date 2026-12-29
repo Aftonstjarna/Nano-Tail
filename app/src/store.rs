@@ -262,7 +262,8 @@ impl Series {
         let reading = self.progress.as_ref().map(|p| p.chapter_url.as_str());
 
         // Each group's rank for a number, where the lowest wins
-        let mut ranks: std::collections::HashMap<(i64, &str), (bool, bool, bool, usize)> = Default::default();
+        type Rank = (bool, bool, bool, usize);
+        let mut ranks: std::collections::HashMap<(i64, &str), Rank> = Default::default();
         for (i, c) in self.chapters.iter().enumerate() {
             let Some(n) = numbers[i] else { continue };
             if skip_hidden && !shown(c) {
@@ -273,7 +274,7 @@ impl Series {
             rank.0 |= !flags[i];
             rank.2 &= c["url"].as_str() != reading;
         }
-        let mut best: std::collections::HashMap<i64, (&str, (bool, bool, bool, usize))> = Default::default();
+        let mut best: std::collections::HashMap<i64, (&str, Rank)> = Default::default();
         for ((n, group), rank) in ranks {
             let top = best.entry(n).or_insert((group, rank));
             if rank < top.1 {

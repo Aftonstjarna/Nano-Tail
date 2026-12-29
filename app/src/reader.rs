@@ -718,7 +718,7 @@ impl Reader {
                 let _ = this.update(cx, |this, cx| this.flash("Couldn't save the thumbnail".into(), cx));
             }
             // The store outlives the reader, so this runs even after it closes
-            let _ = store.update(cx, |store, cx| {
+            store.update(cx, |store, cx| {
                 let still = store
                     .get(&source, manga["url"].as_str().unwrap_or_default())
                     .is_some_and(|s| s.page_bookmark(&chapter_url, page).is_some());

@@ -752,11 +752,12 @@ impl Render for Settings {
             div().child(badge_chip("badge-off", "Off", false)).child(badge_chip("badge-on", "On", true)),
         );
         let nsfw = self.store.read(cx).prefs().nsfw;
-        let toggle = |id: &'static str, title: &'static str, note: &'static str, on: bool, locked: bool, nested: bool, flip: fn(&mut crate::store::Nsfw), store: Entity<Store>| {
+        type Flip = fn(&mut crate::store::Nsfw);
+        let toggle = |id: &'static str, title: &'static str, note: &'static str, on: bool, locked: bool, nested: bool, flip: Flip, store: Entity<Store>| {
             let row = checkbox(id, title, note, on, locked, nested);
             if locked { row } else { row.on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| flip(&mut p.nsfw)))) }
         };
-        let parts: [(&'static str, &'static str, &'static str, crate::store::Area, fn(&mut crate::store::Nsfw)); 7] = [
+        let parts: [(&'static str, &'static str, &'static str, crate::store::Area, Flip); 7] = [
             ("nsfw-library", "Library", "", crate::store::Area::Library, |n| n.library = !n.library),
             ("nsfw-updates", "Updates", "", crate::store::Area::Updates, |n| n.updates = !n.updates),
             ("nsfw-history", "History", "and Continue reading", crate::store::Area::History, |n| n.history = !n.history),

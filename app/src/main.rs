@@ -698,7 +698,7 @@ impl Root {
         let store_bg = store.clone();
         cx.spawn(async move |_, cx| {
             cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
-            let _ = cx.update(|cx| {
+            cx.update(|cx| {
                 let (off, last, repos) = {
                     let s = store_bg.read(cx);
                     let p = s.prefs();
