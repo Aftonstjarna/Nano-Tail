@@ -3,8 +3,9 @@
 use crate::input::{InputEvent, TextInput};
 use crate::{BODY, FAINT, HOVER, LINE, MUTED, Root, SURFACE, TEXT, Tab, browse, rgb, sync, u};
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
+    Animation, AnimationExt, AnyElement, App, AppContext, Context, Entity, InteractiveElement,
+    IntoElement, ParentElement, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    prelude::FluentBuilder,
 };
 
 #[derive(Clone)]
@@ -40,9 +41,13 @@ impl Root {
             i
         });
         input.update(cx, |i, cx| i.focus(window, cx));
-        let sub = cx.subscribe_in(&input, window, |this, _, _: &InputEvent, window, cx| this.pick(None, window, cx));
+        let sub = cx.subscribe_in(&input, window, |this, _, _: &InputEvent, window, cx| {
+            this.pick(None, window, cx)
+        });
         let obs = cx.observe(&input, |this, input, cx| {
-            let Some(p) = this.palette.as_mut() else { return };
+            let Some(p) = this.palette.as_mut() else {
+                return;
+            };
             let query = input.read(cx).text.clone();
             if query != p.last_query {
                 p.last_query = query;
@@ -50,7 +55,13 @@ impl Root {
                 cx.notify();
             }
         });
-        self.palette = Some(Palette { scroll: Default::default(), input, last_query: String::new(), selected: 0, _subs: vec![sub, obs] });
+        self.palette = Some(Palette {
+            scroll: Default::default(),
+            input,
+            last_query: String::new(),
+            selected: 0,
+            _subs: vec![sub, obs],
+        });
         cx.notify();
     }
 
@@ -61,7 +72,9 @@ impl Root {
     }
 
     fn entries(&self, cx: &App) -> Vec<Entry> {
-        let Some(p) = &self.palette else { return vec![] };
+        let Some(p) = &self.palette else {
+            return vec![];
+        };
         let query = p.input.read(cx).text.trim().to_string();
         let q = query.to_lowercase();
         let hit = |s: &str| q.is_empty() || s.to_lowercase().contains(&q);
@@ -81,12 +94,19 @@ impl Root {
                 go: Go::Series(s.source.clone(), s.url().into()),
             })
             .collect();
-        out.extend(self.registry.read(cx).browsable(store).into_iter().filter(|s| hit(&format!("Browse {}", s.name))).map(|s| Entry {
-            group: "BROWSE",
-            label: format!("Browse {}", s.name),
-            hint: s.lang.clone(),
-            go: Go::Source(s.id.clone()),
-        }));
+        out.extend(
+            self.registry
+                .read(cx)
+                .browsable(store)
+                .into_iter()
+                .filter(|s| hit(&format!("Browse {}", s.name)))
+                .map(|s| Entry {
+                    group: "BROWSE",
+                    label: format!("Browse {}", s.name),
+                    hint: s.lang.clone(),
+                    go: Go::Source(s.id.clone()),
+                }),
+        );
         let pages = [
             ("Library", Go::Tab(Tab::Library), ""),
             ("Updates", Go::Tab(Tab::Updates), ""),
@@ -94,15 +114,48 @@ impl Root {
             ("History", Go::Tab(Tab::History), ""),
             ("Downloads", Go::Tab(Tab::Downloads), ""),
             ("Extensions", Go::Tab(Tab::Extensions), ""),
-            ("Settings", Go::Tab(Tab::Settings), if cfg!(target_os = "macos") { "⌘," } else { "" }),
+            (
+                "Settings",
+                Go::Tab(Tab::Settings),
+                if cfg!(target_os = "macos") {
+                    "⌘,"
+                } else {
+                    ""
+                },
+            ),
             ("Sync now", Go::Sync, "SyncYomi"),
         ];
-        out.extend(pages.into_iter().filter(|(l, _, _)| hit(l)).map(|(l, go, hint)| Entry { group: "GO TO", label: l.into(), hint: hint.into(), go }));
+        out.extend(
+            pages
+                .into_iter()
+                .filter(|(l, _, _)| hit(l))
+                .map(|(l, go, hint)| Entry {
+                    group: "GO TO",
+                    label: l.into(),
+                    hint: hint.into(),
+                    go,
+                }),
+        );
         if !query.is_empty() {
-            let name = self.browse.read(cx).source_id().and_then(|id| self.registry.read(cx).source(id)).map(|s| s.name);
-            out.push(Entry { group: "SEARCH", label: format!("Search every source for “{query}”"), hint: "⏎".into(), go: Go::SearchAll(query.clone()) });
+            let name = self
+                .browse
+                .read(cx)
+                .source_id()
+                .and_then(|id| self.registry.read(cx).source(id))
+                .map(|s| s.name);
+            out.push(Entry {
+                group: "SEARCH",
+                label: format!("Search every source for “{query}”"),
+                hint: "⏎".into(),
+                go: Go::SearchAll(query.clone()),
+            });
             if let Some(name) = name {
-                out.push(Entry { group: "SEARCH", label: format!("Search {name} for “{query}”"), hint: String::new(), go: Go::Search(query) });
+                out.push(Entry {
+                    group: "SEARCH",
+                    label: format!("Search {name} for “{query}”"),
+                    hint: String::new(),
+                    go: Go::Search(query),
+                });
             }
         }
         out
@@ -110,15 +163,31 @@ impl Root {
 
     fn pick(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let entries = self.entries(cx);
-        let i = index.unwrap_or_else(|| self.palette.as_ref().map_or(0, |p| p.selected)).min(entries.len().saturating_sub(1));
-        let Some(go) = entries.get(i).map(|e| e.go.clone()) else { return };
+        let i = index
+            .unwrap_or_else(|| self.palette.as_ref().map_or(0, |p| p.selected))
+            .min(entries.len().saturating_sub(1));
+        let Some(go) = entries.get(i).map(|e| e.go.clone()) else {
+            return;
+        };
         self.close_palette(window, cx);
         match go {
             Go::Series(source, url) => {
-                let Some(s) = self.store.read(cx).get(&source, &url).cloned() else { return };
+                let Some(s) = self.store.read(cx).get(&source, &url).cloned() else {
+                    return;
+                };
                 self.show(Tab::Library, window, cx);
-                let source = self.registry.read(cx).source_or_saved(&s.source, &s.source_name);
-                self.open_manga(&browse::OpenManga { source, manga: s.manga }, window, cx);
+                let source = self
+                    .registry
+                    .read(cx)
+                    .source_or_saved(&s.source, &s.source_name);
+                self.open_manga(
+                    &browse::OpenManga {
+                        source,
+                        manga: s.manga,
+                    },
+                    window,
+                    cx,
+                );
             }
             Go::Source(id) => {
                 self.show(Tab::Browse, window, cx);
@@ -150,7 +219,17 @@ impl Root {
         for (i, e) in entries.into_iter().enumerate() {
             if e.group != last {
                 last = e.group;
-                rows.push(div().px(u(10.)).pt(u(10.)).pb(u(4.)).font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(FAINT)).child(e.group).into_any_element());
+                rows.push(
+                    div()
+                        .px(u(10.))
+                        .pt(u(10.))
+                        .pb(u(4.))
+                        .font_family(crate::fonts::mono())
+                        .text_size(u(10.5))
+                        .text_color(rgb(FAINT))
+                        .child(e.group)
+                        .into_any_element(),
+                );
             }
             let on = i == selected;
             rows.push(
@@ -167,8 +246,17 @@ impl Root {
                     .hover(|d| d.bg(rgb(HOVER)))
                     .cursor_pointer()
                     .child(div().flex_1().min_w_0().truncate().child(e.label))
-                    .child(div().flex_none().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child(e.hint))
-                    .on_click(cx.listener(move |this, _, window, cx| this.pick(Some(i), window, cx)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family(crate::fonts::mono())
+                            .text_size(u(11.))
+                            .text_color(rgb(FAINT))
+                            .child(e.hint),
+                    )
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.pick(Some(i), window, cx)),
+                    )
                     .into_any_element(),
             );
         }
@@ -184,20 +272,24 @@ impl Root {
                 .pt(u(110.))
                 .occlude()
                 .on_click(cx.listener(|this, _, window, cx| this.close_palette(window, cx)))
-                .capture_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, window, cx| {
-                    let Some(p) = this.palette.as_mut() else { return };
-                    if p.input.read(cx).is_composing() {
-                        return;
-                    }
-                    match ev.keystroke.key.as_str() {
-                        "escape" => this.close_palette(window, cx),
-                        "down" => p.selected = selected + 1,
-                        "up" => p.selected = selected.saturating_sub(1),
-                        _ => return,
-                    }
-                    cx.stop_propagation();
-                    cx.notify();
-                }))
+                .capture_key_down(
+                    cx.listener(move |this, ev: &gpui::KeyDownEvent, window, cx| {
+                        let Some(p) = this.palette.as_mut() else {
+                            return;
+                        };
+                        if p.input.read(cx).is_composing() {
+                            return;
+                        }
+                        match ev.keystroke.key.as_str() {
+                            "escape" => this.close_palette(window, cx),
+                            "down" => p.selected = selected + 1,
+                            "up" => p.selected = selected.saturating_sub(1),
+                            _ => return,
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
                 .child(
                     div()
                         .id("palette-box")
@@ -213,7 +305,13 @@ impl Root {
                         .shadow_lg()
                         .overflow_hidden()
                         .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(div().p(u(10.)).border_b_1().border_color(rgb(LINE)).child(p.input.clone()))
+                        .child(
+                            div()
+                                .p(u(10.))
+                                .border_b_1()
+                                .border_color(rgb(LINE))
+                                .child(p.input.clone()),
+                        )
                         .child(
                             div()
                                 .id("palette-list")
@@ -222,15 +320,27 @@ impl Root {
                                 .min_h_0()
                                 .overflow_y_scroll()
                                 .p(u(6.))
-                                .when(empty, |d| d.child(div().p(u(24.)).flex().justify_center().text_color(rgb(MUTED)).child("Nothing matches.")))
+                                .when(empty, |d| {
+                                    d.child(
+                                        div()
+                                            .p(u(24.))
+                                            .flex()
+                                            .justify_center()
+                                            .text_color(rgb(MUTED))
+                                            .child("Nothing matches."),
+                                    )
+                                })
                                 .children(rows),
                         )
                         .child(crate::scrollbar(p.scroll.clone())),
                 )
                 // Fades in and rises a little. The state is dropped while closed, so it plays on every open.
-                .with_animation("palette-in", Animation::new(std::time::Duration::from_millis(160)).with_easing(gpui::ease_out_quint()), |d, t| {
-                    d.opacity(t).pt(u(110. + 12. * (1. - t)))
-                }),
+                .with_animation(
+                    "palette-in",
+                    Animation::new(std::time::Duration::from_millis(160))
+                        .with_easing(gpui::ease_out_quint()),
+                    |d, t| d.opacity(t).pt(u(110. + 12. * (1. - t))),
+                ),
         )
     }
 }

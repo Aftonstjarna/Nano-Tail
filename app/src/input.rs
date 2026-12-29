@@ -1,13 +1,15 @@
 //! A one-line text field, since GPUI doesn't come with one.
 
+use crate::theme::rgb;
 use crate::u;
 use crate::{ACCENT, FAINT, LINE, TEXT};
-use crate::theme::rgb;
 use gpui::{
-    App, Bounds, ClickEvent, Context, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
-    GlobalElementId, Hsla, InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels, Point, Render, ShapedLine, SharedString, StatefulInteractiveElement,
-    Style, Styled, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, point, px, relative, size,
+    App, Bounds, ClickEvent, Context, Element, ElementId, ElementInputHandler, Entity,
+    EntityInputHandler, EventEmitter, FocusHandle, GlobalElementId, Hsla, InspectorElementId,
+    InteractiveElement, IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels, Point, Render, ShapedLine,
+    SharedString, StatefulInteractiveElement, Style, Styled, TextAlign, TextRun, UTF16Selection,
+    UnderlineStyle, Window, canvas, div, fill, point, px, relative, size,
 };
 use std::ops::Range;
 use std::time::Duration;
@@ -62,13 +64,21 @@ fn range_from_utf16(text: &str, range_utf16: &Range<usize>) -> Range<usize> {
 }
 
 fn sanitize_single_line(s: &str) -> String {
-    s.split(['\r', '\n']).next().unwrap_or("").chars().filter(|c| !c.is_control()).collect()
+    s.split(['\r', '\n'])
+        .next()
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect()
 }
 
 fn valid_range(text: &str, range: &Option<Range<usize>>) -> Option<Range<usize>> {
-    range
-        .clone()
-        .filter(|r| r.start <= r.end && r.end <= text.len() && text.is_char_boundary(r.start) && text.is_char_boundary(r.end))
+    range.clone().filter(|r| {
+        r.start <= r.end
+            && r.end <= text.len()
+            && text.is_char_boundary(r.start)
+            && text.is_char_boundary(r.end)
+    })
 }
 
 fn normalize_numeric_char(c: char) -> char {
@@ -91,7 +101,10 @@ struct InputBuf<'a> {
 impl InputBuf<'_> {
     fn byte_at(&self, back: usize) -> usize {
         let n = self.text.chars().count();
-        self.text.char_indices().nth(n - back.min(n)).map_or(self.text.len(), |(i, _)| i)
+        self.text
+            .char_indices()
+            .nth(n - back.min(n))
+            .map_or(self.text.len(), |(i, _)| i)
     }
 
     fn caret(&self) -> usize {
@@ -139,7 +152,8 @@ impl InputBuf<'_> {
 
     fn filter_numeric(&self, s: &str, replace_range: &Range<usize>) -> String {
         if self.decimal {
-            let mut has_dot = self.text[..replace_range.start].contains('.') || self.text[replace_range.end..].contains('.');
+            let mut has_dot = self.text[..replace_range.start].contains('.')
+                || self.text[replace_range.end..].contains('.');
             s.chars()
                 .map(|c| match normalize_numeric_char(c) {
                     ',' | '，' | '．' | '。' => '.',
@@ -157,13 +171,20 @@ impl InputBuf<'_> {
                 })
                 .collect()
         } else if self.numeric {
-            s.chars().map(normalize_numeric_char).filter(char::is_ascii_digit).collect()
+            s.chars()
+                .map(normalize_numeric_char)
+                .filter(char::is_ascii_digit)
+                .collect()
         } else {
             s.to_string()
         }
     }
 
-    fn text_for_range(&self, range_utf16: Range<usize>, adjusted_range: &mut Option<Range<usize>>) -> Option<String> {
+    fn text_for_range(
+        &self,
+        range_utf16: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+    ) -> Option<String> {
         if self.secret {
             return None;
         }
@@ -186,7 +207,8 @@ impl InputBuf<'_> {
 
     #[cfg(test)]
     fn marked_text_range(&self) -> Option<Range<usize>> {
-        self.valid_marked_range().map(|r| range_to_utf16(self.text, &r))
+        self.valid_marked_range()
+            .map(|r| range_to_utf16(self.text, &r))
     }
 
     fn unmark_text(&mut self) -> bool {
@@ -216,8 +238,17 @@ impl InputBuf<'_> {
             .map(|r| range_from_utf16(self.text, r))
             .or_else(|| had_marked.clone())
             .unwrap_or_else(|| self.selected_range());
-        let inserted = if self.numeric || self.decimal { self.filter_numeric(&clean, &range) } else { clean };
-        if (self.numeric || self.decimal) && !text.is_empty() && inserted.is_empty() && had_marked.is_none() && range_utf16.is_none() {
+        let inserted = if self.numeric || self.decimal {
+            self.filter_numeric(&clean, &range)
+        } else {
+            clean
+        };
+        if (self.numeric || self.decimal)
+            && !text.is_empty()
+            && inserted.is_empty()
+            && had_marked.is_none()
+            && range_utf16.is_none()
+        {
             return false;
         }
         self.text.replace_range(range.clone(), &inserted);
@@ -255,7 +286,10 @@ impl InputBuf<'_> {
             let rel_start = rel.start.min(inserted_len_utf16);
             let rel_end = rel.end.min(inserted_len_utf16);
             let (a, b) = (rel_start.min(rel_end), rel_start.max(rel_end));
-            range_from_utf16(self.text, &(insertion_start_utf16 + a..insertion_start_utf16 + b))
+            range_from_utf16(
+                self.text,
+                &(insertion_start_utf16 + a..insertion_start_utf16 + b),
+            )
         } else {
             let end = range.start + clean.len();
             end..end
@@ -318,7 +352,11 @@ impl TextInput {
 
     /// Holds what is typed into a list that has no field of its own, while `focus` has the keyboard
     pub fn unseen(focus: FocusHandle, cx: &mut Context<Self>) -> Self {
-        TextInput { focus, unseen: true, ..Self::new("", cx) }
+        TextInput {
+            focus,
+            unseen: true,
+            ..Self::new("", cx)
+        }
     }
 
     /// The text with what's still being composed underlined, for a list that draws it itself
@@ -383,7 +421,9 @@ impl TextInput {
         let stamp = self.blink_gen;
         self.blink_task = Some(cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_millis(500)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
                 let keep = this
                     .update(cx, |this, cx| {
                         if this.blink_gen != stamp {
@@ -403,7 +443,10 @@ impl TextInput {
 
     fn byte_at(&self, back: usize) -> usize {
         let n = self.text.chars().count();
-        self.text.char_indices().nth(n - back.min(n)).map_or(self.text.len(), |(i, _)| i)
+        self.text
+            .char_indices()
+            .nth(n - back.min(n))
+            .map_or(self.text.len(), |(i, _)| i)
     }
 
     fn caret(&self) -> usize {
@@ -417,7 +460,11 @@ impl TextInput {
 
     /// What's drawn, which is dots for a secret.
     fn shown(&self) -> String {
-        if self.secret { "•".repeat(self.text.chars().count()) } else { self.text.clone() }
+        if self.secret {
+            "•".repeat(self.text.chars().count())
+        } else {
+            self.text.clone()
+        }
     }
 
     fn text_byte_to_shown_byte(&self, byte_offset: usize) -> usize {
@@ -433,7 +480,10 @@ impl TextInput {
         let clamped = clamp_char_boundary(shown, shown_byte);
         if self.secret {
             let chars = shown[..clamped].chars().count();
-            self.text.char_indices().nth(chars).map_or(self.text.len(), |(i, _)| i)
+            self.text
+                .char_indices()
+                .nth(chars)
+                .map_or(self.text.len(), |(i, _)| i)
         } else {
             clamp_char_boundary(&self.text, clamped)
         }
@@ -443,7 +493,8 @@ impl TextInput {
         if self.text.is_empty() {
             return 0;
         }
-        let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref()) else {
+        let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref())
+        else {
             return 0;
         };
         let shown = self.shown();
@@ -453,7 +504,9 @@ impl TextInput {
     }
 
     fn delete_selection(&mut self) -> bool {
-        let Some((a, b)) = self.selection() else { return false };
+        let Some((a, b)) = self.selection() else {
+            return false;
+        };
         self.text.replace_range(a..b, "");
         self.back = self.text[a..].chars().count();
         self.anchor = None;
@@ -575,18 +628,31 @@ impl EntityInputHandler for TextInput {
         Some(self.buf().selected_text_range())
     }
 
-    fn set_selected_text_range(&mut self, range_utf16: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_selected_text_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.buf().set_selected_text_range(range_utf16);
         window.notify_text_selection_changed(&self.focus);
         self.reset_blink(cx);
         cx.notify();
     }
 
-    fn text_length_utf16(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<usize> {
+    fn text_length_utf16(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
         Some(self.text.encode_utf16().count())
     }
 
-    fn marked_text_range(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<Range<usize>> {
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
         valid_range(&self.text, &self.marked_range).map(|r| range_to_utf16(&self.text, &r))
     }
 
@@ -602,7 +668,13 @@ impl EntityInputHandler for TextInput {
         }
     }
 
-    fn replace_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.buf().replace_text_in_range(range, text) {
             self.reset_blink(cx);
             window.notify_text_input_changed(&self.focus);
@@ -618,7 +690,10 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.buf().replace_and_mark_text_in_range(range, new_text, new_selected_range) {
+        if self
+            .buf()
+            .replace_and_mark_text_in_range(range, new_text, new_selected_range)
+        {
             self.reset_blink(cx);
             window.notify_text_input_changed(&self.focus);
             cx.notify();
@@ -633,22 +708,26 @@ impl EntityInputHandler for TextInput {
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         if self.text.is_empty() {
-            return Some(Bounds::new(element_bounds.origin, size(px(0.), element_bounds.size.height)));
+            return Some(Bounds::new(
+                element_bounds.origin,
+                size(px(0.), element_bounds.size.height),
+            ));
         }
         let range_utf8 = range_from_utf16(&self.text, &range_utf16);
         let shown_start = self.text_byte_to_shown_byte(range_utf8.start);
         let shown_end = self.text_byte_to_shown_byte(range_utf8.end);
         let shown = self.shown();
-        let (x0, x1) = if let Some(line) = self.last_layout.as_ref().filter(|l| l.text.as_ref() == shown.as_str()) {
+        let (x0, x1) = if let Some(line) = self
+            .last_layout
+            .as_ref()
+            .filter(|l| l.text.as_ref() == shown.as_str())
+        {
             (line.x_for_index(shown_start), line.x_for_index(shown_end))
         } else {
-            let (font, font_size) = self
-                .last_font
-                .clone()
-                .unwrap_or_else(|| {
-                    let style = window.text_style();
-                    (style.font(), style.font_size.to_pixels(window.rem_size()))
-                });
+            let (font, font_size) = self.last_font.clone().unwrap_or_else(|| {
+                let style = window.text_style();
+                (style.font(), style.font_size.to_pixels(window.rem_size()))
+            });
             let run = TextRun {
                 len: shown.len(),
                 font,
@@ -657,7 +736,10 @@ impl EntityInputHandler for TextInput {
                 underline: None,
                 strikethrough: None,
             };
-            let line = window.text_system().shape_line(SharedString::from(shown), font_size, &[run], None);
+            let line =
+                window
+                    .text_system()
+                    .shape_line(SharedString::from(shown), font_size, &[run], None);
             (line.x_for_index(shown_start), line.x_for_index(shown_end))
         };
         Some(Bounds::from_corners(
@@ -673,10 +755,17 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<Bounds<Pixels>> {
-        self.bounds_for_range(range_utf16, element_bounds, window, cx).into_iter().collect()
+        self.bounds_for_range(range_utf16, element_bounds, window, cx)
+            .into_iter()
+            .collect()
     }
 
-    fn character_index_for_point(&mut self, point: Point<Pixels>, _window: &mut Window, _cx: &mut Context<Self>) -> Option<usize> {
+    fn character_index_for_point(
+        &mut self,
+        point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
         let line_point = self.last_bounds?.localize(&point)?;
         if self.text.is_empty() {
             return Some(0);
@@ -783,7 +872,10 @@ impl Element for TextFieldElement {
                     let me = input.text_byte_to_shown_byte(m.end);
                     if ms < me {
                         vec![
-                            TextRun { len: ms, ..base.clone() },
+                            TextRun {
+                                len: ms,
+                                ..base.clone()
+                            },
                             TextRun {
                                 len: me - ms,
                                 underline: Some(UnderlineStyle {
@@ -793,7 +885,10 @@ impl Element for TextFieldElement {
                                 }),
                                 ..base.clone()
                             },
-                            TextRun { len: display_text.len() - me, ..base },
+                            TextRun {
+                                len: display_text.len() - me,
+                                ..base
+                            },
                         ]
                         .into_iter()
                         .filter(|r| r.len > 0)
@@ -807,7 +902,11 @@ impl Element for TextFieldElement {
             } else {
                 vec![base]
             };
-            Some(window.text_system().shape_line(display_text, font_size, &runs, None))
+            Some(
+                window
+                    .text_system()
+                    .shape_line(display_text, font_size, &runs, None),
+            )
         };
 
         let caret_h = u(18.).min(bounds.size.height);
@@ -815,7 +914,10 @@ impl Element for TextFieldElement {
         let highlight: Hsla = rgb(ACCENT).into();
         let (selection, cursor) = if empty {
             let caret = (focused && input.blink_on).then(|| {
-                fill(Bounds::new(point(bounds.left(), caret_top), size(u(2.), caret_h)), highlight)
+                fill(
+                    Bounds::new(point(bounds.left(), caret_top), size(u(2.), caret_h)),
+                    highlight,
+                )
             });
             (None, caret)
         } else if let Some((a, b)) = input.selection() {
@@ -833,15 +935,25 @@ impl Element for TextFieldElement {
             (quad, None)
         } else {
             let caret = (focused && input.blink_on).then(|| {
-                let x = line
-                    .as_ref()
-                    .map_or(px(0.), |l| l.x_for_index(input.text_byte_to_shown_byte(input.caret())));
-                fill(Bounds::new(point(bounds.left() + x, caret_top), size(u(2.), caret_h)), highlight)
+                let x = line.as_ref().map_or(px(0.), |l| {
+                    l.x_for_index(input.text_byte_to_shown_byte(input.caret()))
+                });
+                fill(
+                    Bounds::new(point(bounds.left() + x, caret_top), size(u(2.), caret_h)),
+                    highlight,
+                )
             });
             (None, caret)
         };
 
-        TextPrepaint { line, empty, font, font_size, cursor, selection }
+        TextPrepaint {
+            line,
+            empty,
+            font,
+            font_size,
+            cursor,
+            selection,
+        }
     }
 
     fn paint(
@@ -855,12 +967,23 @@ impl Element for TextFieldElement {
         cx: &mut App,
     ) {
         let focus = self.input.read(cx).focus.clone();
-        window.handle_input(&focus, ElementInputHandler::new(bounds, self.input.clone()), cx);
+        window.handle_input(
+            &focus,
+            ElementInputHandler::new(bounds, self.input.clone()),
+            cx,
+        );
         if let Some(selection) = prepaint.selection.take() {
             window.paint_quad(selection);
         }
         let layout = if let Some(line) = prepaint.line.take() {
-            let _ = line.paint(bounds.origin, window.line_height(), TextAlign::Left, None, window, cx);
+            let _ = line.paint(
+                bounds.origin,
+                window.line_height(),
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
             (!prepaint.empty).then_some(line)
         } else {
             None
@@ -897,17 +1020,20 @@ impl Render for TextInput {
             .id("input")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                this.focus(window, cx);
-                if this.buf().unmark_text() {
-                    window.notify_text_input_changed(&this.focus);
-                }
-                this.back = this.back_at(ev.position.x);
-                (this.anchor, this.dragging) = (Some(this.back), true);
-                window.notify_text_selection_changed(&this.focus);
-                this.reset_blink(cx);
-                cx.notify();
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    this.focus(window, cx);
+                    if this.buf().unmark_text() {
+                        window.notify_text_input_changed(&this.focus);
+                    }
+                    this.back = this.back_at(ev.position.x);
+                    (this.anchor, this.dragging) = (Some(this.back), true);
+                    window.notify_text_selection_changed(&this.focus);
+                    this.reset_blink(cx);
+                    cx.notify();
+                }),
+            )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 if this.dragging && ev.pressed_button == Some(MouseButton::Left) {
                     this.back = this.back_at(ev.position.x);
@@ -915,26 +1041,36 @@ impl Render for TextInput {
                     cx.notify();
                 }
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                this.dragging = false;
-                if this.anchor == Some(this.back) {
-                    this.anchor = None;
-                }
-                cx.notify();
-            }))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                this.dragging = false;
-                if this.anchor == Some(this.back) {
-                    this.anchor = None;
-                }
-                cx.notify();
-            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.dragging = false;
+                    if this.anchor == Some(this.back) {
+                        this.anchor = None;
+                    }
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.dragging = false;
+                    if this.anchor == Some(this.back) {
+                        this.anchor = None;
+                    }
+                    cx.notify();
+                }),
+            )
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.focus(window, cx)))
             .h(u(if self.compact { 30. } else { 40. }))
             .px(u(if self.compact { 12. } else { 16. }))
             .rounded(u(if self.compact { 15. } else { 20. }))
             .border_1()
-            .border_color(rgb(if focused { crate::theme::FIELD_FOCUS } else { LINE }))
+            .border_color(rgb(if focused {
+                crate::theme::FIELD_FOCUS
+            } else {
+                LINE
+            }))
             .bg(rgb(crate::theme::FIELD))
             .flex()
             .items_center()
@@ -1018,13 +1154,19 @@ mod tests {
     #[test]
     fn marked_text_lifecycle_and_relative_selection() {
         let mut st = TestState::new("A🙂Z");
-        assert!(st.buf().replace_and_mark_text_in_range(Some(1..3), "é🙂", Some(1..3)));
+        assert!(
+            st.buf()
+                .replace_and_mark_text_in_range(Some(1..3), "é🙂", Some(1..3))
+        );
         assert_eq!(st.text, "Aé🙂Z");
         assert_eq!(st.marked_range, Some(1..7));
         assert_eq!(st.buf().selected_text_range().range, 2..4);
         assert_eq!(st.buf().marked_text_range(), Some(1..4));
 
-        assert!(st.buf().replace_and_mark_text_in_range(None, "漢", Some(1..1)));
+        assert!(
+            st.buf()
+                .replace_and_mark_text_in_range(None, "漢", Some(1..1))
+        );
         assert_eq!(st.text, "A漢Z");
         assert_eq!(st.marked_range, Some(1..4));
         assert_eq!(st.buf().selected_text_range().range, 2..2);
@@ -1034,13 +1176,22 @@ mod tests {
         assert_eq!(st.marked_range, None);
         assert_eq!(st.buf().selected_text_range().range, 3..3);
 
-        assert!(st.buf().replace_and_mark_text_in_range(None, "か", Some(1..1)));
+        assert!(
+            st.buf()
+                .replace_and_mark_text_in_range(None, "か", Some(1..1))
+        );
         assert_eq!(st.text, "A漢字かZ");
-        assert!(st.buf().replace_and_mark_text_in_range(None, "", Some(0..0)));
+        assert!(
+            st.buf()
+                .replace_and_mark_text_in_range(None, "", Some(0..0))
+        );
         assert_eq!(st.text, "A漢字Z");
         assert_eq!(st.marked_range, None);
 
-        assert!(st.buf().replace_and_mark_text_in_range(None, "き", Some(1..1)));
+        assert!(
+            st.buf()
+                .replace_and_mark_text_in_range(None, "き", Some(1..1))
+        );
         assert!(st.buf().replace_text_in_range(None, ""));
         assert_eq!(st.text, "A漢字Z");
         assert_eq!(st.marked_range, None);
@@ -1071,7 +1222,10 @@ mod tests {
     fn numeric_and_decimal_ime_fullwidth_and_preedit() {
         let mut st = TestState::new("");
         st.decimal = true;
-        assert!(st.buf().replace_and_mark_text_in_range(None, "１２．５", None));
+        assert!(
+            st.buf()
+                .replace_and_mark_text_in_range(None, "１２．５", None)
+        );
         assert_eq!(st.text, "１２．５");
         assert!(st.buf().marked_text_range().is_some());
 
@@ -1110,7 +1264,8 @@ mod tests {
     #[test]
     fn external_text_mutation_does_not_panic() {
         let mut st = TestState::new("あいうえお");
-        st.buf().replace_and_mark_text_in_range(Some(0..5), "かきく", None);
+        st.buf()
+            .replace_and_mark_text_in_range(Some(0..5), "かきく", None);
         st.text = "x".to_string();
         assert_eq!(st.buf().marked_text_range(), None);
         assert!(st.buf().replace_text_in_range(None, "y"));

@@ -26,7 +26,12 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
     // 0 is a file made before layouts were numbered, which is layout 1.
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version != 0 && version != VERSION {
-        let tables: Vec<String> = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        let tables: Vec<String> = conn
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
         for t in tables {
             conn.execute_batch(&format!("DROP TABLE \"{t}\""))?;
         }
@@ -66,21 +71,36 @@ mod tests {
 
     #[test]
     fn a_cache_from_another_layout_is_made_again_instead_of_failing_quietly() {
-        let path = std::env::temp_dir().join(format!("nano-cache-layout-{}.db", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("nano-cache-layout-{}.db", std::process::id()));
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
         }
         {
             let old = Connection::open(&path).unwrap();
-            old.execute_batch("CREATE TABLE pages (id INTEGER PRIMARY KEY); INSERT INTO pages VALUES (1)").unwrap();
+            old.execute_batch(
+                "CREATE TABLE pages (id INTEGER PRIMARY KEY); INSERT INTO pages VALUES (1)",
+            )
+            .unwrap();
             old.pragma_update(None, "user_version", 99).unwrap();
         }
         let conn = connect(&path).unwrap();
-        conn.execute("INSERT INTO pages(id, size, used) VALUES(1, 2, 3)", []).unwrap();
-        assert_eq!(conn.query_row("SELECT count(*) FROM pages", [], |r| r.get::<_, i64>(0)).unwrap(), 1, "the old rows went with the old table");
-        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        conn.execute("INSERT INTO pages(id, size, used) VALUES(1, 2, 3)", [])
+            .unwrap();
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM pages", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1,
+            "the old rows went with the old table"
+        );
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(version, VERSION);
         drop(conn);
-        assert!(connect(&path).is_ok(), "a file already at this layout opens as it is");
+        assert!(
+            connect(&path).is_ok(),
+            "a file already at this layout opens as it is"
+        );
     }
 }

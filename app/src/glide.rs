@@ -3,7 +3,10 @@
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
-use gpui::{IntoElement, Modifiers, MouseDownEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, Styled, Window, canvas, point, px};
+use gpui::{
+    IntoElement, Modifiers, MouseDownEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent,
+    Styled, Window, canvas, point, px,
+};
 
 /// Seconds to cover about two thirds of what's left
 const SETTLE: f32 = 0.07;
@@ -32,7 +35,9 @@ impl Glide {
 
     /// The next piece to scroll by, until it settles
     fn step(&mut self, now: Instant) -> Option<Point<Pixels>> {
-        let dt = self.at.replace(now).map_or(1. / 60., |at| now.duration_since(at).as_secs_f32().min(0.05));
+        let dt = self.at.replace(now).map_or(1. / 60., |at| {
+            now.duration_since(at).as_secs_f32().min(0.05)
+        });
         if self.left == Point::default() {
             self.at = None;
             return None;
@@ -87,10 +92,20 @@ pub(crate) fn catcher() -> impl IntoElement {
 
 /// Scrolls by one frame's share
 fn glide(modifiers: Modifiers, window: &mut Window) {
-    let Some(step) = GLIDE.with_borrow_mut(|g| g.step(Instant::now())) else { return };
+    let Some(step) = GLIDE.with_borrow_mut(|g| g.step(Instant::now())) else {
+        return;
+    };
     window.on_next_frame(move |window, cx| {
         let position = window.mouse_position();
-        window.dispatch_event(PlatformInput::Scroll(ScrollEvent { position, delta: ScrollDelta::Pixels(step), modifiers, ..Default::default() }), cx);
+        window.dispatch_event(
+            PlatformInput::Scroll(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(step),
+                modifiers,
+                ..Default::default()
+            }),
+            cx,
+        );
         glide(modifiers, window);
     });
 }
@@ -120,7 +135,10 @@ mod tests {
         g.push(point(0., -60.));
         g.step(start);
         assert!(!g.idle(start + Duration::from_millis(16)), "still gliding");
-        assert!(g.idle(start + Duration::from_millis(150)), "the next notch starts it again");
+        assert!(
+            g.idle(start + Duration::from_millis(150)),
+            "the next notch starts it again"
+        );
     }
 
     #[test]
