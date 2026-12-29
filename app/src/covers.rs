@@ -358,9 +358,10 @@ fn first_page(series: &Path, chapter: &str) -> Option<Vec<u8>> {
     let mut zip = zip::ZipArchive::new(std::fs::File::open(&archive).ok()?).ok()?;
     let name = zip
         .file_names()
-        .filter(|n| is_image(Path::new(n)) && visible(n))
+        .flatten()
+        .filter(|n| is_image(Path::new(&**n)) && visible(n))
         .min_by(|a, b| natural(a, b))?
-        .to_string();
+        .into_owned();
     let mut bytes = Vec::new();
     // Capped so a broken or hostile archive can't fill the memory
     zip.by_name(&name)
