@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 
 use crate::theme::rgb;
 use gpui::{
-    Bounds, Corners, DispatchPhase, HitboxBehavior, Hsla, IntoElement, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, ScrollHandle, Styled, UniformListScrollHandle, canvas, fill, point, px, size,
+    Bounds, Corners, DispatchPhase, HitboxBehavior, Hsla, IntoElement, ListState, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollHandle, Styled,
+    UniformListScrollHandle, canvas, fill, point, px, size,
 };
 
 use crate::{TEXT, theme, u};
@@ -98,7 +99,11 @@ impl Scrolls for (ListState, Pixels) {
     }
     // Holds the list's height still, so rows measured mid-drag don't move the thumb
     fn held(&self, on: bool) {
-        if on { self.0.scrollbar_drag_started() } else { self.0.scrollbar_drag_ended() }
+        if on {
+            self.0.scrollbar_drag_started()
+        } else {
+            self.0.scrollbar_drag_ended()
+        }
     }
 }
 
@@ -120,7 +125,9 @@ fn strength(idle: Duration) -> f32 {
 /// The thumb's length and how far down its track it sits
 fn thumb(track: Pixels, view: Pixels, max: Pixels, at: Pixels, least: Pixels) -> (Pixels, Pixels) {
     // Stays a small pill
-    let len = (track * (view / (view + max))).clamp(least, least * 2.).min(track);
+    let len = (track * (view / (view + max)))
+        .clamp(least, least * 2.)
+        .min(track);
     (len, (track - len) * (at / max).clamp(0., 1.))
 }
 
@@ -160,15 +167,32 @@ fn bar(scroll: impl Scrolls, beside: bool, name: &'static Location<'static>) -> 
             scroll.ready();
             let (view, max) = (scroll.view(), scroll.max());
             (max > px(0.)).then(|| {
-                let (left, wide) = if beside { (view.right(), u(10.)) } else { (view.right() - u(12.), u(12.)) };
+                let (left, wide) = if beside {
+                    (view.right(), u(10.))
+                } else {
+                    (view.right() - u(12.), u(12.))
+                };
                 let strip = Bounds::new(point(left, view.top()), size(wide, view.size.height));
-                (window.insert_hitbox(strip, HitboxBehavior::BlockMouseExceptScroll), view, max, scroll)
+                (
+                    window.insert_hitbox(strip, HitboxBehavior::BlockMouseExceptScroll),
+                    view,
+                    max,
+                    scroll,
+                )
             })
         },
         move |_, shown, window, _| {
-            let Some((hit, view, max, scroll)) = shown else { return };
+            let Some((hit, view, max, scroll)) = shown else {
+                return;
+            };
             // Stops short of a floating panel's round corners
-            let inset = u(if theme::floating() && !beside && view.size.height > u(300.) { theme::ROUND } else { 4. });
+            let inset = u(
+                if theme::floating() && !beside && view.size.height > u(300.) {
+                    theme::ROUND
+                } else {
+                    4.
+                },
+            );
             let track = view.size.height - inset * 2.;
             let (len, down) = thumb(track, view.size.height, max, scroll.at(), u(28.));
             let top = view.top() + inset + down;
@@ -186,28 +210,52 @@ fn bar(scroll: impl Scrolls, beside: bool, name: &'static Location<'static>) -> 
             }
             let middle = view.right() + u(if beside { 5. } else { -5. });
             let line = |top: Pixels, len: Pixels, width: Pixels, colour: Hsla| {
-                let mut line = fill(Bounds::new(point(middle - width / 2., top), size(width, len)), colour);
+                let mut line = fill(
+                    Bounds::new(point(middle - width / 2., top), size(width, len)),
+                    colour,
+                );
                 line.corner_radii = Corners::all(width / 2.);
                 line
             };
             // The track shows only under the pointer
             if hot {
-                window.paint_quad(line(view.top() + inset, track, u(2.), Hsla::from(rgb(TEXT)).opacity(0.1)));
+                window.paint_quad(line(
+                    view.top() + inset,
+                    track,
+                    u(2.),
+                    Hsla::from(rgb(TEXT)).opacity(0.1),
+                ));
             }
             let colour: Hsla = rgb(theme::BAR).into();
-            window.paint_quad(line(top, len, u(4.), colour.opacity(shows * if hot { 1. } else { 0.7 })));
+            window.paint_quad(line(
+                top,
+                len,
+                u(4.),
+                colour.opacity(shows * if hot { 1. } else { 0.7 }),
+            ));
 
             // Keeps the held spot of the thumb under the pointer
             let follow = {
                 let scroll = scroll.clone();
-                move |y: Pixels, grab: Pixels| scroll.go(max * ((y - grab - view.top() - inset) / (track - len).max(px(1.))).clamp(0., 1.))
+                move |y: Pixels, grab: Pixels| {
+                    scroll.go(max
+                        * ((y - grab - view.top() - inset) / (track - len).max(px(1.)))
+                            .clamp(0., 1.))
+                }
             };
             window.on_mouse_event({
                 let (hit, scroll, follow) = (hit.clone(), scroll.clone(), follow.clone());
                 move |e: &MouseDownEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Bubble && e.button == MouseButton::Left && hit.is_hovered(window) {
+                    if phase == DispatchPhase::Bubble
+                        && e.button == MouseButton::Left
+                        && hit.is_hovered(window)
+                    {
                         // A click beside the thumb jumps its middle there
-                        let grab = if e.position.y >= top && e.position.y <= top + len { e.position.y - top } else { len / 2. };
+                        let grab = if e.position.y >= top && e.position.y <= top + len {
+                            e.position.y - top
+                        } else {
+                            len / 2.
+                        };
                         DRAG.set(Some((view, grab)));
                         scroll.held(true);
                         follow(e.position.y, grab);
@@ -240,7 +288,10 @@ fn bar(scroll: impl Scrolls, beside: bool, name: &'static Location<'static>) -> 
                 }
             });
             window.on_mouse_event(move |e: &MouseUpEvent, phase, window, _| {
-                if phase == DispatchPhase::Capture && e.button == MouseButton::Left && DRAG.get().is_some_and(|(v, _)| v == view) {
+                if phase == DispatchPhase::Capture
+                    && e.button == MouseButton::Left
+                    && DRAG.get().is_some_and(|(v, _)| v == view)
+                {
                     DRAG.set(None);
                     scroll.held(false);
                     window.refresh();
@@ -274,6 +325,9 @@ mod tests {
         assert_eq!(len + down, track);
         assert_eq!(len, px(64.), "a long view still gets a small pill");
         // A view shorter than the smallest thumb fills the track and no more
-        assert_eq!(thumb(px(20.), px(28.), max, max, px(32.)), (px(20.), px(0.)));
+        assert_eq!(
+            thumb(px(20.), px(28.), max, max, px(32.)),
+            (px(20.), px(0.))
+        );
     }
 }

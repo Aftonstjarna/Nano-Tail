@@ -1,20 +1,19 @@
 //! Recently read series as covers, with the chapter and page you stopped at.
 
-use crate::u;
 use crate::browse::OpenManga;
 use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover, grid};
 use crate::images::ImageCache;
 use crate::library::Resume;
 use crate::registry::Registry;
-use crate::store::{Series, Store, ago, now_ms};
-use crate::{FAINT, MUTED, heading};
 use crate::scrollbar::line;
+use crate::store::{Series, Store, ago, now_ms};
 use crate::theme::rgb;
+use crate::u;
+use crate::{FAINT, MUTED, heading};
 use gpui::{
-    UniformListScrollHandle,
     AnyElement, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder, uniform_list,
+    MouseButton, MouseDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled,
+    Subscription, UniformListScrollHandle, Window, div, prelude::FluentBuilder, uniform_list,
 };
 use std::ops::Range;
 use std::sync::Arc;
@@ -43,17 +42,38 @@ impl EventEmitter<Resume> for History {}
 impl EventEmitter<OpenManga> for History {}
 
 impl History {
-    pub fn new(store: Entity<Store>, registry: Entity<Registry>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        store: Entity<Store>,
+        registry: Entity<Registry>,
+        cache: Entity<ImageCache>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let sub = cx.observe(&store, |this, _, cx| {
             this.data_gen += 1;
             cx.notify();
         });
-        History { grid: UniformListScrollHandle::new(), place: Default::default(), flow: Default::default(), store, registry, cache, covers: Covers::default(), rows: vec![], cols: 1, card_w: CARD_W, data_gen: 0, built: None, _sub: sub }
+        History {
+            grid: UniformListScrollHandle::new(),
+            place: Default::default(),
+            flow: Default::default(),
+            store,
+            registry,
+            cache,
+            covers: Covers::default(),
+            rows: vec![],
+            cols: 1,
+            card_w: CARD_W,
+            data_gen: 0,
+            built: None,
+            _sub: sub,
+        }
     }
 
     fn card(&mut self, i: usize, now: i64, cx: &mut Context<Self>) -> AnyElement {
         let source = self.registry.read(cx).source(&self.rows[i].source);
-        let url = self.rows[i].manga["thumbnailUrl"].as_str().map(str::to_string);
+        let url = self.rows[i].manga["thumbnailUrl"]
+            .as_str()
+            .map(str::to_string);
         let custom = self.rows[i].custom_cover.clone();
         let image = self.covers.get_custom(
             &self.cache,
@@ -65,15 +85,23 @@ impl History {
             cx,
         );
         let s = &self.rows[i];
-        let Some(p) = s.progress.clone() else { return div().into_any_element() };
+        let Some(p) = s.progress.clone() else {
+            return div().into_any_element();
+        };
         let w = self.card_w;
         div()
             .id(("history", i))
-            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                let s = &this.rows[i];
-                let source = this.registry.read(cx).source_or_saved(&s.source, &s.source_name);
-                crate::menu::show(source, s.manga.clone(), None, ev.position, cx);
-            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    let s = &this.rows[i];
+                    let source = this
+                        .registry
+                        .read(cx)
+                        .source_or_saved(&s.source, &s.source_name);
+                    crate::menu::show(source, s.manga.clone(), None, ev.position, cx);
+                }),
+            )
             .group("history-card")
             .w(u(w))
             .flex()
@@ -111,12 +139,24 @@ impl History {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.place.opened(i);
                         let s = &this.rows[i];
-                        let source = this.registry.read(cx).source_or_saved(&s.source, &s.source_name);
-                        cx.emit(OpenManga { source, manga: s.manga.clone() });
+                        let source = this
+                            .registry
+                            .read(cx)
+                            .source_or_saved(&s.source, &s.source_name);
+                        cx.emit(OpenManga {
+                            source,
+                            manga: s.manga.clone(),
+                        });
                         cx.stop_propagation();
                     })),
             )
-            .child(div().text_size(u(13.)).text_color(rgb(crate::BODY)).truncate().child(p.chapter_name.clone()))
+            .child(
+                div()
+                    .text_size(u(13.))
+                    .text_color(rgb(crate::BODY))
+                    .truncate()
+                    .child(p.chapter_name.clone()),
+            )
             .child(
                 div()
                     .font_family(crate::fonts::mono())
@@ -131,9 +171,19 @@ impl History {
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 let s = &this.rows[i];
-                let (Some(source), Some(index)) = (this.registry.read(cx).source(&s.source), s.reading_index()) else { return };
+                let (Some(source), Some(index)) =
+                    (this.registry.read(cx).source(&s.source), s.reading_index())
+                else {
+                    return;
+                };
                 let page = s.progress.as_ref().map_or(0, |p| p.page);
-                cx.emit(Resume { source, manga: s.manga.clone(), chapters: s.chapters.clone(), index, page });
+                cx.emit(Resume {
+                    source,
+                    manga: s.manga.clone(),
+                    chapters: s.chapters.clone(),
+                    index,
+                    page,
+                });
             }))
             .into_any_element()
     }
@@ -166,8 +216,16 @@ impl Render for History {
         let tall = crate::place::row(card_w, u(16.) + line(13.5) + line(13.) + line(12.));
         self.place.keep(&self.grid, cols, tall, count, window);
         self.card_w = self.flow.begin(cols, card_w, GAP, tall);
-        let leaving = self.flow.before().into_iter().filter(|&i| i < count).collect::<Vec<_>>();
-        let leaving = leaving.into_iter().map(|i| (i, self.card(i, now_ms(), cx))).collect();
+        let leaving = self
+            .flow
+            .before()
+            .into_iter()
+            .filter(|&i| i < count)
+            .collect::<Vec<_>>();
+        let leaving = leaving
+            .into_iter()
+            .map(|i| (i, self.card(i, now_ms(), cx)))
+            .collect();
         let leaving = self.flow.leaving(leaving);
         div()
             .size_full()
@@ -207,23 +265,41 @@ impl Render for History {
                     .child("Nothing read yet.")
             }))
             .child(
-                div().relative().flex_1().min_h_0().mr(-crate::flow::spill()).child(uniform_list(
-                    "history",
-                    count.div_ceil(cols),
-                    cx.processor(move |this, range: Range<usize>, _window, cx| {
-                        let now = now_ms();
-                        range
-                            .map(|row| {
-                                let cards: Vec<AnyElement> =
-                                    (row * cols..((row + 1) * cols).min(this.rows.len())).map(|i| { let card = this.card(i, now, cx); this.flow.card(i, card_w, card).into_any_element() }).collect();
-                                div().h(tall).flex().gap(u(GAP)).px(u(PAD)).py(u(GAP / 2.)).children(cards)
-                            })
-                            .collect::<Vec<_>>()
-                    }),
-                )
-                .track_scroll(&self.grid)
-                .size_full())
-                .children(leaving),
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .mr(-crate::flow::spill())
+                    .child(
+                        uniform_list(
+                            "history",
+                            count.div_ceil(cols),
+                            cx.processor(move |this, range: Range<usize>, _window, cx| {
+                                let now = now_ms();
+                                range
+                                    .map(|row| {
+                                        let cards: Vec<AnyElement> = (row * cols
+                                            ..((row + 1) * cols).min(this.rows.len()))
+                                            .map(|i| {
+                                                let card = this.card(i, now, cx);
+                                                this.flow.card(i, card_w, card).into_any_element()
+                                            })
+                                            .collect();
+                                        div()
+                                            .h(tall)
+                                            .flex()
+                                            .gap(u(GAP))
+                                            .px(u(PAD))
+                                            .py(u(GAP / 2.))
+                                            .children(cards)
+                                    })
+                                    .collect::<Vec<_>>()
+                            }),
+                        )
+                        .track_scroll(&self.grid)
+                        .size_full(),
+                    )
+                    .children(leaving),
             )
             .child(crate::scrollbar(self.grid.clone()))
     }

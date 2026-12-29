@@ -6,8 +6,8 @@ use crate::Source;
 use async_lock::Semaphore;
 use futures::{StreamExt, future::Either, stream::FuturesUnordered};
 use gpui::{App, AppContext, AsyncApp, Context, Entity, Global};
-use serde_json::{Value, json};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -46,7 +46,11 @@ pub fn default_dir() -> Option<PathBuf> {
 
 /// Applies the saved settings. An empty folder means the default one.
 pub fn apply(folder: &str, format: Format) {
-    *DIR.write().unwrap() = if folder.is_empty() { default_dir() } else { Some(crate::portable::resolve(folder)) };
+    *DIR.write().unwrap() = if folder.is_empty() {
+        default_dir()
+    } else {
+        Some(crate::portable::resolve(folder))
+    };
     CBZ.store(format == Format::Cbz, Ordering::Relaxed);
     DISK_GEN.fetch_add(1, Ordering::Relaxed);
 }
@@ -81,7 +85,9 @@ pub fn valid_name(name: &str, max_bytes: usize) -> String {
     }
     let mut out = String::with_capacity(name.len());
     for c in name.chars() {
-        let bad = c <= '\u{1f}' || c == '\u{7f}' || matches!(c, '"' | '*' | '/' | ':' | '<' | '>' | '?' | '\\' | '|');
+        let bad = c <= '\u{1f}'
+            || c == '\u{7f}'
+            || matches!(c, '"' | '*' | '/' | ':' | '<' | '>' | '?' | '\\' | '|');
         let c = if bad { '_' } else { c };
         if out.len() + c.len_utf8() > max_bytes {
             break;
@@ -95,10 +101,21 @@ pub fn valid_name(name: &str, max_bytes: usize) -> String {
 fn source_dir(source: &Source) -> Option<PathBuf> {
     let root = dir()?;
     if !source.lang.is_empty() {
-        return Some(root.join(valid_name(&format!("{} ({})", source.name, source.lang.to_uppercase()), 240)));
+        return Some(root.join(valid_name(
+            &format!("{} ({})", source.name, source.lang.to_uppercase()),
+            240,
+        )));
     }
     let prefix = format!("{} (", valid_name(&source.name, 240));
-    std::fs::read_dir(&root).ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&prefix)))
+    std::fs::read_dir(&root)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(&prefix))
+        })
 }
 
 pub fn series_dir(source: &Source, title: &str) -> Option<PathBuf> {
@@ -107,8 +124,14 @@ pub fn series_dir(source: &Source, title: &str) -> Option<PathBuf> {
 
 /// Mihon's chapter folder name: "scanlator_name", or just the name.
 pub fn chapter_name(chapter: &Value) -> String {
-    let name = chapter["name"].as_str().filter(|n| !n.trim().is_empty()).unwrap_or("Chapter");
-    match chapter["scanlator"].as_str().filter(|s| !s.trim().is_empty()) {
+    let name = chapter["name"]
+        .as_str()
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or("Chapter");
+    match chapter["scanlator"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+    {
         Some(group) => valid_name(&format!("{group}_{name}"), MAX_NAME_BYTES),
         None => valid_name(name, MAX_NAME_BYTES),
     }
@@ -116,7 +139,9 @@ pub fn chapter_name(chapter: &Value) -> String {
 
 /// Finished chapters in a series folder, by name: a folder of pages or a `.cbz` archive.
 fn chapter_names(dir: &Path) -> HashSet<String> {
-    let Ok(entries) = std::fs::read_dir(dir) else { return HashSet::new() };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return HashSet::new();
+    };
     entries
         .flatten()
         .filter_map(|e| {
@@ -131,12 +156,16 @@ fn chapter_names(dir: &Path) -> HashSet<String> {
 }
 
 pub fn is_archive(p: &Path) -> bool {
-    p.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "cbz" | "zip"))
+    p.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "cbz" | "zip"))
 }
 
 /// The finished chapters of a series, by name.
 pub fn downloaded(source: &Source, title: &str) -> HashSet<String> {
-    series_dir(source, title).map(|d| chapter_names(&d)).unwrap_or_default()
+    series_dir(source, title)
+        .map(|d| chapter_names(&d))
+        .unwrap_or_default()
 }
 
 /// A downloaded chapter's page files in reading order, if it's downloaded.
@@ -145,14 +174,22 @@ pub fn local_pages(source: &Source, title: &str, chapter: &Value) -> Option<Vec<
     let name = chapter_name(chapter);
     let dir = series.join(&name);
     if !dir.is_dir() {
-        let archive = ["cbz", "zip"].iter().map(|e| series.join(format!("{name}.{e}"))).find(|p| p.is_file())?;
+        let archive = ["cbz", "zip"]
+            .iter()
+            .map(|e| series.join(format!("{name}.{e}")))
+            .find(|p| p.is_file())?;
         return extract(&archive);
     }
     images_in(&dir)
 }
 
 pub fn images_in(dir: &Path) -> Option<Vec<PathBuf>> {
-    let mut pages: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| is_image(p)).collect();
+    let mut pages: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| is_image(p))
+        .collect();
     pages.sort_by(|a, b| natural(&a.to_string_lossy(), &b.to_string_lossy()));
     (!pages.is_empty()).then_some(pages)
 }
@@ -161,7 +198,9 @@ pub fn images_in(dir: &Path) -> Option<Vec<PathBuf>> {
 pub fn natural(a: &str, b: &str) -> std::cmp::Ordering {
     let key = |s: &str| -> Vec<(u8, usize, Vec<u8>)> {
         let lower = s.to_lowercase();
-        let runs = lower.as_bytes().chunk_by(|a, b| a.is_ascii_digit() && b.is_ascii_digit());
+        let runs = lower
+            .as_bytes()
+            .chunk_by(|a, b| a.is_ascii_digit() && b.is_ascii_digit());
         runs.map(|run| {
             if !run[0].is_ascii_digit() {
                 return (run[0], 0, vec![]);
@@ -175,12 +214,19 @@ pub fn natural(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 pub fn is_image(p: &Path) -> bool {
-    p.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "png" | "webp" | "gif" | "avif" | "jxl" | "heif"))
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        matches!(
+            e.to_ascii_lowercase().as_str(),
+            "jpg" | "jpeg" | "png" | "webp" | "gif" | "avif" | "jxl" | "heif"
+        )
+    })
 }
 
 fn extract_root() -> PathBuf {
     // A portable copy leaves no unpacked pages behind on the computer it visits
-    crate::portable::data().map_or_else(std::env::temp_dir, |d| d.join("tmp")).join("nano-cbz")
+    crate::portable::data()
+        .map_or_else(std::env::temp_dir, |d| d.join("tmp"))
+        .join("nano-cbz")
 }
 
 /// Unpacks an archive's pages to a scratch folder, since pages are read from files. Cleared at launch.
@@ -197,7 +243,8 @@ fn extract(archive: &Path) -> Option<Vec<PathBuf>> {
     let mut entries: Vec<(String, usize)> = (0..zip.len())
         .filter_map(|i| {
             let file = zip.by_index(i).ok()?;
-            (!file.is_dir() && is_image(Path::new(file.name()))).then(|| (file.name().to_string(), i))
+            (!file.is_dir() && is_image(Path::new(file.name())))
+                .then(|| (file.name().to_string(), i))
         })
         .collect();
     entries.sort_by(|a, b| natural(&a.0, &b.0));
@@ -217,10 +264,19 @@ fn extract(archive: &Path) -> Option<Vec<PathBuf>> {
 fn pack(pages: &Path, archive: &Path) -> Result<(), String> {
     let files = images_in(pages).ok_or("no pages to pack")?;
     let mut zip = zip::ZipWriter::new(std::fs::File::create(archive).map_err(|e| e.to_string())?);
-    let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
     for path in files {
-        zip.start_file(path.file_name().and_then(|n| n.to_str()).unwrap_or("page"), options).map_err(|e| e.to_string())?;
-        std::io::copy(&mut std::fs::File::open(&path).map_err(|e| e.to_string())?, &mut zip).map_err(|e| e.to_string())?;
+        zip.start_file(
+            path.file_name().and_then(|n| n.to_str()).unwrap_or("page"),
+            options,
+        )
+        .map_err(|e| e.to_string())?;
+        std::io::copy(
+            &mut std::fs::File::open(&path).map_err(|e| e.to_string())?,
+            &mut zip,
+        )
+        .map_err(|e| e.to_string())?;
     }
     zip.finish().map(drop).map_err(|e| e.to_string())
 }
@@ -250,15 +306,43 @@ pub struct Found {
 /// Every series in the downloads folder that has a finished chapter, by title.
 pub fn scan() -> Vec<Found> {
     let Some(root) = dir() else { return vec![] };
-    let subdirs = |p: &Path| -> Vec<PathBuf> { std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect() };
-    let name = |p: &Path| p.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+    let subdirs = |p: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(p)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect()
+    };
+    let name = |p: &Path| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_string()
+    };
     let mut found: Vec<Found> = subdirs(&root)
         .into_iter()
-        .flat_map(|source| subdirs(&source).into_iter().map(move |series| (source.clone(), series)))
+        .flat_map(|source| {
+            subdirs(&source)
+                .into_iter()
+                .map(move |series| (source.clone(), series))
+        })
         .filter_map(|(source, series)| {
             let names = chapter_names(&series);
-            let saved: Value = std::fs::read(series.join(SIDECAR)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-            (!names.is_empty()).then(|| Found { dir: series.clone(), source_dir: name(&source), title: saved["manga"]["title"].as_str().map_or_else(|| name(&series), str::to_string), names, saved })
+            let saved: Value = std::fs::read(series.join(SIDECAR))
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default();
+            (!names.is_empty()).then(|| Found {
+                dir: series.clone(),
+                source_dir: name(&source),
+                title: saved["manga"]["title"]
+                    .as_str()
+                    .map_or_else(|| name(&series), str::to_string),
+                names,
+                saved,
+            })
         })
         .collect();
     found.sort_by_key(|f| f.title.to_lowercase());
@@ -267,12 +351,20 @@ pub fn scan() -> Vec<Found> {
 
 /// Keeps the series' details and its downloaded chapters next to the files, so they can be browsed without the extension.
 fn remember(job: &Job) {
-    let Some(dir) = series_dir(&job.source, &job.title) else { return };
+    let Some(dir) = series_dir(&job.source, &job.title) else {
+        return;
+    };
     let path = dir.join(SIDECAR);
-    let mut saved: Value = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| json!({}));
+    let mut saved: Value = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_else(|| json!({}));
     saved["manga"] = job.manga.clone();
     let chapters = saved["chapters"].as_array().cloned().unwrap_or_default();
-    let mut chapters: Vec<Value> = chapters.into_iter().filter(|c| c["url"] != job.chapter["url"]).collect();
+    let mut chapters: Vec<Value> = chapters
+        .into_iter()
+        .filter(|c| c["url"] != job.chapter["url"])
+        .collect();
     chapters.push(job.chapter.clone());
     saved["chapters"] = Value::Array(chapters);
     let _ = std::fs::write(path, saved.to_string());
@@ -317,7 +409,11 @@ struct Running {
 /// Chapters of one source overlap as in Mihon.
 fn can_start(running: &[Running], source: &str, limit: usize) -> bool {
     let sources: HashSet<&str> = running.iter().map(|r| r.source.as_str()).collect();
-    if sources.contains(source) { !running.iter().any(|r| r.source == source && r.starting) } else { sources.len() < limit }
+    if sources.contains(source) {
+        !running.iter().any(|r| r.source == source && r.starting)
+    } else {
+        sources.len() < limit
+    }
 }
 
 /// The download queue. Each source has its own page slots.
@@ -340,7 +436,16 @@ impl Global for Shared {}
 
 pub fn init(cx: &mut App) {
     clear_scratch();
-    let entity = cx.new(|_| Downloads { scroll: Default::default(), queue: VecDeque::new(), states: HashMap::new(), completed_gen: 0, last_completed: None, running: vec![], slots: HashMap::new(), cancelled: HashSet::new() });
+    let entity = cx.new(|_| Downloads {
+        scroll: Default::default(),
+        queue: VecDeque::new(),
+        states: HashMap::new(),
+        completed_gen: 0,
+        last_completed: None,
+        running: vec![],
+        slots: HashMap::new(),
+        cancelled: HashSet::new(),
+    });
     cx.set_global(Shared(entity));
 }
 
@@ -350,7 +455,9 @@ pub fn get(cx: &App) -> Entity<Downloads> {
 
 impl Downloads {
     pub fn touches_series(&self, source_id: &str, title: &str) -> bool {
-        self.queue.iter().any(|j| j.source.id == source_id && j.title == title)
+        self.queue
+            .iter()
+            .any(|j| j.source.id == source_id && j.title == title)
     }
     pub fn enqueue(&mut self, jobs: Vec<Job>, cx: &mut Context<Self>) {
         let mut waiting: HashSet<String> = self.queue.iter().map(Job::url).collect();
@@ -399,15 +506,32 @@ impl Downloads {
     /// The first waiting chapter that may start now.
     fn ready(&self) -> Option<(usize, Running)> {
         let limit = SOURCES.load(Ordering::Relaxed) as usize;
-        self.queue.iter().enumerate().skip(self.running.len()).find_map(|(i, job)| {
-            let url = job.url();
-            if !can_start(&self.running, &job.source.id, limit) || self.states.get(&url) != Some(&State::Queued) {
-                return None;
-            }
-            // Two chapters with one name would mix their pages
-            let folder = series_dir(&job.source, &job.title).map(|d| d.join(chapter_name(&job.chapter)));
-            (!self.running.iter().any(|r| r.folder == folder)).then(|| (i, Running { url, source: job.source.id.clone(), folder, starting: true }))
-        })
+        self.queue
+            .iter()
+            .enumerate()
+            .skip(self.running.len())
+            .find_map(|(i, job)| {
+                let url = job.url();
+                if !can_start(&self.running, &job.source.id, limit)
+                    || self.states.get(&url) != Some(&State::Queued)
+                {
+                    return None;
+                }
+                // Two chapters with one name would mix their pages
+                let folder =
+                    series_dir(&job.source, &job.title).map(|d| d.join(chapter_name(&job.chapter)));
+                (!self.running.iter().any(|r| r.folder == folder)).then(|| {
+                    (
+                        i,
+                        Running {
+                            url,
+                            source: job.source.id.clone(),
+                            folder,
+                            starting: true,
+                        },
+                    )
+                })
+            })
     }
 
     pub fn next(&mut self, cx: &mut Context<Self>) {
@@ -417,11 +541,16 @@ impl Downloads {
     }
 
     fn start(&mut self, i: usize, running: Running, cx: &mut Context<Self>) {
-        let Some(job) = self.queue.remove(i) else { return };
+        let Some(job) = self.queue.remove(i) else {
+            return;
+        };
         self.queue.insert(self.running.len(), job.clone());
         self.running.push(running);
         let limit = PAGES.load(Ordering::Relaxed) as usize;
-        let slots = self.slots.entry(job.source.id.clone()).or_insert_with(|| (limit, Arc::new(Semaphore::new(limit))));
+        let slots = self
+            .slots
+            .entry(job.source.id.clone())
+            .or_insert_with(|| (limit, Arc::new(Semaphore::new(limit))));
         // A changed limit applies from the next chapter
         if slots.0 != limit {
             *slots = (limit, Arc::new(Semaphore::new(limit)));
@@ -440,7 +569,11 @@ impl Downloads {
                         this.states.remove(&url);
                         this.completed_gen += 1;
                         DISK_GEN.fetch_add(1, Ordering::Relaxed);
-                        this.last_completed = Some((job.source.id.clone(), job.title.clone(), chapter_name(&job.chapter)));
+                        this.last_completed = Some((
+                            job.source.id.clone(),
+                            job.title.clone(),
+                            chapter_name(&job.chapter),
+                        ));
                     }
                     Err(_) if cancelled => {
                         this.queue.retain(|j| j.url() != url);
@@ -464,7 +597,12 @@ impl Downloads {
 }
 
 /// Runs each page once it gets a slot, until one fails.
-async fn in_slots<F: Future<Output = Result<(), String>>>(slots: &Arc<Semaphore>, pages: impl Iterator<Item = F>, stop: impl Fn() -> bool, started: impl FnOnce()) -> Result<(), String> {
+async fn in_slots<F: Future<Output = Result<(), String>>>(
+    slots: &Arc<Semaphore>,
+    pages: impl Iterator<Item = F>,
+    stop: impl Fn() -> bool,
+    started: impl FnOnce(),
+) -> Result<(), String> {
     let mut active = FuturesUnordered::new();
     let mut result = Ok(());
     'pages: for page in pages {
@@ -503,11 +641,20 @@ async fn in_slots<F: Future<Output = Result<(), String>>>(slots: &Arc<Semaphore>
     }
 }
 
-async fn save_page(job: &Job, page: &Value, tmp: &Path, stem: &str, cx: &mut AsyncApp) -> Result<(), String> {
+async fn save_page(
+    job: &Job,
+    page: &Value,
+    tmp: &Path,
+    stem: &str,
+    cx: &mut AsyncApp,
+) -> Result<(), String> {
     let bytes = match crate::page_cache::get(&page.to_string()) {
         Some(bytes) => bytes,
         None => {
-            let path = job.source.call(cx, "download", json!({ "page": page })).await?;
+            let path = job
+                .source
+                .call(cx, "download", json!({ "page": page }))
+                .await?;
             let path = PathBuf::from(path.as_str().ok_or("no file from host")?);
             cx.background_executor()
                 .spawn(async move {
@@ -518,12 +665,23 @@ async fn save_page(job: &Job, page: &Value, tmp: &Path, stem: &str, cx: &mut Asy
                 .await?
         }
     };
-    let ext = image::guess_format(&bytes).ok().and_then(|f| f.extensions_str().first().copied()).ok_or("A page isn't an image")?;
+    let ext = image::guess_format(&bytes)
+        .ok()
+        .and_then(|f| f.extensions_str().first().copied())
+        .ok_or("A page isn't an image")?;
     let file = tmp.join(format!("{stem}.{ext}"));
-    cx.background_executor().spawn(async move { std::fs::write(file, bytes) }).await.map_err(|e| e.to_string())
+    cx.background_executor()
+        .spawn(async move { std::fs::write(file, bytes) })
+        .await
+        .map_err(|e| e.to_string())
 }
 
-async fn download(job: &Job, slots: &Arc<Semaphore>, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncApp) -> Result<(), String> {
+async fn download(
+    job: &Job,
+    slots: &Arc<Semaphore>,
+    this: &gpui::WeakEntity<Downloads>,
+    cx: &mut AsyncApp,
+) -> Result<(), String> {
     let dir = series_dir(&job.source, &job.title).ok_or("No downloads folder")?;
     let name = chapter_name(&job.chapter);
     let done = dir.join(&name);
@@ -532,7 +690,10 @@ async fn download(job: &Job, slots: &Arc<Semaphore>, this: &gpui::WeakEntity<Dow
     }
     let tmp = dir.join(format!("{name}{TMP}"));
     std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    let pages = job.source.call(cx, "pages", json!({ "chapter": job.chapter })).await?;
+    let pages = job
+        .source
+        .call(cx, "pages", json!({ "chapter": job.chapter }))
+        .await?;
     let pages = pages.as_array().cloned().unwrap_or_default();
     if pages.is_empty() {
         return Err("This chapter has no pages".into());
@@ -540,20 +701,36 @@ async fn download(job: &Job, slots: &Arc<Semaphore>, this: &gpui::WeakEntity<Dow
     let digits = pages.len().to_string().len().max(3);
     let url = job.url();
     // A retry keeps the pages it already has.
-    let have: HashSet<String> = std::fs::read_dir(&tmp).ok().into_iter().flatten().flatten().filter_map(|e| Some(e.path().file_stem()?.to_str()?.to_string())).collect();
+    let have: HashSet<String> = std::fs::read_dir(&tmp)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some(e.path().file_stem()?.to_str()?.to_string()))
+        .collect();
     let total = pages.len();
-    let missing: Vec<(String, Value)> = pages.into_iter().enumerate().map(|(i, page)| (format!("{:0digits$}", i + 1), page)).filter(|(stem, _)| !have.contains(stem)).collect();
+    let missing: Vec<(String, Value)> = pages
+        .into_iter()
+        .enumerate()
+        .map(|(i, page)| (format!("{:0digits$}", i + 1), page))
+        .filter(|(stem, _)| !have.contains(stem))
+        .collect();
     let done_pages = std::cell::Cell::new(total - missing.len());
     let app = cx.clone();
-    let cancelled = || this.read_with(&app, |d, _| d.cancelled.contains(&url)).unwrap_or(true);
+    let cancelled = || {
+        this.read_with(&app, |d, _| d.cancelled.contains(&url))
+            .unwrap_or(true)
+    };
     let jobs = missing.into_iter().map(|(stem, page)| {
-        let (mut cx, tmp, url, done_pages, cancelled) = (app.clone(), &tmp, &url, &done_pages, &cancelled);
+        let (mut cx, tmp, url, done_pages, cancelled) =
+            (app.clone(), &tmp, &url, &done_pages, &cancelled);
         async move {
             save_page(job, &page, tmp, &stem, &mut cx).await?;
             done_pages.set(done_pages.get() + 1);
             if !cancelled() {
                 let _ = this.update(&mut cx, |d, cx| {
-                    d.states.insert(url.clone(), State::Running(done_pages.get(), total));
+                    d.states
+                        .insert(url.clone(), State::Running(done_pages.get(), total));
                     cx.notify();
                 });
             }
@@ -573,7 +750,10 @@ async fn download(job: &Job, slots: &Arc<Semaphore>, this: &gpui::WeakEntity<Dow
         return Err("Cancelled".into());
     }
     if CBZ.load(Ordering::Relaxed) {
-        let (part, archive) = (dir.join(format!("{name}.cbz.part")), dir.join(format!("{name}.cbz")));
+        let (part, archive) = (
+            dir.join(format!("{name}.cbz.part")),
+            dir.join(format!("{name}.cbz")),
+        );
         let tmp = tmp.clone();
         cx.background_executor()
             .spawn(async move {
@@ -594,15 +774,35 @@ impl gpui::Render for Downloads {
     fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
         use crate::theme::rgb;
         use crate::{FAINT, LINE, MUTED, RULE, heading, u};
-        use gpui::{InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, relative};
-        let failed = self.states.values().filter(|s| matches!(s, State::Failed(_))).count();
+        use gpui::{
+            InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div,
+            prelude::FluentBuilder, relative,
+        };
+        let failed = self
+            .states
+            .values()
+            .filter(|s| matches!(s, State::Failed(_)))
+            .count();
         let note = match (self.queue.len(), failed) {
             (0, _) => "nothing queued".to_string(),
             (n, 0) => format!("{n} in queue"),
             (n, f) => format!("{n} in queue · {f} failed"),
         };
         let button = |id: &'static str, label: &'static str| {
-            div().id(id).h(u(32.)).px(u(14.)).rounded(u(16.)).border_1().border_color(rgb(LINE)).flex().items_center().text_size(u(13.)).text_color(rgb(MUTED)).cursor_pointer().hover(|s| s.bg(rgb(crate::HOVER)).text_color(rgb(crate::TEXT))).child(label)
+            div()
+                .id(id)
+                .h(u(32.))
+                .px(u(14.))
+                .rounded(u(16.))
+                .border_1()
+                .border_color(rgb(LINE))
+                .flex()
+                .items_center()
+                .text_size(u(13.))
+                .text_color(rgb(MUTED))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(crate::HOVER)).text_color(rgb(crate::TEXT)))
+                .child(label)
         };
         let rows = self.queue.iter().enumerate().map(|(i, job)| {
             let url = job.url();
@@ -610,7 +810,11 @@ impl gpui::Render for Downloads {
                 // Cancelled, with its last pages still coming in
                 None => ("Stopping".to_string(), 0., FAINT),
                 Some(State::Queued) => ("Waiting".to_string(), 0., FAINT),
-                Some(State::Running(d, n)) => (format!("{d} of {n} pages"), *d as f32 / (*n).max(1) as f32, MUTED),
+                Some(State::Running(d, n)) => (
+                    format!("{d} of {n} pages"),
+                    *d as f32 / (*n).max(1) as f32,
+                    MUTED,
+                ),
                 Some(State::Failed(e)) => (e.clone(), 0., crate::theme::BAD),
             };
             div()
@@ -627,11 +831,53 @@ impl gpui::Render for Downloads {
                         .flex()
                         .flex_col()
                         .gap(u(6.))
-                        .child(div().flex().items_baseline().gap_3().child(div().flex_none().font_weight(gpui::FontWeight::SEMIBOLD).child(job.title.clone())).child(div().min_w_0().truncate().text_color(rgb(MUTED)).child(job.chapter["name"].as_str().unwrap_or("Chapter").to_string())))
-                        .child(div().h(u(3.)).rounded(u(2.)).bg(rgb(crate::theme::TRACK)).child(div().h_full().rounded(u(2.)).w(relative(fraction)).bg(rgb(crate::theme::BAR))))
-                        .child(div().truncate().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(color)).child(text)),
+                        .child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .child(job.title.clone()),
+                                )
+                                .child(
+                                    div().min_w_0().truncate().text_color(rgb(MUTED)).child(
+                                        job.chapter["name"]
+                                            .as_str()
+                                            .unwrap_or("Chapter")
+                                            .to_string(),
+                                    ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .h(u(3.))
+                                .rounded(u(2.))
+                                .bg(rgb(crate::theme::TRACK))
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .rounded(u(2.))
+                                        .w(relative(fraction))
+                                        .bg(rgb(crate::theme::BAR)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .font_family(crate::fonts::mono())
+                                .text_size(u(11.))
+                                .text_color(rgb(color))
+                                .child(text),
+                        ),
                 )
-                .child(button("cancel", "Cancel").id(("cancel", i)).on_click(cx.listener(move |this, _, _, cx| this.cancel(&url, cx))))
+                .child(
+                    button("cancel", "Cancel")
+                        .id(("cancel", i))
+                        .on_click(cx.listener(move |this, _, _, cx| this.cancel(&url, cx))),
+                )
         });
         let empty = self.queue.is_empty();
         let page = div()
@@ -661,7 +907,10 @@ impl gpui::Render for Downloads {
             .when(empty, |d| {
                 d.child(div().pt(u(8.)).text_color(rgb(MUTED)).child("Download chapters from a series' page: right-click a chapter, or use Download unread. They're kept in Mihon's folder layout."))
             });
-        div().size_full().child(page).child(crate::scrollbar(self.scroll.clone()))
+        div()
+            .size_full()
+            .child(page)
+            .child(crate::scrollbar(self.scroll.clone()))
     }
 }
 
@@ -671,17 +920,31 @@ mod tests {
 
     #[test]
     fn names_match_mihons() {
-        assert_eq!(valid_name(" ..Re:Zero? / Part 2.. ", 240), "Re_Zero_ _ Part 2");
+        assert_eq!(
+            valid_name(" ..Re:Zero? / Part 2.. ", 240),
+            "Re_Zero_ _ Part 2"
+        );
         assert_eq!(valid_name("...", 240), "(invalid)");
         assert_eq!(valid_name("ééé", 4), "éé");
-        assert_eq!(chapter_name(&json!({ "name": "Ch. 1", "scanlator": "Team" })), "Team_Ch. 1");
-        assert_eq!(chapter_name(&json!({ "name": "Ch. 1", "scanlator": "" })), "Ch. 1");
+        assert_eq!(
+            chapter_name(&json!({ "name": "Ch. 1", "scanlator": "Team" })),
+            "Team_Ch. 1"
+        );
+        assert_eq!(
+            chapter_name(&json!({ "name": "Ch. 1", "scanlator": "" })),
+            "Ch. 1"
+        );
         assert_eq!(chapter_name(&json!({ "name": " " })), "Chapter");
     }
 
     #[test]
     fn a_source_overlaps_chapters_once_their_pages_started() {
-        let run = |source: &str, starting| Running { url: String::new(), source: source.into(), folder: None, starting };
+        let run = |source: &str, starting| Running {
+            url: String::new(),
+            source: source.into(),
+            folder: None,
+            starting,
+        };
         assert!(can_start(&[], "a", 1));
         assert!(!can_start(&[run("a", true)], "a", 5));
         assert!(can_start(&[run("a", false)], "a", 1));
@@ -709,9 +972,14 @@ mod tests {
     }
 
     /// Gives the result, pages finished and most at once.
-    fn run_pages(slots: usize, pages: Vec<Result<(), String>>, stop_after: usize) -> (Result<(), String>, usize, usize) {
+    fn run_pages(
+        slots: usize,
+        pages: Vec<Result<(), String>>,
+        stop_after: usize,
+    ) -> (Result<(), String>, usize, usize) {
         use std::cell::Cell;
-        let (now, most, done, started) = (Cell::new(0), Cell::new(0), Cell::new(0), Cell::new(false));
+        let (now, most, done, started) =
+            (Cell::new(0), Cell::new(0), Cell::new(0), Cell::new(false));
         let jobs = pages.into_iter().map(|result| {
             let (now, most, done) = (&now, &most, &done);
             async move {
@@ -728,7 +996,12 @@ mod tests {
             }
         });
         let slots = Arc::new(Semaphore::new(slots));
-        let result = futures::executor::block_on(in_slots(&slots, jobs, || done.get() >= stop_after, || started.set(true)));
+        let result = futures::executor::block_on(in_slots(
+            &slots,
+            jobs,
+            || done.get() >= stop_after,
+            || started.set(true),
+        ));
         assert!(started.get());
         (result, done.get(), most.get())
     }
@@ -750,7 +1023,10 @@ mod tests {
         assert!((1..=3).contains(&done), "{done}");
         // A closed check drops them, so it doesn't open again
         pages[1] = Err(crate::CHECK_CLOSED.to_string());
-        assert_eq!(run_pages(3, pages, 99), (Err(crate::CHECK_CLOSED.to_string()), 0, 2));
+        assert_eq!(
+            run_pages(3, pages, 99),
+            (Err(crate::CHECK_CLOSED.to_string()), 0, 2)
+        );
         let (result, done, _) = run_pages(3, vec![Ok(()); 20], 4);
         assert!(result.is_ok() && (4..=7).contains(&done), "{done}");
     }
@@ -762,11 +1038,19 @@ mod tests {
         std::fs::create_dir_all(&pages).unwrap();
         std::fs::write(pages.join("10.jpg"), b"ten").unwrap();
         std::fs::write(pages.join("2.png"), b"two").unwrap();
-        let read = |files: Vec<PathBuf>| files.iter().map(|p| std::fs::read(p).unwrap()).collect::<Vec<_>>();
+        let read = |files: Vec<PathBuf>| {
+            files
+                .iter()
+                .map(|p| std::fs::read(p).unwrap())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(read(images_in(&pages).unwrap()), [b"two", b"ten"]);
         let cbz = root.join("Ch. 1.cbz");
         pack(&pages, &cbz).unwrap();
-        assert_eq!(chapter_names(&root), HashSet::from(["Ch. 1".to_string(), "pages".to_string()]));
+        assert_eq!(
+            chapter_names(&root),
+            HashSet::from(["Ch. 1".to_string(), "pages".to_string()])
+        );
         let out = extract(&cbz).unwrap();
         assert_eq!(read(out), [b"two", b"ten"]);
         let _ = std::fs::remove_dir_all(&root);

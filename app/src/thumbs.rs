@@ -20,7 +20,10 @@ pub fn set_dir(dir: PathBuf) {
 }
 
 pub fn path(source: &str, chapter_url: &str, page: usize) -> Option<PathBuf> {
-    let name = format!("{:016x}.jpg", crate::fnv(&format!("{source}\n{chapter_url}\n{page}")));
+    let name = format!(
+        "{:016x}.jpg",
+        crate::fnv(&format!("{source}\n{chapter_url}\n{page}"))
+    );
     DIR.get().map(|d| d.join(name))
 }
 
@@ -55,7 +58,9 @@ pub fn save(path: &Path, page: Picture, top: f32) -> Result<(), String> {
         px.swap(0, 2);
     }
     let image = image::RgbaImage::from_raw(w, h, pixels).ok_or("size mismatch")?;
-    let small = crate::images::fill(CARD_W * 2, (CARD_W as f32 * SHAPE * 2.) as u32)(DynamicImage::ImageRgba8(image));
+    let small = crate::images::fill(CARD_W * 2, (CARD_W as f32 * SHAPE * 2.) as u32)(
+        DynamicImage::ImageRgba8(image),
+    );
     let small = small.first().ok_or("nothing to save")?;
     std::fs::create_dir_all(path.parent().ok_or("no folder")?).map_err(|e| e.to_string())?;
     small.to_rgb8().save(path).map_err(|e| e.to_string())
@@ -64,8 +69,19 @@ pub fn save(path: &Path, page: Picture, top: f32) -> Result<(), String> {
 /// Moves the thumbnails along when chapter addresses change.
 pub fn remap(source: &str, moved: &HashMap<String, String>, marks: &[PageBookmark]) {
     for m in marks {
-        let Some(from) = moved.iter().find(|(_, to)| **to == m.chapter_url).map(|(from, _)| from) else { continue };
-        let (Some(from), Some(to)) = (path(source, from, m.page), path(source, &m.chapter_url, m.page)) else { continue };
+        let Some(from) = moved
+            .iter()
+            .find(|(_, to)| **to == m.chapter_url)
+            .map(|(from, _)| from)
+        else {
+            continue;
+        };
+        let (Some(from), Some(to)) = (
+            path(source, from, m.page),
+            path(source, &m.chapter_url, m.page),
+        ) else {
+            continue;
+        };
         if from != to && from.is_file() && !to.is_file() {
             let _ = std::fs::rename(from, to);
         }
@@ -95,7 +111,9 @@ mod tests {
 
     fn picture(w: u32, h: u32) -> Picture {
         let frame = image::RgbaImage::from_pixel(w, h, image::Rgba([10, 20, 30, 255]));
-        Arc::new(vec![Arc::new(RenderImage::new(vec![image::Frame::new(frame)]))])
+        Arc::new(vec![Arc::new(RenderImage::new(vec![image::Frame::new(
+            frame,
+        )]))])
     }
 
     /// One folder for the whole test, since the directory is only set once per run.
@@ -115,7 +133,13 @@ mod tests {
         // A renamed chapter takes its thumbnail with it
         let mut moved = HashMap::new();
         moved.insert("/c1".to_string(), "/c2".to_string());
-        let mark = PageBookmark { chapter_url: "/c2".into(), chapter_name: "Ch. 1".into(), page: 3, at: 1, top: 0. };
+        let mark = PageBookmark {
+            chapter_url: "/c2".into(),
+            chapter_name: "Ch. 1".into(),
+            page: 3,
+            at: 1,
+            top: 0.,
+        };
         remap("1", &moved, std::slice::from_ref(&mark));
         assert!(!file.is_file());
         assert!(path("1", "/c2", 3).unwrap().is_file());

@@ -69,7 +69,7 @@ cd ../host && ./gradlew test
 
 ## Style
 
-* Match the style of the code around your change. Don't run `cargo fmt` over whole files: the code isn't formatted with it, and the reformatting would bury your change.
+* Match the style of the code around your change, and always run `cargo fmt` in `app/` before you commit.
 * Comments are short, plain sentences on one line, and explain why the code does something, not what it does.
 * Write commit messages the way you'd say them out loud, for example "Fix pages jumping back when the window resizes". Skip prefixes like `fix:` or `feat:`.
 * Keep user-facing text short and plain.

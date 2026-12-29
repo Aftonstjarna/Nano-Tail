@@ -4,8 +4,9 @@ use super::{Filter, Library, PAD, Sort, select};
 use crate::theme::rgb;
 use crate::{ACCENT_TEXT, BODY, FAINT, HOVER, LINE, MUTED, SURFACE, TEXT, Tip, u};
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, AppContext, Context, Div, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    Animation, AnimationExt, AnyElement, App, AppContext, Context, Div, FontWeight,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use std::time::{Duration, Instant};
 
@@ -71,11 +72,24 @@ impl Filter {
 
 /// One outline around the parts of a group.
 fn group() -> Div {
-    div().h(u(40.)).max_w_full().p(u(3.)).rounded(u(20.)).border_1().border_color(rgb(LINE)).flex().items_center()
+    div()
+        .h(u(40.))
+        .max_w_full()
+        .p(u(3.))
+        .rounded(u(20.))
+        .border_1()
+        .border_color(rgb(LINE))
+        .flex()
+        .items_center()
 }
 
 fn rule() -> Div {
-    div().flex_none().w(px(1.)).h(u(16.)).mx(u(3.)).bg(rgb(LINE))
+    div()
+        .flex_none()
+        .w(px(1.))
+        .h(u(16.))
+        .mx(u(3.))
+        .bg(rgb(LINE))
 }
 
 fn chevron(open: bool) -> impl IntoElement {
@@ -84,10 +98,19 @@ fn chevron(open: bool) -> impl IntoElement {
         .flex_none()
         .size(u(14.))
         .text_color(rgb(MUTED))
-        .when(open, |d| d.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI))))
+        .when(open, |d| {
+            d.with_transformation(gpui::Transformation::rotate(gpui::radians(
+                std::f32::consts::PI,
+            )))
+        })
 }
 
-fn icon_button(id: &'static str, width: f32, tip: &'static str, icon: impl IntoElement) -> Stateful<Div> {
+fn icon_button(
+    id: &'static str,
+    width: f32,
+    tip: &'static str,
+    icon: impl IntoElement,
+) -> Stateful<Div> {
     div()
         .id(id)
         .flex_none()
@@ -124,7 +147,9 @@ impl Library {
 
     fn toggle_menu(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
         // The click that closes a menu also lands on its button
-        let just_closed = self.menu_closed.is_some_and(|(m, t)| m == menu && t.elapsed() < Duration::from_millis(300));
+        let just_closed = self
+            .menu_closed
+            .is_some_and(|(m, t)| m == menu && t.elapsed() < Duration::from_millis(300));
         if self.menu == Some(menu) || just_closed {
             return self.close_menu(window, cx);
         }
@@ -173,7 +198,11 @@ impl Library {
 
     fn found_cats(&self, cx: &App) -> Vec<(i64, String)> {
         let query = self.cat_search.read(cx).text.trim().to_lowercase();
-        self.shelves.iter().filter(|c| c.name.to_lowercase().contains(&query)).map(|c| (c.id, c.name.clone())).collect()
+        self.shelves
+            .iter()
+            .filter(|c| c.name.to_lowercase().contains(&query))
+            .map(|c| (c.id, c.name.clone()))
+            .collect()
     }
 
     /// Enter ticks the first category found.
@@ -187,7 +216,15 @@ impl Library {
     }
 
     /// A menu button, with a cross once something is set.
-    fn part(&self, menu: Menu, id: &'static str, label: impl Into<SharedString>, clear: Option<AnyElement>, panel: Option<AnyElement>, cx: &mut Context<Self>) -> Div {
+    fn part(
+        &self,
+        menu: Menu,
+        id: &'static str,
+        label: impl Into<SharedString>,
+        clear: Option<AnyElement>,
+        panel: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let (open, set) = (self.menu == Some(menu), clear.is_some());
         let button = div()
             .id(id)
@@ -207,11 +244,24 @@ impl Library {
             .child(div().min_w_0().truncate().child(label.into()))
             .when(!set, |d| d.child(chevron(open)))
             .on_click(cx.listener(move |this, _, window, cx| this.toggle_menu(menu, window, cx)));
-        div().relative().min_w_0().flex().rounded(u(16.)).when(set || open, |d| d.bg(rgb(HOVER))).child(button).children(clear).children(panel)
+        div()
+            .relative()
+            .min_w_0()
+            .flex()
+            .rounded(u(16.))
+            .when(set || open, |d| d.bg(rgb(HOVER)))
+            .child(button)
+            .children(clear)
+            .children(panel)
     }
 
     /// Opens under its button, over the covers.
-    fn panel(&self, width: f32, cx: &mut Context<Self>, fill: impl FnOnce(Stateful<Div>) -> Stateful<Div>) -> AnyElement {
+    fn panel(
+        &self,
+        width: f32,
+        cx: &mut Context<Self>,
+        fill: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
+    ) -> AnyElement {
         let panel = div()
             .id("controls-menu")
             .occlude()
@@ -224,11 +274,20 @@ impl Library {
             .shadow_lg()
             .map(fill)
             .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_menu(window, cx)));
-        let panel = panel.relative().with_animation("controls-menu-in", Animation::new(Duration::from_millis(140)).with_easing(gpui::ease_out_quint()), |d, t| {
-            d.opacity(t).top(u(-6. * (1. - t)))
-        });
-        let panel = gpui::anchored().snap_to_window_with_margin(u(8.)).child(panel);
-        div().absolute().top(u(42.)).left(u(-4.)).child(gpui::deferred(panel).with_priority(1)).into_any_element()
+        let panel = panel.relative().with_animation(
+            "controls-menu-in",
+            Animation::new(Duration::from_millis(140)).with_easing(gpui::ease_out_quint()),
+            |d, t| d.opacity(t).top(u(-6. * (1. - t))),
+        );
+        let panel = gpui::anchored()
+            .snap_to_window_with_margin(u(8.))
+            .child(panel);
+        div()
+            .absolute()
+            .top(u(42.))
+            .left(u(-4.))
+            .child(gpui::deferred(panel).with_priority(1))
+            .into_any_element()
     }
 
     fn categories_menu(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -245,7 +304,14 @@ impl Library {
                 .cursor_pointer()
                 .text_size(u(12.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .map(|d| if on { d.bg(rgb(crate::theme::SEL)).text_color(rgb(crate::theme::ON_SEL)) } else { d.text_color(rgb(MUTED)).hover(|s| s.text_color(rgb(TEXT))) })
+                .map(|d| {
+                    if on {
+                        d.bg(rgb(crate::theme::SEL))
+                            .text_color(rgb(crate::theme::ON_SEL))
+                    } else {
+                        d.text_color(rgb(MUTED)).hover(|s| s.text_color(rgb(TEXT)))
+                    }
+                })
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| this.edit_cats(cx, |c| c.all = all)))
         };
@@ -253,10 +319,24 @@ impl Library {
             .flex()
             .items_center()
             .gap(u(8.))
-            .child(choice("All categories", None, none).flex_1().on_click(cx.listener(|this, _, _, cx| this.edit_cats(cx, |c| c.ids.clear()))))
+            .child(
+                choice("All categories", None, none)
+                    .flex_1()
+                    .on_click(cx.listener(|this, _, _, cx| this.edit_cats(cx, |c| c.ids.clear()))),
+            )
             .child(
                 // It only matters with two ticked
-                div().flex_none().mr(u(3.)).p(u(2.)).rounded(u(15.)).border_1().border_color(rgb(LINE)).flex().when(self.cats.ids.len() < 2, |d| d.opacity(0.5)).child(join("AND", true)).child(join("OR", false)),
+                div()
+                    .flex_none()
+                    .mr(u(3.))
+                    .p(u(2.))
+                    .rounded(u(15.))
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .flex()
+                    .when(self.cats.ids.len() < 2, |d| d.opacity(0.5))
+                    .child(join("AND", true))
+                    .child(join("OR", false)),
             );
         let found = self.found_cats(cx);
         let nothing = found.is_empty();
@@ -264,7 +344,10 @@ impl Library {
             .into_iter()
             .map(|(id, name)| {
                 let on = self.cats.ids.contains(&id);
-                let count = self.series[..self.library_len].iter().filter(|s| s.categories.contains(&id)).count();
+                let count = self.series[..self.library_len]
+                    .iter()
+                    .filter(|s| s.categories.contains(&id))
+                    .count();
                 select::row(("filter-category", id as usize))
                     .text_color(rgb(if count > 0 { TEXT } else { FAINT }))
                     .child(select::checkbox(on, false).when(!on, |d| d.border_color(rgb(FAINT))))
@@ -274,7 +357,8 @@ impl Library {
                     .into_any_element()
             })
             .collect();
-        let search = (self.shelves.len() > SEARCH_OVER).then(|| div().px(u(5.)).pb(u(5.)).child(self.cat_search.clone()));
+        let search = (self.shelves.len() > SEARCH_OVER)
+            .then(|| div().px(u(5.)).pb(u(5.)).child(self.cat_search.clone()));
         // The first Escape clears the search
         let on_key = cx.listener(|this, ev: &KeyDownEvent, window, cx| {
             if ev.keystroke.key == "escape" && this.cat_search.read(cx).text.is_empty() {
@@ -293,19 +377,32 @@ impl Library {
                         .max_h(u(252.))
                         .overflow_y_scroll()
                         .children(rows)
-                        .when(nothing, |d| d.child(div().px(u(12.)).py(u(7.)).text_size(u(13.)).text_color(rgb(MUTED)).child("No category by that name"))),
+                        .when(nothing, |d| {
+                            d.child(
+                                div()
+                                    .px(u(12.))
+                                    .py(u(7.))
+                                    .text_size(u(13.))
+                                    .text_color(rgb(MUTED))
+                                    .child("No category by that name"),
+                            )
+                        }),
                 )
         })
     }
 
     fn show_menu(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mine: Vec<usize> = (0..self.library_len).filter(|&i| self.cats.fit(&self.series[i].categories)).collect();
+        let mine: Vec<usize> = (0..self.library_len)
+            .filter(|&i| self.cats.fit(&self.series[i].categories))
+            .collect();
         let rows = Filter::ALL.map(|filter| {
             let count = mine.iter().filter(|&&i| self.passes(i, filter, cx)).count();
-            choice(filter.label(), Some(count), filter == self.filter).on_click(cx.listener(move |this, _, window, cx| {
-                this.set_filter(filter, cx);
-                this.close_menu(window, cx);
-            }))
+            choice(filter.label(), Some(count), filter == self.filter).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    this.set_filter(filter, cx);
+                    this.close_menu(window, cx);
+                },
+            ))
         });
         self.panel(200., cx, |d| d.children(rows))
     }
@@ -318,56 +415,105 @@ impl Library {
 
     fn sort_menu(&self, cx: &mut Context<Self>) -> AnyElement {
         let rows = Sort::ALL.map(|sort| {
-            choice(sort.label(), None, sort == self.sort).on_click(cx.listener(move |this, _, window, cx| {
-                // A different sort starts in its normal order
-                this.reversed &= this.sort == sort;
-                this.sort = sort;
-                this.relayout = true;
-                this.close_menu(window, cx);
-            }))
+            choice(sort.label(), None, sort == self.sort).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    // A different sort starts in its normal order
+                    this.reversed &= this.sort == sort;
+                    this.sort = sort;
+                    this.relayout = true;
+                    this.close_menu(window, cx);
+                },
+            ))
         });
         self.panel(170., cx, |d| d.children(rows))
     }
 
     pub(super) fn controls(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let cross = || gpui::svg().path("icons/win-close.svg").size(u(10.)).text_color(rgb(MUTED));
-        let names: Vec<&str> = self.shelves.iter().filter(|c| self.cats.ids.contains(&c.id)).map(|c| c.name.as_str()).collect();
+        let cross = || {
+            gpui::svg()
+                .path("icons/win-close.svg")
+                .size(u(10.))
+                .text_color(rgb(MUTED))
+        };
+        let names: Vec<&str> = self
+            .shelves
+            .iter()
+            .filter(|c| self.cats.ids.contains(&c.id))
+            .map(|c| c.name.as_str())
+            .collect();
         let label = cats_label(&names, self.cats.all);
         let categories = (!self.shelves.is_empty()).then(|| {
             let clear = (!self.cats.ids.is_empty()).then(|| {
-                icon_button("clear-categories", 30., "Show all categories", cross()).on_click(cx.listener(|this, _, _, cx| this.edit_cats(cx, |c| c.ids.clear()))).into_any_element()
+                icon_button("clear-categories", 30., "Show all categories", cross())
+                    .on_click(cx.listener(|this, _, _, cx| this.edit_cats(cx, |c| c.ids.clear())))
+                    .into_any_element()
             });
             let panel = (self.menu == Some(Menu::Categories)).then(|| self.categories_menu(cx));
-            self.part(Menu::Categories, "categories-filter", label, clear, panel, cx)
+            self.part(
+                Menu::Categories,
+                "categories-filter",
+                label,
+                clear,
+                panel,
+                cx,
+            )
         });
         let clear = (self.filter != Filter::All).then(|| {
-            icon_button("clear-filter", 30., "Show all series", cross()).on_click(cx.listener(|this, _, _, cx| this.set_filter(Filter::All, cx))).into_any_element()
+            icon_button("clear-filter", 30., "Show all series", cross())
+                .on_click(cx.listener(|this, _, _, cx| this.set_filter(Filter::All, cx)))
+                .into_any_element()
         });
         let panel = (self.menu == Some(Menu::Show)).then(|| self.show_menu(cx));
-        let show = self.part(Menu::Show, "show-filter", self.filter.label(), clear, panel, cx).flex_none();
-        let filters = group().when_some(categories, |d, c| d.child(c).child(rule())).child(show);
+        let show = self
+            .part(
+                Menu::Show,
+                "show-filter",
+                self.filter.label(),
+                clear,
+                panel,
+                cx,
+            )
+            .flex_none();
+        let filters = group()
+            .when_some(categories, |d, c| d.child(c).child(rule()))
+            .child(show);
 
         let panel = (self.menu == Some(Menu::Sort)).then(|| self.sort_menu(cx));
         let arrow = gpui::svg()
             .path("icons/arrow-down.svg")
             .size(u(14.))
             .text_color(rgb(MUTED))
-            .when(self.reversed, |d| d.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI))));
+            .when(self.reversed, |d| {
+                d.with_transformation(gpui::Transformation::rotate(gpui::radians(
+                    std::f32::consts::PI,
+                )))
+            });
         let sort = group()
             .flex_none()
             .child(self.part(Menu::Sort, "sort", self.sort.label(), None, panel, cx))
             .child(rule())
-            .child(icon_button("sort-direction", 34., self.sort.directions()[usize::from(self.reversed)], arrow).on_click(cx.listener(|this, _, _, cx| {
-                this.reversed = !this.reversed;
+            .child(
+                icon_button(
+                    "sort-direction",
+                    34.,
+                    self.sort.directions()[usize::from(self.reversed)],
+                    arrow,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.reversed = !this.reversed;
+                    this.relayout = true;
+                    cx.notify();
+                })),
+            );
+        let layout = self.layout_switch.render(
+            "layout",
+            cx.listener(|this, i: &usize, _, cx| {
+                this.layout_switch.pick(*i);
+                this.as_list = *i == 1;
                 this.relayout = true;
                 cx.notify();
-            })));
-        let layout = self.layout_switch.render("layout", cx.listener(|this, i: &usize, _, cx| {
-            this.layout_switch.pick(*i);
-            this.as_list = *i == 1;
-            this.relayout = true;
-            cx.notify();
-        }));
+            }),
+        );
         div()
             .w_full()
             .px(u(PAD))
@@ -377,7 +523,10 @@ impl Library {
             .items_center()
             .gap(u(10.))
             .child(filters)
-            .child(self.flow.piece(crate::flow::PIECE, div().ml_auto().flex().gap(u(10.)).child(sort).child(layout)))
+            .child(self.flow.piece(
+                crate::flow::PIECE,
+                div().ml_auto().flex().gap(u(10.)).child(sort).child(layout),
+            ))
             .into_any_element()
     }
 }
@@ -404,6 +553,9 @@ mod tests {
         assert_eq!(cats_label(&[], false), "All categories");
         assert_eq!(cats_label(&["Manhwa"], true), "Manhwa");
         assert_eq!(cats_label(&["Manhwa", "Weekly"], false), "Manhwa or Weekly");
-        assert_eq!(cats_label(&["Manhwa", "Weekly", "Josei"], true), "Manhwa and 2 more");
+        assert_eq!(
+            cats_label(&["Manhwa", "Weekly", "Josei"], true),
+            "Manhwa and 2 more"
+        );
     }
 }

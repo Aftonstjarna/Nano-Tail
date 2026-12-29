@@ -1,15 +1,17 @@
 //! Covers load when their card is drawn, through the extension, and are decoded at card size.
 //! A downloaded series with no working cover borrows one from its own folder.
 
-use crate::u;
 use crate::downloads::{chapter_name, images_in, is_archive, is_image, natural};
 use crate::images::{self, ImageCache, Picture};
 use crate::migrate::chapter_number;
-use crate::{SURFACE, Source, TEXT, drop_images};
 use crate::theme::rgb;
+use crate::u;
+use crate::{SURFACE, Source, TEXT, drop_images};
 use gpui::{
-    AnyElement, Bounds, Context, Entity, FontWeight, IntoElement, ObjectFit, ParentElement, Pixels, RenderImage, SharedString, Styled,
-    StyledImage, div, img, point, px, prelude::FluentBuilder, relative, };
+    AnyElement, Bounds, Context, Entity, FontWeight, IntoElement, ObjectFit, ParentElement, Pixels,
+    RenderImage, SharedString, Styled, StyledImage, div, img, point, prelude::FluentBuilder, px,
+    relative,
+};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -109,7 +111,9 @@ fn save_custom_in(dir: &Path, src: &Path, key: &str) -> Result<String, String> {
 }
 
 pub fn save_custom(src: &Path, key: &str) -> Result<String, String> {
-    let dir = CUSTOM_DIR.get().ok_or_else(|| "custom covers folder not set".to_string())?;
+    let dir = CUSTOM_DIR
+        .get()
+        .ok_or_else(|| "custom covers folder not set".to_string())?;
     save_custom_in(dir, src, key)
 }
 
@@ -122,7 +126,9 @@ fn copy_custom_in(dir: &Path, name: &str, key: &str) -> Result<String, String> {
 
 /// Makes a separate copy of an existing custom cover under a new filename.
 pub fn copy_custom(name: &str, key: &str) -> Result<String, String> {
-    let dir = CUSTOM_DIR.get().ok_or_else(|| "custom covers folder not set".to_string())?;
+    let dir = CUSTOM_DIR
+        .get()
+        .ok_or_else(|| "custom covers folder not set".to_string())?;
     copy_custom_in(dir, name, key)
 }
 
@@ -136,11 +142,17 @@ pub fn remove_custom(name: &str) {
 }
 
 fn prune_custom_covers_in(dir: &Path, referenced: &HashSet<String>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let file_name = entry.file_name();
-        let Some(name) = file_name.to_str() else { continue };
-        if valid_name(name) && !referenced.contains(name) && entry.path().is_file()
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        if valid_name(name)
+            && !referenced.contains(name)
+            && entry.path().is_file()
             && let Err(e) = std::fs::remove_file(entry.path())
             && e.kind() != std::io::ErrorKind::NotFound
         {
@@ -157,38 +169,64 @@ pub fn prune_custom_covers(referenced: &HashSet<String>) {
 }
 
 fn cache_path(url: &str) -> Option<PathBuf> {
-    CACHE_DIR.get().map(|d| d.join(format!("{:016x}", crate::fnv(url))))
+    CACHE_DIR
+        .get()
+        .map(|d| d.join(format!("{:016x}", crate::fnv(url))))
 }
 
 fn fresh(path: &Path) -> bool {
-    std::fs::metadata(path).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age < CACHE_TTL))
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| t.elapsed().is_ok_and(|age| age < CACHE_TTL))
 }
 
 /// Uses the disk copy while it's under a week old, or any old copy if the download fails.
-pub async fn load_cover(source: &Source, cx: &mut gpui::AsyncApp, url: &str) -> Result<Picture, String> {
+pub async fn load_cover(
+    source: &Source,
+    cx: &mut gpui::AsyncApp,
+    url: &str,
+) -> Result<Picture, String> {
     let size = || images::fill((CARD_W * 2.) as u32, (CARD_H * 2.) as u32);
-    let read = move |p: PathBuf| async move { images::decode_bytes(std::fs::read(&p).map_err(|e| e.to_string())?, size()).await };
+    let read = move |p: PathBuf| async move {
+        images::decode_bytes(std::fs::read(&p).map_err(|e| e.to_string())?, size()).await
+    };
     let cached = cache_path(url);
     if let Some(p) = cached.clone().filter(|p| fresh(p))
         && let Ok(picture) = cx.background_executor().spawn(read(p)).await
     {
         return Ok(picture);
     }
-    let downloaded = source.call(cx, "download", json!({ "url": url })).await.and_then(|v| {
-        v.as_str().map(PathBuf::from).ok_or_else(|| "no file from host".to_string())
-    });
+    let downloaded = source
+        .call(cx, "download", json!({ "url": url }))
+        .await
+        .and_then(|v| {
+            v.as_str()
+                .map(PathBuf::from)
+                .ok_or_else(|| "no file from host".to_string())
+        });
     let path = match (downloaded, &cached) {
         (Ok(path), _) => path,
-        (Err(e), Some(p)) if p.exists() => return cx.background_executor().spawn(read(p.clone())).await.map_err(|_| e),
+        (Err(e), Some(p)) if p.exists() => {
+            return cx
+                .background_executor()
+                .spawn(read(p.clone()))
+                .await
+                .map_err(|_| e);
+        }
         (Err(e), _) => return Err(e),
     };
     let Some(target) = cached else {
-        return cx.background_executor().spawn(images::decode_file(path, size())).await;
+        return cx
+            .background_executor()
+            .spawn(images::decode_file(path, size()))
+            .await;
     };
     cx.background_executor()
         .spawn(async move {
-            let kept = std::fs::create_dir_all(target.parent().unwrap())
-                .and_then(|_| std::fs::rename(&path, &target).or_else(|_| std::fs::copy(&path, &target).map(|_| ())));
+            let kept = std::fs::create_dir_all(target.parent().unwrap()).and_then(|_| {
+                std::fs::rename(&path, &target)
+                    .or_else(|_| std::fs::copy(&path, &target).map(|_| ()))
+            });
             if kept.is_err() {
                 return images::decode_file(path, size()).await;
             }
@@ -203,18 +241,33 @@ pub async fn load_cover(source: &Source, cx: &mut gpui::AsyncApp, url: &str) -> 
 }
 
 /// The cover as downloaded (or the user's custom cover if present), for viewing large.
-pub async fn load_full(cx: &mut gpui::AsyncApp, url: Option<&str>, custom: Option<String>) -> Option<Picture> {
-    if let Some(path) = custom.as_deref().and_then(custom_path).filter(|p| p.is_file())
+pub async fn load_full(
+    cx: &mut gpui::AsyncApp,
+    url: Option<&str>,
+    custom: Option<String>,
+) -> Option<Picture> {
+    if let Some(path) = custom
+        .as_deref()
+        .and_then(custom_path)
+        .filter(|p| p.is_file())
         && let Some(pic) = cx
             .background_executor()
-            .spawn(async move { images::decode_bytes(std::fs::read(path).ok()?, images::fit(1600, 2400)).await.ok() })
+            .spawn(async move {
+                images::decode_bytes(std::fs::read(path).ok()?, images::fit(1600, 2400))
+                    .await
+                    .ok()
+            })
             .await
     {
         return Some(pic);
     }
     let path = cache_path(url?)?;
     cx.background_executor()
-        .spawn(async move { images::decode_bytes(std::fs::read(path).ok()?, images::fit(1600, 2400)).await.ok() })
+        .spawn(async move {
+            images::decode_bytes(std::fs::read(path).ok()?, images::fit(1600, 2400))
+                .await
+                .ok()
+        })
         .await
 }
 
@@ -233,7 +286,12 @@ pub fn local_key(series: &Path) -> String {
         .into_iter()
         .flatten()
         .flatten()
-        .map(|e| (e.file_name(), e.metadata().ok().map(|m| (m.len(), m.modified().ok()))))
+        .map(|e| {
+            (
+                e.file_name(),
+                e.metadata().ok().map(|m| (m.len(), m.modified().ok())),
+            )
+        })
         .collect();
     entries.sort();
     let mut hash = std::hash::DefaultHasher::new();
@@ -243,38 +301,78 @@ pub fn local_key(series: &Path) -> String {
 
 /// Skips hidden files and the copies macOS adds to archives
 fn visible(name: &str) -> bool {
-    !name.split(['/', '\\']).any(|part| part.starts_with('.') || part == "__MACOSX")
+    !name
+        .split(['/', '\\'])
+        .any(|part| part.starts_with('.') || part == "__MACOSX")
 }
 
 fn cover_files(series: &Path) -> Vec<PathBuf> {
-    let is_cover = |p: &PathBuf| p.is_file() && is_image(p) && p.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("cover"));
-    let mut found: Vec<PathBuf> = std::fs::read_dir(series).into_iter().flatten().flatten().map(|e| e.path()).filter(is_cover).collect();
+    let is_cover = |p: &PathBuf| {
+        p.is_file()
+            && is_image(p)
+            && p.file_stem()
+                .is_some_and(|s| s.eq_ignore_ascii_case("cover"))
+    };
+    let mut found: Vec<PathBuf> = std::fs::read_dir(series)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(is_cover)
+        .collect();
     found.sort();
     found
 }
 
 /// The first page of a downloaded chapter. One from an archive is kept in the cover cache, so it's opened once.
 fn first_page(series: &Path, chapter: &str) -> Option<Vec<u8>> {
-    let file_name = |p: &Path| p.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+    let file_name = |p: &Path| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_string()
+    };
     let dir = series.join(chapter);
     if dir.is_dir() {
-        let page = images_in(&dir)?.into_iter().filter(|p| visible(&file_name(p))).min_by(|a, b| natural(&file_name(a), &file_name(b)))?;
+        let page = images_in(&dir)?
+            .into_iter()
+            .filter(|p| visible(&file_name(p)))
+            .min_by(|a, b| natural(&file_name(a), &file_name(b)))?;
         return std::fs::read(page).ok();
     }
-    let archive = std::fs::read_dir(series).ok()?.flatten().map(|e| e.path()).find(|p| is_archive(p) && p.file_stem().is_some_and(|s| s == chapter))?;
+    let archive = std::fs::read_dir(series)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| is_archive(p) && p.file_stem().is_some_and(|s| s == chapter))?;
     let meta = archive.metadata().ok()?;
-    let cached = cache_path(&format!("page:{}:{}:{:?}", archive.display(), meta.len(), meta.modified().ok()));
+    let cached = cache_path(&format!(
+        "page:{}:{}:{:?}",
+        archive.display(),
+        meta.len(),
+        meta.modified().ok()
+    ));
     if let Some(bytes) = cached.as_ref().and_then(|p| std::fs::read(p).ok()) {
         return Some(bytes);
     }
     let mut zip = zip::ZipArchive::new(std::fs::File::open(&archive).ok()?).ok()?;
-    let name = zip.file_names().filter(|n| is_image(Path::new(n)) && visible(n)).min_by(|a, b| natural(a, b))?.to_string();
+    let name = zip
+        .file_names()
+        .filter(|n| is_image(Path::new(n)) && visible(n))
+        .min_by(|a, b| natural(a, b))?
+        .to_string();
     let mut bytes = Vec::new();
     // Capped so a broken or hostile archive can't fill the memory
-    zip.by_name(&name).ok()?.take(64 << 20).read_to_end(&mut bytes).ok()?;
+    zip.by_name(&name)
+        .ok()?
+        .take(64 << 20)
+        .read_to_end(&mut bytes)
+        .ok()?;
     if let Some(target) = cached {
         let part = target.with_extension("part");
-        let _ = std::fs::create_dir_all(target.parent()?).and_then(|_| std::fs::write(&part, &bytes)).and_then(|_| std::fs::rename(&part, &target));
+        let _ = std::fs::create_dir_all(target.parent()?)
+            .and_then(|_| std::fs::write(&part, &bytes))
+            .and_then(|_| std::fs::rename(&part, &target));
     }
     Some(bytes)
 }
@@ -289,7 +387,9 @@ async fn load_local(series: PathBuf, chapter: Option<String>) -> Result<Picture,
             return Ok(picture);
         }
     }
-    let page = chapter.and_then(|c| first_page(&series, &c)).ok_or_else(|| format!("{}: no cover or page", series.display()))?;
+    let page = chapter
+        .and_then(|c| first_page(&series, &c))
+        .ok_or_else(|| format!("{}: no cover or page", series.display()))?;
     images::decode_bytes(page, size()).await
 }
 
@@ -314,24 +414,41 @@ pub enum Fetch {
 async fn fetch(how: Fetch, cx: &mut gpui::AsyncApp, url: &str) -> Result<Picture, String> {
     match how {
         Fetch::Cover(source) => load_cover(&source, cx, url).await,
-        Fetch::Local(series, chapter) => cx.background_executor().spawn(load_local(series, chapter)).await,
+        Fetch::Local(series, chapter) => {
+            cx.background_executor()
+                .spawn(load_local(series, chapter))
+                .await
+        }
         Fetch::Thumb => {
             let url = url.to_string();
             cx.background_executor()
-                .spawn(async move { images::decode_bytes(crate::extensions::fetch_icon(&url, std::path::Path::new(""))?, images::fill(88, 128)).await })
+                .spawn(async move {
+                    images::decode_bytes(
+                        crate::extensions::fetch_icon(&url, std::path::Path::new(""))?,
+                        images::fill(88, 128),
+                    )
+                    .await
+                })
                 .await
         }
         Fetch::Icon(dir) => {
             let url = url.to_string();
             cx.background_executor()
-                .spawn(async move { images::decode_bytes(crate::extensions::fetch_icon(&url, &dir)?, images::fill(88, 88)).await })
+                .spawn(async move {
+                    images::decode_bytes(
+                        crate::extensions::fetch_icon(&url, &dir)?,
+                        images::fill(88, 88),
+                    )
+                    .await
+                })
                 .await
         }
         Fetch::File(path) => {
             let size = images::fill((CARD_W * 2.) as u32, (CARD_H * 2.) as u32);
             cx.background_executor()
                 .spawn(async move {
-                    let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                    let bytes =
+                        std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
                     images::decode_bytes(bytes, size).await
                 })
                 .await
@@ -359,7 +476,11 @@ impl Near {
         self.last = self.found.take();
         self.last_rows = self.rows.take();
         // The ones on screen come first
-        let mut cards: Vec<_> = self.last.iter().map(|(card, seen)| (!seen, *card)).collect();
+        let mut cards: Vec<_> = self
+            .last
+            .iter()
+            .map(|(card, seen)| (!seen, *card))
+            .collect();
         cards.sort_unstable();
         self.load = cards.into_iter().take(MOST).map(|(_, card)| card).collect();
     }
@@ -369,7 +490,10 @@ impl Near {
     }
 
     pub fn away(&self, row: usize) -> Option<f32> {
-        self.last_rows.get(&row).filter(|(_, near)| !near).map(|(h, _)| *h)
+        self.last_rows
+            .get(&row)
+            .filter(|(_, near)| !near)
+            .map(|(h, _)| *h)
     }
 
     pub fn mark(&self, card: (usize, usize)) -> impl IntoElement + use<> {
@@ -385,11 +509,15 @@ impl Near {
     }
 
     pub fn mark_row(&self, row: usize) -> impl IntoElement + use<> {
-        let (rows, before) = (self.rows.clone(), self.last_rows.get(&row).map(|(_, near)| *near));
+        let (rows, before) = (
+            self.rows.clone(),
+            self.last_rows.get(&row).map(|(_, near)| *near),
+        );
         watch(move |bounds, screen| {
             // Further out than the cards, so they're ready first
             let near = bounds.intersects(&screen.dilate(u(NEAR * 2.)));
-            rows.borrow_mut().insert(row, (f32::from(bounds.size.height) / crate::zoom(), near));
+            rows.borrow_mut()
+                .insert(row, (f32::from(bounds.size.height) / crate::zoom(), near));
             near && before == Some(false)
         })
     }
@@ -398,7 +526,13 @@ impl Near {
 fn watch(check: impl FnOnce(Bounds<Pixels>, Bounds<Pixels>) -> bool + 'static) -> impl IntoElement {
     gpui::canvas(
         move |bounds, window, _| {
-            if check(bounds, Bounds { origin: point(px(0.), px(0.)), size: window.viewport_size() }) {
+            if check(
+                bounds,
+                Bounds {
+                    origin: point(px(0.), px(0.)),
+                    size: window.viewport_size(),
+                },
+            ) {
                 window.request_animation_frame();
             }
         },
@@ -414,16 +548,26 @@ fn watch(check: impl FnOnce(Bounds<Pixels>, Bounds<Pixels>) -> bool + 'static) -
 #[test]
 fn only_far_rows_are_left_out() {
     let mut near = Near::default();
-    near.rows.borrow_mut().extend([(0, (200., true)), (1, (210., false))]);
+    near.rows
+        .borrow_mut()
+        .extend([(0, (200., true)), (1, (210., false))]);
     near.start();
-    assert_eq!((near.away(0), near.away(1), near.away(2)), (None, Some(210.), None), "a new row is drawn once to measure it");
+    assert_eq!(
+        (near.away(0), near.away(1), near.away(2)),
+        (None, Some(210.), None),
+        "a new row is drawn once to measure it"
+    );
 }
 
 #[cfg(test)]
 #[test]
 fn covers_settle_when_a_page_has_more_than_fit() {
     use crate::images::ImageCache;
-    let pixel = || -> Picture { Arc::new(vec![Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(1, 1))]))]) };
+    let pixel = || -> Picture {
+        Arc::new(vec![Arc::new(RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::new(1, 1),
+        )]))])
+    };
     let fits = images::BUDGET_BYTES / (CARD_W * CARD_H * 16.) as usize;
     let loads = |near_rows: std::ops::Range<usize>, seen_rows: std::ops::Range<usize>| {
         let (mut cache, mut near) = (ImageCache::new(fits * 4), Near::default());
@@ -436,18 +580,37 @@ fn covers_settle_when_a_page_has_more_than_fit() {
                         missing.push(card);
                     }
                     if near_rows.contains(&card.0) {
-                        near.found.borrow_mut().insert(card, seen_rows.contains(&card.0));
+                        near.found
+                            .borrow_mut()
+                            .insert(card, seen_rows.contains(&card.0));
                     }
                 }
-                missing.iter().for_each(|card| drop(cache.insert(format!("{card:?}"), pixel())));
+                missing
+                    .iter()
+                    .for_each(|card| drop(cache.insert(format!("{card:?}"), pixel())));
                 missing.len()
             })
             .collect();
-        (loads, seen_rows.clone().all(|r| (0..20).all(|c| near.has((r, c)))))
+        (
+            loads,
+            seen_rows.clone().all(|r| (0..20).all(|c| near.has((r, c)))),
+        )
     };
-    assert_eq!(loads(3..10, 4..9), (vec![0, 140, 0, 0, 0, 0], true), "only the rows near the window load, once");
-    assert_eq!(loads(3..14, 6..13), (vec![0, MOST, 0, 0, 0, 0], true), "the rows on screen come first");
-    assert_eq!(loads(0..61, 0..61), (vec![0, MOST, 0, 0, 0, 0], false), "a huge window stops short instead of flashing");
+    assert_eq!(
+        loads(3..10, 4..9),
+        (vec![0, 140, 0, 0, 0, 0], true),
+        "only the rows near the window load, once"
+    );
+    assert_eq!(
+        loads(3..14, 6..13),
+        (vec![0, MOST, 0, 0, 0, 0], true),
+        "the rows on screen come first"
+    );
+    assert_eq!(
+        loads(0..61, 0..61),
+        (vec![0, MOST, 0, 0, 0, 0], false),
+        "a huge window stops short instead of flashing"
+    );
     assert!(MOST < fits);
 }
 
@@ -500,9 +663,16 @@ impl Covers {
     ) -> Option<Arc<RenderImage>> {
         let offline = how.is_none();
         let image = self.get(cache, how, url, field, cx);
-        let gave_up = url.is_none_or(|u| self.failed.contains(u) || (offline && self.missing.contains(u)));
+        let gave_up =
+            url.is_none_or(|u| self.failed.contains(u) || (offline && self.missing.contains(u)));
         match folder {
-            Some(f) if image.is_none() && gave_up => self.get(cache, Some(Fetch::Local(f.dir.clone(), f.chapter.clone())), Some(&f.key), field, cx),
+            Some(f) if image.is_none() && gave_up => self.get(
+                cache,
+                Some(Fetch::Local(f.dir.clone(), f.chapter.clone())),
+                Some(&f.key),
+                field,
+                cx,
+            ),
             _ => image,
         }
     }
@@ -521,7 +691,10 @@ impl Covers {
             return picture.first().cloned();
         }
         let offline = how.is_none();
-        if self.failed.contains(url) || (offline && self.missing.contains(url)) || !self.requested.insert(url.to_string()) {
+        if self.failed.contains(url)
+            || (offline && self.missing.contains(url))
+            || !self.requested.insert(url.to_string())
+        {
             return None;
         }
         let (url, cache) = (url.to_string(), cache.clone());
@@ -530,7 +703,17 @@ impl Covers {
                 Some(how) => fetch(how, cx, &url).await,
                 // The extension is gone, so only a cover saved on disk can show.
                 None => match cache_path(&url) {
-                    Some(p) => cx.background_executor().spawn(async move { images::decode_bytes(std::fs::read(&p).map_err(|e| e.to_string())?, images::fill((CARD_W * 2.) as u32, (CARD_H * 2.) as u32)).await }).await,
+                    Some(p) => {
+                        cx.background_executor()
+                            .spawn(async move {
+                                images::decode_bytes(
+                                    std::fs::read(&p).map_err(|e| e.to_string())?,
+                                    images::fill((CARD_W * 2.) as u32, (CARD_H * 2.) as u32),
+                                )
+                                .await
+                            })
+                            .await
+                    }
                     None => Err("no cached cover".into()),
                 },
             };
@@ -559,12 +742,22 @@ impl Covers {
 }
 
 /// Shows the title in display caps until the image loads. `badge` is the count in the corner.
-pub fn cover(image: Option<Arc<RenderImage>>, title: &str, w: f32, h: f32, badge: usize) -> AnyElement {
+pub fn cover(
+    image: Option<Arc<RenderImage>>,
+    title: &str,
+    w: f32,
+    h: f32,
+    badge: usize,
+) -> AnyElement {
     cover_with_downloads(image, title, w, h, badge, 0)
 }
 
 pub fn download_icon(color: u32) -> gpui::Svg {
-    gpui::svg().path("icons/downloaded.svg").flex_none().size(u(12.)).text_color(rgb(color))
+    gpui::svg()
+        .path("icons/downloaded.svg")
+        .flex_none()
+        .size(u(12.))
+        .text_color(rgb(color))
 }
 
 fn pill() -> gpui::Div {
@@ -584,7 +777,14 @@ fn pill() -> gpui::Div {
 }
 
 /// A cover that also counts downloaded chapters, left of the badge.
-pub fn cover_with_downloads(image: Option<Arc<RenderImage>>, title: &str, w: f32, h: f32, badge: usize, downloads: usize) -> AnyElement {
+pub fn cover_with_downloads(
+    image: Option<Arc<RenderImage>>,
+    title: &str,
+    w: f32,
+    h: f32,
+    badge: usize,
+    downloads: usize,
+) -> AnyElement {
     div()
         .relative()
         .flex_none()
@@ -616,7 +816,11 @@ pub fn cover_with_downloads(image: Option<Arc<RenderImage>>, title: &str, w: f32
                     .when(downloads > 0, |d| d.left(u(72.)).flex_wrap().justify_end())
                     .flex()
                     .gap(u(4.))
-                    .children((downloads > 0).then(|| pill().child(download_icon(TEXT)).child(downloads.to_string())))
+                    .children((downloads > 0).then(|| {
+                        pill()
+                            .child(download_icon(TEXT))
+                            .child(downloads.to_string())
+                    }))
                     .children((badge > 0).then(|| pill().child(badge.to_string()))),
             )
         })
@@ -627,8 +831,14 @@ pub fn cover_with_downloads(image: Option<Arc<RenderImage>>, title: &str, w: f32
 #[test]
 fn a_series_folder_stands_in_for_its_cover() {
     let ch = |name: &str| json!({ "name": name });
-    assert_eq!(earliest_chapter(&[ch("Chapter 10"), ch("Extra"), ch("Chapter 2")]).as_deref(), Some("Chapter 2"));
-    assert_eq!(earliest_chapter(&[ch("Vol 10"), ch("Vol 2")]).as_deref(), Some("Vol 2"));
+    assert_eq!(
+        earliest_chapter(&[ch("Chapter 10"), ch("Extra"), ch("Chapter 2")]).as_deref(),
+        Some("Chapter 2")
+    );
+    assert_eq!(
+        earliest_chapter(&[ch("Vol 10"), ch("Vol 2")]).as_deref(),
+        Some("Vol 2")
+    );
 
     let root = std::env::temp_dir().join(format!("nano-cover-test-{}", std::process::id()));
     let pages = root.join("Chapter 1");
@@ -640,7 +850,8 @@ fn a_series_folder_stands_in_for_its_cover() {
 
     let mut zip = zip::ZipWriter::new(std::fs::File::create(root.join("Chapter 2.CBZ")).unwrap());
     for name in ["__MACOSX/0.jpg", "p10.png", "p9.png", ".hidden.png"] {
-        zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
         std::io::Write::write_all(&mut zip, name.as_bytes()).unwrap();
     }
     zip.finish().unwrap();

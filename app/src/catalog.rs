@@ -1,6 +1,5 @@
 //! The Extensions screen: your repos, what's installed, then what the repos offer, filterable by name and language.
 
-use crate::u;
 use crate::covers::{Covers, Fetch, grid};
 use crate::extensions::{self, Ext};
 use crate::images::ImageCache;
@@ -8,12 +7,15 @@ use crate::input::{InputEvent, TextInput};
 use crate::registry::Registry;
 use crate::segmented::Segmented;
 use crate::store::Store;
-use crate::{ACCENT, ACCENT_TEXT, BG, FAINT, HOVER, LINE, MUTED, RULE, SURFACE, TEXT, heading};
 use crate::theme::rgb;
+use crate::u;
+use crate::{ACCENT, ACCENT_TEXT, BG, FAINT, HOVER, LINE, MUTED, RULE, SURFACE, TEXT, heading};
 use gpui::{
-    AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState,
-    ObjectFit, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription,
-    Window, div, img, list, prelude::FluentBuilder, };
+    AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    ListAlignment, ListState, ObjectFit, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, div, img, list,
+    prelude::FluentBuilder,
+};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -81,7 +83,12 @@ pub struct Catalog {
 }
 
 impl Catalog {
-    pub fn new(registry: Entity<Registry>, store: Entity<Store>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        registry: Entity<Registry>,
+        store: Entity<Store>,
+        cache: Entity<ImageCache>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let repos = store.read(cx).repos().to_vec();
         registry.update(cx, |r, cx| r.refresh_index(repos, cx));
         let search = cx.new(|cx| TextInput::new("Search extensions…", cx));
@@ -92,7 +99,9 @@ impl Catalog {
         });
         let subs = vec![
             cx.observe(&registry, |this, registry, cx| {
-                for icon in registry.read(cx).icons.values() { this.icons.forget(icon); }
+                for icon in registry.read(cx).icons.values() {
+                    this.icons.forget(icon);
+                }
                 this.data_gen += 1;
                 cx.notify();
             }),
@@ -161,7 +170,10 @@ impl Catalog {
         self.repo_error = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { extensions::add_repo(&input) }).await;
+            let result = cx
+                .background_executor()
+                .spawn(async move { extensions::add_repo(&input) })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 this.adding = false;
                 match result {
@@ -179,15 +191,29 @@ impl Catalog {
     }
 
     fn pick_jar(&mut self, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Choose".into()) });
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Choose".into()),
+        });
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
             let Ok(tasks) = this.update(cx, |this, cx| {
                 this.repo_error = None;
-                let names = paths.iter().map(|p| p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()));
-                let tasks = paths.iter().map(|p| this.registry.update(cx, |r, cx| r.inspect(p.clone(), cx)));
+                let names = paths.iter().map(|p| {
+                    p.file_name()
+                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+                });
+                let tasks = paths
+                    .iter()
+                    .map(|p| this.registry.update(cx, |r, cx| r.inspect(p.clone(), cx)));
                 names.zip(tasks).collect::<Vec<_>>()
-            }) else { return };
+            }) else {
+                return;
+            };
             let (names, tasks): (Vec<_>, Vec<_>) = tasks.into_iter().unzip();
             let results = futures::future::join_all(tasks).await;
             let _ = this.update(cx, |this, cx| {
@@ -203,7 +229,8 @@ impl Catalog {
                         Err(e) => errors.push(format!("{name}: {e}")),
                     }
                 }
-                this.repo_error = (!errors.is_empty()).then(|| format!("Couldn't read {}", errors.join(" · ")));
+                this.repo_error =
+                    (!errors.is_empty()).then(|| format!("Couldn't read {}", errors.join(" · ")));
                 if !picked.is_empty() {
                     this.local = picked;
                     this.local_icon = None;
@@ -215,9 +242,16 @@ impl Catalog {
     }
 
     fn pick_icon(&mut self, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Choose icon".into()) });
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose icon".into()),
+        });
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
             if let Some(path) = paths.into_iter().next().filter(|p| p.is_file()) {
                 let _ = this.update(cx, |this, cx| {
                     this.local_icon = Some(path);
@@ -234,7 +268,8 @@ impl Catalog {
         // One icon can't fit several extensions
         let icon = if jars.len() == 1 { icon } else { None };
         for local in jars {
-            self.registry.update(cx, |r, cx| r.install_local(local, icon.clone(), cx));
+            self.registry
+                .update(cx, |r, cx| r.install_local(local, icon.clone(), cx));
         }
         cx.notify();
     }
@@ -249,7 +284,13 @@ impl Catalog {
             .local
             .iter()
             .map(|l| {
-                let mono = |t: String| div().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(FAINT)).child(t);
+                let mono = |t: String| {
+                    div()
+                        .font_family(crate::fonts::mono())
+                        .text_size(u(12.))
+                        .text_color(rgb(FAINT))
+                        .child(t)
+                };
                 div()
                     .py(u(14.))
                     .flex()
@@ -267,7 +308,14 @@ impl Catalog {
                             .justify_center()
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(MUTED))
-                            .child(l.name.chars().next().unwrap_or('?').to_uppercase().to_string()),
+                            .child(
+                                l.name
+                                    .chars()
+                                    .next()
+                                    .unwrap_or('?')
+                                    .to_uppercase()
+                                    .to_string(),
+                            ),
                     )
                     .child(
                         div()
@@ -276,7 +324,11 @@ impl Catalog {
                             .flex()
                             .flex_col()
                             .gap(u(2.))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(l.name.clone()))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(l.name.clone()),
+                            )
                             .child(mono(format!("{} · v{}", l.pkg, l.version)))
                             .child(mono("signed by".into()))
                             .child(mono(l.key[..32].to_string()))
@@ -362,7 +414,10 @@ impl Catalog {
         let errors = self.registry.read(cx).index_errors.clone();
         let rows = repos.into_iter().map(|repo| {
             let url = repo.url.clone();
-            let error = errors.iter().find(|e| e.starts_with(&format!("{}: ", repo.name))).cloned();
+            let error = errors
+                .iter()
+                .find(|e| e.starts_with(&format!("{}: ", repo.name)))
+                .cloned();
             div()
                 .py(u(10.))
                 .flex()
@@ -377,17 +432,54 @@ impl Catalog {
                         .flex()
                         .flex_col()
                         .gap(u(2.))
-                        .child(div().flex().items_baseline().gap_3().child(div().font_weight(FontWeight::SEMIBOLD).child(repo.name.clone())).child(
-                            div().min_w_0().truncate().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(FAINT)).child(repo.url.trim_end_matches("/index.json").to_string()),
-                        ))
-                        .child(div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child(format!("signed by {}…", &repo.key[..16])))
-                        .children(error.map(|e| div().text_size(u(13.)).text_color(rgb(crate::theme::BAD)).child(e))),
+                        .child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(repo.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_family(crate::fonts::mono())
+                                        .text_size(u(12.))
+                                        .text_color(rgb(FAINT))
+                                        .child(
+                                            repo.url.trim_end_matches("/index.json").to_string(),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .font_family(crate::fonts::mono())
+                                .text_size(u(11.))
+                                .text_color(rgb(FAINT))
+                                .child(format!("signed by {}…", &repo.key[..16])),
+                        )
+                        .children(error.map(|e| {
+                            div()
+                                .text_size(u(13.))
+                                .text_color(rgb(crate::theme::BAD))
+                                .child(e)
+                        })),
                 )
-                .child(small_button(SharedString::from(format!("rm-repo-{url}")), "Remove", false).on_click(cx.listener(move |this, _, _, cx| {
-                    let url = url.clone();
-                    this.store.update(cx, |s, cx| s.remove_repo(&url, cx));
-                    this.refresh(cx);
-                })))
+                .child(
+                    small_button(
+                        SharedString::from(format!("rm-repo-{url}")),
+                        "Remove",
+                        false,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let url = url.clone();
+                        this.store.update(cx, |s, cx| s.remove_repo(&url, cx));
+                        this.refresh(cx);
+                    })),
+                )
         });
         div()
             .w_full()
@@ -416,7 +508,16 @@ impl Catalog {
     }
 
     fn open_settings(&mut self, pkg: &str, site: Option<&str>, cx: &mut Context<Self>) {
-        let Some(view) = crate::ext_settings::ExtSettings::open(&self.registry, &self.store, pkg, site, None, cx) else { return };
+        let Some(view) = crate::ext_settings::ExtSettings::open(
+            &self.registry,
+            &self.store,
+            pkg,
+            site,
+            None,
+            cx,
+        ) else {
+            return;
+        };
         let sub = cx.subscribe(&view, |this, _, _: &crate::ext_settings::Close, cx| {
             this.settings = None;
             cx.notify();
@@ -428,19 +529,33 @@ impl Catalog {
     fn add(&mut self, e: &Ext, cx: &mut Context<Self>) {
         let installed = self.registry.read(cx).installed.contains(&e.pkg);
         if let Some(site) = &e.site {
-            let mut on = if installed { self.store.read(cx).sites(&e.pkg).cloned().unwrap_or_else(|| e.sites.clone()) } else { vec![] };
+            let mut on = if installed {
+                self.store
+                    .read(cx)
+                    .sites(&e.pkg)
+                    .cloned()
+                    .unwrap_or_else(|| e.sites.clone())
+            } else {
+                vec![]
+            };
             on.push(site.clone());
             self.store.update(cx, |s, cx| s.set_sites(&e.pkg, on, cx));
         }
         if !installed {
             let (lang, store) = (self.lang.clone(), self.store.clone());
-            self.registry.update(cx, |r, cx| r.install_in(e.clone(), lang, store, cx));
+            self.registry
+                .update(cx, |r, cx| r.install_in(e.clone(), lang, store, cx));
         }
     }
 
     fn remove(&mut self, e: &Ext, cx: &mut Context<Self>) {
         if let Some(site) = &e.site {
-            let mut on = self.store.read(cx).sites(&e.pkg).cloned().unwrap_or_else(|| e.sites.clone());
+            let mut on = self
+                .store
+                .read(cx)
+                .sites(&e.pkg)
+                .cloned()
+                .unwrap_or_else(|| e.sites.clone());
             on.retain(|s| s != site);
             if !on.is_empty() {
                 self.store.update(cx, |s, cx| s.set_sites(&e.pkg, on, cx));
@@ -455,7 +570,13 @@ impl Catalog {
         let url = crate::extensions::displayed_icon(&registry.icons, &e.pkg, &e.icon_url);
         let url = Some(url.as_str()).filter(|u| !u.is_empty());
         let dir = registry.data_dir().to_path_buf();
-        let image = self.icons.get(&self.cache, Some(Fetch::Icon(dir)), url, |c: &mut Catalog| &mut c.icons, cx);
+        let image = self.icons.get(
+            &self.cache,
+            Some(Fetch::Icon(dir)),
+            url,
+            |c: &mut Catalog| &mut c.icons,
+            cx,
+        );
         div()
             .size(u(size))
             .flex_none()
@@ -469,7 +590,14 @@ impl Catalog {
             .text_color(rgb(MUTED))
             .map(|d| match image {
                 Some(image) => d.child(img(image).size_full().object_fit(ObjectFit::Cover)),
-                None => d.child(e.name.chars().next().unwrap_or('?').to_uppercase().to_string()),
+                None => d.child(
+                    e.name
+                        .chars()
+                        .next()
+                        .unwrap_or('?')
+                        .to_uppercase()
+                        .to_string(),
+                ),
             })
             .into_any_element()
     }
@@ -494,7 +622,11 @@ impl Catalog {
                     .into_any_element(),
             )
         } else if running > 0 {
-            Some(small_button("update-all", "Updating…", false).opacity(0.6).into_any_element())
+            Some(
+                small_button("update-all", "Updating…", false)
+                    .opacity(0.6)
+                    .into_any_element(),
+            )
         } else {
             None
         }
@@ -511,21 +643,39 @@ impl Catalog {
             .update_errors
             .get(&e.pkg)
             .map(|err| ("Update failed", err))
-            .or_else(|| registry.errors.get(&e.pkg).map(|err| ("Couldn't load", err)))
+            .or_else(|| {
+                registry
+                    .errors
+                    .get(&e.pkg)
+                    .map(|err| ("Couldn't load", err))
+            })
             .map(|(what, err)| format!("{what}: {}", err.lines().next().unwrap_or(err)));
-        let have = registry.versions.get(&e.pkg).cloned().unwrap_or_else(|| e.version.clone());
+        let have = registry
+            .versions
+            .get(&e.pkg)
+            .cloned()
+            .unwrap_or_else(|| e.version.clone());
         let update = (registry.same_key(&e) && e.is_update_over(&have)).then(|| {
             let id = SharedString::from(format!("up-{}", row_key(&e)));
             if registry.busy.contains(&e.pkg) {
                 small_button(id, "Updating…", false).opacity(0.6)
             } else {
                 let ext = e.clone();
-                small_button(id, "Update", true).on_click(cx.listener(move |this, _, _, cx| this.registry.update(cx, |r, cx| r.install(ext.clone(), cx))))
+                small_button(id, "Update", true).on_click(cx.listener(move |this, _, _, cx| {
+                    this.registry.update(cx, |r, cx| r.install(ext.clone(), cx))
+                }))
             }
         });
         let (pkg_settings, site_settings) = (e.pkg.clone(), e.site.clone());
         let settings = (!registry.sources.iter().all(|s| s.pkg != e.pkg)).then(|| {
-            small_button(SharedString::from(format!("set-{}", row_key(&e))), "Settings", false).on_click(cx.listener(move |this, _, _, cx| this.open_settings(&pkg_settings, site_settings.as_deref(), cx)))
+            small_button(
+                SharedString::from(format!("set-{}", row_key(&e))),
+                "Settings",
+                false,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.open_settings(&pkg_settings, site_settings.as_deref(), cx)
+            }))
         });
         let pinned = self.store.read(cx).prefs().pinned.contains(&e.pkg);
         let pkg_pin = e.pkg.clone();
@@ -539,11 +689,27 @@ impl Catalog {
             .justify_center()
             .cursor_pointer()
             .hover(|s| s.bg(rgb(HOVER)))
-            .child(gpui::svg().path("icons/pin.svg").size(u(16.)).text_color(rgb(if pinned { ACCENT } else { FAINT })))
-            .tooltip(move |_, cx| cx.new(|_| crate::Tip(if pinned { "Unpin" } else { "Pin to top" }.into())).into())
-            .on_click(cx.listener(move |this, _, _, cx| this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.toggle_pin(&pkg_pin)))));
+            .child(
+                gpui::svg()
+                    .path("icons/pin.svg")
+                    .size(u(16.))
+                    .text_color(rgb(if pinned { ACCENT } else { FAINT })),
+            )
+            .tooltip(move |_, cx| {
+                cx.new(|_| crate::Tip(if pinned { "Unpin" } else { "Pin to top" }.into()))
+                    .into()
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.store
+                    .update(cx, |s, cx| s.edit_prefs(cx, |p| p.toggle_pin(&pkg_pin)))
+            }));
         let row = e.clone();
-        let remove = small_button(SharedString::from(format!("rm-{}", row_key(&e))), "Remove", false).on_click(cx.listener(move |this, _, _, cx| this.remove(&row, cx)));
+        let remove = small_button(
+            SharedString::from(format!("rm-{}", row_key(&e))),
+            "Remove",
+            false,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| this.remove(&row, cx)));
         let body = div()
             .w_full()
             .px(u(PAD))
@@ -568,16 +734,29 @@ impl Catalog {
                                     .flex()
                                     .items_baseline()
                                     .gap_3()
-                                    .child(div().font_weight(FontWeight::SEMIBOLD).child(e.name.clone()))
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(e.name.clone()),
+                                    )
                                     .child(
                                         div()
                                             .font_family(crate::fonts::mono())
                                             .text_size(u(12.))
                                             .text_color(rgb(FAINT))
-                                            .child(if multi { format!("v{have}") } else { format!("{} · v{have}", e.langs.join(" ")) }),
+                                            .child(if multi {
+                                                format!("v{have}")
+                                            } else {
+                                                format!("{} · v{have}", e.langs.join(" "))
+                                            }),
                                     ),
                             )
-                            .children(error.map(|err| div().text_size(u(13.)).text_color(rgb(crate::theme::BAD)).child(err))),
+                            .children(error.map(|err| {
+                                div()
+                                    .text_size(u(13.))
+                                    .text_color(rgb(crate::theme::BAD))
+                                    .child(err)
+                            })),
                     )
                     .children(update)
                     .child(pin)
@@ -597,7 +776,8 @@ impl Catalog {
             small_button(id, "Installing…", false).opacity(0.6)
         } else {
             let ext = e.clone();
-            small_button(id, "Install", true).on_click(cx.listener(move |this, _, _, cx| this.add(&ext, cx)))
+            small_button(id, "Install", true)
+                .on_click(cx.listener(move |this, _, _, cx| this.add(&ext, cx)))
         };
         div()
             .w(u(self.card_w))
@@ -621,7 +801,13 @@ impl Catalog {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(e.name.clone()))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(e.name.clone()),
+                            )
                             .when(e.nsfw, |d| {
                                 d.child(
                                     div()
@@ -637,7 +823,14 @@ impl Catalog {
                                 )
                             }),
                     )
-                    .child(div().truncate().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(FAINT)).child(format!("{} · v{}", e.langs.join(" "), e.version))),
+                    .child(
+                        div()
+                            .truncate()
+                            .font_family(crate::fonts::mono())
+                            .text_size(u(12.))
+                            .text_color(rgb(FAINT))
+                            .child(format!("{} · v{}", e.langs.join(" "), e.version)),
+                    ),
             )
             .child(button)
             .into_any_element()
@@ -650,7 +843,9 @@ impl Catalog {
                     Section::Installed => ("INSTALLED", self.installed.len(), self.installed_open),
                     Section::Available => ("AVAILABLE", self.available.len(), self.available_open),
                 };
-                let button = matches!(section, Section::Installed).then(|| self.update_all_button(cx)).flatten();
+                let button = matches!(section, Section::Installed)
+                    .then(|| self.update_all_button(cx))
+                    .flatten();
                 div()
                     .w_full()
                     .px(u(PAD))
@@ -672,13 +867,27 @@ impl Catalog {
                                     .flex_none()
                                     .size(u(14.))
                                     .text_color(rgb(FAINT))
-                                    .when(!open, |d| d.with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2)))),
+                                    .when(!open, |d| {
+                                        d.with_transformation(gpui::Transformation::rotate(
+                                            gpui::radians(-std::f32::consts::FRAC_PI_2),
+                                        ))
+                                    }),
                             )
-                            .child(div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child(format!("{name} · {count}")))
+                            .child(
+                                div()
+                                    .font_family(crate::fonts::mono())
+                                    .text_size(u(11.))
+                                    .text_color(rgb(FAINT))
+                                    .child(format!("{name} · {count}")),
+                            )
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 match section {
-                                    Section::Installed => this.installed_open = !this.installed_open,
-                                    Section::Available => this.available_open = !this.available_open,
+                                    Section::Installed => {
+                                        this.installed_open = !this.installed_open
+                                    }
+                                    Section::Available => {
+                                        this.available_open = !this.available_open
+                                    }
                                 }
                                 cx.notify();
                             })),
@@ -689,9 +898,20 @@ impl Catalog {
             }
             Some(Item::Installed(i)) => self.installed_row(i, cx),
             Some(Item::Row(r)) => {
-                let cards: Vec<AnyElement> =
-                    (r * self.cols..((r + 1) * self.cols).min(self.available.len())).map(|i| { let card = self.card(i, cx); self.flow.card(i, self.slot_w, card).into_any_element() }).collect();
-                div().flex().gap(u(GAP)).px(u(PAD)).pb(u(GAP)).children(cards).into_any_element()
+                let cards: Vec<AnyElement> = (r * self.cols
+                    ..((r + 1) * self.cols).min(self.available.len()))
+                    .map(|i| {
+                        let card = self.card(i, cx);
+                        self.flow.card(i, self.slot_w, card).into_any_element()
+                    })
+                    .collect();
+                div()
+                    .flex()
+                    .gap(u(GAP))
+                    .px(u(PAD))
+                    .pb(u(GAP))
+                    .children(cards)
+                    .into_any_element()
             }
             Some(Item::Empty) => {
                 let text = if self.store.read(cx).repos().is_empty() {
@@ -699,14 +919,23 @@ impl Catalog {
                 } else {
                     "No extensions match."
                 };
-                div().px(u(PAD)).py_4().text_color(rgb(MUTED)).child(text).into_any_element()
+                div()
+                    .px(u(PAD))
+                    .py_4()
+                    .text_color(rgb(MUTED))
+                    .child(text)
+                    .into_any_element()
             }
             None => div().into_any_element(),
         }
     }
 }
 
-pub fn chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool) -> gpui::Stateful<gpui::Div> {
+pub fn chip(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    on: bool,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .flex_none()
@@ -719,12 +948,24 @@ pub fn chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: 
         .font_family(crate::fonts::mono())
         .text_size(u(12.))
         .cursor_pointer()
-        .when(on, |d| d.bg(rgb(crate::theme::SEL)).border_color(rgb(crate::theme::SEL)).text_color(rgb(crate::theme::ON_SEL)))
-        .when(!on, |d| d.border_color(rgb(LINE)).text_color(rgb(MUTED)).hover(|s| s.bg(rgb(HOVER))))
+        .when(on, |d| {
+            d.bg(rgb(crate::theme::SEL))
+                .border_color(rgb(crate::theme::SEL))
+                .text_color(rgb(crate::theme::ON_SEL))
+        })
+        .when(!on, |d| {
+            d.border_color(rgb(LINE))
+                .text_color(rgb(MUTED))
+                .hover(|s| s.bg(rgb(HOVER)))
+        })
         .child(label.into())
 }
 
-pub fn small_button(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>, primary: bool) -> gpui::Stateful<gpui::Div> {
+pub fn small_button(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<gpui::SharedString>,
+    primary: bool,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .flex_none()
@@ -737,7 +978,11 @@ pub fn small_button(id: impl Into<gpui::ElementId>, label: impl Into<gpui::Share
         .cursor_pointer()
         .map(crate::theme::outline)
         .text_color(rgb(if primary { ACCENT_TEXT } else { MUTED }))
-        .font_weight(if primary { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+        .font_weight(if primary {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::NORMAL
+        })
         .hover(|s| s.bg(rgb(HOVER)))
         .child(label.into())
 }
@@ -754,7 +999,9 @@ impl Render for Catalog {
         }
         let query = self.search.read(cx).text.trim().to_lowercase();
         let index_opt = self.registry.read(cx).index.clone();
-        let next_key = index_opt.as_ref().map(|idx| (Arc::as_ptr(idx) as usize, idx.len()));
+        let next_key = index_opt
+            .as_ref()
+            .map(|idx| (Arc::as_ptr(idx) as usize, idx.len()));
         if self.index_key != next_key {
             self.index_key = next_key;
             self.data_gen += 1;
@@ -763,12 +1010,20 @@ impl Render for Catalog {
                 self.expanded = index.iter().flat_map(Ext::rows).collect();
                 self.known_pkgs = index.iter().map(|e| e.pkg.clone()).collect();
                 let mut counts: HashMap<&str, usize> = HashMap::new();
-                for l in index.iter().flat_map(|e| e.langs.iter()).filter(|l| *l != "all") {
+                for l in index
+                    .iter()
+                    .flat_map(|e| e.langs.iter())
+                    .filter(|l| *l != "all")
+                {
                     *counts.entry(l.as_str()).or_default() += 1;
                 }
                 let mut top: Vec<(&str, usize)> = counts.into_iter().collect();
                 top.sort_by_key(|(l, n)| (std::cmp::Reverse(*n), *l));
-                self.top_langs = top.into_iter().take(12).map(|(l, _)| l.to_string()).collect();
+                self.top_langs = top
+                    .into_iter()
+                    .take(12)
+                    .map(|(l, _)| l.to_string())
+                    .collect();
             } else {
                 self.index_len = 0;
                 self.expanded.clear();
@@ -784,11 +1039,20 @@ impl Render for Catalog {
             let flags = store.prefs().nsfw;
             let (hide, mixed) = (flags.get(crate::store::Area::Extensions), flags.mixed);
             let flagged = |e: &Ext| hide && (e.nsfw || (mixed && e.mixed));
-            let is_on = |r: &Ext| registry.installed.contains(&r.pkg) && r.site.as_ref().is_none_or(|s| store.sites(&r.pkg).is_none_or(|on| on.contains(s)));
+            let is_on = |r: &Ext| {
+                registry.installed.contains(&r.pkg)
+                    && r.site
+                        .as_ref()
+                        .is_none_or(|s| store.sites(&r.pkg).is_none_or(|on| on.contains(s)))
+            };
             let matches = |e: &Ext| {
                 (query.is_empty() || e.name.to_lowercase().contains(query))
-                    && list_key.2.as_ref().is_none_or(|l| e.langs.iter().any(|x| x == l || x == "all"))
-                    && (list_key.3 || !e.nsfw) && !flagged(e)
+                    && list_key
+                        .2
+                        .as_ref()
+                        .is_none_or(|l| e.langs.iter().any(|x| x == l || x == "all"))
+                    && (list_key.3 || !e.nsfw)
+                    && !flagged(e)
             };
             self.installed.clear();
             self.available.clear();
@@ -801,22 +1065,49 @@ impl Render for Catalog {
                     self.available.push(r.clone());
                 }
             }
-            let mut orphans: Vec<&String> = registry.installed.iter().filter(|p| !self.known_pkgs.contains(*p)).collect();
+            let mut orphans: Vec<&String> = registry
+                .installed
+                .iter()
+                .filter(|p| !self.known_pkgs.contains(*p))
+                .collect();
             orphans.sort();
             for pkg in orphans {
-                let name = registry.sources.iter().find(|s| &s.pkg == pkg).map_or_else(|| pkg.rsplit('.').next().unwrap_or(pkg).to_string(), |s| s.name.clone());
+                let name = registry.sources.iter().find(|s| &s.pkg == pkg).map_or_else(
+                    || pkg.rsplit('.').next().unwrap_or(pkg).to_string(),
+                    |s| s.name.clone(),
+                );
                 let langs = registry.languages(pkg);
                 let icon_url = registry.icons.get(pkg).cloned().unwrap_or_default();
-                self.installed.push(Ext::orphan(pkg, &name, registry.versions.get(pkg).map_or("", |v| v.as_str()), langs, icon_url));
+                self.installed.push(Ext::orphan(
+                    pkg,
+                    &name,
+                    registry.versions.get(pkg).map_or("", |v| v.as_str()),
+                    langs,
+                    icon_url,
+                ));
             }
             // Same order as the sidebar, and extensions it doesn't list go last
             let pins = &store.prefs().pinned;
-            let order: Vec<String> = registry.browsable(store).into_iter().map(|s| s.pkg).collect();
-            self.installed.sort_by_key(|e| (!pins.contains(&e.pkg), order.iter().position(|p| *p == e.pkg).unwrap_or(usize::MAX)));
+            let order: Vec<String> = registry
+                .browsable(store)
+                .into_iter()
+                .map(|s| s.pkg)
+                .collect();
+            self.installed.sort_by_key(|e| {
+                (
+                    !pins.contains(&e.pkg),
+                    order.iter().position(|p| *p == e.pkg).unwrap_or(usize::MAX),
+                )
+            });
             self.built_list = Some(list_key);
         }
         // An installed row is 73 tall
-        let at: Vec<(String, f32)> = self.installed.iter().enumerate().map(|(i, e)| (row_key(e), i as f32 * 73.)).collect();
+        let at: Vec<(String, f32)> = self
+            .installed
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (row_key(e), i as f32 * 73.))
+            .collect();
         self.moves.step(&self.store.read(cx).prefs().pinned, at);
         let width = gpui::px(crate::content_width(window));
         (self.cols, self.slot_w) = grid(width.into(), PAD, GAP, CARD_MIN);
@@ -826,8 +1117,16 @@ impl Render for Catalog {
         let repos = self.store.read(cx).repos().len();
         let note = match repos {
             0 => format!("{} installed · no repos yet", self.installed.len()),
-            1 => format!("{} installed · {} in 1 repo", self.installed.len(), self.index_len),
-            n => format!("{} installed · {} in {n} repos", self.installed.len(), self.index_len),
+            1 => format!(
+                "{} installed · {} in 1 repo",
+                self.installed.len(),
+                self.index_len
+            ),
+            n => format!(
+                "{} installed · {} in {n} repos",
+                self.installed.len(),
+                self.index_len
+            ),
         };
 
         let mut items = vec![];
@@ -864,8 +1163,16 @@ impl Render for Catalog {
         self.tall = tall;
         self.items = items;
         self.card_w = self.flow.begin(self.cols, self.slot_w, GAP, card);
-        let before: Vec<usize> = self.flow.before().into_iter().filter(|&i| i < self.available.len()).collect();
-        let leaving = before.into_iter().map(|i| (i, self.card(i, cx).into_any_element())).collect();
+        let before: Vec<usize> = self
+            .flow
+            .before()
+            .into_iter()
+            .filter(|&i| i < self.available.len())
+            .collect();
+        let leaving = before
+            .into_iter()
+            .map(|i| (i, self.card(i, cx).into_any_element()))
+            .collect();
         let leaving = self.flow.leaving(leaving);
         let this = cx.entity();
         let on_repos = self.tabs.selected == 1;
@@ -876,7 +1183,15 @@ impl Render for Catalog {
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .child(div().id("repos-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.repos_scroll).child(self.repos(cx)))
+                .child(
+                    div()
+                        .id("repos-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.repos_scroll)
+                        .child(self.repos(cx)),
+                )
                 .child(crate::scrollbar(self.repos_scroll.clone()))
                 .into_any_element()
         } else {
@@ -892,23 +1207,29 @@ impl Render for Catalog {
                         .flex()
                         .flex_wrap()
                         .gap(u(6.))
-                        .child(chip("lang-any", "all languages", lang.is_none()).on_click(cx.listener(|this, _, _, cx| {
-                            this.lang = None;
-                            cx.notify();
-                        })))
+                        .child(chip("lang-any", "all languages", lang.is_none()).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.lang = None;
+                                cx.notify();
+                            }),
+                        ))
                         .children(top.iter().map(|l| {
                             let on = lang.as_deref() == Some(l.as_str());
                             let l_click = l.clone();
-                            chip(SharedString::from(format!("filter-{l}")), l.clone(), on).on_click(cx.listener(move |this, _, _, cx| {
-                                this.lang = if on { None } else { Some(l_click.clone()) };
-                                cx.notify();
-                            }))
+                            chip(SharedString::from(format!("filter-{l}")), l.clone(), on).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.lang = if on { None } else { Some(l_click.clone()) };
+                                    cx.notify();
+                                }),
+                            )
                         }))
                         .child(div().w(u(12.)))
-                        .child(chip("nsfw", "show 18+", nsfw).on_click(cx.listener(|this, _, _, cx| {
-                            this.nsfw = !this.nsfw;
-                            cx.notify();
-                        }))),
+                        .child(chip("nsfw", "show 18+", nsfw).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.nsfw = !this.nsfw;
+                                cx.notify();
+                            },
+                        ))),
                 )
                 .child(
                     div()
@@ -916,10 +1237,18 @@ impl Render for Catalog {
                         .flex_1()
                         .min_h_0()
                         .child(
-                            div().relative().h_full().w(width + crate::flow::spill()).child(list(self.list.clone(), move |ix, _, cx| {
-                                let item = this.update(cx, |this, cx| this.item(ix, cx));
-                                div().w(width).child(item).into_any_element()
-                            }).size_full()).children(leaving),
+                            div()
+                                .relative()
+                                .h_full()
+                                .w(width + crate::flow::spill())
+                                .child(
+                                    list(self.list.clone(), move |ix, _, cx| {
+                                        let item = this.update(cx, |this, cx| this.item(ix, cx));
+                                        div().w(width).child(item).into_any_element()
+                                    })
+                                    .size_full(),
+                                )
+                                .children(leaving),
                         )
                         .child(crate::scrollbar((self.list.clone(), tall))),
                 )
@@ -939,11 +1268,16 @@ impl Render for Catalog {
                     .items_end()
                     .gap_4()
                     .child(div().flex_1().child(heading("Extensions", note)))
-                    .when(!on_repos, |d| d.child(div().w(u(320.)).child(self.search.clone())))
-                    .child(self.tabs.render("catalog-tabs", cx.listener(|this, i: &usize, _, cx| {
-                        this.tabs.pick(*i);
-                        cx.notify();
-                    }))),
+                    .when(!on_repos, |d| {
+                        d.child(div().w(u(320.)).child(self.search.clone()))
+                    })
+                    .child(self.tabs.render(
+                        "catalog-tabs",
+                        cx.listener(|this, i: &usize, _, cx| {
+                            this.tabs.pick(*i);
+                            cx.notify();
+                        }),
+                    )),
             )
             .child(body)
             .children(self.settings.as_ref().map(|(v, _)| v.clone()))

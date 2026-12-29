@@ -2,13 +2,14 @@
 
 use crate::store::SyncStatus;
 use crate::{
-    ACCENT, ACCENT_TEXT, BODY, CJK, FAINT, HOVER, LINE, MUTED, RULE, Root, SURFACE, TEXT, Tab, rgb, search_icon,
-    set_sidebar_width, store, titlebar, u, zoom,
+    ACCENT, ACCENT_TEXT, BODY, CJK, FAINT, HOVER, LINE, MUTED, RULE, Root, SURFACE, TEXT, Tab, rgb,
+    search_icon, set_sidebar_width, store, titlebar, u, zoom,
 };
 use gpui::{
-    Animation, AnimationExt, AnimationPhase, AnyElement, AppContext, Context, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, SpringAnimation, SpringConfig, StatefulInteractiveElement, Styled, StyledImage, Window,
-    div, prelude::FluentBuilder, px,
+    Animation, AnimationExt, AnimationPhase, AnyElement, AppContext, Context, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString, SpringAnimation,
+    SpringConfig, StatefulInteractiveElement, Styled, StyledImage, Window, div,
+    prelude::FluentBuilder, px,
 };
 
 pub const WIDE: f32 = 232.;
@@ -23,12 +24,27 @@ struct Dragged(String, bool);
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().px(u(8.)).py(u(4.)).rounded(u(6.)).bg(rgb(SURFACE)).border_1().border_color(rgb(LINE)).text_size(u(12.)).text_color(rgb(TEXT)).child(self.0.clone())
+        div()
+            .px(u(8.))
+            .py(u(4.))
+            .rounded(u(6.))
+            .bg(rgb(SURFACE))
+            .border_1()
+            .border_color(rgb(LINE))
+            .text_size(u(12.))
+            .text_color(rgb(TEXT))
+            .child(self.0.clone())
     }
 }
 
 /// A row with a short label that stays when collapsed and a long one that hides.
-pub(crate) fn item(id: impl Into<gpui::ElementId>, short: AnyElement, label: SharedString, on: bool, narrow: bool) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn item(
+    id: impl Into<gpui::ElementId>,
+    short: AnyElement,
+    label: SharedString,
+    on: bool,
+    narrow: bool,
+) -> gpui::Stateful<gpui::Div> {
     let tip = label.clone();
     div()
         .id(id)
@@ -42,11 +58,17 @@ pub(crate) fn item(id: impl Into<gpui::ElementId>, short: AnyElement, label: Sha
         .when(narrow, |d| d.justify_center().px_0())
         .cursor_pointer()
         .text_color(rgb(if on { TEXT } else { BODY }))
-        .when(on, |d| d.bg(rgb(crate::theme::NAV)).font_weight(FontWeight::MEDIUM))
+        .when(on, |d| {
+            d.bg(rgb(crate::theme::NAV)).font_weight(FontWeight::MEDIUM)
+        })
         .hover(|s| s.bg(rgb(HOVER)))
         .child(short)
-        .when(!narrow, |d| d.child(div().flex_1().min_w_0().truncate().child(label)))
-        .when(narrow, |d| d.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into()))
+        .when(!narrow, |d| {
+            d.child(div().flex_1().min_w_0().truncate().child(label))
+        })
+        .when(narrow, |d| {
+            d.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+        })
 }
 
 const MOVE: std::time::Duration = std::time::Duration::from_millis(320);
@@ -66,8 +88,16 @@ impl Reflow {
     pub(crate) fn step(&mut self, pins: &[String], rows: impl IntoIterator<Item = (String, f32)>) {
         let rows: std::collections::HashMap<String, f32> = rows.into_iter().collect();
         if let Some(old) = self.pins.as_ref().filter(|old| old.as_slice() != pins) {
-            self.changed = old.iter().filter(|p| !pins.contains(p)).chain(pins.iter().filter(|p| !old.contains(p))).cloned().collect();
-            self.from = rows.iter().filter_map(|(k, y)| Some((k.clone(), self.at.get(k)? - y))).collect();
+            self.changed = old
+                .iter()
+                .filter(|p| !pins.contains(p))
+                .chain(pins.iter().filter(|p| !old.contains(p)))
+                .cloned()
+                .collect();
+            self.from = rows
+                .iter()
+                .filter_map(|(k, y)| Some((k.clone(), self.at.get(k)? - y)))
+                .collect();
             self.moves += 1;
             self.since = Some(std::time::Instant::now());
         } else if self.since.is_some_and(|t| t.elapsed() > MOVE) {
@@ -82,20 +112,38 @@ impl Reflow {
     pub(crate) fn slide(&self, key: &str, pkg: &str, bg: u32, row: AnyElement) -> AnyElement {
         let dy = self.from.get(key).copied().unwrap_or(0.);
         // Ends a little early so the row is back in the list, and clipped by it, when the slide stops
-        let lifted = dy != 0. && self.changed.iter().any(|p| p == pkg) && self.since.is_some_and(|t| t.elapsed() + std::time::Duration::from_millis(40) < MOVE);
+        let lifted = dy != 0.
+            && self.changed.iter().any(|p| p == pkg)
+            && self
+                .since
+                .is_some_and(|t| t.elapsed() + std::time::Duration::from_millis(40) < MOVE);
         let moving = div()
             .flex_none()
             .relative()
             .rounded(u(7.))
             .when(lifted, |d| d.bg(rgb(bg)))
             .child(row)
-            .with_animation(SharedString::from(format!("move-{key}-{}", self.moves)), Animation::new(MOVE).with_easing(gpui::ease_in_out), move |d, t| d.top(u(dy * (1. - t))));
-        if lifted { gpui::deferred(moving).with_priority(1).into_any_element() } else { moving.into_any_element() }
+            .with_animation(
+                SharedString::from(format!("move-{key}-{}", self.moves)),
+                Animation::new(MOVE).with_easing(gpui::ease_in_out),
+                move |d, t| d.top(u(dy * (1. - t))),
+            );
+        if lifted {
+            gpui::deferred(moving).with_priority(1).into_any_element()
+        } else {
+            moving.into_any_element()
+        }
     }
 }
 
 pub(crate) fn grip(rest: f32) -> impl IntoElement {
-    let dots = || div().flex().flex_col().gap(u(2.)).children((0..3).map(|_| div().size(u(2.)).rounded(u(1.)).bg(rgb(FAINT))));
+    let dots = || {
+        div()
+            .flex()
+            .flex_col()
+            .gap(u(2.))
+            .children((0..3).map(|_| div().size(u(2.)).rounded(u(1.)).bg(rgb(FAINT))))
+    };
     div()
         .flex_none()
         .flex()
@@ -111,7 +159,13 @@ pub(crate) fn ja(text: &'static str, on: bool, narrow: bool) -> AnyElement {
     div()
         .font_family(CJK)
         .text_size(u(if narrow { 12. } else { 11. }))
-        .text_color(rgb(if on { TEXT } else if narrow { MUTED } else { FAINT }))
+        .text_color(rgb(if on {
+            TEXT
+        } else if narrow {
+            MUTED
+        } else {
+            FAINT
+        }))
         .when(!narrow, |d| d.w(u(26.)))
         .child(text)
         .into_any_element()
@@ -124,11 +178,19 @@ const TIP: SpringConfig = SpringConfig::new(144., 24., 1.);
 fn hat(on: bool, t: f32) -> (f32, f32) {
     let stops: &[(f32, f32, f32)] = if on {
         // Lifts, dips too far, then rests on the glasses
-        &[(0., -1., 0.), (0.79, -4., 7.), (0.98, 4., -11.), (1., 3., -8.)]
+        &[
+            (0., -1., 0.),
+            (0.79, -4., 7.),
+            (0.98, 4., -11.),
+            (1., 3., -8.),
+        ]
     } else {
         &[(0., -1., 0.), (1., 3., -8.)]
     };
-    let i = stops[1..stops.len() - 1].iter().take_while(|s| s.0 < t).count();
+    let i = stops[1..stops.len() - 1]
+        .iter()
+        .take_while(|s| s.0 < t)
+        .count();
     let (a, b) = (stops[i], stops[i + 1]);
     let k = (t - a.0) / (b.0 - a.0);
     (a.1 + (b.1 - a.1) * k, a.2 + (b.2 - a.2) * k)
@@ -137,8 +199,17 @@ fn hat(on: bool, t: f32) -> (f32, f32) {
 /// The hat and glasses, drawn part way between off and on
 pub(crate) fn spy(on: bool, t: f32, color: gpui::Rgba, size: f32) -> gpui::Div {
     let (drop, tilt) = hat(on, t);
-    let layer = |path: &'static str| gpui::svg().path(path).absolute().top_0().left_0().size(u(size)).text_color(color);
-    let tip = gpui::Transformation::translate(gpui::point(px(0.), u(drop * size / 24.))).with_rotation(gpui::radians(tilt.to_radians()));
+    let layer = |path: &'static str| {
+        gpui::svg()
+            .path(path)
+            .absolute()
+            .top_0()
+            .left_0()
+            .size(u(size))
+            .text_color(color)
+    };
+    let tip = gpui::Transformation::translate(gpui::point(px(0.), u(drop * size / 24.)))
+        .with_rotation(gpui::radians(tilt.to_radians()));
     div()
         .relative()
         .flex_none()
@@ -150,34 +221,81 @@ pub(crate) fn spy(on: bool, t: f32, color: gpui::Rgba, size: f32) -> gpui::Div {
 
 fn incognito(on: bool, narrow: bool) -> gpui::Stateful<gpui::Div> {
     let height = if narrow { 32. } else { 44. };
-    let content = div().relative().size_full().flex().items_center().gap(u(10.)).map(|d| if narrow { d.justify_center() } else { d.px(u(10.)) });
-    let content = content.with_spring("incognito-tip", SpringAnimation::new(TIP).to(AnimationPhase::from(on)), move |d, phase| {
-        let t = phase.interpolate_clamped(0., 1.);
-        let tint = |from, to| phase.interpolate_clamped(rgb(from), rgb(to));
-        // The wash spreads out from the kanji, or the icon when collapsed
-        let spread = (t * 1.25).min(1.);
-        let (origin, ratio) = if narrow { (0.5, 1.25) } else { (0.11, 4.7) };
-        let tall = (spread * ratio).min(1.);
-        let wash = div()
-            .absolute()
-            .left(gpui::relative(origin * (1. - spread)))
-            .top(gpui::relative((1. - tall) / 2.))
-            .w(gpui::relative(spread))
-            .h(gpui::relative(tall))
-            .rounded(u(22. - 15. * spread))
-            .bg(rgb(crate::theme::WASH));
-        let caption = div().h(u(13.)).overflow_hidden().font_family(crate::fonts::mono()).text_size(u(10.5)).line_height(u(13.)).text_color(tint(FAINT, BODY)).child(
-            div().relative().top(u(-13. * t)).child(div().h(u(13.)).child("saving history")).child(div().h(u(13.)).child("history paused")),
-        );
-        let color = tint(FAINT, ACCENT_TEXT);
-        d.child(wash)
-            .when(!narrow, |d| {
-                d.child(div().relative().flex_none().w(u(26.)).font_family(CJK).text_size(u(11.)).text_color(color).child("秘密")).child(
-                    div().relative().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().line_height(u(17.)).font_weight(FontWeight::MEDIUM).text_color(tint(BODY, TEXT)).child("Incognito").child(caption.font_weight(FontWeight::NORMAL)),
-                )
-            })
-            .child(spy(on, t, color, 22.))
-    });
+    let content = div()
+        .relative()
+        .size_full()
+        .flex()
+        .items_center()
+        .gap(u(10.))
+        .map(|d| {
+            if narrow {
+                d.justify_center()
+            } else {
+                d.px(u(10.))
+            }
+        });
+    let content = content.with_spring(
+        "incognito-tip",
+        SpringAnimation::new(TIP).to(AnimationPhase::from(on)),
+        move |d, phase| {
+            let t = phase.interpolate_clamped(0., 1.);
+            let tint = |from, to| phase.interpolate_clamped(rgb(from), rgb(to));
+            // The wash spreads out from the kanji, or the icon when collapsed
+            let spread = (t * 1.25).min(1.);
+            let (origin, ratio) = if narrow { (0.5, 1.25) } else { (0.11, 4.7) };
+            let tall = (spread * ratio).min(1.);
+            let wash = div()
+                .absolute()
+                .left(gpui::relative(origin * (1. - spread)))
+                .top(gpui::relative((1. - tall) / 2.))
+                .w(gpui::relative(spread))
+                .h(gpui::relative(tall))
+                .rounded(u(22. - 15. * spread))
+                .bg(rgb(crate::theme::WASH));
+            let caption = div()
+                .h(u(13.))
+                .overflow_hidden()
+                .font_family(crate::fonts::mono())
+                .text_size(u(10.5))
+                .line_height(u(13.))
+                .text_color(tint(FAINT, BODY))
+                .child(
+                    div()
+                        .relative()
+                        .top(u(-13. * t))
+                        .child(div().h(u(13.)).child("saving history"))
+                        .child(div().h(u(13.)).child("history paused")),
+                );
+            let color = tint(FAINT, ACCENT_TEXT);
+            d.child(wash)
+                .when(!narrow, |d| {
+                    d.child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .w(u(26.))
+                            .font_family(CJK)
+                            .text_size(u(11.))
+                            .text_color(color)
+                            .child("秘密"),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .line_height(u(17.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(tint(BODY, TEXT))
+                            .child("Incognito")
+                            .child(caption.font_weight(FontWeight::NORMAL)),
+                    )
+                })
+                .child(spy(on, t, color, 22.))
+        },
+    );
     div()
         .id("side-incognito")
         .h(u(height))
@@ -187,26 +305,60 @@ fn incognito(on: bool, narrow: bool) -> gpui::Stateful<gpui::Div> {
         .bg(rgb(crate::theme::INSET))
         .hover(|s| s.bg(rgb(HOVER)))
         .child(content)
-        .when(narrow, |d| d.tooltip(|_, cx| cx.new(|_| Tip("Incognito".into())).into()))
+        .when(narrow, |d| {
+            d.tooltip(|_, cx| cx.new(|_| Tip("Incognito".into())).into())
+        })
 }
 
 fn label(text: &'static str) -> impl IntoElement {
-    div().flex_none().px(u(10.)).pb(u(6.)).font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(FAINT)).child(text)
+    div()
+        .flex_none()
+        .px(u(10.))
+        .pb(u(6.))
+        .font_family(crate::fonts::mono())
+        .text_size(u(10.5))
+        .text_color(rgb(FAINT))
+        .child(text)
 }
 
 impl Root {
     pub(crate) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         let on = !self.store.read(cx).prefs().sidebar_collapsed;
-        self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.sidebar_collapsed = on));
+        self.store
+            .update(cx, |s, cx| s.edit_prefs(cx, |p| p.sidebar_collapsed = on));
         self.sidebar_slide = crate::flow::start();
         cx.notify();
     }
 
-    fn pin_menu(&self, id: String, pkg: String, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) -> AnyElement {
+    fn pin_menu(
+        &self,
+        id: String,
+        pkg: String,
+        at: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let prefs = self.store.read(cx).prefs();
-        let pin = if prefs.pinned.contains(&pkg) { "Unpin" } else { "Pin to top" };
-        let pause = if prefs.paused_sources.contains(&id) { "Resume update checks" } else { "Pause update checks" };
-        let entry = |id: &'static str, text: &'static str| div().id(id).px(u(12.)).py(u(7.)).rounded(u(6.)).text_size(u(13.)).cursor_pointer().hover(|s| s.bg(rgb(HOVER))).child(text);
+        let pin = if prefs.pinned.contains(&pkg) {
+            "Unpin"
+        } else {
+            "Pin to top"
+        };
+        let pause = if prefs.paused_sources.contains(&id) {
+            "Resume update checks"
+        } else {
+            "Pause update checks"
+        };
+        let entry = |id: &'static str, text: &'static str| {
+            div()
+                .id(id)
+                .px(u(12.))
+                .py(u(7.))
+                .rounded(u(6.))
+                .text_size(u(13.))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(HOVER)))
+                .child(text)
+        };
         let menu = div()
             .id("pin-menu")
             .occlude()
@@ -217,21 +369,35 @@ impl Root {
             .border_color(rgb(LINE))
             .bg(rgb(SURFACE))
             .shadow_lg()
-            .child(entry("pin-toggle", pin).on_click(cx.listener(move |this, _, _, cx| {
-                this.pin_menu = None;
-                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.toggle_pin(&pkg)));
-                cx.notify();
-            })))
-            .child(entry("pause-toggle", pause).on_click(cx.listener(move |this, _, _, cx| {
-                this.pin_menu = None;
-                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| store::flip(&mut p.paused_sources, id.clone())));
-                cx.notify();
-            })))
+            .child(
+                entry("pin-toggle", pin).on_click(cx.listener(move |this, _, _, cx| {
+                    this.pin_menu = None;
+                    this.store
+                        .update(cx, |s, cx| s.edit_prefs(cx, |p| p.toggle_pin(&pkg)));
+                    cx.notify();
+                })),
+            )
+            .child(
+                entry("pause-toggle", pause).on_click(cx.listener(move |this, _, _, cx| {
+                    this.pin_menu = None;
+                    this.store.update(cx, |s, cx| {
+                        s.edit_prefs(cx, |p| store::flip(&mut p.paused_sources, id.clone()))
+                    });
+                    cx.notify();
+                })),
+            )
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.pin_menu = None;
                 cx.notify();
             }));
-        gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(u(8.)).child(menu)).with_priority(2).into_any_element()
+        gpui::deferred(
+            gpui::anchored()
+                .position(at)
+                .snap_to_window_with_margin(u(8.))
+                .child(menu),
+        )
+        .with_priority(2)
+        .into_any_element()
     }
 
     pub(crate) fn sidebar(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -239,21 +405,35 @@ impl Root {
         let in_screen = self.migrate.is_none();
         let sources = self.registry.read(cx).browsable(self.store.read(cx));
         let registry = self.registry.read(cx);
-        let mut icon_urls: std::collections::HashMap<String, String> = registry.index.iter().flat_map(|i| i.iter()).map(|e| (e.pkg.clone(), e.icon_url.clone())).collect();
+        let mut icon_urls: std::collections::HashMap<String, String> = registry
+            .index
+            .iter()
+            .flat_map(|i| i.iter())
+            .map(|e| (e.pkg.clone(), e.icon_url.clone()))
+            .collect();
         for (pkg, icon) in &registry.icons {
-            if !icon.is_empty() { icon_urls.insert(pkg.clone(), icon.clone()); }
+            if !icon.is_empty() {
+                icon_urls.insert(pkg.clone(), icon.clone());
+            }
         }
         let dir = registry.data_dir().to_path_buf();
         let icons: Vec<Option<std::sync::Arc<gpui::RenderImage>>> = sources
             .iter()
             .map(|s| {
                 let url = icon_urls.get(&s.pkg).filter(|u| !u.is_empty());
-                self.icons.get(&self.cache, Some(crate::covers::Fetch::Icon(dir.clone())), url.map(String::as_str), |r: &mut Root| &mut r.icons, cx)
+                self.icons.get(
+                    &self.cache,
+                    Some(crate::covers::Fetch::Icon(dir.clone())),
+                    url.map(String::as_str),
+                    |r: &mut Root| &mut r.icons,
+                    cx,
+                )
             })
             .collect();
         let nav = |tab: Tab, jp: &'static str, en: &'static str, cx: &mut Context<Self>| {
             let on = in_screen && self.tab == tab;
-            item(en, ja(jp, on, narrow), en.into(), on, narrow).on_click(cx.listener(move |this, _, window, cx| this.show(tab, window, cx)))
+            item(en, ja(jp, on, narrow), en.into(), on, narrow)
+                .on_click(cx.listener(move |this, _, window, cx| this.show(tab, window, cx)))
         };
 
         let browsing = in_screen && self.tab == Tab::Browse;
@@ -264,7 +444,10 @@ impl Root {
         let pinned = sources.iter().filter(|s| pins.contains(&s.pkg)).count();
         let divided = pinned > 0 && pinned < sources.len();
         let divider_h = if narrow { 13. } else { 34. };
-        let keys: Vec<(String, String)> = sources.iter().map(|s| (s.id.clone(), s.pkg.clone())).collect();
+        let keys: Vec<(String, String)> = sources
+            .iter()
+            .map(|s| (s.id.clone(), s.pkg.clone()))
+            .collect();
         let mut y = 0.;
         let mut at = vec![];
         for (i, (id, _)) in keys.iter().enumerate() {
@@ -281,7 +464,13 @@ impl Root {
             .zip(icons)
             .map(|(s, icon)| {
                 let on = browsing && current.as_deref() == Some(s.id.as_str());
-                let initial = s.name.chars().next().unwrap_or('?').to_uppercase().to_string();
+                let initial = s
+                    .name
+                    .chars()
+                    .next()
+                    .unwrap_or('?')
+                    .to_uppercase()
+                    .to_string();
                 let short = match (narrow, icon) {
                     (true, icon) => div()
                         .flex_none()
@@ -297,7 +486,11 @@ impl Root {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(if on { TEXT } else { MUTED }))
                         .map(|d| match icon {
-                            Some(image) => d.child(gpui::img(image).size_full().object_fit(gpui::ObjectFit::Cover)),
+                            Some(image) => d.child(
+                                gpui::img(image)
+                                    .size_full()
+                                    .object_fit(gpui::ObjectFit::Cover),
+                            ),
                             None => d.child(initial),
                         })
                         .into_any_element(),
@@ -308,9 +501,18 @@ impl Root {
                         .overflow_hidden()
                         .border_1()
                         .border_color(rgb(if on { ACCENT } else { LINE }))
-                        .child(gpui::img(image).size_full().object_fit(gpui::ObjectFit::Cover))
+                        .child(
+                            gpui::img(image)
+                                .size_full()
+                                .object_fit(gpui::ObjectFit::Cover),
+                        )
                         .into_any_element(),
-                    (false, None) => div().flex_none().size(u(6.)).rounded(u(3.)).bg(rgb(if on { ACCENT } else { LINE })).into_any_element(),
+                    (false, None) => div()
+                        .flex_none()
+                        .size(u(6.))
+                        .rounded(u(3.))
+                        .bg(rgb(if on { ACCENT } else { LINE }))
+                        .into_any_element(),
                 };
                 let (id, menu_id) = (s.id.clone(), s.id.clone());
                 let name: SharedString = s.label().into();
@@ -318,61 +520,103 @@ impl Root {
                 let (grab, target, ids) = (s.id.clone(), s.id.clone(), order.clone());
                 let (here, line) = (s.id.clone(), order.clone());
                 let (pin, pkg) = (pins.contains(&s.pkg), s.pkg.clone());
-                item(SharedString::from(format!("side-{}", s.id)), short, name.clone(), on, narrow)
-                    .group("source-row")
-                    .when(paused && !on, |d| d.text_color(rgb(FAINT)))
-                    .when(paused && narrow, |d| d.opacity(0.5))
-                    .when(paused && !narrow, |d| d.child(gpui::svg().path("icons/pause.svg").flex_none().size(u(12.)).text_color(rgb(FAINT))))
-                    .when(!narrow, |d| d.child(grip(0.35)))
-                    .on_drag(Dragged(grab, pin), move |_, _, _, cx| cx.new(|_| Tip(name.clone())))
-                    .drag_over::<Dragged>(move |d, from, _, _| {
-                        let at = |id: &str| line.iter().position(|i| i == id);
-                        if from.0 == here || from.1 != pin {
-                            d
-                        } else if at(&from.0) < at(&here) {
-                            d.border_b_2().border_color(rgb(ACCENT))
-                        } else {
-                            d.border_t_2().border_color(rgb(ACCENT))
-                        }
-                    })
-                    .on_drop(cx.listener(move |this, from: &Dragged, _, cx| {
-                        if from.1 != pin {
-                            return;
-                        }
-                        let mut ids = ids.clone();
-                        let (Some(a), Some(b)) = (ids.iter().position(|i| *i == from.0), ids.iter().position(|i| *i == target)) else { return };
-                        let moved = ids.remove(a);
-                        ids.insert(b, moved);
-                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.source_order = ids));
-                    }))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.show(Tab::Browse, window, cx);
-                        this.browse.update(cx, |b, cx| b.select(&id, cx));
-                    }))
-                    .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                item(
+                    SharedString::from(format!("side-{}", s.id)),
+                    short,
+                    name.clone(),
+                    on,
+                    narrow,
+                )
+                .group("source-row")
+                .when(paused && !on, |d| d.text_color(rgb(FAINT)))
+                .when(paused && narrow, |d| d.opacity(0.5))
+                .when(paused && !narrow, |d| {
+                    d.child(
+                        gpui::svg()
+                            .path("icons/pause.svg")
+                            .flex_none()
+                            .size(u(12.))
+                            .text_color(rgb(FAINT)),
+                    )
+                })
+                .when(!narrow, |d| d.child(grip(0.35)))
+                .on_drag(Dragged(grab, pin), move |_, _, _, cx| {
+                    cx.new(|_| Tip(name.clone()))
+                })
+                .drag_over::<Dragged>(move |d, from, _, _| {
+                    let at = |id: &str| line.iter().position(|i| i == id);
+                    if from.0 == here || from.1 != pin {
+                        d
+                    } else if at(&from.0) < at(&here) {
+                        d.border_b_2().border_color(rgb(ACCENT))
+                    } else {
+                        d.border_t_2().border_color(rgb(ACCENT))
+                    }
+                })
+                .on_drop(cx.listener(move |this, from: &Dragged, _, cx| {
+                    if from.1 != pin {
+                        return;
+                    }
+                    let mut ids = ids.clone();
+                    let (Some(a), Some(b)) = (
+                        ids.iter().position(|i| *i == from.0),
+                        ids.iter().position(|i| *i == target),
+                    ) else {
+                        return;
+                    };
+                    let moved = ids.remove(a);
+                    ids.insert(b, moved);
+                    this.store
+                        .update(cx, |s, cx| s.edit_prefs(cx, |p| p.source_order = ids));
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.show(Tab::Browse, window, cx);
+                    this.browse.update(cx, |b, cx| b.select(&id, cx));
+                }))
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                         this.pin_menu = Some((menu_id.clone(), pkg.clone(), ev.position));
                         cx.notify();
-                    }))
-                    .into_any_element()
+                    }),
+                )
+                .into_any_element()
             })
             .collect();
-        source_rows = source_rows.into_iter().zip(&keys).map(|(row, (id, pkg))| self.side_moves.slide(id, pkg, crate::PANEL_BG, row)).collect();
+        source_rows = source_rows
+            .into_iter()
+            .zip(&keys)
+            .map(|(row, (id, pkg))| self.side_moves.slide(id, pkg, crate::PANEL_BG, row))
+            .collect();
         if divided {
             let divider = div().flex_none().h(u(divider_h)).map(|d| {
                 if narrow {
-                    d.flex().items_center().px(u(10.)).child(div().w_full().h(gpui::px(1.)).bg(rgb(RULE)))
+                    d.flex()
+                        .items_center()
+                        .px(u(10.))
+                        .child(div().w_full().h(gpui::px(1.)).bg(rgb(RULE)))
                 } else {
                     d.pt(u(12.)).child(label("SOURCES"))
                 }
             });
-            source_rows.insert(pinned, self.side_moves.slide("", "", crate::PANEL_BG, divider.into_any_element()));
+            source_rows.insert(
+                pinned,
+                self.side_moves
+                    .slide("", "", crate::PANEL_BG, divider.into_any_element()),
+            );
         }
-        let pin_menu = self.pin_menu.clone().map(|(id, pkg, at)| self.pin_menu(id, pkg, at, cx));
+        let pin_menu = self
+            .pin_menu
+            .clone()
+            .map(|(id, pkg, at)| self.pin_menu(id, pkg, at, cx));
 
         let sync = match &self.store.read(cx).sync_status {
             SyncStatus::Idle => None,
             SyncStatus::Syncing => Some((crate::theme::BUSY, "Syncing…".to_string())),
-            SyncStatus::Done(ms) => Some((crate::theme::OK, format!("Synced {}", store::ago(*ms, store::now_ms())))),
+            SyncStatus::Done(ms) => Some((
+                crate::theme::OK,
+                format!("Synced {}", store::ago(*ms, store::now_ms())),
+            )),
             SyncStatus::Failed(_) => Some((crate::theme::BAD_DOT, "Sync failed".to_string())),
         };
 
@@ -395,7 +639,19 @@ impl Root {
             .child(search_icon())
             .when(!narrow, |d| {
                 d.child(div().flex_1().child("Search")).child(
-                    div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).px(u(5.)).border_1().border_color(rgb(LINE)).rounded(u(4.)).child(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" }),
+                    div()
+                        .font_family(crate::fonts::mono())
+                        .text_size(u(11.))
+                        .text_color(rgb(FAINT))
+                        .px(u(5.))
+                        .border_1()
+                        .border_color(rgb(LINE))
+                        .rounded(u(4.))
+                        .child(if cfg!(target_os = "macos") {
+                            "⌘K"
+                        } else {
+                            "Ctrl K"
+                        }),
                 )
             })
             .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx)));
@@ -411,8 +667,23 @@ impl Root {
                     .items_baseline()
                     .gap_2()
                     .when(!narrow, |d| d.px(u(8.)))
-                    .child(div().font_family(CJK).font_weight(FontWeight::BLACK).text_size(u(22.)).text_color(rgb(crate::theme::BAR)).child("読"))
-                    .when(!narrow, |d| d.child(div().font_family(crate::fonts::display()).font_weight(FontWeight::BLACK).text_size(u(24.)).child("NANO"))),
+                    .child(
+                        div()
+                            .font_family(CJK)
+                            .font_weight(FontWeight::BLACK)
+                            .text_size(u(22.))
+                            .text_color(rgb(crate::theme::BAR))
+                            .child("読"),
+                    )
+                    .when(!narrow, |d| {
+                        d.child(
+                            div()
+                                .font_family(crate::fonts::display())
+                                .font_weight(FontWeight::BLACK)
+                                .text_size(u(24.))
+                                .child("NANO"),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -424,20 +695,41 @@ impl Root {
                     .justify_center()
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(HOVER)))
-                    .child(gpui::svg().path("icons/sidebar.svg").size(u(16.)).text_color(rgb(FAINT)))
+                    .child(
+                        gpui::svg()
+                            .path("icons/sidebar.svg")
+                            .size(u(16.))
+                            .text_color(rgb(FAINT)),
+                    )
                     .tooltip(move |_, cx| {
-                        let key = if cfg!(target_os = "macos") { "⌘\\" } else { "Ctrl \\" };
-                        cx.new(|_| Tip(format!("{} sidebar ({key})", if narrow { "Expand" } else { "Collapse" }).into())).into()
+                        let key = if cfg!(target_os = "macos") {
+                            "⌘\\"
+                        } else {
+                            "Ctrl \\"
+                        };
+                        cx.new(|_| {
+                            Tip(format!(
+                                "{} sidebar ({key})",
+                                if narrow { "Expand" } else { "Collapse" }
+                            )
+                            .into())
+                        })
+                        .into()
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
             );
 
         let incognito_on = self.store.read(cx).prefs().incognito;
         let incognito = incognito(incognito_on, narrow).on_click(cx.listener(|this, _, _, cx| {
-            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.incognito = !p.incognito));
+            this.store
+                .update(cx, |s, cx| s.edit_prefs(cx, |p| p.incognito = !p.incognito));
             cx.notify();
         }));
-        let (from, to) = if narrow { (WIDE, NARROW) } else { (NARROW, WIDE) };
+        let (from, to) = if narrow {
+            (WIDE, NARROW)
+        } else {
+            (NARROW, WIDE)
+        };
         let w = from + (to - from) * crate::flow::progress_of(self.sidebar_slide);
         set_sidebar_width(to);
         let short = f32::from(titlebar::viewport(window).height) < SHORT * zoom();
@@ -452,8 +744,14 @@ impl Root {
             .child(nav(Tab::History, "履歴", "History", cx))
             .child(nav(Tab::Bookmarks, "付箋", "Bookmarks", cx))
             .child(nav(Tab::Saved, "取得", "Downloaded", cx));
-        let title = (!narrow && !source_rows.is_empty()).then(|| label(if pinned > 0 { "PINNED" } else { "SOURCES" }));
-        let rows = div().id("side-sources").flex().flex_col().gap(u(2.)).children(source_rows);
+        let title = (!narrow && !source_rows.is_empty())
+            .then(|| label(if pinned > 0 { "PINNED" } else { "SOURCES" }));
+        let rows = div()
+            .id("side-sources")
+            .flex()
+            .flex_col()
+            .gap(u(2.))
+            .children(source_rows);
         let pages = div()
             .flex_none()
             .flex()
@@ -465,8 +763,26 @@ impl Root {
         let middle = div().flex_1().min_h_0().flex().flex_col();
         let middle = if short {
             // One list, as two inside each other scroll together
-            let sources = div().flex_grow_1().flex_shrink_0().children(title).child(rows);
-            middle.child(div().id("side-all").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.side_scroll).flex().flex_col().gap(u(18.)).child(reading).child(sources).child(pages))
+            let sources = div()
+                .flex_grow_1()
+                .flex_shrink_0()
+                .children(title)
+                .child(rows);
+            middle
+                .child(
+                    div()
+                        .id("side-all")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.side_scroll)
+                        .flex()
+                        .flex_col()
+                        .gap(u(18.))
+                        .child(reading)
+                        .child(sources)
+                        .child(pages),
+                )
                 .child(crate::scrollbar::scrollbar_beside(self.side_scroll.clone()))
         } else {
             let sources = div()
@@ -475,9 +791,18 @@ impl Root {
                 .flex()
                 .flex_col()
                 .children(title)
-                .child(rows.flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.side_scroll))
+                .child(
+                    rows.flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.side_scroll),
+                )
                 .child(crate::scrollbar::scrollbar_beside(self.side_scroll.clone()));
-            middle.gap(u(18.)).child(reading).child(sources).child(pages)
+            middle
+                .gap(u(18.))
+                .child(reading)
+                .child(sources)
+                .child(pages)
         };
         crate::theme::side(div(), false)
             .flex_none()

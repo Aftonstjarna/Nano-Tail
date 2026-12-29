@@ -1,21 +1,21 @@
 //! One source's popular, latest or search results as a cover grid that only builds the rows on screen.
 
-use crate::u;
 use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover, grid};
 use crate::filters::{self, Filtered, Path};
 use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput};
-use crate::segmented::Segmented;
 use crate::registry::Registry;
-use crate::store::Store;
-use crate::{HOVER, LINE, MUTED, Source, TEXT, heading};
 use crate::scrollbar::line;
+use crate::segmented::Segmented;
+use crate::store::Store;
 use crate::theme::rgb;
+use crate::u;
+use crate::{HOVER, LINE, MUTED, Source, TEXT, heading};
 use gpui::{
-    UniformListScrollHandle,
-    Animation, AnimationExt, AppContext,
-    Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, uniform_list,
+    Animation, AnimationExt, AppContext, Context, Entity, EventEmitter, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window, div,
+    prelude::FluentBuilder, uniform_list,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -73,13 +73,22 @@ pub struct Browse {
 impl EventEmitter<OpenManga> for Browse {}
 
 impl Browse {
-    pub fn new(registry: Entity<Registry>, store: Entity<Store>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        registry: Entity<Registry>,
+        store: Entity<Store>,
+        cache: Entity<ImageCache>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search = cx.new(|cx| TextInput::new("Search this source…", cx));
         let listing_switch = Segmented::new(&["Popular", "Latest"], 0);
         let subs = vec![
             cx.subscribe(&search, |this, input, _: &InputEvent, cx| {
                 this.query = input.read(cx).text.trim().to_string();
-                let listing = if this.query.is_empty() { Listing::Popular } else { Listing::Search };
+                let listing = if this.query.is_empty() {
+                    Listing::Popular
+                } else {
+                    Listing::Search
+                };
                 this.show(listing, cx);
             }),
             // Pick a source once extensions load, or when the current one disappears.
@@ -120,7 +129,10 @@ impl Browse {
     fn check_source(&mut self, cx: &mut Context<Self>) {
         let r = self.registry.read(cx);
         let list = r.browsable(self.store.read(cx));
-        let gone = self.source.as_ref().is_some_and(|s| !list.iter().any(|b| b.id == s.id));
+        let gone = self
+            .source
+            .as_ref()
+            .is_some_and(|s| !list.iter().any(|b| b.id == s.id));
         if gone || self.source.is_none() {
             // NANO_DEMO_SOURCE=<name> starts on that source (for testing).
             let wanted = std::env::var("NANO_DEMO_SOURCE").ok();
@@ -130,7 +142,12 @@ impl Browse {
                 .or(list.iter().find(|s| s.lang == "en"))
                 .or(list.first())
                 .and_then(|s| r.source(&s.id));
-            if wanted.is_some() && first.as_ref().is_some_and(|f| Some(f.name.as_str()) != wanted.as_deref()) && !r.ready {
+            if wanted.is_some()
+                && first
+                    .as_ref()
+                    .is_some_and(|f| Some(f.name.as_str()) != wanted.as_deref())
+                && !r.ready
+            {
                 return; // wait until every extension has loaded
             }
             if first.is_some() || gone {
@@ -159,13 +176,18 @@ impl Browse {
         }
         self.source = self.registry.read(cx).source(id);
         self.load_filters(cx);
-        let listing = if self.listing == Listing::Search && self.query.is_empty() { Listing::Popular } else { self.listing };
+        let listing = if self.listing == Listing::Search && self.query.is_empty() {
+            Listing::Popular
+        } else {
+            self.listing
+        };
         self.show(listing, cx);
     }
 
     /// Opens a source already searching, as See all does from the search of every source
     pub fn search_for(&mut self, id: &str, query: String, cx: &mut Context<Self>) {
-        self.search.update(cx, |s, cx| s.set_text(query.clone(), cx));
+        self.search
+            .update(cx, |s, cx| s.set_text(query.clone(), cx));
         self.query = query;
         self.source = self.registry.read(cx).source(id);
         self.load_filters(cx);
@@ -178,7 +200,9 @@ impl Browse {
         self.filter_defaults.clear();
         self.filter_inputs.clear();
         self.filters_open = false;
-        let Some(source) = self.source.clone() else { return };
+        let Some(source) = self.source.clone() else {
+            return;
+        };
         cx.spawn(async move |this, cx| {
             let result = source.call(cx, "filters", json!({})).await;
             let _ = this.update(cx, |this, cx| {
@@ -219,23 +243,30 @@ impl Browse {
     /// The way past a members only site. Loads again once its panel closes.
     fn open_site_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         self.source.as_ref().filter(|s| !s.base_url.is_empty())?;
-        Some(segment("open-site", "Open the site", false).border_1().border_color(rgb(LINE)).on_click(cx.listener(|this, _, _, cx| {
-            let Some(source) = &this.source else { return };
-            let closed = crate::challenge::browse(cx, source);
-            cx.spawn(async move |this, cx| {
-                if closed.await.is_ok() {
-                    let _ = this.update(cx, |this, cx| {
-                        this.failed = false;
-                        this.load_next_page(cx);
-                    });
-                }
-            })
-            .detach();
-        })))
+        Some(
+            segment("open-site", "Open the site", false)
+                .border_1()
+                .border_color(rgb(LINE))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let Some(source) = &this.source else { return };
+                    let closed = crate::challenge::browse(cx, source);
+                    cx.spawn(async move |this, cx| {
+                        if closed.await.is_ok() {
+                            let _ = this.update(cx, |this, cx| {
+                                this.failed = false;
+                                this.load_next_page(cx);
+                            });
+                        }
+                    })
+                    .detach();
+                })),
+        )
     }
 
     fn load_next_page(&mut self, cx: &mut Context<Self>) {
-        let Some(source) = self.source.clone() else { return };
+        let Some(source) = self.source.clone() else {
+            return;
+        };
         // After a failure, wait for Try again rather than asking on every frame.
         if self.loading || self.failed || (self.page > 0 && !self.has_next) {
             return;
@@ -248,8 +279,13 @@ impl Browse {
         let (op, params) = match self.listing {
             Listing::Popular => ("popular", json!({ "page": page })),
             Listing::Latest => ("latest", json!({ "page": page })),
-            Listing::Search if self.filters.is_empty() => ("search", json!({ "page": page, "query": self.query })),
-            Listing::Search => ("search", json!({ "page": page, "query": self.query, "filters": self.filters })),
+            Listing::Search if self.filters.is_empty() => {
+                ("search", json!({ "page": page, "query": self.query }))
+            }
+            Listing::Search => (
+                "search",
+                json!({ "page": page, "query": self.query, "filters": self.filters }),
+            ),
         };
         cx.spawn(async move |this, cx| {
             let result = source.call(cx, op, params).await;
@@ -262,8 +298,13 @@ impl Browse {
                     Ok(v) => {
                         this.page = page;
                         this.has_next = v["hasNextPage"].as_bool().unwrap_or(false);
-                        this.mangas.extend(v["mangas"].as_array().into_iter().flatten().cloned());
-                        this.status = if this.mangas.is_empty() { "nothing found".into() } else { "".into() };
+                        this.mangas
+                            .extend(v["mangas"].as_array().into_iter().flatten().cloned());
+                        this.status = if this.mangas.is_empty() {
+                            "nothing found".into()
+                        } else {
+                            "".into()
+                        };
                         if let (Some(n), Some(source)) = (crate::demo(), this.source.clone())
                             && page == 1
                             && let Some(manga) = this.mangas.get(n).cloned()
@@ -283,11 +324,17 @@ impl Browse {
     }
 
     fn card(&mut self, i: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let title = self.mangas[i]["title"].as_str().unwrap_or("Untitled").to_string();
+        let title = self.mangas[i]["title"]
+            .as_str()
+            .unwrap_or("Untitled")
+            .to_string();
         let url = self.mangas[i]["thumbnailUrl"].as_str().map(str::to_string);
         let custom = self.source.as_ref().and_then(|source| {
             let url = self.mangas[i]["url"].as_str().unwrap_or_default();
-            self.store.read(cx).get(&source.id, url).and_then(|s| s.custom_cover.clone())
+            self.store
+                .read(cx)
+                .get(&source.id, url)
+                .and_then(|s| s.custom_cover.clone())
         });
         let image = self.covers.get_custom(
             &self.cache,
@@ -300,11 +347,14 @@ impl Browse {
         );
         div()
             .id(("card", i))
-            .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
-                if let Some(source) = this.source.clone() {
-                    crate::menu::show(source, this.mangas[i].clone(), None, ev.position, cx);
-                }
-            }))
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                    if let Some(source) = this.source.clone() {
+                        crate::menu::show(source, this.mangas[i].clone(), None, ev.position, cx);
+                    }
+                }),
+            )
             .w(u(self.card_w))
             .flex()
             .flex_col()
@@ -313,11 +363,26 @@ impl Browse {
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(source) = this.source.clone() {
                     this.place.opened(i);
-                    cx.emit(OpenManga { source, manga: this.mangas[i].clone() });
+                    cx.emit(OpenManga {
+                        source,
+                        manga: this.mangas[i].clone(),
+                    });
                 }
             }))
-            .child(cover(image, &title, self.card_w, self.card_w * CARD_H / CARD_W, 0))
-            .child(div().text_size(u(13.5)).font_weight(FontWeight::MEDIUM).truncate().child(title))
+            .child(cover(
+                image,
+                &title,
+                self.card_w,
+                self.card_w * CARD_H / CARD_W,
+                0,
+            ))
+            .child(
+                div()
+                    .text_size(u(13.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .truncate()
+                    .child(title),
+            )
     }
 }
 
@@ -346,7 +411,11 @@ impl Filtered for Browse {
     }
 }
 
-pub(crate) fn segment(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn segment(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    on: bool,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .h(u(32.))
@@ -357,8 +426,14 @@ pub(crate) fn segment(id: impl Into<gpui::ElementId>, label: impl Into<SharedStr
         .flex_none()
         .text_size(u(13.))
         .cursor_pointer()
-        .when(on, |d| d.bg(rgb(crate::theme::SEL)).text_color(rgb(crate::theme::ON_SEL)).font_weight(FontWeight::SEMIBOLD))
-        .when(!on, |d| d.text_color(rgb(MUTED)).hover(|s| s.bg(rgb(HOVER))))
+        .when(on, |d| {
+            d.bg(rgb(crate::theme::SEL))
+                .text_color(rgb(crate::theme::ON_SEL))
+                .font_weight(FontWeight::SEMIBOLD)
+        })
+        .when(!on, |d| {
+            d.text_color(rgb(MUTED)).hover(|s| s.bg(rgb(HOVER)))
+        })
         .child(label.into())
 }
 
@@ -368,15 +443,27 @@ impl Render for Browse {
         let (cols, card_w) = grid(width, PAD, GAP, CARD_W);
         // A reflow needs this before rows are drawn
         let tall = crate::place::row(card_w, window.rem_size() * 0.5 + line(13.5));
-        self.place.keep(&self.grid, cols, tall, self.mangas.len(), window);
+        self.place
+            .keep(&self.grid, cols, tall, self.mangas.len(), window);
         self.card_w = self.flow.begin(cols, card_w, GAP, tall);
-        let leaving = self.flow.before().into_iter().filter(|&i| i < self.mangas.len()).collect::<Vec<_>>();
-        let leaving = leaving.into_iter().map(|i| (i, self.card(i, cx).into_any_element())).collect();
+        let leaving = self
+            .flow
+            .before()
+            .into_iter()
+            .filter(|&i| i < self.mangas.len())
+            .collect::<Vec<_>>();
+        let leaving = leaving
+            .into_iter()
+            .map(|i| (i, self.card(i, cx).into_any_element()))
+            .collect();
         let leaving = self.flow.leaving(leaving);
         let rows = self.mangas.len().div_ceil(cols);
         let registry = self.registry.read(cx);
         let selected = self.source.as_ref().map(|s| s.id.clone());
-        let title = self.source.as_ref().map_or("Browse".to_string(), |s| s.name.clone());
+        let title = self
+            .source
+            .as_ref()
+            .map_or("Browse".to_string(), |s| s.name.clone());
         let note: SharedString = if !registry.ready {
             registry.status.clone()
         } else if self.source.is_none() {
@@ -387,7 +474,11 @@ impl Render for Browse {
             format!("{} series", self.mangas.len()).into()
         };
         let listing = self.listing;
-        let supports_latest = registry.sources.iter().find(|s| Some(&s.id) == selected.as_ref()).is_none_or(|s| s.supports_latest);
+        let supports_latest = registry
+            .sources
+            .iter()
+            .find(|s| Some(&s.id) == selected.as_ref())
+            .is_none_or(|s| s.supports_latest);
         let mut options = vec![(Listing::Popular, "Popular")];
         if supports_latest {
             options.push((Listing::Latest, "Latest"));
@@ -397,17 +488,41 @@ impl Render for Browse {
         }
         self.listings = options.iter().map(|(l, _)| *l).collect();
         let labels: Vec<&str> = options.iter().map(|(_, l)| *l).collect();
-        let at = self.listings.iter().position(|l| *l == listing).unwrap_or(0);
+        let at = self
+            .listings
+            .iter()
+            .position(|l| *l == listing)
+            .unwrap_or(0);
         self.listing_switch.set(&labels, at);
 
-        let drawer = self.filters_open.then(|| filters::drawer("Filters".into(), "".into(), "Apply", &self.filters, &self.filter_inputs, &self.filters_scroll, cx));
+        let drawer = self.filters_open.then(|| {
+            filters::drawer(
+                "Filters".into(),
+                "".into(),
+                "Apply",
+                &self.filters,
+                &self.filter_inputs,
+                &self.filters_scroll,
+                cx,
+            )
+        });
 
         let refresh = self.source.is_some().then(|| {
-            let icon = gpui::svg().path("icons/refresh.svg").size(u(16.)).text_color(rgb(MUTED)).group_hover("browse-refresh", |s| s.text_color(rgb(TEXT)));
+            let icon = gpui::svg()
+                .path("icons/refresh.svg")
+                .size(u(16.))
+                .text_color(rgb(MUTED))
+                .group_hover("browse-refresh", |s| s.text_color(rgb(TEXT)));
             let icon = if self.loading {
-                icon.with_animation("browse-refresh-spin", Animation::new(std::time::Duration::from_millis(900)).repeat(), |s, t| {
-                    s.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::TAU * t)))
-                })
+                icon.with_animation(
+                    "browse-refresh-spin",
+                    Animation::new(std::time::Duration::from_millis(900)).repeat(),
+                    |s, t| {
+                        s.with_transformation(gpui::Transformation::rotate(gpui::radians(
+                            std::f32::consts::TAU * t,
+                        )))
+                    },
+                )
                 .into_any_element()
             } else {
                 icon.into_any_element()
@@ -431,7 +546,11 @@ impl Render for Browse {
                 }))
         });
 
-        let empty = self.source.is_some() && !self.loading && !self.failed && self.page > 0 && self.mangas.is_empty();
+        let empty = self.source.is_some()
+            && !self.loading
+            && !self.failed
+            && self.page > 0
+            && self.mangas.is_empty();
         let hint = if listing == Listing::Search && !self.query.is_empty() {
             format!("No results for “{}”. Try fewer words.", self.query)
         } else {
@@ -446,14 +565,41 @@ impl Render for Browse {
             .justify_center()
             .gap_2()
             .pb(u(80.))
-            .child(div().text_size(u(48.)).text_color(rgb(MUTED)).child("( x_x )"))
-            .child(div().text_size(u(18.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(TEXT)).child("The shelf won't open"))
-            .child(div().max_w(u(560.)).text_color(rgb(crate::theme::BAD)).child(self.status.clone()))
-            .child(div().pt(u(12.)).flex().gap_2().child(segment("retry", "Try again", false).border_1().border_color(rgb(LINE)).on_click(cx.listener(|this, _, _, cx| {
-                this.failed = false;
-                this.load_next_page(cx);
-            })))
-            .children(self.open_site_button(cx)));
+            .child(
+                div()
+                    .text_size(u(48.))
+                    .text_color(rgb(MUTED))
+                    .child("( x_x )"),
+            )
+            .child(
+                div()
+                    .text_size(u(18.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT))
+                    .child("The shelf won't open"),
+            )
+            .child(
+                div()
+                    .max_w(u(560.))
+                    .text_color(rgb(crate::theme::BAD))
+                    .child(self.status.clone()),
+            )
+            .child(
+                div()
+                    .pt(u(12.))
+                    .flex()
+                    .gap_2()
+                    .child(
+                        segment("retry", "Try again", false)
+                            .border_1()
+                            .border_color(rgb(LINE))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.failed = false;
+                                this.load_next_page(cx);
+                            })),
+                    )
+                    .children(self.open_site_button(cx)),
+            );
         let placeholder = div()
             .flex_1()
             .flex()
@@ -462,8 +608,19 @@ impl Render for Browse {
             .justify_center()
             .gap_2()
             .pb(u(80.))
-            .child(div().text_size(u(48.)).text_color(rgb(MUTED)).child("( o_O )"))
-            .child(div().text_size(u(18.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(TEXT)).child("The shelf is empty"))
+            .child(
+                div()
+                    .text_size(u(48.))
+                    .text_color(rgb(MUTED))
+                    .child("( o_O )"),
+            )
+            .child(
+                div()
+                    .text_size(u(18.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT))
+                    .child("The shelf is empty"),
+            )
             .child(div().text_color(rgb(MUTED)).child(hint));
 
         div()
@@ -481,24 +638,53 @@ impl Render for Browse {
                     .items_end()
                     .gap_4()
                     .child(div().flex_none().max_w_full().child(heading(&title, note)))
-                    .child(self.flow.piece(crate::flow::PIECE + 1, div().ml_auto().flex().gap_2().children(refresh).child(self.listing_switch.render("listing", cx.listener(|this, i: &usize, _, cx| {
-                        this.listing_switch.pick(*i);
-                        if let Some(&listing) = this.listings.get(*i)
-                            && listing != Listing::Search
-                        {
-                            this.show(listing, cx);
-                        }
-                    }))).when(!self.filters.is_empty(), |d| {
-                        let n = filters::changed(&self.filters, &self.filter_defaults);
-                        let label = if n > 0 { format!("Filters · {n}") } else { "Filters".into() };
-                        d.child(
-                            div().p_1().rounded(u(20.)).border_1().border_color(rgb(LINE)).child(segment("filters", label, self.filters_open).on_click(cx.listener(|this, _, _, cx| {
-                                this.filters_open = !this.filters_open;
-                                cx.notify();
-                            }))),
-                        )
-                    })))
-                    .child(self.flow.piece(crate::flow::PIECE, div().w(u(300.)).max_w_full().child(self.search.clone()))),
+                    .child(
+                        self.flow.piece(
+                            crate::flow::PIECE + 1,
+                            div()
+                                .ml_auto()
+                                .flex()
+                                .gap_2()
+                                .children(refresh)
+                                .child(self.listing_switch.render(
+                                    "listing",
+                                    cx.listener(|this, i: &usize, _, cx| {
+                                        this.listing_switch.pick(*i);
+                                        if let Some(&listing) = this.listings.get(*i)
+                                            && listing != Listing::Search
+                                        {
+                                            this.show(listing, cx);
+                                        }
+                                    }),
+                                ))
+                                .when(!self.filters.is_empty(), |d| {
+                                    let n = filters::changed(&self.filters, &self.filter_defaults);
+                                    let label = if n > 0 {
+                                        format!("Filters · {n}")
+                                    } else {
+                                        "Filters".into()
+                                    };
+                                    d.child(
+                                        div()
+                                            .p_1()
+                                            .rounded(u(20.))
+                                            .border_1()
+                                            .border_color(rgb(LINE))
+                                            .child(
+                                                segment("filters", label, self.filters_open)
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.filters_open = !this.filters_open;
+                                                        cx.notify();
+                                                    })),
+                                            ),
+                                    )
+                                }),
+                        ),
+                    )
+                    .child(self.flow.piece(
+                        crate::flow::PIECE,
+                        div().w(u(300.)).max_w_full().child(self.search.clone()),
+                    )),
             )
             .when(self.failed && !broken, |d| {
                 d.child(
@@ -508,11 +694,22 @@ impl Render for Browse {
                         .flex()
                         .items_center()
                         .gap_3()
-                        .child(div().min_w_0().text_size(u(14.)).text_color(rgb(crate::theme::BAD)).child(self.status.clone()))
-                        .child(segment("retry", "Try again", false).border_1().border_color(rgb(LINE)).on_click(cx.listener(|this, _, _, cx| {
-                            this.failed = false;
-                            this.load_next_page(cx);
-                        })))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_size(u(14.))
+                                .text_color(rgb(crate::theme::BAD))
+                                .child(self.status.clone()),
+                        )
+                        .child(
+                            segment("retry", "Try again", false)
+                                .border_1()
+                                .border_color(rgb(LINE))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.failed = false;
+                                    this.load_next_page(cx);
+                                })),
+                        )
                         .children(self.open_site_button(cx)),
                 )
             })
@@ -521,27 +718,45 @@ impl Render for Browse {
             } else if empty {
                 placeholder.into_any_element()
             } else {
-                div().relative().flex_1().min_h_0().mr(-crate::flow::spill()).child(uniform_list(
-                    "grid",
-                    rows,
-                    cx.processor(move |this, range: Range<usize>, window, cx| {
-                        if range.end + 2 >= rows {
-                            cx.defer_in(window, |this, _, cx| this.load_next_page(cx));
-                        }
-                        range
-                            .map(|row| {
-                                let start = row * cols;
-                                let end = (start + cols).min(this.mangas.len());
-                                let cards: Vec<_> = (start..end).map(|i| { let card = this.card(i, cx); this.flow.card(i, card_w, card) }).collect();
-                                div().h(tall).flex().gap(u(GAP)).px(u(PAD)).py(u(GAP / 2.)).children(cards)
-                            })
-                            .collect::<Vec<_>>()
-                    }),
-                )
-                .track_scroll(&self.grid)
-                .size_full())
-                .children(leaving)
-                .into_any_element()
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .mr(-crate::flow::spill())
+                    .child(
+                        uniform_list(
+                            "grid",
+                            rows,
+                            cx.processor(move |this, range: Range<usize>, window, cx| {
+                                if range.end + 2 >= rows {
+                                    cx.defer_in(window, |this, _, cx| this.load_next_page(cx));
+                                }
+                                range
+                                    .map(|row| {
+                                        let start = row * cols;
+                                        let end = (start + cols).min(this.mangas.len());
+                                        let cards: Vec<_> = (start..end)
+                                            .map(|i| {
+                                                let card = this.card(i, cx);
+                                                this.flow.card(i, card_w, card)
+                                            })
+                                            .collect();
+                                        div()
+                                            .h(tall)
+                                            .flex()
+                                            .gap(u(GAP))
+                                            .px(u(PAD))
+                                            .py(u(GAP / 2.))
+                                            .children(cards)
+                                    })
+                                    .collect::<Vec<_>>()
+                            }),
+                        )
+                        .track_scroll(&self.grid)
+                        .size_full(),
+                    )
+                    .children(leaving)
+                    .into_any_element()
             })
             .children((!broken && !empty).then(|| crate::scrollbar(self.grid.clone())))
             .children(drawer)

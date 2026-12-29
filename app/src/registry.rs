@@ -23,7 +23,11 @@ pub struct SourceInfo {
 impl SourceInfo {
     /// The name, with the language when it isn't English
     pub fn label(&self) -> String {
-        if self.lang.is_empty() || self.lang == "all" || self.lang == "en" { self.name.clone() } else { format!("{} · {}", self.name, self.lang) }
+        if self.lang.is_empty() || self.lang == "all" || self.lang == "en" {
+            self.name.clone()
+        } else {
+            format!("{} · {}", self.name, self.lang)
+        }
     }
 }
 
@@ -65,7 +69,9 @@ impl Registry {
             index_errors: vec![],
         };
         cx.spawn(async move |this, cx| {
-            let (host, dir) = this.read_with(cx, |r, _| (r.host.clone(), r.data_dir.clone())).ok()?;
+            let (host, dir) = this
+                .read_with(cx, |r, _| (r.host.clone(), r.data_dir.clone()))
+                .ok()?;
             let prepared: Vec<(String, PathBuf, String, String, Option<String>)> = cx
                 .background_executor()
                 .spawn(async move {
@@ -85,15 +91,23 @@ impl Registry {
                     prepared
                 })
                 .await;
-            let loaded = futures::future::join_all(prepared.into_iter().map(|(pkg, jar, key, version, icon)| {
-                let host = host.clone();
-                let cx = cx.clone();
-                async move {
-                    let mut cx = cx;
-                    let result = call(&host, &mut cx, "load", json!({ "jar": jar, "signingKey": key })).await;
-                    (pkg, version, key, icon, result)
-                }
-            }))
+            let loaded = futures::future::join_all(prepared.into_iter().map(
+                |(pkg, jar, key, version, icon)| {
+                    let host = host.clone();
+                    let cx = cx.clone();
+                    async move {
+                        let mut cx = cx;
+                        let result = call(
+                            &host,
+                            &mut cx,
+                            "load",
+                            json!({ "jar": jar, "signingKey": key }),
+                        )
+                        .await;
+                        (pkg, version, key, icon, result)
+                    }
+                },
+            ))
             .await;
             this.update(cx, |r, cx| {
                 for (pkg, version, key, icon, result) in loaded {
@@ -117,7 +131,14 @@ impl Registry {
     }
 
     pub fn source(&self, id: &str) -> Option<Source> {
-        self.sources.iter().find(|s| s.id == id).map(|s| Source { host: self.host.clone(), id: s.id.clone(), name: s.name.clone(), lang: s.lang.clone(), base_url: s.base_url.clone(), installed: true })
+        self.sources.iter().find(|s| s.id == id).map(|s| Source {
+            host: self.host.clone(),
+            id: s.id.clone(),
+            name: s.name.clone(),
+            lang: s.lang.clone(),
+            base_url: s.base_url.clone(),
+            installed: true,
+        })
     }
 
     /// Whether the extension behind a saved series is gone
@@ -127,17 +148,32 @@ impl Registry {
 
     /// The installed source whose downloads folder is named `dir`, like "MangaDex (EN)".
     pub fn by_folder(&self, dir: &str) -> Option<Source> {
-        let s = self.sources.iter().find(|s| crate::downloads::valid_name(&format!("{} ({})", s.name, s.lang.to_uppercase()), 240) == dir)?;
+        let s = self.sources.iter().find(|s| {
+            crate::downloads::valid_name(&format!("{} ({})", s.name, s.lang.to_uppercase()), 240)
+                == dir
+        })?;
         self.source(&s.id)
     }
 
     /// Falls back to a stand-in that opens the series from what was saved.
     pub fn source_or_saved(&self, id: &str, name: &str) -> Source {
-        self.source(id).unwrap_or_else(|| Source { host: self.host.clone(), id: id.into(), name: name.into(), lang: String::new(), base_url: String::new(), installed: false })
+        self.source(id).unwrap_or_else(|| Source {
+            host: self.host.clone(),
+            id: id.into(),
+            name: name.into(),
+            lang: String::new(),
+            base_url: String::new(),
+            installed: false,
+        })
     }
 
     pub fn languages(&self, pkg: &str) -> Vec<String> {
-        let mut langs: Vec<String> = self.sources.iter().filter(|s| s.pkg == pkg).map(|s| s.lang.clone()).collect();
+        let mut langs: Vec<String> = self
+            .sources
+            .iter()
+            .filter(|s| s.pkg == pkg)
+            .map(|s| s.lang.clone())
+            .collect();
         langs.sort_by_key(|l| (l != "all", l.clone()));
         langs.dedup();
         langs
@@ -149,7 +185,11 @@ impl Registry {
             return chosen.clone();
         }
         let all = self.languages(pkg);
-        if all.iter().any(|l| l == "en") { vec!["en".into()] } else { all }
+        if all.iter().any(|l| l == "en") {
+            vec!["en".into()]
+        } else {
+            all
+        }
     }
 
     /// Each extension's sources in its enabled languages, pinned ones first, then in the order the user arranged them.
@@ -159,13 +199,24 @@ impl Registry {
             .iter()
             .filter(|s| {
                 self.enabled_languages(&s.pkg, store).contains(&s.lang)
-                    && store.sites(&s.pkg).is_none_or(|on| on.contains(&extensions::site_of(&s.name)))
+                    && store
+                        .sites(&s.pkg)
+                        .is_none_or(|on| on.contains(&extensions::site_of(&s.name)))
                     && !store.hides(crate::store::Area::Sources, &s.id)
             })
             .cloned()
             .collect();
         let prefs = store.prefs();
-        out.sort_by_key(|s| (!prefs.pinned.contains(&s.pkg), prefs.source_order.iter().position(|id| *id == s.id).unwrap_or(usize::MAX)));
+        out.sort_by_key(|s| {
+            (
+                !prefs.pinned.contains(&s.pkg),
+                prefs
+                    .source_order
+                    .iter()
+                    .position(|id| *id == s.id)
+                    .unwrap_or(usize::MAX),
+            )
+        });
         out
     }
 
@@ -173,7 +224,10 @@ impl Registry {
     pub fn load_cached_index(&mut self, repos: Vec<Repo>, cx: &mut Context<Self>) {
         let dir = self.data_dir.clone();
         cx.spawn(async move |this, cx| {
-            let cached = cx.background_executor().spawn(async move { extensions::cached_index(&repos, &dir) }).await;
+            let cached = cx
+                .background_executor()
+                .spawn(async move { extensions::cached_index(&repos, &dir) })
+                .await;
             let _ = this.update(cx, |r, cx| {
                 if r.index.is_none() {
                     r.index = Some(Arc::new(cached));
@@ -190,13 +244,18 @@ impl Registry {
         cx.spawn(async move |this, cx| {
             let cached = {
                 let (dir, repos) = (dir.clone(), repos.clone());
-                cx.background_executor().spawn(async move { extensions::cached_index(&repos, &dir) }).await
+                cx.background_executor()
+                    .spawn(async move { extensions::cached_index(&repos, &dir) })
+                    .await
             };
             let _ = this.update(cx, |r, cx| {
                 r.index = Some(Arc::new(cached));
                 cx.notify();
             });
-            let (fresh, errors) = cx.background_executor().spawn(async move { extensions::fetch_index(&repos, &dir) }).await;
+            let (fresh, errors) = cx
+                .background_executor()
+                .spawn(async move { extensions::fetch_index(&repos, &dir) })
+                .await;
             let _ = this.update(cx, |r, cx| {
                 r.index = Some(Arc::new(fresh));
                 r.index_errors = errors;
@@ -223,7 +282,9 @@ impl Registry {
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_millis() as i64)
                         .unwrap_or(0);
-                    store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.last_ext_update_check = now_ms));
+                    store.update(cx, |s, cx| {
+                        s.edit_prefs(cx, |p| p.last_ext_update_check = now_ms)
+                    });
                 }
                 cx.notify();
             });
@@ -233,11 +294,22 @@ impl Registry {
 
     pub fn install(&mut self, ext: Ext, cx: &mut Context<Self>) {
         let pkg = ext.pkg.clone();
-        self.run_install(pkg, move |dir| extensions::install(&ext, dir), |_, _| {}, cx);
+        self.run_install(
+            pkg,
+            move |dir| extensions::install(&ext, dir),
+            |_, _| {},
+            cx,
+        );
     }
 
     /// A first install that also shows `lang` in Browse, when the extension has it and nothing was chosen before.
-    pub fn install_in(&mut self, ext: Ext, lang: Option<String>, store: Entity<Store>, cx: &mut Context<Self>) {
+    pub fn install_in(
+        &mut self,
+        ext: Ext,
+        lang: Option<String>,
+        store: Entity<Store>,
+        cx: &mut Context<Self>,
+    ) {
         let pkg = ext.pkg.clone();
         let p = pkg.clone();
         let then = move |r: &mut Registry, cx: &mut Context<Registry>| {
@@ -251,7 +323,11 @@ impl Registry {
         self.run_install(pkg, move |dir| extensions::install(&ext, dir), then, cx);
     }
 
-    pub fn inspect(&self, path: PathBuf, cx: &mut Context<Self>) -> gpui::Task<Result<extensions::Local, String>> {
+    pub fn inspect(
+        &self,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Result<extensions::Local, String>> {
         let host = self.host.clone();
         cx.spawn(async move |_, cx| {
             let info = call(&host, cx, "inspect", json!({ "jar": path })).await?;
@@ -259,9 +335,19 @@ impl Registry {
         })
     }
 
-    pub fn install_local(&mut self, local: extensions::Local, icon: Option<std::path::PathBuf>, cx: &mut Context<Self>) {
+    pub fn install_local(
+        &mut self,
+        local: extensions::Local,
+        icon: Option<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
         let pkg = local.pkg.clone();
-        self.run_install(pkg, move |dir| extensions::install_local(&local, icon.as_deref(), dir), |_, _| {}, cx);
+        self.run_install(
+            pkg,
+            move |dir| extensions::install_local(&local, icon.as_deref(), dir),
+            |_, _| {},
+            cx,
+        );
     }
 
     fn run_install(
@@ -278,7 +364,10 @@ impl Registry {
         let (host, dir) = (self.host.clone(), self.data_dir.clone());
         cx.spawn(async move |this, cx| {
             let job_dir = dir.clone();
-            let jar = cx.background_executor().spawn(async move { job(&job_dir) }).await;
+            let jar = cx
+                .background_executor()
+                .spawn(async move { job(&job_dir) })
+                .await;
             match jar {
                 Ok(jar) => {
                     let was_installed = this
@@ -327,7 +416,9 @@ impl Registry {
     }
 
     pub fn same_key(&self, e: &Ext) -> bool {
-        self.keys.get(&e.pkg).is_none_or(|k| e.key.eq_ignore_ascii_case(k))
+        self.keys
+            .get(&e.pkg)
+            .is_none_or(|k| e.key.eq_ignore_ascii_case(k))
     }
 
     /// Installed extensions with a newer version in the index, and how many are updating.
@@ -340,7 +431,10 @@ impl Registry {
             if !self.installed.contains(&e.pkg) || !self.same_key(e) {
                 continue;
             }
-            let have = self.versions.get(&e.pkg).map_or(e.version.as_str(), |v| v.as_str());
+            let have = self
+                .versions
+                .get(&e.pkg)
+                .map_or(e.version.as_str(), |v| v.as_str());
             if !e.is_update_over(have) {
                 continue;
             }
@@ -367,7 +461,14 @@ fn preferred(filter: Option<&str>, offered: &[String]) -> Option<Vec<String>> {
     Some(vec![lang.to_string()])
 }
 
-fn apply_loaded(r: &mut Registry, pkg: String, version: String, key: String, icon: Option<String>, result: Result<serde_json::Value, String>) {
+fn apply_loaded(
+    r: &mut Registry,
+    pkg: String,
+    version: String,
+    key: String,
+    icon: Option<String>,
+    result: Result<serde_json::Value, String>,
+) {
     r.installed.insert(pkg.clone());
     r.versions.insert(pkg.clone(), version);
     r.keys.insert(pkg.clone(), key);
@@ -379,16 +480,17 @@ fn apply_loaded(r: &mut Registry, pkg: String, version: String, key: String, ico
         Ok(list) => {
             r.errors.remove(&pkg);
             r.sources.retain(|s| s.pkg != pkg);
-            r.sources.extend(list.as_array().into_iter().flatten().filter_map(|s| {
-                Some(SourceInfo {
-                    id: s["id"].as_str()?.to_string(),
-                    name: s["name"].as_str()?.to_string(),
-                    lang: s["lang"].as_str().unwrap_or("").to_string(),
-                    pkg: pkg.clone(),
-                    supports_latest: s["supportsLatest"].as_bool().unwrap_or(true),
-                    base_url: s["baseUrl"].as_str().unwrap_or("").to_string(),
-                })
-            }));
+            r.sources
+                .extend(list.as_array().into_iter().flatten().filter_map(|s| {
+                    Some(SourceInfo {
+                        id: s["id"].as_str()?.to_string(),
+                        name: s["name"].as_str()?.to_string(),
+                        lang: s["lang"].as_str().unwrap_or("").to_string(),
+                        pkg: pkg.clone(),
+                        supports_latest: s["supportsLatest"].as_bool().unwrap_or(true),
+                        base_url: s["baseUrl"].as_str().unwrap_or("").to_string(),
+                    })
+                }));
         }
         Err(e) => {
             eprintln!("{pkg}: {e}");
@@ -397,7 +499,14 @@ fn apply_loaded(r: &mut Registry, pkg: String, version: String, key: String, ico
     }
 }
 
-async fn load(this: &WeakEntity<Registry>, host: &Arc<Host>, cx: &mut AsyncApp, pkg: String, jar: PathBuf, dir: PathBuf) {
+async fn load(
+    this: &WeakEntity<Registry>,
+    host: &Arc<Host>,
+    cx: &mut AsyncApp,
+    pkg: String,
+    jar: PathBuf,
+    dir: PathBuf,
+) {
     let key = extensions::key_for(&jar);
     let version = extensions::version_of(&jar);
     let icon = extensions::icon_for(&jar, &dir);
@@ -416,7 +525,10 @@ mod tests {
     #[test]
     fn the_filter_language_is_picked_only_when_a_multi_language_extension_has_it() {
         let offered = ["en".to_string(), "ja".to_string()];
-        assert_eq!(preferred(Some("ja"), &offered), Some(vec!["ja".to_string()]));
+        assert_eq!(
+            preferred(Some("ja"), &offered),
+            Some(vec!["ja".to_string()])
+        );
         assert_eq!(preferred(Some("fr"), &offered), None);
         assert_eq!(preferred(None, &offered), None);
         assert_eq!(preferred(Some("ja"), &offered[1..]), None);

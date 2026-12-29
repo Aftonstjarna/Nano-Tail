@@ -42,12 +42,24 @@ fn adopt(conn: &Connection, dir: &Path) -> rusqlite::Result<()> {
     if conn.query_row("SELECT count(*) FROM pages", [], |r| r.get::<_, i64>(0))? > 0 {
         return Ok(());
     }
-    let Ok(entries) = std::fs::read_dir(dir) else { return Ok(()) };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Ok(());
+    };
     let mut put = conn.prepare("INSERT OR IGNORE INTO pages(id, size, used) VALUES(?1, ?2, ?3)")?;
     for e in entries.flatten() {
-        let Some(id) = e.file_name().to_str().and_then(|n| u64::from_str_radix(n, 16).ok()) else { continue };
+        let Some(id) = e
+            .file_name()
+            .to_str()
+            .and_then(|n| u64::from_str_radix(n, 16).ok())
+        else {
+            continue;
+        };
         let Ok(m) = e.metadata() else { continue };
-        let used = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64);
+        let used = m
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis() as i64);
         put.execute(params![id as i64, m.len() as i64, used])?;
     }
     Ok(())
@@ -80,7 +92,9 @@ fn path(key: &str) -> Option<PathBuf> {
 }
 
 fn incognito_path(key: &str) -> Option<PathBuf> {
-    INCOGNITO_DIR.get().map(|d| d.join(format!("{:016x}", id(key))))
+    INCOGNITO_DIR
+        .get()
+        .map(|d| d.join(format!("{:016x}", id(key))))
 }
 
 pub fn get_incognito(key: &str) -> Option<Vec<u8>> {
@@ -97,10 +111,14 @@ pub fn put_incognito(key: &str, downloaded: PathBuf, session: u64) -> PathBuf {
     if session != incognito_session() {
         return downloaded;
     }
-    let Some(target) = incognito_path(key) else { return downloaded };
+    let Some(target) = incognito_path(key) else {
+        return downloaded;
+    };
     let dir = target.parent().unwrap();
-    let moved = std::fs::create_dir_all(dir)
-        .and_then(|_| std::fs::rename(&downloaded, &target).or_else(|_| std::fs::copy(&downloaded, &target).map(|_| ())));
+    let moved = std::fs::create_dir_all(dir).and_then(|_| {
+        std::fs::rename(&downloaded, &target)
+            .or_else(|_| std::fs::copy(&downloaded, &target).map(|_| ()))
+    });
     if moved.is_err() {
         return downloaded;
     }
@@ -124,16 +142,22 @@ pub fn get(key: &str) -> Option<Vec<u8>> {
 
 /// Moves a download into the cache and trims it to the cap. Returns the original path if it couldn't be kept.
 pub fn put(key: &str, downloaded: PathBuf) -> PathBuf {
-    let Some(target) = path(key) else { return downloaded };
+    let Some(target) = path(key) else {
+        return downloaded;
+    };
     let dir = target.parent().unwrap();
-    let moved = std::fs::create_dir_all(dir)
-        .and_then(|_| std::fs::rename(&downloaded, &target).or_else(|_| std::fs::copy(&downloaded, &target).map(|_| ())));
+    let moved = std::fs::create_dir_all(dir).and_then(|_| {
+        std::fs::rename(&downloaded, &target)
+            .or_else(|_| std::fs::copy(&downloaded, &target).map(|_| ()))
+    });
     if moved.is_err() {
         return downloaded;
     }
     let _ = std::fs::remove_file(&downloaded);
     let size = std::fs::metadata(&target).map_or(0, |m| m.len());
-    crate::cache_db::with(|c| touch(c, id(key), size).and_then(|_| evict(c, dir, CAP_BYTES.load(Ordering::Relaxed))));
+    crate::cache_db::with(|c| {
+        touch(c, id(key), size).and_then(|_| evict(c, dir, CAP_BYTES.load(Ordering::Relaxed)))
+    });
     target
 }
 
@@ -144,19 +168,25 @@ pub fn remove(key: &str) {
     }
     if let Some(p) = path(key) {
         let _ = std::fs::remove_file(p);
-        crate::cache_db::with(|c| c.execute("DELETE FROM pages WHERE id = ?1", params![id(key) as i64]));
+        crate::cache_db::with(|c| {
+            c.execute("DELETE FROM pages WHERE id = ?1", params![id(key) as i64])
+        });
     }
 }
 
 /// Deletes the least recently read pages until the rest fit under the cap.
 fn evict(conn: &Connection, dir: &Path, cap: u64) -> rusqlite::Result<()> {
-    let mut total: u64 = conn.query_row("SELECT COALESCE(SUM(size), 0) FROM pages", [], |r| r.get::<_, i64>(0))? as u64;
+    let mut total: u64 = conn.query_row("SELECT COALESCE(SUM(size), 0) FROM pages", [], |r| {
+        r.get::<_, i64>(0)
+    })? as u64;
     if total <= cap {
         return Ok(());
     }
     let mut stale = vec![];
     let mut oldest = conn.prepare("SELECT id, size FROM pages ORDER BY used")?;
-    for row in oldest.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? as u64)))? {
+    for row in oldest.query_map([], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? as u64))
+    })? {
         let (id, size) = row?;
         if total <= cap {
             break;
@@ -177,11 +207,16 @@ mod tests {
 
     fn page(dir: &Path, conn: &Connection, id: u64, size: usize, used: i64) {
         std::fs::write(dir.join(format!("{id:016x}")), vec![0u8; size]).unwrap();
-        conn.execute("INSERT INTO pages(id, size, used) VALUES(?1, ?2, ?3)", params![id as i64, size as i64, used]).unwrap();
+        conn.execute(
+            "INSERT INTO pages(id, size, used) VALUES(?1, ?2, ?3)",
+            params![id as i64, size as i64, used],
+        )
+        .unwrap();
     }
 
     fn dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("nano-page-cache-{}-{name}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("nano-page-cache-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -194,8 +229,18 @@ mod tests {
             page(&dir, &conn, id, 100, used);
         }
         evict(&conn, &dir, 200).unwrap();
-        assert!(!dir.join(format!("{:016x}", 1)).exists() && dir.join(format!("{:016x}", 2)).exists() && dir.join(format!("{:016x}", 3)).exists());
-        let ids: Vec<i64> = conn.prepare("SELECT id FROM pages ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert!(
+            !dir.join(format!("{:016x}", 1)).exists()
+                && dir.join(format!("{:016x}", 2)).exists()
+                && dir.join(format!("{:016x}", 3)).exists()
+        );
+        let ids: Vec<i64> = conn
+            .prepare("SELECT id FROM pages ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
         assert_eq!(ids, vec![2, 3]);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -209,8 +254,13 @@ mod tests {
         touch(&conn, 3, 100).unwrap();
         std::fs::write(dir.join(format!("{:016x}", 3)), vec![0u8; 100]).unwrap();
         evict(&conn, &dir, 200).unwrap();
-        assert!(!dir.join(format!("{:016x}", 2)).exists(), "the one nobody read goes first");
-        assert!(dir.join(format!("{:016x}", 1)).exists() && dir.join(format!("{:016x}", 3)).exists());
+        assert!(
+            !dir.join(format!("{:016x}", 2)).exists(),
+            "the one nobody read goes first"
+        );
+        assert!(
+            dir.join(format!("{:016x}", 1)).exists() && dir.join(format!("{:016x}", 3)).exists()
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -220,11 +270,22 @@ mod tests {
         std::fs::write(dir.join(format!("{:016x}", 7)), [0u8; 50]).unwrap();
         std::fs::write(dir.join("not-a-page.txt"), [0u8; 5]).unwrap();
         adopt(&conn, &dir).unwrap();
-        let rows: Vec<(i64, i64)> = conn.prepare("SELECT id, size FROM pages").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+        let rows: Vec<(i64, i64)> = conn
+            .prepare("SELECT id, size FROM pages")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
         assert_eq!(rows, vec![(7, 50)]);
         std::fs::write(dir.join(format!("{:016x}", 8)), [0u8; 50]).unwrap();
         adopt(&conn, &dir).unwrap();
-        assert_eq!(conn.query_row("SELECT count(*) FROM pages", [], |r| r.get::<_, i64>(0)).unwrap(), 1, "only an empty database adopts");
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM pages", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1,
+            "only an empty database adopts"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

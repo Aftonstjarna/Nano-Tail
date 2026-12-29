@@ -1,16 +1,18 @@
 //! Looks for a newer Nano release on GitHub and shows a banner linking to it.
 
 use crate::store::{Store, now_ms};
-use crate::{ACCENT, ACCENT_TEXT, BG, FAINT, LINE, MUTED, SURFACE, TEXT, fonts, pill, titlebar, u};
 use crate::theme::rgb;
+use crate::{ACCENT, ACCENT_TEXT, BG, FAINT, LINE, MUTED, SURFACE, TEXT, fonts, pill, titlebar, u};
 use gpui::{
-    AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px, };
+    AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Render, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+};
 use semver::Version;
 use serde::Deserialize;
 use std::time::Duration;
 
-const LATEST: &str = "https://api.github.com/repos/SELECT-stupidity-FROM-discord/NanoYomi/releases/latest";
+const LATEST: &str =
+    "https://api.github.com/repos/SELECT-stupidity-FROM-discord/NanoYomi/releases/latest";
 const RELEASES: &str = "https://github.com/SELECT-stupidity-FROM-discord/NanoYomi/";
 const EVERY_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -58,12 +60,24 @@ fn newer(release: &Release, current: &Version, platform: &str) -> Option<Update>
     let latest = parse(&release.tag_name)?;
     let file = format!("nano-{platform}.");
     let ready = release.assets.iter().any(|a| a.name.starts_with(&file));
-    (latest > *current && ready && release.html_url.starts_with(RELEASES)).then(|| Update { version: latest.to_string(), url: release.html_url.clone() })
+    (latest > *current && ready && release.html_url.starts_with(RELEASES)).then(|| Update {
+        version: latest.to_string(),
+        url: release.html_url.clone(),
+    })
 }
 
 fn fetch() -> Result<Release, String> {
-    let agent = ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).build());
-    let mut res = agent.get(LATEST).header("User-Agent", "nano-reader").header("Accept", "application/vnd.github+json").call().map_err(|e| e.to_string())?;
+    let agent = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(15)))
+            .build(),
+    );
+    let mut res = agent
+        .get(LATEST)
+        .header("User-Agent", "nano-reader")
+        .header("Accept", "application/vnd.github+json")
+        .call()
+        .map_err(|e| e.to_string())?;
     let text = res.body_mut().read_to_string().map_err(|e| e.to_string())?;
     serde_json::from_str(&text).map_err(|e| e.to_string())
 }
@@ -83,19 +97,24 @@ pub fn check(store: Entity<Store>, force: bool, cx: &mut App) {
         cx.notify();
     });
     cx.spawn(async move |cx| {
-        let result = cx.background_executor().spawn(async move { fetch().map(|r| newer(&r, &current, platform())) }).await;
-        store.update(cx, |s, cx| {
-            match result {
-                Ok(found) => {
-                    s.update_note = if found.is_some() { "" } else { "You’re up to date." };
-                    s.update = found;
-                    s.edit_prefs(cx, |p| p.last_update_check = now_ms());
-                }
-                Err(e) => {
-                    eprintln!("update check: {e}");
-                    s.update_note = "Couldn’t check. Try again later.";
-                    cx.notify();
-                }
+        let result = cx
+            .background_executor()
+            .spawn(async move { fetch().map(|r| newer(&r, &current, platform())) })
+            .await;
+        store.update(cx, |s, cx| match result {
+            Ok(found) => {
+                s.update_note = if found.is_some() {
+                    ""
+                } else {
+                    "You’re up to date."
+                };
+                s.update = found;
+                s.edit_prefs(cx, |p| p.last_update_check = now_ms());
+            }
+            Err(e) => {
+                eprintln!("update check: {e}");
+                s.update_note = "Couldn’t check. Try again later.";
+                cx.notify();
             }
         });
     })
@@ -103,7 +122,9 @@ pub fn check(store: Entity<Store>, force: bool, cx: &mut App) {
 }
 
 pub fn pending(s: &Store) -> Option<Update> {
-    s.update.clone().filter(|u| u.version != s.prefs().dismissed_update)
+    s.update
+        .clone()
+        .filter(|u| u.version != s.prefs().dismissed_update)
 }
 
 /// The pill over the window's corner while a newer release waits.
@@ -123,7 +144,9 @@ impl Render for Banner {
     #[allow(refining_impl_trait)]
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let s = self.store.read(cx);
-        let Some(update) = pending(s) else { return div().into_any_element() };
+        let Some(update) = pending(s) else {
+            return div().into_any_element();
+        };
         let (version, url) = (update.version.clone(), update.url);
         let store = self.store.clone();
         div()
@@ -145,7 +168,19 @@ impl Render for Banner {
             .text_size(u(13.))
             .text_color(rgb(MUTED))
             .child(div().size(u(8.)).rounded_full().bg(rgb(ACCENT)))
-            .child(div().flex().gap(u(4.)).child("Nano").child(div().font_weight(FontWeight::MEDIUM).text_color(rgb(TEXT)).child(version.clone())).child("is available"))
+            .child(
+                div()
+                    .flex()
+                    .gap(u(4.))
+                    .child("Nano")
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(TEXT))
+                            .child(version.clone()),
+                    )
+                    .child("is available"),
+            )
             .child(
                 div()
                     .id("update-download")
@@ -170,7 +205,11 @@ impl Render for Banner {
                     .cursor_pointer()
                     .hover(|s| s.text_color(rgb(TEXT)))
                     .child("×")
-                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.dismissed_update = version.clone()))),
+                    .on_click(move |_, _, cx| {
+                        store.update(cx, |s, cx| {
+                            s.edit_prefs(cx, |p| p.dismissed_update = version.clone())
+                        })
+                    }),
             )
             .into_any_element()
     }
@@ -219,7 +258,12 @@ mod tests {
     }
 
     fn found(tag: &str, current: &str, files: &[&str]) -> bool {
-        newer(&release(tag, files), &Version::parse(current).unwrap(), "macos-arm64").is_some()
+        newer(
+            &release(tag, files),
+            &Version::parse(current).unwrap(),
+            "macos-arm64",
+        )
+        .is_some()
     }
 
     #[test]
@@ -249,7 +293,11 @@ mod tests {
     fn waits_for_this_machines_download() {
         assert!(!found("v0.3.0", "0.2.1", &[]));
         assert!(!found("v0.3.0", "0.2.1", &["nano-windows-x64.zip"]));
-        assert!(found("v0.3.0", "0.2.1", &["nano-windows-x64.zip", "nano-macos-arm64.dmg"]));
+        assert!(found(
+            "v0.3.0",
+            "0.2.1",
+            &["nano-windows-x64.zip", "nano-macos-arm64.dmg"]
+        ));
     }
 
     #[test]
@@ -264,7 +312,8 @@ mod tests {
     #[ignore]
     fn reads_the_live_latest_release() {
         let release = fetch().unwrap();
-        let update = newer(&release, &Version::parse("0.1.0").unwrap(), platform()).expect("a newer release with a file for this machine");
+        let update = newer(&release, &Version::parse("0.1.0").unwrap(), platform())
+            .expect("a newer release with a file for this machine");
         println!("{} {}", update.version, update.url);
         assert!(newer(&release, &parse(&release.tag_name).unwrap(), platform()).is_none());
     }

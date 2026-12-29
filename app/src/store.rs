@@ -3,8 +3,8 @@
 use gpui::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::{Path, PathBuf};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -14,11 +14,16 @@ mod arc_vec {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
     use std::sync::Arc;
 
-    pub fn serialize<S: Serializer, T: Serialize>(v: &Arc<Vec<T>>, s: S) -> Result<S::Ok, S::Error> {
+    pub fn serialize<S: Serializer, T: Serialize>(
+        v: &Arc<Vec<T>>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
         v.as_slice().serialize(s)
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Arc<Vec<T>>, D::Error> {
+    pub fn deserialize<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+        d: D,
+    ) -> Result<Arc<Vec<T>>, D::Error> {
         Vec::<T>::deserialize(d).map(Arc::new)
     }
 }
@@ -170,7 +175,11 @@ pub struct ChapterProgress {
 
 impl ChapterProgress {
     pub fn fraction(&self) -> f32 {
-        if self.pages == 0 { 0. } else { ((self.page + 1) as f32 / self.pages as f32).min(1.) }
+        if self.pages == 0 {
+            0.
+        } else {
+            ((self.page + 1) as f32 / self.pages as f32).min(1.)
+        }
     }
 
     pub fn partial(&self) -> bool {
@@ -222,7 +231,11 @@ impl Series {
 
     /// Cover-only records are deliberate, but only while their file is still there.
     fn retained(&self) -> bool {
-        self.kept() || self.custom_cover.as_deref().is_some_and(crate::covers::has_custom)
+        self.kept()
+            || self
+                .custom_cover
+                .as_deref()
+                .is_some_and(crate::covers::has_custom)
     }
 
     pub fn url(&self) -> &str {
@@ -242,7 +255,11 @@ impl Series {
         if self.scanlators_chosen {
             visible_chapters(&self.chapters, &self.hidden_scanlators)
         } else {
-            default_visible(&self.chapters, self.progress.as_ref().map(|p| p.chapter_url.as_str()), &self.marks)
+            default_visible(
+                &self.chapters,
+                self.progress.as_ref().map(|p| p.chapter_url.as_str()),
+                &self.marks,
+            )
         }
     }
 
@@ -269,7 +286,9 @@ impl Series {
             if skip_hidden && !shown(c) {
                 continue;
             }
-            let rank = ranks.entry((n, scanlator(c))).or_insert((false, !shown(c), true, i));
+            let rank = ranks
+                .entry((n, scanlator(c)))
+                .or_insert((false, !shown(c), true, i));
             // One group can use a number twice, for parts
             rank.0 |= !flags[i];
             rank.2 &= c["url"].as_str() != reading;
@@ -285,12 +304,19 @@ impl Series {
             Some(n) => best.get(n).is_some_and(|(group, _)| *group == scanlator(c)),
             None => shown(c),
         };
-        self.chapters.iter().zip(&numbers).filter(counts).map(|(c, _)| c.clone()).collect()
+        self.chapters
+            .iter()
+            .zip(&numbers)
+            .filter(counts)
+            .map(|(c, _)| c.clone())
+            .collect()
     }
 
     pub fn reading_index(&self) -> Option<usize> {
         let p = self.progress.as_ref()?;
-        self.visible().iter().position(|c| c["url"] == p.chapter_url.as_str())
+        self.visible()
+            .iter()
+            .position(|c| c["url"] == p.chapter_url.as_str())
     }
 
     /// How far through the series you are, from 0 to 1. The current chapter counts by page. Kept to check `stats_of` against.
@@ -338,12 +364,17 @@ impl Series {
     #[cfg(test)]
     pub fn caught_up(&self) -> bool {
         let list = self.counted();
-        (self.progress.is_some() || !self.marks.is_empty()) && !list.is_empty() && self.read_flags(&list).iter().all(|r| *r)
+        (self.progress.is_some() || !self.marks.is_empty())
+            && !list.is_empty()
+            && self.read_flags(&list).iter().all(|r| *r)
     }
 
     #[cfg(test)]
     pub fn unread(&self) -> usize {
-        self.new_flags(&self.counted()).iter().filter(|n| **n).count()
+        self.new_flags(&self.counted())
+            .iter()
+            .filter(|n| **n)
+            .count()
     }
 
     /// What the library shows for this series.
@@ -354,7 +385,11 @@ impl Series {
 
     /// Single-pass unread, caught-up, and progress fraction over an already-filtered slice.
     pub fn stats_of(&self, list: &[Value]) -> Stats {
-        let mark = |c: &Value| self.marks.get(c["url"].as_str().unwrap_or_default()).copied();
+        let mark = |c: &Value| {
+            self.marks
+                .get(c["url"].as_str().unwrap_or_default())
+                .copied()
+        };
         let latest_read = list.iter().position(|c| mark(c) == Some(true));
         let (mut read_count, mut unread) = (0usize, 0usize);
         for (i, c) in list.iter().enumerate() {
@@ -364,15 +399,28 @@ impl Series {
                 None => unread += latest_read.is_some_and(|r| i < r) as usize,
             }
         }
-        let caught_up = (self.progress.is_some() || !self.marks.is_empty()) && !list.is_empty() && read_count == list.len();
-        let read_fraction = self.progress.as_ref().filter(|_| !list.is_empty()).map(|p| {
-            let partial = match list.iter().position(|c| c["url"] == p.chapter_url.as_str()) {
-                Some(i) if mark(&list[i]) != Some(true) && p.pages > 0 => ((p.page + 1) as f32 / p.pages as f32).min(1.),
-                _ => 0.,
-            };
-            ((read_count as f32 + partial) / list.len() as f32).min(1.)
-        });
-        Stats { unread, not_read: list.len() - read_count, caught_up, read_fraction }
+        let caught_up = (self.progress.is_some() || !self.marks.is_empty())
+            && !list.is_empty()
+            && read_count == list.len();
+        let read_fraction = self
+            .progress
+            .as_ref()
+            .filter(|_| !list.is_empty())
+            .map(|p| {
+                let partial = match list.iter().position(|c| c["url"] == p.chapter_url.as_str()) {
+                    Some(i) if mark(&list[i]) != Some(true) && p.pages > 0 => {
+                        ((p.page + 1) as f32 / p.pages as f32).min(1.)
+                    }
+                    _ => 0.,
+                };
+                ((read_count as f32 + partial) / list.len() as f32).min(1.)
+            });
+        Stats {
+            unread,
+            not_read: list.len() - read_count,
+            caught_up,
+            read_fraction,
+        }
     }
 
     /// Marks chapters read or unread by hand.
@@ -384,8 +432,20 @@ impl Series {
     }
 
     pub fn set_progress(&mut self, p: Progress) {
-        let pages = if p.pages > 0 { p.pages } else { self.chapter_progress.get(&p.chapter_url).map_or(0, |old| old.pages) };
-        self.chapter_progress.insert(p.chapter_url.clone(), ChapterProgress { page: p.page, pages });
+        let pages = if p.pages > 0 {
+            p.pages
+        } else {
+            self.chapter_progress
+                .get(&p.chapter_url)
+                .map_or(0, |old| old.pages)
+        };
+        self.chapter_progress.insert(
+            p.chapter_url.clone(),
+            ChapterProgress {
+                page: p.page,
+                pages,
+            },
+        );
         self.progress = Some(p);
     }
 
@@ -398,12 +458,17 @@ impl Series {
         if self.marks.get(url) == Some(&true) {
             return 0;
         }
-        self.chapter_progress.get(url).filter(|p| p.partial()).map_or(0, |p| p.page)
+        self.chapter_progress
+            .get(url)
+            .filter(|p| p.partial())
+            .map_or(0, |p| p.page)
     }
 
     /// Where Continue reading lands in `list`, which is newest first
     pub fn resume_at(&self, list: &[Value]) -> Option<(usize, usize)> {
-        let Some(p) = &self.progress else { return Some((list.len().checked_sub(1)?, 0)) };
+        let Some(p) = &self.progress else {
+            return Some((list.len().checked_sub(1)?, 0));
+        };
         let url = |c: &Value| c["url"].as_str().unwrap_or_default().to_string();
         if let Some(i) = list.iter().position(|c| url(c) == p.chapter_url) {
             return Some((i, p.page));
@@ -425,7 +490,13 @@ impl Series {
         if let Some(p) = &self.progress
             && self.marks.get(&p.chapter_url) != Some(&false)
         {
-            self.chapter_progress.insert(p.chapter_url.clone(), ChapterProgress { page: p.page, pages: p.pages });
+            self.chapter_progress.insert(
+                p.chapter_url.clone(),
+                ChapterProgress {
+                    page: p.page,
+                    pages: p.pages,
+                },
+            );
         }
     }
 
@@ -440,29 +511,48 @@ impl Series {
         if !list.iter().any(|c| c["url"] == p.chapter_url.as_str()) {
             list = self.chapters.to_vec();
         }
-        let Some(r) = list.iter().position(|c| c["url"] == p.chapter_url.as_str()) else { return };
+        let Some(r) = list.iter().position(|c| c["url"] == p.chapter_url.as_str()) else {
+            return;
+        };
         let finished = p.pages > 0 && p.page + 1 >= p.pages;
         for (i, c) in list.iter().enumerate() {
             if (i > r || (i == r && finished))
-                && let Some(url) = c["url"].as_str().filter(|u| !u.is_empty()) {
-                    self.marks.entry(url.to_string()).or_insert(true);
-                }
+                && let Some(url) = c["url"].as_str().filter(|u| !u.is_empty())
+            {
+                self.marks.entry(url.to_string()).or_insert(true);
+            }
         }
     }
 
     /// The highest chapter number read, which is what trackers count. Falls back to how many chapters are read.
     pub fn read_number(&self) -> f32 {
         let mut list = self.visible();
-        if self.progress.as_ref().is_some_and(|p| !list.iter().any(|c| c["url"] == p.chapter_url.as_str())) {
+        if self
+            .progress
+            .as_ref()
+            .is_some_and(|p| !list.iter().any(|c| c["url"] == p.chapter_url.as_str()))
+        {
             list = (*self.chapters).clone();
         }
         let flags = self.read_flags(&list);
-        let read: Vec<&Value> = list.iter().zip(flags).filter(|(_, r)| *r).map(|(c, _)| c).collect();
-        let highest = read.iter().filter_map(|c| crate::migrate::chapter_number(c)).fold(0., f64::max) as f32;
+        let read: Vec<&Value> = list
+            .iter()
+            .zip(flags)
+            .filter(|(_, r)| *r)
+            .map(|(c, _)| c)
+            .collect();
+        let highest = read
+            .iter()
+            .filter_map(|c| crate::migrate::chapter_number(c))
+            .fold(0., f64::max) as f32;
         match highest {
             n if n > 0. => n,
             _ if !read.is_empty() => read.len() as f32,
-            _ => self.progress.as_ref().and_then(|p| crate::migrate::name_number(&p.chapter_name)).unwrap_or(0.) as f32,
+            _ => self
+                .progress
+                .as_ref()
+                .and_then(|p| crate::migrate::name_number(&p.chapter_name))
+                .unwrap_or(0.) as f32,
         }
     }
 
@@ -483,7 +573,9 @@ impl Series {
 
     /// The bookmark on this exact page, if there is one.
     pub fn page_bookmark(&self, chapter_url: &str, page: usize) -> Option<&PageBookmark> {
-        self.page_bookmarks.iter().find(|b| b.chapter_url == chapter_url && b.page == page)
+        self.page_bookmarks
+            .iter()
+            .find(|b| b.chapter_url == chapter_url && b.page == page)
     }
 
     pub fn toggle_bookmark(&mut self, url: &str) {
@@ -493,17 +585,24 @@ impl Series {
     }
 
     fn last_active(&self) -> i64 {
-        self.progress.as_ref().map_or(self.added_at, |p| p.at.max(self.added_at))
+        self.progress
+            .as_ref()
+            .map_or(self.added_at, |p| p.at.max(self.added_at))
     }
 }
 
 /// Finds a series by its saved or its new address.
 fn find_series(series: &[Series], source: &str, url: &str) -> Option<usize> {
-    let exact = series.iter().position(|s| s.source == source && s.url() == url);
+    let exact = series
+        .iter()
+        .position(|s| s.source == source && s.url() == url);
     if exact.is_some_and(|ix| series[ix].in_library || series[ix].progress.is_some()) {
         return exact;
     }
-    series.iter().position(|s| s.source == source && s.site_url() == Some(url)).or(exact)
+    series
+        .iter()
+        .position(|s| s.source == source && s.site_url() == Some(url))
+        .or(exact)
 }
 
 fn chapter_url(c: &Value) -> &str {
@@ -512,7 +611,10 @@ fn chapter_url(c: &Value) -> &str {
 
 /// The part of an address a rename leaves alone.
 fn tail(url: &str) -> &str {
-    url.trim_end_matches('/').rsplit('/').next().unwrap_or_default()
+    url.trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
 }
 
 fn release(c: &Value) -> Option<(i64, &str)> {
@@ -525,28 +627,55 @@ fn same_chapters(old: &[Value], new: &[Value]) -> bool {
     let mut dates: HashMap<(i64, &str), Vec<i64>> = HashMap::new();
     for c in new {
         if let Some(r) = release(c) {
-            dates.entry(r).or_default().push(c["dateUpload"].as_i64().unwrap_or(0));
+            dates
+                .entry(r)
+                .or_default()
+                .push(c["dateUpload"].as_i64().unwrap_or(0));
         }
     }
-    let known: Vec<_> = old.iter().filter_map(|c| Some((release(c)?, c["dateUpload"].as_i64().unwrap_or(0)))).collect();
+    let known: Vec<_> = old
+        .iter()
+        .filter_map(|c| Some((release(c)?, c["dateUpload"].as_i64().unwrap_or(0))))
+        .collect();
     let near = |a: i64, b: i64| a <= 0 || b <= 0 || (a - b).abs() <= MONTH;
-    let found = known.iter().filter(|(r, at)| dates.get(r).is_some_and(|d| d.iter().any(|&d| near(d, *at)))).count();
+    let found = known
+        .iter()
+        .filter(|(r, at)| {
+            dates
+                .get(r)
+                .is_some_and(|d| d.iter().any(|&d| near(d, *at)))
+        })
+        .count();
     known.len() >= 3 && found * 10 >= known.len() * 9
 }
 
 /// Pairs old chapter addresses with their new ones.
 fn moved_chapters(s: &Series, new: &[Value]) -> HashMap<String, String> {
     let listed: std::collections::HashSet<&str> = new.iter().map(chapter_url).collect();
-    let (mut tails, mut releases): (HashMap<&str, Vec<&str>>, HashMap<_, &str>) = Default::default();
+    let (mut tails, mut releases): (HashMap<&str, Vec<&str>>, HashMap<_, &str>) =
+        Default::default();
     for c in new {
-        tails.entry(tail(chapter_url(c))).or_default().push(chapter_url(c));
+        tails
+            .entry(tail(chapter_url(c)))
+            .or_default()
+            .push(chapter_url(c));
         if let Some(r) = release(c) {
             releases.entry(r).or_insert(chapter_url(c));
         }
     }
     let saved: HashMap<&str, &Value> = s.chapters.iter().map(|c| (chapter_url(c), c)).collect();
-    let used = s.marks.keys().chain(&s.bookmarks).chain(s.page_bookmarks.iter().map(|b| &b.chapter_url)).chain(s.chapter_progress.keys()).chain(s.progress.as_ref().map(|p| &p.chapter_url));
-    let gone = saved.keys().copied().chain(used.map(String::as_str)).filter(|u| !u.is_empty() && !listed.contains(u));
+    let used = s
+        .marks
+        .keys()
+        .chain(&s.bookmarks)
+        .chain(s.page_bookmarks.iter().map(|b| &b.chapter_url))
+        .chain(s.chapter_progress.keys())
+        .chain(s.progress.as_ref().map(|p| &p.chapter_url));
+    let gone = saved
+        .keys()
+        .copied()
+        .chain(used.map(String::as_str))
+        .filter(|u| !u.is_empty() && !listed.contains(u));
     gone.filter_map(|u| {
         let by_tail = tails.get(tail(u)).filter(|l| l.len() == 1).map(|l| l[0]);
         let to = by_tail.or_else(|| releases.get(&release(saved.get(u)?)?).copied())?;
@@ -560,7 +689,10 @@ fn move_chapters(s: &mut Series, new: &[Value]) -> HashMap<String, String> {
     let moved = moved_chapters(s, new);
     for (from, to) in &moved {
         if let Some(read) = s.marks.remove(from) {
-            s.marks.entry(to.clone()).and_modify(|r| *r |= read).or_insert(read);
+            s.marks
+                .entry(to.clone())
+                .and_modify(|r| *r |= read)
+                .or_insert(read);
         }
         if s.bookmarks.remove(from) {
             s.bookmarks.insert(to.clone());
@@ -575,13 +707,17 @@ fn move_chapters(s: &mut Series, new: &[Value]) -> HashMap<String, String> {
         }
     }
     let mut seen = std::collections::HashSet::new();
-    s.page_bookmarks.retain(|b| seen.insert((b.chapter_url.clone(), b.page)));
+    s.page_bookmarks
+        .retain(|b| seen.insert((b.chapter_url.clone(), b.page)));
     if let Some(p) = &mut s.progress
         && let Some(to) = moved.get(&p.chapter_url)
     {
         p.chapter_url = to.clone();
     }
-    if s.chapters.iter().any(|c| moved.contains_key(chapter_url(c))) {
+    if s.chapters
+        .iter()
+        .any(|c| moved.contains_key(chapter_url(c)))
+    {
         for c in Arc::make_mut(&mut s.chapters) {
             if let Some(to) = moved.get(chapter_url(c)) {
                 c["url"] = to.clone().into();
@@ -596,7 +732,10 @@ fn join(s: &mut Series, other: &Series, new: &[Value]) {
     let mut other = other.clone();
     move_chapters(&mut other, new);
     for (url, read) in other.marks {
-        s.marks.entry(url).and_modify(|r| *r |= read).or_insert(read);
+        s.marks
+            .entry(url)
+            .and_modify(|r| *r |= read)
+            .or_insert(read);
     }
     s.bookmarks.extend(other.bookmarks);
     for b in other.page_bookmarks {
@@ -607,7 +746,10 @@ fn join(s: &mut Series, other: &Series, new: &[Value]) {
     for (url, p) in other.chapter_progress {
         s.chapter_progress.entry(url).or_insert(p);
     }
-    if let Some(p) = other.progress.filter(|p| s.progress.as_ref().is_none_or(|mine| p.at > mine.at)) {
+    if let Some(p) = other
+        .progress
+        .filter(|p| s.progress.as_ref().is_none_or(|mine| p.at > mine.at))
+    {
         s.set_progress(p);
     }
     for t in other.tracks {
@@ -628,9 +770,22 @@ fn join(s: &mut Series, other: &Series, new: &[Value]) {
     }
 }
 
-fn follow_rename(series: &mut [Series], source: &str, url: &str, site: Option<&str>, chapters: &[Value]) -> bool {
-    let Some(ix) = series.iter().position(|s| s.source == source && s.url() == url) else { return false };
-    let Some(site) = site.filter(|site| *site != url && same_chapters(&series[ix].chapters, chapters)) else {
+fn follow_rename(
+    series: &mut [Series],
+    source: &str,
+    url: &str,
+    site: Option<&str>,
+    chapters: &[Value],
+) -> bool {
+    let Some(ix) = series
+        .iter()
+        .position(|s| s.source == source && s.url() == url)
+    else {
+        return false;
+    };
+    let Some(site) =
+        site.filter(|site| *site != url && same_chapters(&series[ix].chapters, chapters))
+    else {
         if let Some(m) = series[ix].manga.as_object_mut() {
             m.remove("siteUrl");
         }
@@ -638,7 +793,9 @@ fn follow_rename(series: &mut [Series], source: &str, url: &str, site: Option<&s
     };
     let moved = move_chapters(&mut series[ix], chapters);
     series[ix].manga["siteUrl"] = site.into();
-    let other = series.iter().position(|s| s.source == source && s.url() == site && (s.in_library || s.progress.is_some()));
+    let other = series.iter().position(|s| {
+        s.source == source && s.url() == site && (s.in_library || s.progress.is_some())
+    });
     if let Some(other) = other.filter(|&o| same_chapters(&series[o].chapters, chapters)) {
         let gone = &mut series[other];
         let copy = gone.clone();
@@ -672,7 +829,10 @@ pub fn with_found_id(saved: &Value, found: &Value) -> Option<Value> {
 }
 
 pub fn scanlator(c: &Value) -> &str {
-    c["scanlator"].as_str().filter(|s| !s.is_empty()).unwrap_or("Unknown")
+    c["scanlator"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Unknown")
 }
 
 pub fn scanlator_counts(chapters: &[Value]) -> Vec<(String, usize)> {
@@ -701,9 +861,17 @@ fn group_language(group: &str) -> Option<&str> {
 }
 
 /// Until the user picks, one main group with its gaps filled by others.
-pub fn default_visible(chapters: &[Value], reading: Option<&str>, marks: &std::collections::BTreeMap<String, bool>) -> Vec<Value> {
+pub fn default_visible(
+    chapters: &[Value],
+    reading: Option<&str>,
+    marks: &std::collections::BTreeMap<String, bool>,
+) -> Vec<Value> {
     use std::collections::{HashMap, HashSet};
-    let is_read = |c: &Value| c["url"].as_str().is_some_and(|u| marks.get(u) == Some(&true));
+    let is_read = |c: &Value| {
+        c["url"]
+            .as_str()
+            .is_some_and(|u| marks.get(u) == Some(&true))
+    };
     let is_reading = |c: &Value| reading.is_some() && c["url"].as_str() == reading;
     let groups = scanlator_counts(chapters);
     let mut history: HashMap<&str, (usize, bool)> = HashMap::new();
@@ -713,11 +881,21 @@ pub fn default_visible(chapters: &[Value], reading: Option<&str>, marks: &std::c
         h.1 |= is_reading(c);
     }
     // The most read group, then the one being read, then the biggest
-    let Some(main) = groups.iter().rev().map(|(g, _)| g.as_str()).max_by_key(|g| history[g]) else { return vec![] };
+    let Some(main) = groups
+        .iter()
+        .rev()
+        .map(|(g, _)| g.as_str())
+        .max_by_key(|g| history[g])
+    else {
+        return vec![];
+    };
 
     let mut numbers: HashMap<&str, HashSet<i64>> = HashMap::new();
     let mut read_by: HashMap<i64, Vec<&str>> = HashMap::new();
-    for c in chapters.iter().filter(|c| group_language(scanlator(c)) == group_language(main)) {
+    for c in chapters
+        .iter()
+        .filter(|c| group_language(scanlator(c)) == group_language(main))
+    {
         let Some(n) = number_key(c) else { continue };
         numbers.entry(scanlator(c)).or_default().insert(n);
         if is_read(c) {
@@ -734,7 +912,16 @@ pub fn default_visible(chapters: &[Value], reading: Option<&str>, marks: &std::c
         next = groups
             .iter()
             .rev()
-            .filter_map(|(g, _)| Some((numbers.get(g.as_str())?.iter().filter(|n| !pick.contains_key(n)).count(), g.as_str())))
+            .filter_map(|(g, _)| {
+                Some((
+                    numbers
+                        .get(g.as_str())?
+                        .iter()
+                        .filter(|n| !pick.contains_key(n))
+                        .count(),
+                    g.as_str(),
+                ))
+            })
             .filter(|(gaps, _)| *gaps > 0)
             .max_by_key(|(gaps, _)| *gaps)
             .map(|(_, g)| g);
@@ -761,14 +948,21 @@ pub fn default_visible(chapters: &[Value], reading: Option<&str>, marks: &std::c
     // Late uploads still go where their number belongs
     for c in others {
         let n = number_key(c);
-        let at = list.iter().rposition(|o| number_key(o).is_some_and(|o| Some(o) >= n)).map_or(0, |i| i + 1);
+        let at = list
+            .iter()
+            .rposition(|o| number_key(o).is_some_and(|o| Some(o) >= n))
+            .map_or(0, |i| i + 1);
         list.insert(at, c);
     }
     list.into_iter().cloned().collect()
 }
 
 pub fn visible_chapters(chapters: &[Value], hidden: &[String]) -> Vec<Value> {
-    chapters.iter().filter(|c| !hidden.iter().any(|h| h == scanlator(c))).cloned().collect()
+    chapters
+        .iter()
+        .filter(|c| !hidden.iter().any(|h| h == scanlator(c)))
+        .cloned()
+        .collect()
 }
 
 /// Plain settings with no side effects, changed through `edit_prefs`.
@@ -910,18 +1104,28 @@ impl Prefs {
 
     /// Whether checks for new chapters leave this series out
     pub fn pauses(&self, s: &Series) -> bool {
-        self.paused_sources.contains(&s.source) || s.categories.iter().any(|c| self.paused_categories.contains(c))
+        self.paused_sources.contains(&s.source)
+            || s.categories
+                .iter()
+                .any(|c| self.paused_categories.contains(c))
     }
 
     /// Whether a series' new chapters download by themselves
     pub fn downloads(&self, s: &Series) -> bool {
-        s.auto_download.unwrap_or_else(|| self.auto_downloads(&s.categories))
+        s.auto_download
+            .unwrap_or_else(|| self.auto_downloads(&s.categories))
     }
 
     /// The same, before the series' own choice
     pub fn auto_downloads(&self, categories: &[i64]) -> bool {
-        let categories = if categories.is_empty() { &[NO_CATEGORY] } else { categories };
-        self.auto_download && (!self.auto_by_category || categories.iter().any(|c| self.auto_categories.contains(c)))
+        let categories = if categories.is_empty() {
+            &[NO_CATEGORY]
+        } else {
+            categories
+        };
+        self.auto_download
+            && (!self.auto_by_category
+                || categories.iter().any(|c| self.auto_categories.contains(c)))
     }
 }
 
@@ -984,14 +1188,14 @@ impl Nsfw {
     pub fn get(&self, area: Area) -> bool {
         self.all
             || match area {
-            Area::Library => self.library,
-            Area::Updates => self.updates,
-            Area::History => self.history,
-            Area::Downloaded => self.downloaded,
-            Area::Sources => self.sources,
-            Area::Extensions => self.extensions,
-            Area::Bookmarks => self.bookmarks,
-        }
+                Area::Library => self.library,
+                Area::Updates => self.updates,
+                Area::History => self.history,
+                Area::Downloaded => self.downloaded,
+                Area::Sources => self.sources,
+                Area::Extensions => self.extensions,
+                Area::Bookmarks => self.bookmarks,
+            }
     }
 }
 
@@ -1112,9 +1316,7 @@ impl Store {
     }
 
     fn migrate_legacy_category_ids(data: &mut Data) {
-        if data.categories.is_empty()
-            || !data.categories.iter().all(|category| category.id == 0)
-        {
+        if data.categories.is_empty() || !data.categories.iter().all(|category| category.id == 0) {
             return;
         }
 
@@ -1145,7 +1347,9 @@ impl Store {
                     *category += 1;
                 }
 
-                meta.sent.category_orders = meta.sent.categories
+                meta.sent.category_orders = meta
+                    .sent
+                    .categories
                     .iter()
                     .filter_map(|id| category_orders.get(id).copied())
                     .collect();
@@ -1156,7 +1360,9 @@ impl Store {
                     *category += 1;
                 }
 
-                meta.sent.category_orders = meta.sent.categories
+                meta.sent.category_orders = meta
+                    .sent
+                    .categories
                     .iter()
                     .filter_map(|id| category_orders.get(id).copied())
                     .collect();
@@ -1194,13 +1400,19 @@ impl Store {
     fn recover(path: &Path, db_path: &Path, db: &mut db::Db) -> Data {
         Self::rebuild_from(path, db_path, db, true)
             .or_else(|| Self::restore_backup(db_path, db))
-            .or_else(|| Self::rebuild_from(&path.with_extension("json.pre-sqlite"), db_path, db, false))
+            .or_else(|| {
+                Self::rebuild_from(&path.with_extension("json.pre-sqlite"), db_path, db, false)
+            })
             .unwrap_or_default()
     }
 
     /// Keeps an unreadable database, and its write-ahead log so that is not applied to the next one.
     fn set_aside(db_path: &Path) {
-        for (from, to) in [("db", "db.broken"), ("db-wal", "db.broken-wal"), ("db-shm", "db.broken-shm")] {
+        for (from, to) in [
+            ("db", "db.broken"),
+            ("db-wal", "db.broken-wal"),
+            ("db-shm", "db.broken-shm"),
+        ] {
             let to = db_path.with_extension(to);
             let _ = std::fs::remove_file(&to);
             let _ = std::fs::rename(db_path.with_extension(from), to);
@@ -1248,14 +1460,22 @@ impl Store {
         }
         if loaded && crate::covers::custom_dir_ready() {
             data.series.retain(Series::retained);
-            let referenced: std::collections::HashSet<String> = data.series.iter().filter_map(|s| s.custom_cover.clone()).collect();
+            let referenced: std::collections::HashSet<String> = data
+                .series
+                .iter()
+                .filter_map(|s| s.custom_cover.clone())
+                .collect();
             crate::covers::prune_custom_covers(&referenced);
         }
         if loaded {
             let keep: Vec<PathBuf> = data
                 .series
                 .iter()
-                .flat_map(|s| s.page_bookmarks.iter().filter_map(|b| crate::thumbs::path(&s.source, &b.chapter_url, b.page)))
+                .flat_map(|s| {
+                    s.page_bookmarks
+                        .iter()
+                        .filter_map(|b| crate::thumbs::path(&s.source, &b.chapter_url, b.page))
+                })
                 .collect();
             std::thread::spawn(move || crate::thumbs::prune(&keep));
         }
@@ -1284,7 +1504,13 @@ impl Store {
     }
 
     /// None puts the series back on the default zoom.
-    pub fn set_reader_zoom(&mut self, source: &str, url: &str, zoom: Option<f32>, cx: &mut Context<Self>) {
+    pub fn set_reader_zoom(
+        &mut self,
+        source: &str,
+        url: &str,
+        zoom: Option<f32>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(ix) = find_series(&self.data.series, source, url) {
             self.data.series[ix].reader_zoom = zoom;
             self.save_soon(cx);
@@ -1293,7 +1519,13 @@ impl Store {
     }
 
     /// None goes back to following Settings.
-    pub fn set_auto_download(&mut self, source: &str, url: &str, choice: Option<bool>, cx: &mut Context<Self>) {
+    pub fn set_auto_download(
+        &mut self,
+        source: &str,
+        url: &str,
+        choice: Option<bool>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(ix) = find_series(&self.data.series, source, url) {
             self.data.series[ix].auto_download = choice;
             self.save_soon(cx);
@@ -1302,11 +1534,20 @@ impl Store {
     }
 
     /// False when it isn't the same series.
-    pub fn follow_rename(&mut self, source: &str, url: &str, site: Option<&str>, chapters: &[Value], cx: &mut Context<Self>) -> bool {
+    pub fn follow_rename(
+        &mut self,
+        source: &str,
+        url: &str,
+        site: Option<&str>,
+        chapters: &[Value],
+        cx: &mut Context<Self>,
+    ) -> bool {
         if site.is_none() && self.get(source, url).is_none_or(|s| s.site_url().is_none()) {
             return false;
         }
-        self.edit_series(cx, |series| follow_rename(series, source, url, site, chapters))
+        self.edit_series(cx, |series| {
+            follow_rename(series, source, url, site, chapters)
+        })
     }
 
     /// Whether series from this source stay out of `area`.
@@ -1359,7 +1600,11 @@ impl Store {
         let ix = match find_series(&self.data.series, source, url) {
             Some(ix) => ix,
             None => {
-                self.data.series.push(Series::new(source.into(), source_name.into(), manga.clone()));
+                self.data.series.push(Series::new(
+                    source.into(),
+                    source_name.into(),
+                    manga.clone(),
+                ));
                 self.data.series.len() - 1
             }
         };
@@ -1367,7 +1612,10 @@ impl Store {
         let before_progress = self.data.series[ix].progress.clone();
         let out = f(&mut self.data.series[ix]);
         let s = &mut self.data.series[ix];
-        if s.progress.as_ref().map(|p| (&p.chapter_url, p.page, p.at)) != before_progress.as_ref().map(|p| (&p.chapter_url, p.page, p.at))
+        if s.progress.as_ref().map(|p| (&p.chapter_url, p.page, p.at))
+            != before_progress
+                .as_ref()
+                .map(|p| (&p.chapter_url, p.page, p.at))
             && let Some(p) = s.progress.clone()
         {
             s.set_progress(p);
@@ -1391,7 +1639,11 @@ impl Store {
             return;
         }
         let now = now_ms();
-        let moved: Vec<Track> = s.tracks.iter_mut().filter_map(|t| crate::track::advance(t, after, now).then(|| t.clone())).collect();
+        let moved: Vec<Track> = s
+            .tracks
+            .iter_mut()
+            .filter_map(|t| crate::track::advance(t, after, now).then(|| t.clone()))
+            .collect();
         let key = (s.source.clone(), s.url().to_string());
         for t in moved {
             self.push_track(key.clone(), t, cx);
@@ -1426,8 +1678,16 @@ impl Store {
             .series
             .iter()
             .filter_map(|s| s.custom_cover.clone())
-            .chain(self.library_undo.iter().filter_map(|s| s.custom_cover.clone()))
-            .chain(self.history_undo.iter().filter_map(|e| e.custom_cover().cloned()))
+            .chain(
+                self.library_undo
+                    .iter()
+                    .filter_map(|s| s.custom_cover.clone()),
+            )
+            .chain(
+                self.history_undo
+                    .iter()
+                    .filter_map(|e| e.custom_cover().cloned()),
+            )
             .collect()
     }
 
@@ -1443,7 +1703,12 @@ impl Store {
     }
 
     /// Changes several series at once, by source and url.
-    pub fn edit_group(&mut self, keys: &[(String, String)], cx: &mut Context<Self>, mut f: impl FnMut(&mut Series)) {
+    pub fn edit_group(
+        &mut self,
+        keys: &[(String, String)],
+        cx: &mut Context<Self>,
+        mut f: impl FnMut(&mut Series),
+    ) {
         self.edit_series(cx, |series| {
             for (source, url) in keys {
                 if let Some(ix) = find_series(series, source, url) {
@@ -1462,7 +1727,11 @@ impl Store {
         let mut marked = vec![];
         self.edit_group(keys, cx, |s| marked.extend(mark_all(s, read)));
         let how = if read { "read" } else { "unread" };
-        let text = if marked.is_empty() { format!("Nothing to mark as {how}.") } else { format!("Marked {} as {how}.", series_count(marked.len())) };
+        let text = if marked.is_empty() {
+            format!("Nothing to mark as {how}.")
+        } else {
+            format!("Marked {} as {how}.", series_count(marked.len()))
+        };
         self.show_group_note(text, marked, cx);
     }
 
@@ -1485,7 +1754,9 @@ impl Store {
     }
 
     pub fn undo_group(&mut self, cx: &mut Context<Self>) {
-        let Some(note) = self.group_note.take() else { return };
+        let Some(note) = self.group_note.take() else {
+            return;
+        };
         self.edit_series(cx, |series| {
             for m in note.marked {
                 if let Some(ix) = find_series(series, &m.source, &m.url) {
@@ -1497,7 +1768,9 @@ impl Store {
 
     /// Trackers never go back, so they wait for Undo to go.
     pub fn dismiss_group_note(&mut self, cx: &mut Context<Self>) {
-        let Some(note) = self.group_note.take() else { return };
+        let Some(note) = self.group_note.take() else {
+            return;
+        };
         for m in note.marked {
             if let Some(ix) = find_series(&self.data.series, &m.source, &m.url) {
                 self.advance_tracks(ix, m.read_number, cx);
@@ -1546,7 +1819,11 @@ impl Store {
     }
 
     pub fn dismiss_library_undo(&mut self, cx: &mut Context<Self>) {
-        let old: Vec<String> = self.library_undo.drain(..).filter_map(|s| s.custom_cover).collect();
+        let old: Vec<String> = self
+            .library_undo
+            .drain(..)
+            .filter_map(|s| s.custom_cover)
+            .collect();
         for name in old {
             self.remove_custom_cover_if_unused(&name);
         }
@@ -1568,7 +1845,7 @@ impl Store {
     }
 
     /// Clears reading progress from all series and appends lightweight snapshots for Undo.
-        pub fn clear_history(&mut self, cx: &mut Context<Self>) {
+    pub fn clear_history(&mut self, cx: &mut Context<Self>) {
         let at = now_ms();
         let cleared = self.edit_series(cx, |series| clear_all_progress(series, at));
         if !cleared.is_empty() {
@@ -1588,7 +1865,11 @@ impl Store {
 
     pub fn dismiss_history_undo(&mut self, cx: &mut Context<Self>) {
         if !self.history_undo.is_empty() {
-            let old: Vec<String> = self.history_undo.drain(..).filter_map(|e| e.custom_cover().cloned()).collect();
+            let old: Vec<String> = self
+                .history_undo
+                .drain(..)
+                .filter_map(|e| e.custom_cover().cloned())
+                .collect();
             for name in old {
                 self.remove_custom_cover_if_unused(&name);
             }
@@ -1705,23 +1986,48 @@ impl Store {
 
     pub fn add_category(&mut self, name: &str, cx: &mut Context<Self>) {
         let name = name.trim();
-        if name.is_empty() || self.data.categories.iter().any(|c| c.name.eq_ignore_ascii_case(name)) {
+        if name.is_empty()
+            || self
+                .data
+                .categories
+                .iter()
+                .any(|c| c.name.eq_ignore_ascii_case(name))
+        {
             return;
         }
         // A deleted name can be reused.
-        self.data.deleted_categories.retain(|n| *n != name.to_lowercase());
+        self.data
+            .deleted_categories
+            .retain(|n| *n != name.to_lowercase());
         let id = self.get_new_category_id();
-        let order = self.data.categories.iter().map(|c| c.order).max().map_or(1, |o| o + 1);
+        let order = self
+            .data
+            .categories
+            .iter()
+            .map(|c| c.order)
+            .max()
+            .map_or(1, |o| o + 1);
         // Mihon gives each category a random uid for sync to match on.
         let uid = (now_ms() ^ (std::process::id() as i64) << 20).abs();
-        self.data.categories.push(Category { id, name: name.into(), order, flags: 0, uid, version: 1, modified: 0 });
+        self.data.categories.push(Category {
+            id,
+            name: name.into(),
+            order,
+            flags: 0,
+            uid,
+            version: 1,
+            modified: 0,
+        });
         self.data.categories_changed = true;
         self.save_soon(cx);
         cx.notify();
     }
 
     pub fn category_name_taken(&self, id: i64, name: &str) -> bool {
-        self.data.categories.iter().any(|c| c.id != id && c.name.eq_ignore_ascii_case(name.trim()))
+        self.data
+            .categories
+            .iter()
+            .any(|c| c.id != id && c.name.eq_ignore_ascii_case(name.trim()))
     }
 
     pub fn rename_category(&mut self, id: i64, name: &str, cx: &mut Context<Self>) {
@@ -1736,9 +2042,18 @@ impl Store {
         if name.is_empty() || self.category_name_taken(id, name) {
             return false;
         }
-        let Some(c) = self.data.categories.iter_mut().find(|c| c.id == id && c.name != name) else { return false };
+        let Some(c) = self
+            .data
+            .categories
+            .iter_mut()
+            .find(|c| c.id == id && c.name != name)
+        else {
+            return false;
+        };
         let old = std::mem::replace(&mut c.name, name.into()).to_lowercase();
-        self.data.deleted_categories.retain(|n| *n != name.to_lowercase());
+        self.data
+            .deleted_categories
+            .retain(|n| *n != name.to_lowercase());
         // Without a uid the old name would come back
         if c.uid == 0 && old != name.to_lowercase() {
             self.data.deleted_categories.push(old);
@@ -1805,12 +2120,22 @@ impl Store {
 
     /// Clears what a merge carried.
     pub(crate) fn categories_sent(&mut self, sent: &[Category], deleted: &[i64]) {
-        self.data.deleted_category_uids.retain(|u| !deleted.contains(u));
+        self.data
+            .deleted_category_uids
+            .retain(|u| !deleted.contains(u));
         let now = &self.data.categories;
-        let named = |list: &[Category], id: i64| list.iter().find(|c| c.id == id).map(|c| c.name.clone());
-        self.data.renamed_categories.retain(|id| named(now, *id) != named(sent, *id));
+        let named =
+            |list: &[Category], id: i64| list.iter().find(|c| c.id == id).map(|c| c.name.clone());
+        self.data
+            .renamed_categories
+            .retain(|id| named(now, *id) != named(sent, *id));
         // Later changes stay marked.
-        if now.len() == sent.len() && now.iter().all(|c| sent.iter().any(|s| s.id == c.id && s.order == c.order && s.name == c.name)) {
+        if now.len() == sent.len()
+            && now.iter().all(|c| {
+                sent.iter()
+                    .any(|s| s.id == c.id && s.order == c.order && s.name == c.name)
+            })
+        {
             self.data.categories_changed = false;
         }
     }
@@ -1818,7 +2143,9 @@ impl Store {
     /// `sent` is what a merge uploaded, or none for a snapshot.
     pub(crate) fn take_categories(&mut self, server: Vec<Category>, sent: Option<&[Category]>) {
         // Forget names the server no longer has.
-        self.data.deleted_categories.retain(|n| server.iter().any(|c| c.name.to_lowercase() == *n));
+        self.data
+            .deleted_categories
+            .retain(|n| server.iter().any(|c| c.name.to_lowercase() == *n));
         let absent = self.adopt(server);
         // Only drop what the server has seen.
         let all = sent.is_none() && !self.data.categories_changed;
@@ -1831,7 +2158,12 @@ impl Store {
         let categories = &self.data.categories;
         for s in &mut self.data.series {
             if let Some(m) = &mut s.sync {
-                m.sent.category_orders = m.sent.categories.iter().filter_map(|id| category_order_from_id(categories, *id)).collect();
+                m.sent.category_orders = m
+                    .sent
+                    .categories
+                    .iter()
+                    .filter_map(|id| category_order_from_id(categories, *id))
+                    .collect();
             }
         }
     }
@@ -1840,7 +2172,13 @@ impl Store {
     fn adopt(&mut self, server: Vec<Category>) -> Vec<i64> {
         let server: Vec<Category> = server
             .into_iter()
-            .filter(|c| !(c.uid != 0 && self.data.deleted_category_uids.contains(&c.uid)) && !self.data.deleted_categories.contains(&c.name.to_lowercase()))
+            .filter(|c| {
+                !(c.uid != 0 && self.data.deleted_category_uids.contains(&c.uid))
+                    && !self
+                        .data
+                        .deleted_categories
+                        .contains(&c.name.to_lowercase())
+            })
             .collect();
         let local = &mut self.data.categories;
         let mut next_id = local.iter().map(|c| c.id).max().unwrap_or(0) + 1;
@@ -1849,7 +2187,14 @@ impl Store {
         for by_uid in [true, false] {
             for (c, slot) in server.iter().zip(&mut found) {
                 if slot.is_none() {
-                    *slot = (0..left.len()).find(|&i| left[i] && if by_uid { c.uid != 0 && local[i].uid == c.uid } else { local[i].name.eq_ignore_ascii_case(&c.name) });
+                    *slot = (0..left.len()).find(|&i| {
+                        left[i]
+                            && if by_uid {
+                                c.uid != 0 && local[i].uid == c.uid
+                            } else {
+                                local[i].name.eq_ignore_ascii_case(&c.name)
+                            }
+                    });
                     if let Some(i) = *slot {
                         left[i] = false;
                     }
@@ -1882,24 +2227,27 @@ impl Store {
                 self.data.categories_changed = true;
             }
         }
-        (0..left.len()).filter(|&i| left[i]).map(|i| local[i].id).collect()
+        (0..left.len())
+            .filter(|&i| left[i])
+            .map(|i| local[i].id)
+            .collect()
     }
 
     /// Categories from a backup file, sent on the next sync.
     pub(crate) fn restore_categories(&mut self, categories: Vec<Category>) {
         if !categories.is_empty() {
             // An old stamp would have the phone drop them again.
-            self.adopt(categories.into_iter().map(|c| Category { modified: 0, ..c }).collect());
+            self.adopt(
+                categories
+                    .into_iter()
+                    .map(|c| Category { modified: 0, ..c })
+                    .collect(),
+            );
             self.data.categories_changed = true;
         }
     }
 
-    pub fn reorder_category(
-        &mut self,
-        from_id: i64,
-        to_id: i64,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn reorder_category(&mut self, from_id: i64, to_id: i64, cx: &mut Context<Self>) {
         self.data.categories.sort_by_key(|c| c.order);
 
         let Some(from) = self.data.categories.iter().position(|c| c.id == from_id) else {
@@ -1946,7 +2294,9 @@ impl Store {
 
     /// Saves a track and sends it, refreshing the sign-in first if needed.
     pub fn push_track(&mut self, key: (String, String), mut t: Track, cx: &mut Context<Self>) {
-        let Some(login) = self.login(t.tracker).cloned() else { return };
+        let Some(login) = self.login(t.tracker).cloned() else {
+            return;
+        };
         self.put_track(&key, t.clone(), cx);
         cx.spawn(async move |this, cx| {
             let tracker = t.tracker;
@@ -2022,7 +2372,9 @@ impl Store {
     }
 
     pub fn page_cache_mb(&self) -> u32 {
-        self.data.page_cache_mb.unwrap_or(crate::page_cache::DEFAULT_MB)
+        self.data
+            .page_cache_mb
+            .unwrap_or(crate::page_cache::DEFAULT_MB)
     }
 
     pub fn set_page_cache_mb(&mut self, mb: u32, cx: &mut Context<Self>) {
@@ -2032,7 +2384,7 @@ impl Store {
         cx.notify();
     }
 
-        pub fn languages(&self, pkg: &str) -> Option<&Vec<String>> {
+    pub fn languages(&self, pkg: &str) -> Option<&Vec<String>> {
         self.data.languages.get(pkg)
     }
 
@@ -2128,7 +2480,11 @@ fn take_history_entry(s: &mut Series, at: i64) -> Option<HistoryEntry> {
     let prev_cleared_at = s.history_cleared_at;
     s.clear_progress();
     s.history_cleared_at = prev_cleared_at.max(at).max(progress.at);
-    let custom_cover = if s.kept_locally() { None } else { s.custom_cover.take() };
+    let custom_cover = if s.kept_locally() {
+        None
+    } else {
+        s.custom_cover.take()
+    };
     if s.kept() {
         Some(HistoryEntry::Progress {
             source: s.source.clone(),
@@ -2198,8 +2554,17 @@ impl Marked {
 }
 
 fn mark_all(s: &mut Series, read: bool) -> Option<Marked> {
-    let chapters: Vec<String> = s.visible().iter().map(chapter_url).filter(|u| !u.is_empty()).map(String::from).collect();
-    if chapters.iter().all(|u| s.marks.get(u) == Some(&read) && !s.chapter_progress.contains_key(u)) {
+    let chapters: Vec<String> = s
+        .visible()
+        .iter()
+        .map(chapter_url)
+        .filter(|u| !u.is_empty())
+        .map(String::from)
+        .collect();
+    if chapters
+        .iter()
+        .all(|u| s.marks.get(u) == Some(&read) && !s.chapter_progress.contains_key(u))
+    {
         return None;
     }
     let old = Marked {
@@ -2215,12 +2580,19 @@ fn mark_all(s: &mut Series, read: bool) -> Option<Marked> {
 }
 
 pub fn series_count(n: usize) -> String {
-    if n == 1 { "1 series".into() } else { format!("{n} series") }
+    if n == 1 {
+        "1 series".into()
+    } else {
+        format!("{n} series")
+    }
 }
 
 pub(crate) fn restore_removed(series: &mut Vec<Series>, removed: Vec<Series>) {
     for mut old in removed {
-        match series.iter_mut().find(|s| s.source == old.source && s.url() == old.url()) {
+        match series
+            .iter_mut()
+            .find(|s| s.source == old.source && s.url() == old.url())
+        {
             Some(s) => {
                 s.in_library = true;
                 s.added_at = old.added_at;
@@ -2239,19 +2611,46 @@ pub(crate) fn restore_removed(series: &mut Vec<Series>, removed: Vec<Series>) {
 
 pub(crate) fn restore_progress_entries(series: &mut Vec<Series>, saved: Vec<HistoryEntry>) {
     for entry in saved {
-        let (source, url, progress, chapter_progress, cleared_at, custom_cover, dropped) = match entry {
-            HistoryEntry::Progress { source, url, progress, chapter_progress, cleared_at, custom_cover } => {
-                (source, url, progress, chapter_progress, cleared_at, custom_cover, None)
-            }
-            HistoryEntry::Dropped(mut old) => {
-                let Some(progress) = old.progress.take() else { continue };
-                let chapter_progress = std::mem::take(&mut old.chapter_progress);
-                let cleared_at = old.history_cleared_at;
-                let custom_cover = old.custom_cover.clone();
-                (old.source.clone(), old.url().to_string(), progress, chapter_progress, cleared_at, custom_cover, Some(old))
-            }
-        };
-        match series.iter_mut().find(|s| s.source == source && s.url() == url) {
+        let (source, url, progress, chapter_progress, cleared_at, custom_cover, dropped) =
+            match entry {
+                HistoryEntry::Progress {
+                    source,
+                    url,
+                    progress,
+                    chapter_progress,
+                    cleared_at,
+                    custom_cover,
+                } => (
+                    source,
+                    url,
+                    progress,
+                    chapter_progress,
+                    cleared_at,
+                    custom_cover,
+                    None,
+                ),
+                HistoryEntry::Dropped(mut old) => {
+                    let Some(progress) = old.progress.take() else {
+                        continue;
+                    };
+                    let chapter_progress = std::mem::take(&mut old.chapter_progress);
+                    let cleared_at = old.history_cleared_at;
+                    let custom_cover = old.custom_cover.clone();
+                    (
+                        old.source.clone(),
+                        old.url().to_string(),
+                        progress,
+                        chapter_progress,
+                        cleared_at,
+                        custom_cover,
+                        Some(old),
+                    )
+                }
+            };
+        match series
+            .iter_mut()
+            .find(|s| s.source == source && s.url() == url)
+        {
             Some(s) => {
                 s.custom_cover = s.custom_cover.take().or(custom_cover);
                 // Read again after clearing, so keep the newer progress
@@ -2300,7 +2699,11 @@ mod tests {
 
     fn renamed_pair() -> Vec<Series> {
         let make = |title: &str| {
-            let mut s = Series::new("1".into(), "Comix".into(), json!({ "url": format!("/x1-{title}"), "title": title }));
+            let mut s = Series::new(
+                "1".into(),
+                "Comix".into(),
+                json!({ "url": format!("/x1-{title}"), "title": title }),
+            );
             s.chapters = Arc::new(listed(title, 5));
             s
         };
@@ -2308,23 +2711,52 @@ mod tests {
         old.in_library = true;
         old.mark(&["title/x1-old/20-chapter-2".into()], true);
         old.bookmarks.insert("title/x1-old/31-chapter-3".into());
-        old.set_progress(Progress { chapter_url: "title/x1-old/40-chapter-4".into(), chapter_name: "".into(), page: 2, pages: 9, at: 10 });
+        old.set_progress(Progress {
+            chapter_url: "title/x1-old/40-chapter-4".into(),
+            chapter_name: "".into(),
+            page: 2,
+            pages: 9,
+            at: 10,
+        });
         new.mark(&["title/x1-new/50-chapter-5".into()], true);
-        new.set_progress(Progress { chapter_url: "title/x1-new/50-chapter-5".into(), chapter_name: "".into(), page: 8, pages: 9, at: 20 });
+        new.set_progress(Progress {
+            chapter_url: "title/x1-new/50-chapter-5".into(),
+            chapter_name: "".into(),
+            page: 8,
+            pages: 9,
+            at: 20,
+        });
         vec![old, new]
     }
 
     #[test]
     fn a_page_bookmark_toggles_by_page_wherever_it_reads() {
         let mut s = Series::new("1".into(), "Comix".into(), json!({ "url": "/x" }));
-        let mark = |top| PageBookmark { chapter_url: "/c1".into(), chapter_name: "Ch.1".into(), page: 2, at: 1, top };
-        assert!(s.toggle_page_bookmark(mark(0.)), "an unbookmarked page is added");
+        let mark = |top| PageBookmark {
+            chapter_url: "/c1".into(),
+            chapter_name: "Ch.1".into(),
+            page: 2,
+            at: 1,
+            top,
+        };
+        assert!(
+            s.toggle_page_bookmark(mark(0.)),
+            "an unbookmarked page is added"
+        );
         // The same page elsewhere on the screen still means remove
         assert!(!s.toggle_page_bookmark(mark(4.)));
         assert!(s.page_bookmarks.is_empty());
         assert!(s.toggle_page_bookmark(mark(4.)));
-        assert_eq!(s.page_bookmark("/c1", 2).map(|b| b.top), Some(4.), "the mark moved with the re-add");
-        assert_eq!(s.page_bookmark("/c1", 3), None, "another page is another bookmark");
+        assert_eq!(
+            s.page_bookmark("/c1", 2).map(|b| b.top),
+            Some(4.),
+            "the mark moved with the re-add"
+        );
+        assert_eq!(
+            s.page_bookmark("/c1", 3),
+            None,
+            "another page is another bookmark"
+        );
     }
 
     #[test]
@@ -2332,22 +2764,48 @@ mod tests {
         let mut series = renamed_pair();
         series[1].reader_zoom = Some(1.5);
         series[1].auto_download = Some(false);
-        assert!(follow_rename(&mut series, "1", "/x1-old", Some("/x1-new"), &listed("new", 6)));
+        assert!(follow_rename(
+            &mut series,
+            "1",
+            "/x1-old",
+            Some("/x1-new"),
+            &listed("new", 6)
+        ));
         series.retain(Series::kept);
         assert_eq!(series.len(), 1, "the split entry is joined");
         let s = &series[0];
-        assert_eq!((s.url(), s.site_url(), s.in_library), ("/x1-old", Some("/x1-new"), true));
-        assert_eq!(s.marks.keys().collect::<Vec<_>>(), ["title/x1-new/20-chapter-2", "title/x1-new/50-chapter-5"]);
+        assert_eq!(
+            (s.url(), s.site_url(), s.in_library),
+            ("/x1-old", Some("/x1-new"), true)
+        );
+        assert_eq!(
+            s.marks.keys().collect::<Vec<_>>(),
+            ["title/x1-new/20-chapter-2", "title/x1-new/50-chapter-5"]
+        );
         assert!(s.bookmarks.contains("title/x1-new/31-chapter-3"));
-        assert_eq!(s.progress.as_ref().map(|p| p.chapter_url.as_str()), Some("title/x1-new/50-chapter-5"));
+        assert_eq!(
+            s.progress.as_ref().map(|p| p.chapter_url.as_str()),
+            Some("title/x1-new/50-chapter-5")
+        );
         assert_eq!(s.chapter_progress["title/x1-new/40-chapter-4"].page, 2);
         assert_eq!(s.reader_zoom, Some(1.5));
         assert_eq!(s.auto_download, Some(false));
-        assert!(s.chapters.iter().all(|c| chapter_url(c).starts_with("title/x1-new/")), "known chapters aren't new again");
+        assert!(
+            s.chapters
+                .iter()
+                .all(|c| chapter_url(c).starts_with("title/x1-new/")),
+            "known chapters aren't new again"
+        );
         assert_eq!(find_series(&series, "1", "/x1-new"), Some(0));
         assert_eq!(find_series(&series, "2", "/x1-new"), None);
 
-        assert!(!follow_rename(&mut series, "1", "/x1-old", None, &listed("old", 6)));
+        assert!(!follow_rename(
+            &mut series,
+            "1",
+            "/x1-old",
+            None,
+            &listed("old", 6)
+        ));
         assert_eq!(find_series(&series, "1", "/x1-new"), None);
     }
 
@@ -2355,22 +2813,45 @@ mod tests {
     fn marks_left_on_old_addresses_are_found_again() {
         let mut series = renamed_pair();
         series[0].chapters = Arc::new(listed("new", 5));
-        assert!(follow_rename(&mut series, "1", "/x1-old", Some("/x1-new"), &listed("new", 5)));
-        assert_eq!(series[0].marks.get("title/x1-new/20-chapter-2"), Some(&true));
+        assert!(follow_rename(
+            &mut series,
+            "1",
+            "/x1-old",
+            Some("/x1-new"),
+            &listed("new", 5)
+        ));
+        assert_eq!(
+            series[0].marks.get("title/x1-new/20-chapter-2"),
+            Some(&true)
+        );
     }
 
     #[test]
     fn a_different_series_is_never_joined() {
         let other = |group: &str, later: i64| -> Vec<Value> {
-            listed("new", 6).into_iter().map(|mut c| {
-                c["scanlator"] = group.into();
-                c["dateUpload"] = json!(c["dateUpload"].as_i64().unwrap() + later);
-                c
-            }).collect()
+            listed("new", 6)
+                .into_iter()
+                .map(|mut c| {
+                    c["scanlator"] = group.into();
+                    c["dateUpload"] = json!(c["dateUpload"].as_i64().unwrap() + later);
+                    c
+                })
+                .collect()
         };
-        for chapters in [other("Flame", 0), other("Asura", 90 * 24 * 3600 * 1000), listed("new", 3), vec![]] {
+        for chapters in [
+            other("Flame", 0),
+            other("Asura", 90 * 24 * 3600 * 1000),
+            listed("new", 3),
+            vec![],
+        ] {
             let mut series = renamed_pair();
-            assert!(!follow_rename(&mut series, "1", "/x1-old", Some("/x1-new"), &chapters));
+            assert!(!follow_rename(
+                &mut series,
+                "1",
+                "/x1-old",
+                Some("/x1-new"),
+                &chapters
+            ));
             assert_eq!(json!(series), json!(renamed_pair()));
         }
     }
@@ -2380,7 +2861,13 @@ mod tests {
         let mut series = renamed_pair();
         series[1].in_library = true;
         series[1].sync = Some(Default::default());
-        assert!(follow_rename(&mut series, "1", "/x1-old", Some("/x1-new"), &listed("new", 5)));
+        assert!(follow_rename(
+            &mut series,
+            "1",
+            "/x1-old",
+            Some("/x1-new"),
+            &listed("new", 5)
+        ));
         assert!(!series[1].in_library && series[1].progress.is_none());
         assert_eq!(find_series(&series, "1", "/x1-new"), Some(0));
     }
@@ -2390,7 +2877,10 @@ mod tests {
         let saved = json!({ "url": "/m", "title": "Saved", "memo": { "id": "wrong" } });
         let found = |memo: Value| json!({ "url": "/m", "title": "Found", "memo": memo });
         let fixed = with_found_id(&saved, &found(json!({ "id": "right" }))).unwrap();
-        assert_eq!(fixed, json!({ "url": "/m", "title": "Saved", "memo": { "id": "right" } }));
+        assert_eq!(
+            fixed,
+            json!({ "url": "/m", "title": "Saved", "memo": { "id": "right" } })
+        );
         assert!(with_found_id(&fixed, &found(json!({ "id": "right" }))).is_none());
         assert!(with_found_id(&saved, &found(json!({}))).is_none());
         assert!(with_found_id(&json!({ "url": "/m" }), &found(json!({ "id": "right" }))).is_some());
@@ -2410,11 +2900,22 @@ mod tests {
     #[test]
     fn continue_reading_never_falls_back_to_an_older_chapter() {
         let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
-        s.chapters = Arc::new((0..4).rev().map(|i| json!({ "url": format!("/c{i}") })).collect());
+        s.chapters = Arc::new(
+            (0..4)
+                .rev()
+                .map(|i| json!({ "url": format!("/c{i}") }))
+                .collect(),
+        );
         let all = s.chapters.to_vec();
         let some = vec![all[0].clone(), all[3].clone()]; // c3 and c0
         assert_eq!(s.resume_at(&all), Some((3, 0)));
-        s.progress = Some(Progress { chapter_url: "/c1".into(), chapter_name: "".into(), page: 5, pages: 9, at: 0 });
+        s.progress = Some(Progress {
+            chapter_url: "/c1".into(),
+            chapter_name: "".into(),
+            page: 5,
+            pages: 9,
+            at: 0,
+        });
         assert_eq!(s.resume_at(&all), Some((2, 5)));
         assert_eq!(s.resume_at(&some), Some((0, 0)));
         assert_eq!(s.resume_at(&all[3..]), None);
@@ -2425,14 +2926,32 @@ mod tests {
     #[test]
     fn read_number_survives_unnumbered_and_hidden_chapters() {
         let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
-        s.chapters = Arc::new((0..5).rev().map(|i| json!({ "url": format!("/c{i}"), "chapterNumber": -1.0 })).collect());
+        s.chapters = Arc::new(
+            (0..5)
+                .rev()
+                .map(|i| json!({ "url": format!("/c{i}"), "chapterNumber": -1.0 }))
+                .collect(),
+        );
         s.mark(&["/c0".into(), "/c1".into()], true);
-        s.progress = Some(Progress { chapter_url: "/c2".into(), chapter_name: "".into(), page: 0, pages: 2, at: 0 });
+        s.progress = Some(Progress {
+            chapter_url: "/c2".into(),
+            chapter_name: "".into(),
+            page: 0,
+            pages: 2,
+            at: 0,
+        });
         assert_eq!(s.read_number(), 2.);
-        Arc::make_mut(&mut s.chapters)[3] = json!({ "url": "/c1", "chapterNumber": -1.0, "name": "Chapter 7" });
+        Arc::make_mut(&mut s.chapters)[3] =
+            json!({ "url": "/c1", "chapterNumber": -1.0, "name": "Chapter 7" });
         assert_eq!(s.read_number(), 7.);
         s.marks.clear();
-        s.progress = Some(Progress { chapter_url: "/gone".into(), chapter_name: "Ch. 9".into(), page: 1, pages: 2, at: 0 });
+        s.progress = Some(Progress {
+            chapter_url: "/gone".into(),
+            chapter_name: "Ch. 9".into(),
+            page: 1,
+            pages: 2,
+            at: 0,
+        });
         assert_eq!(s.read_number(), 9.);
     }
 
@@ -2440,15 +2959,35 @@ mod tests {
     fn unread_counts_chapters_newer_than_the_latest_read() {
         let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
         s.in_library = true;
-        s.chapters = Arc::new((0..5).rev().map(|i| json!({ "url": format!("/c{i}") })).collect());
+        s.chapters = Arc::new(
+            (0..5)
+                .rev()
+                .map(|i| json!({ "url": format!("/c{i}") }))
+                .collect(),
+        );
         assert_eq!(s.unread(), 0);
         s.mark(&["/c1".into()], true);
-        s.progress = Some(Progress { chapter_url: "/c1".into(), chapter_name: "".into(), page: 0, pages: 2, at: 0 });
+        s.progress = Some(Progress {
+            chapter_url: "/c1".into(),
+            chapter_name: "".into(),
+            page: 0,
+            pages: 2,
+            at: 0,
+        });
         assert_eq!(s.unread(), 3); // c4, c3, c2
         assert_eq!(s.read_fraction(), Some(0.2));
         assert!(!s.caught_up());
-        s.mark(&["/c0".into(), "/c2".into(), "/c3".into(), "/c4".into()], true);
-        s.progress = Some(Progress { chapter_url: "/c4".into(), chapter_name: "".into(), page: 1, pages: 2, at: 0 });
+        s.mark(
+            &["/c0".into(), "/c2".into(), "/c3".into(), "/c4".into()],
+            true,
+        );
+        s.progress = Some(Progress {
+            chapter_url: "/c4".into(),
+            chapter_name: "".into(),
+            page: 1,
+            pages: 2,
+            at: 0,
+        });
         assert!(s.caught_up());
     }
 
@@ -2466,10 +3005,7 @@ mod tests {
             modified: 1,
         };
 
-        store.data.categories = vec![
-            cat(1, "Reading", 1, 11),
-            cat(2, "Plan", 2, 22),
-        ];
+        store.data.categories = vec![cat(1, "Reading", 1, 11), cat(2, "Plan", 2, 22)];
 
         let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
         s.categories = vec![2]; // Plan's internal ID
@@ -2481,22 +3017,34 @@ mod tests {
             Some(&[]),
         );
 
-        let reading = store.data.categories.iter()
+        let reading = store
+            .data
+            .categories
+            .iter()
             .find(|c| c.name.eq_ignore_ascii_case("Reading"))
             .unwrap();
 
         assert_eq!(reading.order, 2);
 
-        let plan = store.data.categories.iter()
+        let plan = store
+            .data
+            .categories
+            .iter()
             .find(|c| c.name.eq_ignore_ascii_case("Plan"))
             .unwrap();
 
-        assert!(plan.order != 2 && plan.order != 3, "Plan moved out of the way");
+        assert!(
+            plan.order != 2 && plan.order != 3,
+            "Plan moved out of the way"
+        );
 
         // Its ID stays the same, even though its order changed.
         assert_eq!(store.data.series[0].categories, [plan.id]);
 
-        let done = store.data.categories.iter()
+        let done = store
+            .data
+            .categories
+            .iter()
             .find(|c| c.name.eq_ignore_ascii_case("Done"))
             .unwrap();
 
@@ -2521,7 +3069,10 @@ mod tests {
 
     #[test]
     fn new_chapters_download_for_the_chosen_series_only() {
-        let mut p = Prefs { auto_download: true, ..Default::default() };
+        let mut p = Prefs {
+            auto_download: true,
+            ..Default::default()
+        };
         let mut s = Series::new("1".into(), "S".into(), Value::Null);
         s.categories = vec![2, 3];
         assert!(p.downloads(&s), "all series");
@@ -2531,7 +3082,11 @@ mod tests {
         assert!(p.downloads(&s), "one chosen category is enough");
         s.auto_download = Some(false);
         assert!(!p.downloads(&s), "never wins");
-        s = Series { auto_download: None, categories: vec![], ..s };
+        s = Series {
+            auto_download: None,
+            categories: vec![],
+            ..s
+        };
         assert!(!p.downloads(&s));
         p.auto_categories.push(NO_CATEGORY);
         assert!(p.downloads(&s));
@@ -2575,7 +3130,15 @@ mod tests {
     }
 
     fn cat(id: i64, name: &str, order: i64, uid: i64, version: i64) -> Category {
-        Category { id, name: name.into(), order, flags: 0, uid, version, modified: 1 }
+        Category {
+            id,
+            name: name.into(),
+            order,
+            flags: 0,
+            uid,
+            version,
+            modified: 1,
+        }
     }
 
     fn two_categories() -> Store {
@@ -2590,7 +3153,10 @@ mod tests {
         store.drop_category(2);
         assert_eq!(store.deleted_category_uids(), [22]);
         // Not sent yet
-        store.take_categories(vec![cat(0, "Reading", 1, 11, 1), cat(0, "Done", 2, 22, 1)], None);
+        store.take_categories(
+            vec![cat(0, "Reading", 1, 11, 1), cat(0, "Done", 2, 22, 1)],
+            None,
+        );
         assert_eq!(store.data.categories.len(), 1, "not brought back");
         let sent = store.categories();
         store.categories_sent(&sent, &[22]);
@@ -2606,7 +3172,10 @@ mod tests {
         store.drop_category(1);
         store.categories_sent(&sent, &deleted);
         assert_eq!(store.deleted_category_uids(), [11]);
-        assert!(store.categories_changed(), "the second deletion still has to go");
+        assert!(
+            store.categories_changed(),
+            "the second deletion still has to go"
+        );
     }
 
     #[test]
@@ -2618,7 +3187,12 @@ mod tests {
         let mut old = cat(0, "Done", 2, 22, 9);
         old.flags = 5;
         store.take_categories(vec![cat(0, "Reading", 1, 11, 1), old], None);
-        let done = store.data.categories.iter().find(|c| c.name == "Done").unwrap();
+        let done = store
+            .data
+            .categories
+            .iter()
+            .find(|c| c.name == "Done")
+            .unwrap();
         assert_eq!((done.uid, done.flags, done.version), (33, 0, 1));
     }
 
@@ -2638,7 +3212,11 @@ mod tests {
         let s = &store.data.series[0];
         assert_eq!(s.categories, [1]);
         let sent = &s.sync.as_ref().unwrap().sent;
-        assert_eq!((sent.categories.clone(), sent.category_orders.clone()), (vec![1], vec![1]), "so the series isn't sent again for it");
+        assert_eq!(
+            (sent.categories.clone(), sent.category_orders.clone()),
+            (vec![1], vec![1]),
+            "so the series isn't sent again for it"
+        );
         assert!(store.data.prefs.nsfw_categories.is_empty());
         assert!(!store.categories_changed());
     }
@@ -2665,8 +3243,16 @@ mod tests {
     #[test]
     fn a_rename_on_the_phone_is_the_same_category() {
         let mut store = two_categories();
-        store.take_categories(vec![cat(0, "Now reading", 1, 11, 2), cat(0, "Done", 2, 22, 1)], None);
-        let names: Vec<_> = store.data.categories.iter().map(|c| (c.id, c.name.as_str(), c.uid)).collect();
+        store.take_categories(
+            vec![cat(0, "Now reading", 1, 11, 2), cat(0, "Done", 2, 22, 1)],
+            None,
+        );
+        let names: Vec<_> = store
+            .data
+            .categories
+            .iter()
+            .map(|c| (c.id, c.name.as_str(), c.uid))
+            .collect();
         assert_eq!(names, [(1, "Now reading", 11), (2, "Done", 22)]);
         assert!(!store.categories_changed());
     }
@@ -2677,21 +3263,41 @@ mod tests {
         assert!(store.set_category_name(1, " Now reading "));
         assert!(store.categories_changed());
         // The server's older copy arrives first, with a newer version
-        store.take_categories(vec![cat(0, "Reading", 1, 11, 4), cat(0, "Done", 2, 22, 1)], None);
+        store.take_categories(
+            vec![cat(0, "Reading", 1, 11, 4), cat(0, "Done", 2, 22, 1)],
+            None,
+        );
         let sent = store.categories();
-        assert_eq!((sent.len(), sent[0].id, sent[0].name.as_str(), sent[0].version), (2, 1, "Now reading", 4));
+        assert_eq!(
+            (
+                sent.len(),
+                sent[0].id,
+                sent[0].name.as_str(),
+                sent[0].version
+            ),
+            (2, 1, "Now reading", 4)
+        );
         assert!(store.categories_changed());
         // Renamed again while that was on its way
         assert!(store.set_category_name(1, "Current"));
         store.categories_sent(&sent, &[]);
-        store.take_categories(vec![cat(0, "Now reading", 1, 11, 5), cat(0, "Done", 2, 22, 1)], Some(&sent));
+        store.take_categories(
+            vec![cat(0, "Now reading", 1, 11, 5), cat(0, "Done", 2, 22, 1)],
+            Some(&sent),
+        );
         assert_eq!(store.categories()[0].name, "Current");
-        assert!(store.categories_changed(), "the second name still has to go");
+        assert!(
+            store.categories_changed(),
+            "the second name still has to go"
+        );
         // Once sent, the phone can rename it
         let sent = store.categories();
         store.categories_sent(&sent, &[]);
         assert!(!store.categories_changed());
-        store.take_categories(vec![cat(0, "Phone's", 1, 11, 7), cat(0, "Done", 2, 22, 1)], Some(&sent));
+        store.take_categories(
+            vec![cat(0, "Phone's", 1, 11, 7), cat(0, "Done", 2, 22, 1)],
+            Some(&sent),
+        );
         assert_eq!(store.categories()[0].name, "Phone's");
     }
 
@@ -2710,7 +3316,10 @@ mod tests {
         let mut store = two_categories();
         store.data.categories[0].uid = 0;
         assert!(store.set_category_name(1, "Now"));
-        store.take_categories(vec![cat(0, "Reading", 1, 0, 1), cat(0, "Done", 2, 22, 1)], None);
+        store.take_categories(
+            vec![cat(0, "Reading", 1, 0, 1), cat(0, "Done", 2, 22, 1)],
+            None,
+        );
         let mut names: Vec<_> = store.categories().into_iter().map(|c| c.name).collect();
         names.sort();
         assert_eq!(names, ["Done", "Now"]);
@@ -2726,11 +3335,30 @@ mod tests {
         meta.sent.category_orders = vec![1];
         s.sync = Some(meta);
         store.data.series.push(s);
-        store.take_categories(vec![cat(0, "Reading", 2, 11, 2), cat(0, "Done", 1, 22, 2)], None);
-        let orders: Vec<_> = store.categories().into_iter().map(|c| (c.name, c.order, c.version)).collect();
-        assert_eq!(orders, [("Done".to_string(), 1, 2), ("Reading".to_string(), 2, 2)]);
+        store.take_categories(
+            vec![cat(0, "Reading", 2, 11, 2), cat(0, "Done", 1, 22, 2)],
+            None,
+        );
+        let orders: Vec<_> = store
+            .categories()
+            .into_iter()
+            .map(|c| (c.name, c.order, c.version))
+            .collect();
+        assert_eq!(
+            orders,
+            [("Done".to_string(), 1, 2), ("Reading".to_string(), 2, 2)]
+        );
         assert!(!store.categories_changed(), "nothing here changed");
-        assert_eq!(store.data.series[0].sync.as_ref().unwrap().sent.category_orders, [2], "the series is where the server has it");
+        assert_eq!(
+            store.data.series[0]
+                .sync
+                .as_ref()
+                .unwrap()
+                .sent
+                .category_orders,
+            [2],
+            "the series is where the server has it"
+        );
     }
 
     #[test]
@@ -2738,18 +3366,48 @@ mod tests {
         let mut store = two_categories();
         store.data.categories.push(cat(3, "Plan", 3, 33, 1));
         // The phone put a new one at Plan's number
-        store.take_categories(vec![cat(0, "Reading", 1, 11, 1), cat(0, "Done", 2, 22, 1), cat(0, "Later", 3, 44, 1)], Some(&[]));
-        let orders: Vec<_> = store.categories().into_iter().map(|c| (c.name, c.order)).collect();
-        assert_eq!(orders, [("Reading".to_string(), 1), ("Done".to_string(), 2), ("Later".to_string(), 3), ("Plan".to_string(), 4)]);
+        store.take_categories(
+            vec![
+                cat(0, "Reading", 1, 11, 1),
+                cat(0, "Done", 2, 22, 1),
+                cat(0, "Later", 3, 44, 1),
+            ],
+            Some(&[]),
+        );
+        let orders: Vec<_> = store
+            .categories()
+            .into_iter()
+            .map(|c| (c.name, c.order))
+            .collect();
+        assert_eq!(
+            orders,
+            [
+                ("Reading".to_string(), 1),
+                ("Done".to_string(), 2),
+                ("Later".to_string(), 3),
+                ("Plan".to_string(), 4)
+            ]
+        );
         assert!(store.categories_changed(), "the move gets sent");
     }
 
     #[test]
     fn marks_determine_read_state_independently_of_progress() {
         let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
-        s.chapters = Arc::new((0..5).rev().map(|i| json!({ "url": format!("/c{i}") })).collect());
+        s.chapters = Arc::new(
+            (0..5)
+                .rev()
+                .map(|i| json!({ "url": format!("/c{i}") }))
+                .collect(),
+        );
         s.mark(&["/c1".into(), "/c0".into()], true);
-        s.progress = Some(Progress { chapter_url: "/c2".into(), chapter_name: "".into(), page: 0, pages: 4, at: 0 });
+        s.progress = Some(Progress {
+            chapter_url: "/c2".into(),
+            chapter_name: "".into(),
+            page: 0,
+            pages: 4,
+            at: 0,
+        });
         assert_eq!(s.read_flags(&s.chapters), [false, false, false, true, true]); // c4 c3 c2 c1 c0
         assert_eq!(s.unread(), 3);
         s.mark(&["/c4".into(), "/c3".into()], true);
@@ -2770,11 +3428,22 @@ mod tests {
     fn chapters_are_marked_independently() {
         let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
         s.in_library = true;
-        s.chapters = Arc::new((1..=10).rev().map(|i| json!({ "url": format!("/c{i}"), "chapterNumber": i as f64 })).collect());
+        s.chapters = Arc::new(
+            (1..=10)
+                .rev()
+                .map(|i| json!({ "url": format!("/c{i}"), "chapterNumber": i as f64 }))
+                .collect(),
+        );
 
         // Jumping to chapter 10 and finishing it marks only chapter 10 read.
         s.mark(&["/c10".into()], true);
-        s.progress = Some(Progress { chapter_url: "/c10".into(), chapter_name: "Ch. 10".into(), page: 9, pages: 10, at: 100 });
+        s.progress = Some(Progress {
+            chapter_url: "/c10".into(),
+            chapter_name: "Ch. 10".into(),
+            page: 9,
+            pages: 10,
+            at: 100,
+        });
         assert!(s.read_flags(&s.chapters)[0]);
         assert!(s.read_flags(&s.chapters)[1..].iter().all(|r| !*r));
         assert_eq!(s.unread(), 0);
@@ -2782,7 +3451,13 @@ mod tests {
 
         // Going back to chapter 5 and finishing it marks chapter 5 without clearing chapter 10.
         s.mark(&["/c5".into()], true);
-        s.progress = Some(Progress { chapter_url: "/c5".into(), chapter_name: "Ch. 5".into(), page: 7, pages: 8, at: 200 });
+        s.progress = Some(Progress {
+            chapter_url: "/c5".into(),
+            chapter_name: "Ch. 5".into(),
+            page: 7,
+            pages: 8,
+            at: 200,
+        });
         assert_eq!(s.marks.get("/c10"), Some(&true));
         assert_eq!(s.marks.get("/c5"), Some(&true));
         assert_eq!(s.marks.get("/c4"), None);
@@ -2820,20 +3495,56 @@ mod tests {
 
     #[test]
     fn gaps_in_the_main_group_are_filled_by_others() {
-        let ch = |url: &str, g: &str, n: f64| json!({ "url": url, "scanlator": g, "chapterNumber": n });
-        let urls = |s: &Series| s.visible().iter().map(|c| c["url"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let ch =
+            |url: &str, g: &str, n: f64| json!({ "url": url, "scanlator": g, "chapterNumber": n });
+        let urls = |s: &Series| {
+            s.visible()
+                .iter()
+                .map(|c| c["url"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
         let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
         assert!(s.visible().is_empty());
         // B starts at 3 and skips 5, and A's 1 was uploaded last
         s.chapters = Arc::new(vec![
-            ch("/a1", "A", 1.), ch("/b7", "B", 7.), ch("/b6", "B", 6.), ch("/a5", "A", 5.), ch("/c5", "C", 5.), ch("/b4", "B", 4.), ch("/a4", "A", 4.), ch("/b3", "B", 3.), ch("/a2", "A", 2.), ch("/bx", "B", -1.),
+            ch("/a1", "A", 1.),
+            ch("/b7", "B", 7.),
+            ch("/b6", "B", 6.),
+            ch("/a5", "A", 5.),
+            ch("/c5", "C", 5.),
+            ch("/b4", "B", 4.),
+            ch("/a4", "A", 4.),
+            ch("/b3", "B", 3.),
+            ch("/a2", "A", 2.),
+            ch("/bx", "B", -1.),
         ]);
-        assert_eq!(urls(&s), ["/b7", "/b6", "/a5", "/b4", "/b3", "/a2", "/a1", "/bx"]);
+        assert_eq!(
+            urls(&s),
+            ["/b7", "/b6", "/a5", "/b4", "/b3", "/a2", "/a1", "/bx"]
+        );
 
         // Reading a filled gap doesn't switch the main group
-        s.mark(&["/a1".into(), "/a2".into(), "/b3".into(), "/b4".into(), "/bx".into()], true);
-        s.progress = Some(Progress { chapter_url: "/a5".into(), chapter_name: "5".into(), page: 0, pages: 9, at: 1 });
-        assert_eq!(urls(&s), ["/b7", "/b6", "/a5", "/b4", "/b3", "/a2", "/a1", "/bx"]);
+        s.mark(
+            &[
+                "/a1".into(),
+                "/a2".into(),
+                "/b3".into(),
+                "/b4".into(),
+                "/bx".into(),
+            ],
+            true,
+        );
+        s.progress = Some(Progress {
+            chapter_url: "/a5".into(),
+            chapter_name: "5".into(),
+            page: 0,
+            pages: 9,
+            at: 1,
+        });
+        assert_eq!(
+            urls(&s),
+            ["/b7", "/b6", "/a5", "/b4", "/b3", "/a2", "/a1", "/bx"]
+        );
         assert_eq!(s.stats().not_read, 3);
         s.mark(&["/a5".into(), "/b6".into(), "/b7".into()], true);
         assert!(s.stats().caught_up);
@@ -2851,18 +3562,30 @@ mod tests {
 
     #[test]
     fn gaps_are_not_filled_from_another_language() {
-        let ch = |url: &str, g: &str, n: f64| json!({ "url": url, "scanlator": g, "chapterNumber": n });
+        let ch =
+            |url: &str, g: &str, n: f64| json!({ "url": url, "scanlator": g, "chapterNumber": n });
         let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
-        s.chapters = Arc::new(vec![ch("/4", "[es-la] C", 4.), ch("/3", "[en] A", 3.), ch("/2", "[en] A", 2.), ch("/1", "[en] B", 1.)]);
+        s.chapters = Arc::new(vec![
+            ch("/4", "[es-la] C", 4.),
+            ch("/3", "[en] A", 3.),
+            ch("/2", "[en] A", 2.),
+            ch("/1", "[en] B", 1.),
+        ]);
         let urls: Vec<Value> = s.visible().iter().map(|c| c["url"].clone()).collect();
         assert_eq!(urls, ["/3", "/2", "/1"]);
     }
 
     #[test]
     fn a_number_only_a_hidden_group_has_stays_unread() {
-        let ch = |url: &str, g: &str, n: f64| json!({ "url": url, "scanlator": g, "chapterNumber": n });
+        let ch =
+            |url: &str, g: &str, n: f64| json!({ "url": url, "scanlator": g, "chapterNumber": n });
         let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
-        s.chapters = Arc::new(vec![ch("/b2", "B", 2.), ch("/a2", "A", 2.), ch("/a1", "A", 1.), ch("/b1", "B", 1.)]);
+        s.chapters = Arc::new(vec![
+            ch("/b2", "B", 2.),
+            ch("/a2", "A", 2.),
+            ch("/a1", "A", 1.),
+            ch("/b1", "B", 1.),
+        ]);
         s.hidden_scanlators = vec!["B".into()];
         s.scanlators_chosen = true;
         s.mark(&["/a1".into(), "/a2".into()], true);
@@ -2876,7 +3599,15 @@ mod tests {
         list.extend(s.chapters.iter().cloned());
         s.chapters = Arc::new(list);
         s.hidden_scanlators.push("C".into());
-        assert_eq!(s.stats(), Stats { unread: 1, not_read: 1, caught_up: false, read_fraction: None });
+        assert_eq!(
+            s.stats(),
+            Stats {
+                unread: 1,
+                not_read: 1,
+                caught_up: false,
+                read_fraction: None
+            }
+        );
         assert_eq!(s.unread(), 1);
         assert_eq!(s.visible().len(), 2);
 
@@ -2888,7 +3619,8 @@ mod tests {
 
     #[test]
     fn hidden_groups_can_be_left_out_of_the_count() {
-        let ch = |url: &str, g: &str, n: f64| json!({ "url": url, "scanlator": g, "chapterNumber": n });
+        let ch =
+            |url: &str, g: &str, n: f64| json!({ "url": url, "scanlator": g, "chapterNumber": n });
         let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
         s.hidden_scanlators = vec!["B".into()];
         s.scanlators_chosen = true;
@@ -2900,22 +3632,48 @@ mod tests {
 
         // Reading the hidden release doesn't cover the one you want
         s.mark(&["/b2".into()], true);
-        s.chapters = Arc::new(vec![ch("/a2", "A", 2.), ch("/b2", "B", 2.), ch("/a1", "A", 1.)]);
+        s.chapters = Arc::new(vec![
+            ch("/a2", "A", 2.),
+            ch("/b2", "B", 2.),
+            ch("/a1", "A", 1.),
+        ]);
         assert!(s.stats().caught_up);
-        assert_eq!(stats(&s), Stats { unread: 1, not_read: 1, caught_up: false, read_fraction: None });
+        assert_eq!(
+            stats(&s),
+            Stats {
+                unread: 1,
+                not_read: 1,
+                caught_up: false,
+                read_fraction: None
+            }
+        );
         s.mark(&["/a2".into()], true);
         assert!(stats(&s).caught_up);
     }
 
     #[test]
     fn older_numbers_only_a_hidden_group_has_count_too() {
-        let ch = |url: &str, g: &str, n: f64| json!({ "url": url, "scanlator": g, "chapterNumber": n });
+        let ch =
+            |url: &str, g: &str, n: f64| json!({ "url": url, "scanlator": g, "chapterNumber": n });
         let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
-        s.chapters = Arc::new(vec![ch("/a3", "A", 3.), ch("/b2.5", "B", 2.5), ch("/b2", "B", 2.), ch("/a1", "A", 1.)]);
+        s.chapters = Arc::new(vec![
+            ch("/a3", "A", 3.),
+            ch("/b2.5", "B", 2.5),
+            ch("/b2", "B", 2.),
+            ch("/a1", "A", 1.),
+        ]);
         s.hidden_scanlators = vec!["B".into()];
         s.scanlators_chosen = true;
         s.mark(&["/a1".into(), "/a3".into()], true);
-        assert_eq!(s.stats(), Stats { unread: 0, not_read: 2, caught_up: false, read_fraction: None });
+        assert_eq!(
+            s.stats(),
+            Stats {
+                unread: 0,
+                not_read: 2,
+                caught_up: false,
+                read_fraction: None
+            }
+        );
         assert!(s.stats_of(&s.counted_by(true)).caught_up);
         s.mark(&["/b2".into(), "/b2.5".into()], true);
         assert!(s.stats().caught_up);
@@ -2923,12 +3681,23 @@ mod tests {
 
     #[test]
     fn reading_one_groups_release_covers_the_others() {
-        let ch = |url: &str, g: &str, n: f64| json!({ "url": url, "scanlator": g, "chapterNumber": n });
+        let ch =
+            |url: &str, g: &str, n: f64| json!({ "url": url, "scanlator": g, "chapterNumber": n });
         let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
-        s.chapters = Arc::new(vec![ch("/b16", "B", 16.), ch("/a16", "A", 16.), ch("/b15", "B", 15.), ch("/a15", "A", 15.)]);
+        s.chapters = Arc::new(vec![
+            ch("/b16", "B", 16.),
+            ch("/a16", "A", 16.),
+            ch("/b15", "B", 15.),
+            ch("/a15", "A", 15.),
+        ]);
         s.scanlators_chosen = true;
         s.mark(&["/a15".into(), "/a16".into()], true);
-        let done = Stats { unread: 0, not_read: 0, caught_up: true, read_fraction: None };
+        let done = Stats {
+            unread: 0,
+            not_read: 0,
+            caught_up: true,
+            read_fraction: None,
+        };
         // Both shown, then only the one that wasn't read, then only the one that was
         for hidden in [vec![], vec!["A".to_string()], vec!["B".to_string()]] {
             s.hidden_scanlators = hidden;
@@ -2940,7 +3709,15 @@ mod tests {
         list.extend(s.chapters.iter().cloned());
         s.chapters = Arc::new(list);
         s.hidden_scanlators.clear();
-        assert_eq!(s.stats(), Stats { unread: 1, not_read: 1, caught_up: false, read_fraction: None });
+        assert_eq!(
+            s.stats(),
+            Stats {
+                unread: 1,
+                not_read: 1,
+                caught_up: false,
+                read_fraction: None
+            }
+        );
 
         // Two parts from one group share a number, and each needs reading
         s.hidden_scanlators.clear();
@@ -2961,24 +3738,45 @@ mod tests {
                 copy.stats_of(&copy.chapters),
                 Stats {
                     unread: copy.unread(),
-                    not_read: copy.read_flags(&copy.chapters).iter().filter(|r| !**r).count(),
+                    not_read: copy
+                        .read_flags(&copy.chapters)
+                        .iter()
+                        .filter(|r| !**r)
+                        .count(),
                     caught_up: copy.caught_up(),
                     read_fraction: copy.read_fraction(),
                 }
             );
         };
         assert_parity(&s);
-        s.chapters = Arc::new((0..5).rev().map(|i| json!({ "url": format!("/c{i}") })).collect());
+        s.chapters = Arc::new(
+            (0..5)
+                .rev()
+                .map(|i| json!({ "url": format!("/c{i}") }))
+                .collect(),
+        );
         s.scanlators_chosen = true;
         assert_parity(&s);
-        s.progress = Some(Progress { chapter_url: "/c2".into(), chapter_name: "".into(), page: 0, pages: 4, at: 0 });
+        s.progress = Some(Progress {
+            chapter_url: "/c2".into(),
+            chapter_name: "".into(),
+            page: 0,
+            pages: 4,
+            at: 0,
+        });
         assert_parity(&s);
         s.mark(&["/c4".into(), "/c3".into()], true);
         s.mark(&["/c0".into()], false);
         assert_parity(&s);
         s.mark(&["/c2".into(), "/c0".into()], true);
         assert_parity(&s);
-        s.progress = Some(Progress { chapter_url: "/c4".into(), chapter_name: "".into(), page: 1, pages: 2, at: 0 });
+        s.progress = Some(Progress {
+            chapter_url: "/c4".into(),
+            chapter_name: "".into(),
+            page: 1,
+            pages: 2,
+            at: 0,
+        });
         s.marks.clear();
         assert_parity(&s);
     }
@@ -3070,18 +3868,39 @@ mod tests {
 
     #[test]
     fn chapter_progress_is_per_chapter() {
-        let p = ChapterProgress { page: 11, pages: 30 };
+        let p = ChapterProgress {
+            page: 11,
+            pages: 30,
+        };
         assert!(p.partial());
-        assert!(!ChapterProgress { page: 29, pages: 30 }.partial());
+        assert!(
+            !ChapterProgress {
+                page: 29,
+                pages: 30
+            }
+            .partial()
+        );
 
         let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
-        s.set_progress(Progress { chapter_url: "/c1".into(), chapter_name: "Ch. 1".into(), page: 11, pages: 30, at: 100 });
+        s.set_progress(Progress {
+            chapter_url: "/c1".into(),
+            chapter_name: "Ch. 1".into(),
+            page: 11,
+            pages: 30,
+            at: 100,
+        });
         assert_eq!(s.resume_page("/c1"), 11);
         s.mark(&["/c1".into()], false);
         assert!(s.chapter_progress.is_empty());
         assert_eq!(s.resume_page("/c1"), 0);
 
-        s.set_progress(Progress { chapter_url: "/c2".into(), chapter_name: "Ch. 2".into(), page: 5, pages: 20, at: 200 });
+        s.set_progress(Progress {
+            chapter_url: "/c2".into(),
+            chapter_name: "Ch. 2".into(),
+            page: 5,
+            pages: 20,
+            at: 200,
+        });
         let mut list = vec![s];
         clear_all_progress(&mut list, 300);
         assert!(list[0].chapter_progress.is_empty());
@@ -3109,10 +3928,17 @@ fn the_old_json_library_moves_into_sqlite_once() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let json = dir.join("library.json");
-    let mut s = Series::new("1".into(), "S".into(), serde_json::json!({ "url": "/m", "title": "T" }));
+    let mut s = Series::new(
+        "1".into(),
+        "S".into(),
+        serde_json::json!({ "url": "/m", "title": "T" }),
+    );
     s.in_library = true;
     s.chapters = Arc::new(vec![serde_json::json!({ "url": "/c1" })]);
-    let data = Data { series: vec![s], ..Default::default() };
+    let data = Data {
+        series: vec![s],
+        ..Default::default()
+    };
     std::fs::write(&json, serde_json::to_vec(&data).unwrap()).unwrap();
 
     let store = Store::load(json.clone());
@@ -3130,7 +3956,9 @@ fn the_old_json_library_moves_into_sqlite_once() {
 #[ignore]
 fn sqlite_matches_json_on_a_real_library() {
     use std::time::Instant;
-    let src: PathBuf = std::env::var_os("NANO_BENCH_FILE").expect("set NANO_BENCH_FILE").into();
+    let src: PathBuf = std::env::var_os("NANO_BENCH_FILE")
+        .expect("set NANO_BENCH_FILE")
+        .into();
     let dir = std::env::temp_dir().join(format!("nano-real-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -3149,24 +3977,44 @@ fn sqlite_matches_json_on_a_real_library() {
     let t = Instant::now();
     let first = Store::load(json.clone());
     println!("BENCH migrate_ms {:.1}", ms(t));
-    assert_eq!(serde_json::to_value(first.all_series()).unwrap(), want, "migrated library differs");
+    assert_eq!(
+        serde_json::to_value(first.all_series()).unwrap(),
+        want,
+        "migrated library differs"
+    );
     drop(first);
 
     let t = Instant::now();
     let second = Store::load(json.clone());
     println!("BENCH sqlite_load_ms {:.1}", ms(t));
-    assert_eq!(serde_json::to_value(second.all_series()).unwrap(), want, "reloaded library differs");
+    assert_eq!(
+        serde_json::to_value(second.all_series()).unwrap(),
+        want,
+        "reloaded library differs"
+    );
     drop(second);
 
-    let json_bytes = std::fs::metadata(dir.join("library.json.pre-sqlite")).unwrap().len();
+    let json_bytes = std::fs::metadata(dir.join("library.json.pre-sqlite"))
+        .unwrap()
+        .len();
     let db_bytes = std::fs::metadata(dir.join("library.db")).unwrap().len();
     println!("BENCH json_bytes {json_bytes} db_bytes {db_bytes}");
 
     // Reading on in one series, saved the old way and the new way.
     let mut db = db::Db::new(dir.join("library.db"));
     let mut data = db.load().unwrap().unwrap();
-    let p = data.series.iter().position(|s| s.progress.is_some()).unwrap_or(0);
-    data.series[p].progress = Some(Progress { chapter_url: "/x".into(), chapter_name: "x".into(), page: 7, pages: 9, at: 1 });
+    let p = data
+        .series
+        .iter()
+        .position(|s| s.progress.is_some())
+        .unwrap_or(0);
+    data.series[p].progress = Some(Progress {
+        chapter_url: "/x".into(),
+        chapter_name: "x".into(),
+        page: 7,
+        pages: 9,
+        at: 1,
+    });
     let t = Instant::now();
     let rows = db.save(data.clone()).unwrap();
     println!("BENCH sqlite_one_change_save_ms {:.2} rows {rows}", ms(t));
@@ -3184,10 +4032,22 @@ fn migrated(name: &str) -> (PathBuf, PathBuf) {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let json = dir.join("library.json");
-    let mut s = Series::new("1".into(), "S".into(), serde_json::json!({ "url": "/m", "title": "T" }));
+    let mut s = Series::new(
+        "1".into(),
+        "S".into(),
+        serde_json::json!({ "url": "/m", "title": "T" }),
+    );
     s.in_library = true;
     s.chapters = Arc::new(vec![serde_json::json!({ "url": "/c1" })]);
-    std::fs::write(&json, serde_json::to_vec(&Data { series: vec![s], ..Default::default() }).unwrap()).unwrap();
+    std::fs::write(
+        &json,
+        serde_json::to_vec(&Data {
+            series: vec![s],
+            ..Default::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
     drop(Store::load(json.clone()));
     (dir, json)
 }
@@ -3203,7 +4063,10 @@ fn wreck(dir: &Path) {
 #[test]
 fn a_broken_database_comes_back_from_the_last_backup() {
     let (dir, json) = migrated("from-backup");
-    assert!(dir.join("library.db.bak").exists(), "the first launch keeps a backup");
+    assert!(
+        dir.join("library.db.bak").exists(),
+        "the first launch keeps a backup"
+    );
     // Something done after the upgrade, then another backup, then the database breaks.
     let mut db = db::Db::new(dir.join("library.db"));
     let mut data = db.load().unwrap().unwrap();
@@ -3215,7 +4078,11 @@ fn a_broken_database_comes_back_from_the_last_backup() {
 
     let store = Store::load(json);
     assert_eq!(store.all_series().len(), 1);
-    assert_eq!(store.all_series()[0].added_at, 42, "newer than the copy kept at the upgrade");
+    assert_eq!(
+        store.all_series()[0].added_at,
+        42,
+        "newer than the copy kept at the upgrade"
+    );
     assert!(dir.join("library.db.broken").exists());
 }
 
@@ -3230,10 +4097,17 @@ fn without_a_backup_it_falls_back_to_the_copy_kept_at_the_upgrade() {
     assert_eq!(store.all_series().len(), 1);
     assert!(store.all_series()[0].in_library);
     assert!(dir.join("library.db.broken").exists());
-    assert!(dir.join("library.json.pre-sqlite").exists(), "the snapshot stays for next time");
+    assert!(
+        dir.join("library.json.pre-sqlite").exists(),
+        "the snapshot stays for next time"
+    );
     assert!(!json.exists());
     drop(store);
-    assert_eq!(Store::load(json).all_series().len(), 1, "the rebuilt database loads");
+    assert_eq!(
+        Store::load(json).all_series().len(),
+        1,
+        "the rebuilt database loads"
+    );
 }
 
 #[cfg(test)]
@@ -3252,13 +4126,19 @@ fn a_library_from_a_newer_nano_is_spotted_and_left_alone() {
     let (dir, json) = migrated("too-new");
     assert!(!Store::too_new(&json));
     let db = dir.join("library.db");
-    rusqlite::Connection::open(&db).unwrap().pragma_update(None, "user_version", 999).unwrap();
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .pragma_update(None, "user_version", 999)
+        .unwrap();
     let before = std::fs::read(&db).unwrap();
     assert!(Store::too_new(&json));
     assert_eq!(std::fs::read(&db).unwrap(), before);
     assert!(!dir.join("library.db.broken").exists());
     wreck(&dir);
-    assert!(!Store::too_new(&json), "a broken one still goes to recovery");
+    assert!(
+        !Store::too_new(&json),
+        "a broken one still goes to recovery"
+    );
     assert!(!Store::too_new(&dir.join("none.json")));
 }
 
@@ -3268,7 +4148,10 @@ fn a_custom_cover_does_not_keep_a_removed_series_by_itself() {
     let mut s = Series::new("1".into(), "A".into(), serde_json::json!({ "url": "/a" }));
     s.custom_cover = Some("cover.png".into());
     assert!(!s.kept());
-    assert!(!s.retained(), "a cover-only record needs its file to still exist");
+    assert!(
+        !s.retained(),
+        "a cover-only record needs its file to still exist"
+    );
 }
 
 #[cfg(test)]
@@ -3297,7 +4180,13 @@ fn undoing_a_group_mark_brings_back_what_was_read() {
     s.chapters = Arc::new(vec![chapter(3), chapter(2), chapter(1)]);
     s.scanlators_chosen = true;
     s.mark(&["/c1".into()], true);
-    s.set_progress(Progress { chapter_url: "/c2".into(), chapter_name: "Chapter 2".into(), page: 4, pages: 10, at: 5 });
+    s.set_progress(Progress {
+        chapter_url: "/c2".into(),
+        chapter_name: "Chapter 2".into(),
+        page: 4,
+        pages: 10,
+        at: 5,
+    });
     let (marks, pages) = (s.marks.clone(), s.chapter_progress.clone());
 
     let old = mark_all(&mut s, true).unwrap();
@@ -3316,11 +4205,7 @@ fn undoing_a_group_mark_brings_back_what_was_read() {
 fn old_json_category_orders_are_migrated_to_ids() {
     use crate::sync::{Meta, Snapshot};
 
-    let mut series = Series::new(
-        "1".into(),
-        "S".into(),
-        serde_json::json!({ "url": "/m" }),
-    );
+    let mut series = Series::new("1".into(), "S".into(), serde_json::json!({ "url": "/m" }));
 
     series.categories = vec![0, 2, 99];
 
@@ -3395,12 +4280,22 @@ fn old_json_category_orders_are_migrated_to_ids() {
 
     assert_eq!(migrated.prefs.nsfw_categories, vec![3]);
     assert_eq!(
-        migrated.series[0].sync.as_ref().unwrap().sent.category_orders,
+        migrated.series[0]
+            .sync
+            .as_ref()
+            .unwrap()
+            .sent
+            .category_orders,
         vec![0, 2]
     );
 
     assert_eq!(
-        migrated.series[0].sync1.as_ref().unwrap().sent.category_orders,
+        migrated.series[0]
+            .sync1
+            .as_ref()
+            .unwrap()
+            .sent
+            .category_orders,
         vec![0, 2]
     );
 }

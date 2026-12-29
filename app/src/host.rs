@@ -7,13 +7,16 @@ use std::fmt;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone)]
 pub enum HostError {
     /// Cloudflare wants a check. Solve it in a webview with exactly this user agent.
-    Challenge { url: String, user_agent: String },
+    Challenge {
+        url: String,
+        user_agent: String,
+    },
     Failed(String),
 }
 
@@ -45,7 +48,12 @@ impl Host {
     pub fn spawn(bin: &Path, data_dir: &Path, heap_mb: u32) -> std::io::Result<Arc<Host>> {
         let mut cmd = Command::new(bin);
         // A packaged build carries its own trimmed Java runtime beside bin/, so users needn't install Java.
-        if let Some(jre) = bin.parent().and_then(Path::parent).map(|d| d.join("jre")).filter(|j| j.exists()) {
+        if let Some(jre) = bin
+            .parent()
+            .and_then(Path::parent)
+            .map(|d| d.join("jre"))
+            .filter(|j| j.exists())
+        {
             cmd.env("JAVA_HOME", jre);
         }
         #[cfg(windows)]
@@ -79,18 +87,25 @@ impl Host {
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { break };
-                let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+                let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
                 if msg.get("wv").is_some() {
                     let _ = wv_tx.unbounded_send(msg);
                     continue;
                 }
                 if let Some(token) = msg["progress"].as_u64() {
                     if let Some(slot) = reader_watched.lock().unwrap().get(&token) {
-                        slot.store(msg["pct"].as_u64().unwrap_or(0).min(100) as u8, Ordering::Relaxed);
+                        slot.store(
+                            msg["pct"].as_u64().unwrap_or(0).min(100) as u8,
+                            Ordering::Relaxed,
+                        );
                     }
                     continue;
                 }
-                let Some(id) = msg["id"].as_u64() else { continue };
+                let Some(id) = msg["id"].as_u64() else {
+                    continue;
+                };
                 if let Some(tx) = reader_pending.lock().unwrap().remove(&id) {
                     let _ = tx.send(parse_reply(msg));
                 }
@@ -125,9 +140,15 @@ impl Host {
         };
         if let Err(e) = written {
             self.pending.lock().unwrap().remove(&id);
-            return Err(HostError::Failed(format!("extension host is not running: {e}")));
+            return Err(HostError::Failed(format!(
+                "extension host is not running: {e}"
+            )));
         }
-        rx.await.unwrap_or_else(|_| Err(HostError::Failed("extension host dropped the request".into())))
+        rx.await.unwrap_or_else(|_| {
+            Err(HostError::Failed(
+                "extension host dropped the request".into(),
+            ))
+        })
     }
 
     /// Send the token as the request's "progress" to get its download's percent in `slot`.
@@ -142,7 +163,9 @@ impl Host {
     }
 
     /// Only the first caller gets the stream.
-    pub fn take_webview_requests(&self) -> Option<futures::channel::mpsc::UnboundedReceiver<Value>> {
+    pub fn take_webview_requests(
+        &self,
+    ) -> Option<futures::channel::mpsc::UnboundedReceiver<Value>> {
         self.webview_requests.lock().unwrap().take()
     }
 
@@ -152,7 +175,8 @@ impl Host {
     }
 
     pub async fn set_cookies(&self, url: &str, cookies: Vec<String>) -> Reply {
-        self.call("setCookies", json!({ "url": url, "cookies": cookies })).await
+        self.call("setCookies", json!({ "url": url, "cookies": cookies }))
+            .await
     }
 }
 
@@ -170,7 +194,9 @@ fn parse_reply(msg: Value) -> Reply {
         });
     }
     match msg.get("error") {
-        Some(e) => Err(HostError::Failed(e.as_str().unwrap_or("unknown host error").into())),
+        Some(e) => Err(HostError::Failed(
+            e.as_str().unwrap_or("unknown host error").into(),
+        )),
         None => Ok(msg["result"].clone()),
     }
 }
@@ -205,12 +231,22 @@ fn heap_scales_with_memory() {
 
 /// $NANO_HOST, then a `host` folder beside the app (a packaged build), then the dev build next to this crate.
 pub fn host_bin() -> PathBuf {
-    let name = if cfg!(windows) { "yomi-host.bat" } else { "yomi-host" };
+    let name = if cfg!(windows) {
+        "yomi-host.bat"
+    } else {
+        "yomi-host"
+    };
     if let Some(p) = std::env::var_os("NANO_HOST") {
         return p.into();
     }
-    let packaged = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("host/bin").join(name)));
-    packaged.filter(|p| p.exists()).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../host/build/install/yomi-host/bin").join(name))
+    let packaged = std::env::current_exe()
+        .ok()
+        .and_then(|e| Some(e.parent()?.join("host/bin").join(name)));
+    packaged.filter(|p| p.exists()).unwrap_or_else(|| {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../host/build/install/yomi-host/bin")
+            .join(name)
+    })
 }
 
 #[cfg(test)]
@@ -219,8 +255,13 @@ mod tests {
 
     #[test]
     fn replies_are_parsed() {
-        assert_eq!(parse_reply(json!({"id":1,"result":[1,2]})).unwrap(), json!([1, 2]));
-        assert!(matches!(parse_reply(json!({"id":1,"error":"boom"})), Err(HostError::Failed(e)) if e == "boom"));
+        assert_eq!(
+            parse_reply(json!({"id":1,"result":[1,2]})).unwrap(),
+            json!([1, 2])
+        );
+        assert!(
+            matches!(parse_reply(json!({"id":1,"error":"boom"})), Err(HostError::Failed(e)) if e == "boom")
+        );
         assert!(matches!(
             parse_reply(json!({"id":1,"error":"x","challenge":{"url":"https://a/","userAgent":"UA"}})),
             Err(HostError::Challenge { url, user_agent }) if url == "https://a/" && user_agent == "UA"
@@ -236,7 +277,9 @@ mod tests {
         }
         let dir = std::env::temp_dir().join(format!("yomi-host-test-{}", std::process::id()));
         let host = Host::spawn(&bin, &dir, 64).unwrap();
-        let ok = futures::executor::block_on(host.set_cookies("https://example.com/", vec!["a=1; Path=/".into()]));
+        let ok = futures::executor::block_on(
+            host.set_cookies("https://example.com/", vec!["a=1; Path=/".into()]),
+        );
         assert_eq!(ok.unwrap(), json!(true));
         let bad = futures::executor::block_on(host.call("nope", json!({})));
         assert!(matches!(bad, Err(HostError::Failed(e)) if e.contains("unknown op")));

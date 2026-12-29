@@ -25,7 +25,12 @@ struct Held {
 impl Held {
     fn top(off: f32, row: f32, cols: usize, opened: Option<usize>) -> Self {
         let first = (off / row).floor().max(0.);
-        Held { item: first as usize * cols, past: off - first * row, opened, row }
+        Held {
+            item: first as usize * cols,
+            past: off - first * row,
+            opened,
+            row,
+        }
     }
 
     /// Where to scroll to with rows this tall
@@ -64,16 +69,28 @@ impl Place {
     }
 
     /// Call on every draw, before the grid
-    pub fn keep(&mut self, grid: &UniformListScrollHandle, cols: usize, row: Pixels, count: usize, window: &Window) {
+    pub fn keep(
+        &mut self,
+        grid: &UniformListScrollHandle,
+        cols: usize,
+        row: Pixels,
+        count: usize,
+        window: &Window,
+    ) {
         let row = f32::from(row);
         let (was_cols, was_row) = (self.cols, self.row);
         (self.cols, self.row) = (cols, row);
         let state = grid.0.borrow();
-        let Some(size) = state.last_item_size.filter(|_| was_cols > 0) else { return };
+        let Some(size) = state.last_item_size.filter(|_| was_cols > 0) else {
+            return;
+        };
         let view = f32::from(size.item.height);
         let at = state.base_handle.offset();
         let off = -f32::from(at.y);
-        if self.settle == 0 && self.held.is_some() && (*self.rest.get_or_insert(off) - off).abs() > 0.1 {
+        if self.settle == 0
+            && self.held.is_some()
+            && (*self.rest.get_or_insert(off) - off).abs() > 0.1
+        {
             self.held = None;
         }
         if let Some(i) = self.opened.take() {
@@ -82,14 +99,19 @@ impl Place {
         }
         let changed = (cols, row) != (was_cols, was_row);
         if changed {
-            self.held.get_or_insert_with(|| Held::top(off, was_row, was_cols, None));
+            self.held
+                .get_or_insert_with(|| Held::top(off, was_row, was_cols, None));
             self.settle = SETTLE;
         }
         if let Some(held) = self.held.filter(|_| self.settle > 0) {
             self.settle -= 1;
             self.rest = None;
             // Room for a header that wraps
-            let to = if changed { held.offset(cols, row, count, view - f32::from(u(80.))) } else { held.reveal(off, cols, row, view) };
+            let to = if changed {
+                held.offset(cols, row, count, view - f32::from(u(80.)))
+            } else {
+                held.reveal(off, cols, row, view)
+            };
             state.base_handle.set_offset(point(at.x, px(-to)));
             window.request_animation_frame();
         }
