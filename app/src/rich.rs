@@ -358,7 +358,8 @@ mod tests {
         assert_eq!(b.len(), 3);
         assert_eq!(b[0].text, "Intro soft text.");
         assert_eq!(b[0].italic, vec![6..10]);
-        assert!(b[1].gap && b[1].text == "Source:" && b[1].bold == vec![0..7]);
+        assert!(b[1].gap && b[1].text == "Source:");
+        assert_eq!(b[1].bold, vec![0..7]);
         assert!(b[2].bullet && b[2].text == "Webtoon and https://a.b/c.");
         assert_eq!(
             b[2].links,

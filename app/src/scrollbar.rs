@@ -126,7 +126,7 @@ fn thumb(track: Pixels, view: Pixels, max: Pixels, at: Pixels, least: Pixels) ->
 
 /// Height of a line of text, rounded as GPUI does
 pub(crate) fn line(size: f32) -> Pixels {
-    (u(size) * 1.618034).round()
+    (u(size) * std::f32::consts::GOLDEN_RATIO).round()
 }
 
 /// Guesses rows from `from` on, keeping your place

@@ -1,8 +1,15 @@
 //! The left rail: reading views, your sources, and the app's own pages. Collapses to short labels.
 
 use crate::store::SyncStatus;
-use crate::*;
-use gpui::{Animation, AnimationExt, AnimationPhase, SpringAnimation, SpringConfig, StyledImage};
+use crate::{
+    ACCENT, ACCENT_TEXT, BODY, CJK, FAINT, HOVER, LINE, MUTED, RULE, Root, SURFACE, TEXT, Tab, rgb, search_icon,
+    set_sidebar_width, store, titlebar, u, zoom,
+};
+use gpui::{
+    Animation, AnimationExt, AnimationPhase, AnyElement, AppContext, Context, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, SpringAnimation, SpringConfig, StatefulInteractiveElement, Styled, StyledImage, Window,
+    div, prelude::FluentBuilder, px,
+};
 
 pub const WIDE: f32 = 232.;
 pub const NARROW: f32 = 64.;

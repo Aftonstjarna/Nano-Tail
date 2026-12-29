@@ -168,7 +168,7 @@ pub fn start(cx: &mut App, host: Arc<Host>) {
                             )
                         }).await;
                         // Opening a window, even a hidden one, can steal focus. Give it back.
-                        let _ = cx.update(|cx| {
+                        cx.update(|cx| {
                             let main = cx.windows().into_iter().find(|w| w.downcast::<WebViewHost>().is_none());
                             if let Some(main) = main {
                                 let _ = main.update(cx, |_, window, _| window.activate_window());
@@ -194,7 +194,7 @@ pub fn start(cx: &mut App, host: Arc<Host>) {
             };
             if shown_done {
                 // A captcha window just closed, so put the user back in the app's window.
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     let main = cx.windows().into_iter().find(|w| w.downcast::<WebViewHost>().is_none());
                     if let Some(main) = main {
                         let _ = main.update(cx, |_, window, _| window.activate_window());

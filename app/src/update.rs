@@ -96,7 +96,7 @@ pub fn check(store: Entity<Store>, force: bool, cx: &mut App) {
                     s.update_note = "Couldn’t check. Try again later.";
                     cx.notify();
                 }
-            };
+            }
         });
     })
     .detach();

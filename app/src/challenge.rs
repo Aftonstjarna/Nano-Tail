@@ -458,10 +458,8 @@ impl Check {
             return;
         }
         #[cfg(not(target_os = "linux"))]
-        if solved && !self.solved {
-            if let Some(crop) = &self.crop {
-                crop.give_keys_back();
-            }
+        if solved && !self.solved && let Some(crop) = &self.crop {
+            crop.give_keys_back();
         }
         (self.widget, self.solved) = (widget, solved);
         cx.notify();
@@ -470,9 +468,7 @@ impl Check {
     /// The checkbox to show on its own, if cropping works here.
     fn cropped(&self) -> Option<[f32; 4]> {
         #[cfg(not(target_os = "linux"))]
-        if self.crop.is_none() {
-            return None;
-        }
+        self.crop.as_ref()?;
         self.widget
     }
 

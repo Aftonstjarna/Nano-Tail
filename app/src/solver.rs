@@ -54,7 +54,7 @@ fn parse(status: u16, v: &Value) -> Result<Solved, String> {
     let s = &v["solution"];
     let user_agent = s["userAgent"].as_str().filter(|u| !u.is_empty()).ok_or("Solver: no user agent")?.to_string();
     let now = crate::store::now_ms() / 1000;
-    let cookies = s["cookies"].as_array().into_iter().flatten().filter_map(|c| Some(set_cookie(c, now)?)).collect::<Vec<_>>();
+    let cookies = s["cookies"].as_array().into_iter().flatten().filter_map(|c| set_cookie(c, now)).collect::<Vec<_>>();
     if !cookies.iter().any(|c| c.starts_with("cf_clearance=")) {
         return Err("Solver: no cf_clearance cookie".into());
     }
