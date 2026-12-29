@@ -3,13 +3,15 @@
 
 use crate::host::Host;
 use futures::StreamExt;
-use gpui::{App, AppContext, Context, IntoElement, Render, Styled, Window, div, px, size};
+use gpui::{App, AppContext, Context, IntoElement, Render, Styled, Window, div};
 #[cfg(not(target_os = "linux"))]
-use gpui::{Bounds, WindowBounds, WindowHandle, WindowOptions};
+use gpui::{Bounds, WindowBounds, WindowHandle, WindowOptions, px, size};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
+#[cfg(not(target_os = "linux"))]
+use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 /// More than this means an extension is leaking views.
 // Fixed cap. Queue instead if an extension ever needs more.
@@ -138,8 +140,18 @@ pub fn start(cx: &mut App, host: Arc<Host>) {
             if !std::mem::replace(&mut started, true) {
                 native::started().await;
             }
+            debug("wv>", &msg.to_string());
+            let new_view = (msg["wv"] == "create").then(|| msg["view"].as_i64().unwrap_or(-1));
             #[cfg(target_os = "linux")]
-            let shown_done = linux_host.update(cx, |this, _| this.handle(msg, None));
+            if let Some(view) = new_view {
+                if linux_host.update(cx, |this, _| this.room_for(view)) {
+                    let built = build(&host, view, &msg);
+                    linux_host.update(cx, |this, _| this.add(view, built));
+                }
+                continue;
+            }
+            #[cfg(target_os = "linux")]
+            let shown_done = linux_host.update(cx, |this, _| this.handle(msg));
             #[cfg(not(target_os = "linux"))]
             let shown_done = {
                 let handle = match window {
@@ -195,8 +207,18 @@ pub fn start(cx: &mut App, host: Arc<Host>) {
                         }
                     }
                 };
+                if let Some(view) = new_view {
+                    let parent = handle.update(cx, |this, window, _| {
+                        this.room_for(view).then(|| raw_handle(window))
+                    });
+                    if let Ok(Some(parent)) = parent {
+                        let built = build(&host, view, &msg, parent);
+                        let _ = handle.update(cx, |this, _, _| this.add(view, built));
+                    }
+                    continue;
+                }
                 let shown_done = handle
-                    .update(cx, |this, window, _| this.handle(msg, Some(window)))
+                    .update(cx, |this, _, _| this.handle(msg))
                     .unwrap_or(false);
                 // The view is shown inside the app's window instead of this one.
                 #[cfg(not(target_os = "linux"))]
@@ -354,43 +376,37 @@ impl WebViewHost {
         }
     }
 
-    fn handle(&mut self, msg: Value, mut window: Option<&mut Window>) -> bool {
-        debug("wv>", &msg.to_string());
+    /// Tells the host when there's no room for a view.
+    fn room_for(&self, view: i64) -> bool {
+        if self.views.len() < MAX_VIEWS {
+            return true;
+        }
+        eprintln!("webview: refusing view {view}; {MAX_VIEWS} already open");
+        self.event(view, "gone", json!({ "crashed": false }));
+        false
+    }
+
+    fn add(&mut self, view: i64, built: wry::Result<(wry::WebView, Vec<String>)>) {
+        match built {
+            Ok((wv, cookies)) => {
+                // What the store already holds may be older than the host's copy, so only later changes go back.
+                self.known_cookies.extend(cookies);
+                if self.views.is_empty() && self.presented.is_none() {
+                    native::hide_window(&wv);
+                }
+                self.views.insert(view, Rc::new(wv));
+            }
+            Err(e) => {
+                eprintln!("webview {view}: {e}");
+                self.event(view, "gone", json!({ "crashed": true }));
+            }
+        }
+    }
+
+    fn handle(&mut self, msg: Value) -> bool {
         let view = msg["view"].as_i64().unwrap_or(-1);
         let s = |k: &str| msg[k].as_str().unwrap_or_default().to_string();
         let op = s("wv");
-        if op == "create" {
-            if self.views.len() >= MAX_VIEWS {
-                eprintln!("webview: refusing view {view}; {MAX_VIEWS} already open");
-                self.event(view, "gone", json!({ "crashed": false }));
-                return false;
-            }
-            match self.build(
-                view,
-                msg["width"].as_f64().unwrap_or(411.),
-                msg["height"].as_f64().unwrap_or(891.),
-                window.as_deref_mut(),
-            ) {
-                Ok(wv) => {
-                    // What the store already holds may be older than the host's copy, so only later changes go back.
-                    self.known_cookies.extend(
-                        wv.cookies()
-                            .unwrap_or_default()
-                            .iter()
-                            .map(|c| c.to_string()),
-                    );
-                    if self.views.is_empty() && self.presented.is_none() {
-                        native::hide_window(&wv);
-                    }
-                    self.views.insert(view, Rc::new(wv));
-                }
-                Err(e) => {
-                    eprintln!("webview {view}: {e}");
-                    self.event(view, "gone", json!({ "crashed": true }));
-                }
-            }
-            return false;
-        }
         if op == "cookies" {
             // WebKit's cookie store is shared by every view, so any view will do.
             if let Some(wv) = self.views.values().next() {
@@ -455,13 +471,6 @@ impl WebViewHost {
                 for (id, other) in &self.views {
                     let _ = other.set_visible(*id == view);
                 }
-                if let Some(window) = window.as_deref_mut() {
-                    if let Ok(b) = wv.bounds() {
-                        let s = b.size.to_logical::<f64>(window.scale_factor() as f64);
-                        window.resize(size(px(s.width as f32), px(s.height as f32)));
-                    }
-                    window.set_window_title("Verify to continue");
-                }
                 native::show_window(wv);
                 #[cfg(target_os = "linux")]
                 {
@@ -469,9 +478,6 @@ impl WebViewHost {
                     native::present(wv, "Verify to continue", move || {
                         host.notify(&json!({ "wvEvent": "presentClosed", "view": view }))
                     });
-                }
-                if let Some(window) = window {
-                    window.activate_window();
                 }
                 self.presented = Some(view);
             }
@@ -591,52 +597,73 @@ impl WebViewHost {
     fn add_script(&self, wv: &wry::WebView, js: &str) {
         native::add_script(wv, js);
     }
+}
 
-    fn build(
-        &self,
-        view: i64,
-        width: f64,
-        height: f64,
-        _window: Option<&mut Window>,
-    ) -> wry::Result<wry::WebView> {
-        let ipc_host = self.host.clone();
-        let load_host = self.host.clone();
-        let mut context = context();
-        let b = builder(&mut context)
-            .with_bounds(rect(width, height))
-            // Or the hidden window takes the keyboard on Windows
-            .with_focused(false)
-            .with_initialization_script_for_main_only(BOOTSTRAP, false)
-            .with_ipc_handler(move |req| {
-                let Ok(mut m) = serde_json::from_str::<Value>(req.body()) else {
-                    return;
-                };
-                let kind = m["t"].as_str().unwrap_or_default().to_string();
-                if let Some(o) = m.as_object_mut() {
-                    o.remove("t");
-                }
-                m["wvEvent"] = kind.into();
-                m["view"] = view.into();
-                debug("wv<", &m.to_string());
-                ipc_host.notify(&m);
-            })
-            .with_on_page_load_handler(move |event, url| {
-                let kind = match event {
-                    wry::PageLoadEvent::Started => "pageStarted",
-                    wry::PageLoadEvent::Finished => "pageFinished",
-                };
-                debug("wv<", &format!("{kind} {view} {url}"));
-                load_host.notify(&json!({ "wvEvent": kind, "view": view, "url": url }));
-            });
-        // WebKitGTK can't be a child of gpui's window, so Linux gives each view its own GTK window.
-        #[cfg(target_os = "linux")]
-        let wv = native::build(b, width, height)?;
-        #[cfg(not(target_os = "linux"))]
-        let wv = b.build_as_child(_window.expect("the host window"))?;
-        native::keep_running_hidden(&wv);
-        native::prepare_image_blocker();
-        Ok(wv)
-    }
+/// An extension's hidden view and its first cookies.
+fn build(
+    host: &Arc<Host>,
+    view: i64,
+    msg: &Value,
+    #[cfg(not(target_os = "linux"))] parent: RawWindowHandle,
+) -> wry::Result<(wry::WebView, Vec<String>)> {
+    let ipc_host = host.clone();
+    let load_host = host.clone();
+    let width = msg["width"].as_f64().unwrap_or(411.);
+    let height = msg["height"].as_f64().unwrap_or(891.);
+    let mut context = context();
+    let b = builder(&mut context)
+        .with_bounds(rect(width, height))
+        // Or the hidden window takes the keyboard on Windows
+        .with_focused(false)
+        .with_initialization_script_for_main_only(BOOTSTRAP, false)
+        .with_ipc_handler(move |req| {
+            let Ok(mut m) = serde_json::from_str::<Value>(req.body()) else {
+                return;
+            };
+            let kind = m["t"].as_str().unwrap_or_default().to_string();
+            if let Some(o) = m.as_object_mut() {
+                o.remove("t");
+            }
+            m["wvEvent"] = kind.into();
+            m["view"] = view.into();
+            debug("wv<", &m.to_string());
+            ipc_host.notify(&m);
+        })
+        .with_on_page_load_handler(move |event, url| {
+            let kind = match event {
+                wry::PageLoadEvent::Started => "pageStarted",
+                wry::PageLoadEvent::Finished => "pageFinished",
+            };
+            debug("wv<", &format!("{kind} {view} {url}"));
+            load_host.notify(&json!({ "wvEvent": kind, "view": view, "url": url }));
+        });
+    // WebKitGTK can't be a child of gpui's window, so Linux gives each view its own GTK window.
+    #[cfg(target_os = "linux")]
+    let wv = native::build(b, width, height)?;
+    #[cfg(not(target_os = "linux"))]
+    let wv = build_child(b, parent)?;
+    native::keep_running_hidden(&wv);
+    native::prepare_image_blocker();
+    let cookies = wv.cookies().unwrap_or_default();
+    Ok((wv, cookies.iter().map(|c| c.to_string()).collect()))
+}
+
+/// The native window behind `window`, for `build_child`.
+#[cfg(not(target_os = "linux"))]
+pub fn raw_handle(window: &Window) -> RawWindowHandle {
+    HasWindowHandle::window_handle(window)
+        .expect("an open window")
+        .as_raw()
+}
+
+/// Windows runs other work meanwhile, so never call this with the app locked.
+#[cfg(not(target_os = "linux"))]
+pub fn build_child(
+    b: wry::WebViewBuilder<'_>,
+    parent: RawWindowHandle,
+) -> wry::Result<wry::WebView> {
+    // SAFETY: the handle comes from a window still open.
+    b.build_as_child(&unsafe { wry::raw_window_handle::WindowHandle::borrow_raw(parent) })
 }
 
 /// WebKit calls wry doesn't wrap. Linux gets stand-ins for now, so pages that need them don't work there yet.

@@ -139,17 +139,14 @@ pub fn solve(
 pub fn browse(cx: &mut App, source: &crate::Source) -> oneshot::Receiver<()> {
     let (tx, rx) = oneshot::channel();
     let (host, url) = (source.host.clone(), source.base_url.clone());
-    // Callers are click handlers, and the window can't be updated again until theirs returns.
-    cx.defer(move |cx| {
-        open(
-            cx,
-            host,
-            url,
-            browser_user_agent(String::new()),
-            "Sign in, then close this",
-            Mode::SignIn(tx),
-        )
-    });
+    open(
+        cx,
+        host,
+        url,
+        browser_user_agent(String::new()),
+        "Sign in, then close this",
+        Mode::SignIn(tx),
+    );
     rx
 }
 
@@ -161,12 +158,23 @@ fn open(
     title: &'static str,
     mode: Mode,
 ) {
-    let Some(main) = main_window(cx) else { return };
-    let _ = main.update(cx, |root, window, cx| {
+    cx.spawn(async move |cx| {
+        let Some(main) = cx.update(|cx| main_window(cx)) else {
+            return;
+        };
+        let Ok((area, _parent)) = main.update(cx, |_, window, _| {
+            #[cfg(target_os = "linux")]
+            let parent = ();
+            #[cfg(not(target_os = "linux"))]
+            let parent = crate::webviews::raw_handle(window);
+            (rect(crate::titlebar::viewport(window)), parent)
+        }) else {
+            return;
+        };
         let mut context = crate::webviews::context();
         let mut builder = crate::webviews::builder(&mut context)
             .with_url(&url)
-            .with_bounds(rect(crate::titlebar::viewport(window)));
+            .with_bounds(area);
         if !user_agent.is_empty() {
             builder = builder.with_user_agent(&user_agent);
         }
@@ -174,7 +182,7 @@ fn open(
         #[cfg(target_os = "linux")]
         let built = crate::webviews::native::build(builder, 600., 724.);
         #[cfg(not(target_os = "linux"))]
-        let built = builder.build_as_child(window);
+        let built = crate::webviews::build_child(builder, _parent);
         let webview = match built {
             Ok(wv) => wv,
             Err(e) => {
@@ -182,26 +190,29 @@ fn open(
                 return;
             }
         };
-        let root_weak = cx.weak_entity();
-        let store = root.store.clone();
-        let check = cx.new(|cx| {
-            Check::new(
-                Rc::new(webview),
-                host,
-                url,
-                user_agent,
-                title,
-                mode,
-                root_weak,
-                store,
-                window,
-                cx,
-            )
+        let _ = main.update(cx, |root, window, cx| {
+            let root_weak = cx.weak_entity();
+            let store = root.store.clone();
+            let check = cx.new(|cx| {
+                Check::new(
+                    Rc::new(webview),
+                    host,
+                    url,
+                    user_agent,
+                    title,
+                    mode,
+                    root_weak,
+                    store,
+                    window,
+                    cx,
+                )
+            });
+            root.check_sub = Some(cx.observe(&check, |_, _, cx| cx.notify()));
+            root.check = Some(check);
+            cx.notify();
         });
-        root.check_sub = Some(cx.observe(&check, |_, _, cx| cx.notify()));
-        root.check = Some(check);
-        cx.notify();
-    });
+    })
+    .detach();
 }
 
 /// Shows the extension view that wants a tap, or takes it down.
