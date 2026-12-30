@@ -17,7 +17,8 @@ use std::sync::{Arc, Mutex};
 
 pub const SERVICE_NAME: &str = "nano-tail-updater.service";
 pub const TIMER_NAME: &str = "nano-tail-updater.timer";
-pub const ENABLE_CMD: &str = "systemctl --user daemon-reload && systemctl --user enable --now nano-tail-updater.timer";
+pub const ENABLE_CMD: &str =
+    "systemctl --user daemon-reload && systemctl --user enable --now nano-tail-updater.timer";
 pub const DISABLE_CMD: &str = "systemctl --user disable --now nano-tail-updater.timer";
 
 const GUI_LOCK: &str = "nano-gui.lock";
@@ -61,7 +62,12 @@ fn acquire_bg_lock(data_dir: &Path) -> Option<File> {
 }
 
 fn acquire_lock(path: &Path) -> Option<File> {
-    let file = OpenOptions::new().read(true).write(true).create(true).open(path).ok()?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(path)
+        .ok()?;
     match file.try_lock() {
         Ok(()) => Some(file),
         Err(_) => None,
@@ -70,7 +76,12 @@ fn acquire_lock(path: &Path) -> Option<File> {
 
 /// Returns `true` when another process currently holds `nano-gui.lock`.
 pub fn is_gui_running(data_dir: &Path) -> bool {
-    let Ok(file) = OpenOptions::new().read(true).write(true).create(true).open(data_dir.join(GUI_LOCK)) else {
+    let Ok(file) = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(data_dir.join(GUI_LOCK))
+    else {
         return false;
     };
     matches!(file.try_lock(), Err(TryLockError::WouldBlock))
@@ -108,7 +119,8 @@ pub fn unit_dir() -> Result<PathBuf, String> {
         if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
             return Ok(PathBuf::from(xdg).join("systemd/user"));
         }
-        let home = std::env::home_dir().ok_or_else(|| "Could not find HOME directory".to_string())?;
+        let home =
+            std::env::home_dir().ok_or_else(|| "Could not find HOME directory".to_string())?;
         Ok(home.join(".config/systemd/user"))
     }
     #[cfg(not(target_os = "linux"))]
@@ -131,7 +143,8 @@ fn exec_start_command() -> Result<String, String> {
             crate::APP_ID
         ));
     }
-    let exe = std::env::current_exe().map_err(|e| format!("Could not resolve Nano-Tail binary path: {e}"))?;
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("Could not resolve Nano-Tail binary path: {e}"))?;
     let exe_str = exe.to_string_lossy();
     if exe_str.contains(' ') {
         Ok(format!("\"{exe_str}\" --background-update"))
@@ -182,7 +195,8 @@ pub fn write_unit_files() -> Result<PathBuf, String> {
         return Err("Background systemd units are only supported on Linux".into());
     }
     let dir = unit_dir()?;
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create {}: {e}", dir.display()))?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Failed to create {}: {e}", dir.display()))?;
     let exec = exec_start_command()?;
     std::fs::write(dir.join(SERVICE_NAME), service_unit_contents(&exec))
         .map_err(|e| format!("Failed to write {SERVICE_NAME}: {e}"))?;
@@ -196,7 +210,8 @@ pub fn remove_unit_files() -> Result<(), String> {
     for name in [TIMER_NAME, SERVICE_NAME] {
         let p = dir.join(name);
         if p.exists() {
-            std::fs::remove_file(&p).map_err(|e| format!("Failed to remove {}: {e}", p.display()))?;
+            std::fs::remove_file(&p)
+                .map_err(|e| format!("Failed to remove {}: {e}", p.display()))?;
         }
     }
     Ok(())
@@ -248,7 +263,9 @@ pub fn disable_native() -> Result<(), String> {
 
 pub fn start_native_now() -> Result<(), String> {
     if is_flatpak() {
-        return Err("Run systemctl --user from the host terminal when installed via Flatpak".into());
+        return Err(
+            "Run systemctl --user from the host terminal when installed via Flatpak".into(),
+        );
     }
     run_systemctl(&["--user", "start", SERVICE_NAME])
 }
@@ -263,7 +280,11 @@ fn run_systemctl(args: &[&str]) -> Result<(), String> {
         Ok(())
     } else {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        Err(if err.is_empty() { format!("systemctl exited with {}", out.status) } else { err })
+        Err(if err.is_empty() {
+            format!("systemctl exited with {}", out.status)
+        } else {
+            err
+        })
     }
 }
 
@@ -272,7 +293,12 @@ fn run_systemctl(_args: &[&str]) -> Result<(), String> {
     Err("systemctl is only supported on Linux".into())
 }
 
-async fn headless_call(host: &Arc<Host>, source: &Source, op: &str, mut params: Value) -> Result<Value, String> {
+async fn headless_call(
+    host: &Arc<Host>,
+    source: &Source,
+    op: &str,
+    mut params: Value,
+) -> Result<Value, String> {
     if source.id == local::ID {
         return local::handle(op, params);
     }
@@ -295,7 +321,10 @@ async fn headless_call(host: &Arc<Host>, source: &Source, op: &str, mut params: 
             {
                 let _ = host.set_cookies(&url, solved.cookies).await;
                 let _ = host
-                    .call("setUserAgent", json!({ "url": url, "userAgent": solved.user_agent }))
+                    .call(
+                        "setUserAgent",
+                        json!({ "url": url, "userAgent": solved.user_agent }),
+                    )
                     .await;
                 return host.call(op, params).await.map_err(|e| e.to_string());
             }
@@ -396,7 +425,11 @@ pub fn run_update(data_dir: PathBuf, force: bool) -> i32 {
     solver::set_url(store.solver_url());
     solver::set_enabled(prefs.solver_enabled);
     solver::set_timeout_secs(prefs.solver_timeout_secs);
-    crate::torrserver::configure(data_dir.join("torrserver"), prefs.torrserver_enabled, prefs.torrserver_port);
+    crate::torrserver::configure(
+        data_dir.join("torrserver"),
+        prefs.torrserver_enabled,
+        prefs.torrserver_port,
+    );
     struct TorrServerGuard;
     impl Drop for TorrServerGuard {
         fn drop(&mut self) {
@@ -425,105 +458,125 @@ pub fn run_update(data_dir: PathBuf, force: bool) -> i32 {
         }
     };
 
-    let untrusted: std::collections::HashSet<String> = prefs.untrusted_extensions.iter().cloned().collect();
-    let (checked, updated_chapters, jobs, failed_checks, interrupted) = futures::executor::block_on(async {
-        let (doh_url, doh_bootstrap) = prefs.doh_provider.preset_config(&prefs.doh_custom_url, &prefs.doh_bootstrap);
-        let _ = host
-            .set_network_config(prefs.custom_user_agent.trim(), &doh_url, &doh_bootstrap, prefs.verbose_logging)
-            .await;
+    let untrusted: std::collections::HashSet<String> =
+        prefs.untrusted_extensions.iter().cloned().collect();
+    let (checked, updated_chapters, jobs, failed_checks, interrupted) = futures::executor::block_on(
+        async {
+            let (doh_url, doh_bootstrap) = prefs
+                .doh_provider
+                .preset_config(&prefs.doh_custom_url, &prefs.doh_bootstrap);
+            let _ = host
+                .set_network_config(
+                    prefs.custom_user_agent.trim(),
+                    &doh_url,
+                    &doh_bootstrap,
+                    prefs.verbose_logging,
+                )
+                .await;
 
-        let mut sources: HashMap<String, Source> = HashMap::new();
-        let local_info = local::info();
-        sources.insert(
-            local_info.id.clone(),
-            Source {
-                host: host.clone(),
-                id: local_info.id,
-                name: local_info.name,
-                lang: local_info.lang,
-                base_url: local_info.base_url,
-                pkg: local_info.pkg,
-                installed: true,
-            },
-        );
-        for (pkg, jar) in extensions::installed(&data_dir) {
-            if untrusted.contains(&pkg) {
-                continue;
-            }
-            let key = extensions::key_for(&jar);
-            if let Ok(list) = host.call("load", json!({ "jar": jar, "signingKey": key })).await {
-                for s in list.as_array().into_iter().flatten() {
-                    let Some(id) = s["id"].as_str() else { continue };
-                    let Some(name) = s["name"].as_str() else { continue };
-                    sources.insert(
-                        id.to_string(),
-                        Source {
-                            host: host.clone(),
-                            id: id.to_string(),
-                            name: name.to_string(),
-                            lang: s["lang"].as_str().unwrap_or("").to_string(),
-                            base_url: s["baseUrl"].as_str().unwrap_or("").to_string(),
-                            pkg: pkg.clone(),
-                            installed: true,
-                        },
-                    );
+            let mut sources: HashMap<String, Source> = HashMap::new();
+            let local_info = local::info();
+            sources.insert(
+                local_info.id.clone(),
+                Source {
+                    host: host.clone(),
+                    id: local_info.id,
+                    name: local_info.name,
+                    lang: local_info.lang,
+                    base_url: local_info.base_url,
+                    pkg: local_info.pkg,
+                    installed: true,
+                },
+            );
+            for (pkg, jar) in extensions::installed(&data_dir) {
+                if untrusted.contains(&pkg) {
+                    continue;
+                }
+                let key = extensions::key_for(&jar);
+                if let Ok(list) = host
+                    .call("load", json!({ "jar": jar, "signingKey": key }))
+                    .await
+                {
+                    for s in list.as_array().into_iter().flatten() {
+                        let Some(id) = s["id"].as_str() else { continue };
+                        let Some(name) = s["name"].as_str() else {
+                            continue;
+                        };
+                        sources.insert(
+                            id.to_string(),
+                            Source {
+                                host: host.clone(),
+                                id: id.to_string(),
+                                name: name.to_string(),
+                                lang: s["lang"].as_str().unwrap_or("").to_string(),
+                                base_url: s["baseUrl"].as_str().unwrap_or("").to_string(),
+                                pkg: pkg.clone(),
+                                installed: true,
+                            },
+                        );
+                    }
                 }
             }
-        }
 
-        let mut checked = 0usize;
-        let mut failed_checks = 0usize;
-        let mut updated_chapters: Vec<(String, String, Vec<Value>)> = Vec::new();
-        let mut jobs: Vec<downloads::Job> = Vec::new();
-        let mut interrupted = false;
+            let mut checked = 0usize;
+            let mut failed_checks = 0usize;
+            let mut updated_chapters: Vec<(String, String, Vec<Value>)> = Vec::new();
+            let mut jobs: Vec<downloads::Job> = Vec::new();
+            let mut interrupted = false;
 
-        for s in targets {
-            if is_gui_running(&data_dir) {
-                interrupted = true;
-                break;
-            }
-            let Some(source) = sources.get(&s.source).cloned() else {
-                continue;
-            };
-            checked += 1;
-            let res = headless_call(
+            for s in targets {
+                if is_gui_running(&data_dir) {
+                    interrupted = true;
+                    break;
+                }
+                let Some(source) = sources.get(&s.source).cloned() else {
+                    continue;
+                };
+                checked += 1;
+                let res = headless_call(
                 &host,
                 &source,
                 "update",
                 json!({ "manga": s.manga, "chapters": s.chapters.as_slice(), "needsDetails": false }),
             )
             .await;
-            let Ok(v) = res else {
-                failed_checks += 1;
-                continue;
-            };
-            let chapters = v["chapters"].as_array().cloned().unwrap_or_default();
-            let old_urls: Vec<&str> = s.chapters.iter().filter_map(|c| c["url"].as_str()).collect();
-            let new_urls: Vec<&str> = chapters.iter().filter_map(|c| c["url"].as_str()).collect();
-            let list_changed = old_urls != new_urls || s.chapters.len() != chapters.len();
-            let fresh = library::new_chapters_for_download(
-                &s,
-                &chapters,
-                prefs.auto_download,
-                prefs.auto_download_unread_only,
-                &prefs.auto_download_include,
-                &prefs.auto_download_exclude,
-            );
-            if list_changed {
-                updated_chapters.push((source.id.clone(), s.url().to_string(), chapters));
+                let Ok(v) = res else {
+                    failed_checks += 1;
+                    continue;
+                };
+                let chapters = v["chapters"].as_array().cloned().unwrap_or_default();
+                let old_urls: Vec<&str> = s
+                    .chapters
+                    .iter()
+                    .filter_map(|c| c["url"].as_str())
+                    .collect();
+                let new_urls: Vec<&str> =
+                    chapters.iter().filter_map(|c| c["url"].as_str()).collect();
+                let list_changed = old_urls != new_urls || s.chapters.len() != chapters.len();
+                let fresh = library::new_chapters_for_download(
+                    &s,
+                    &chapters,
+                    prefs.auto_download,
+                    prefs.auto_download_unread_only,
+                    &prefs.auto_download_include,
+                    &prefs.auto_download_exclude,
+                );
+                if list_changed {
+                    updated_chapters.push((source.id.clone(), s.url().to_string(), chapters));
+                }
+                let title = s.title().to_string();
+                for chapter in fresh {
+                    jobs.push(downloads::Job {
+                        source: source.clone(),
+                        title: title.clone(),
+                        manga: s.manga.clone(),
+                        chapter,
+                    });
+                }
             }
-            let title = s.title().to_string();
-            for chapter in fresh {
-                jobs.push(downloads::Job {
-                    source: source.clone(),
-                    title: title.clone(),
-                    manga: s.manga.clone(),
-                    chapter,
-                });
-            }
-        }
-        (checked, updated_chapters, jobs, failed_checks, interrupted)
-    });
+            (checked, updated_chapters, jobs, failed_checks, interrupted)
+        },
+    );
 
     if !interrupted && !is_gui_running(&data_dir) {
         let _ = Store::save_background_update(&data_dir, now_ms(), &updated_chapters);
@@ -563,7 +616,10 @@ pub fn run_update(data_dir: PathBuf, force: bool) -> i32 {
                     })
                 })
                 .collect();
-            handles.into_iter().map(|h| h.join().unwrap_or((0, 0))).collect::<Vec<_>>()
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or((0, 0)))
+                .collect::<Vec<_>>()
         });
         for (ok, err) in counts {
             downloaded += ok;
@@ -605,7 +661,11 @@ mod tests {
         assert!(flatpak_unit.contains("Type=oneshot"));
         assert!(flatpak_unit.contains("UnsetEnvironment=DISPLAY WAYLAND_DISPLAY"));
         assert!(flatpak_unit.contains("IOSchedulingClass=idle"));
-        assert!(flatpak_unit.contains("--command=nano-tail io.github.aftonstjarna.NanoTail --background-update"));
+        assert!(
+            flatpak_unit.contains(
+                "--command=nano-tail io.github.aftonstjarna.NanoTail --background-update"
+            )
+        );
 
         let timer = timer_unit_contents();
         assert!(timer.contains("OnBootSec=5min"));

@@ -203,26 +203,126 @@ pub const DEFAULT_LIGHT: Theme = Theme {
 };
 
 pub const THEMES: &[ThemeInfo] = &[
-    ThemeInfo { id: "classic", name: "Classic", dark: CLASSIC_DARK, light: CLASSIC_LIGHT },
-    ThemeInfo { id: "tidal_wave", name: "Tidal Wave", dark: TIDAL_WAVE_DARK, light: TIDAL_WAVE_LIGHT },
-    ThemeInfo { id: "default", name: "Default", dark: DEFAULT_DARK, light: DEFAULT_LIGHT },
-    ThemeInfo { id: "cloudflare", name: "Cloudflare", dark: palettes::CLOUDFLARE_DARK, light: palettes::CLOUDFLARE_LIGHT },
-    ThemeInfo { id: "cottoncandy", name: "Cottoncandy", dark: palettes::COTTONCANDY_DARK, light: palettes::COTTONCANDY_LIGHT },
-    ThemeInfo { id: "doom", name: "Doom", dark: palettes::DOOM_DARK, light: palettes::DOOM_LIGHT },
-    ThemeInfo { id: "green_apple", name: "Green Apple", dark: palettes::GREEN_APPLE_DARK, light: palettes::GREEN_APPLE_LIGHT },
-    ThemeInfo { id: "lavender", name: "Lavender", dark: palettes::LAVENDER_DARK, light: palettes::LAVENDER_LIGHT },
-    ThemeInfo { id: "matrix", name: "Matrix", dark: palettes::MATRIX_DARK, light: palettes::MATRIX_LIGHT },
-    ThemeInfo { id: "midnight_dusk", name: "Midnight Dusk", dark: palettes::MIDNIGHT_DUSK_DARK, light: palettes::MIDNIGHT_DUSK_LIGHT },
-    ThemeInfo { id: "mocha", name: "Mocha", dark: palettes::MOCHA_DARK, light: palettes::MOCHA_LIGHT },
-    ThemeInfo { id: "monochrome", name: "Monochrome", dark: palettes::MONOCHROME_DARK, light: palettes::MONOCHROME_LIGHT },
-    ThemeInfo { id: "nord", name: "Nord", dark: palettes::NORD_DARK, light: palettes::NORD_LIGHT },
-    ThemeInfo { id: "sapphire", name: "Sapphire", dark: palettes::SAPPHIRE_DARK, light: palettes::SAPPHIRE_LIGHT },
-    ThemeInfo { id: "strawberry", name: "Strawberry Daiquiri", dark: palettes::STRAWBERRY_DARK, light: palettes::STRAWBERRY_LIGHT },
-    ThemeInfo { id: "tako", name: "Tako", dark: palettes::TAKO_DARK, light: palettes::TAKO_LIGHT },
-    ThemeInfo { id: "teal_turquoise", name: "Teal & Turquoise", dark: palettes::TEAL_TURQUOISE_DARK, light: palettes::TEAL_TURQUOISE_LIGHT },
-    ThemeInfo { id: "tokyo_night", name: "Tokyo Night", dark: palettes::TOKYO_NIGHT_DARK, light: palettes::TOKYO_NIGHT_LIGHT },
-    ThemeInfo { id: "yin_yang", name: "Yin & Yang", dark: palettes::YIN_YANG_DARK, light: palettes::YIN_YANG_LIGHT },
-    ThemeInfo { id: "yotsuba", name: "Yotsuba", dark: palettes::YOTSUBA_DARK, light: palettes::YOTSUBA_LIGHT },
+    ThemeInfo {
+        id: "classic",
+        name: "Classic",
+        dark: CLASSIC_DARK,
+        light: CLASSIC_LIGHT,
+    },
+    ThemeInfo {
+        id: "tidal_wave",
+        name: "Tidal Wave",
+        dark: TIDAL_WAVE_DARK,
+        light: TIDAL_WAVE_LIGHT,
+    },
+    ThemeInfo {
+        id: "default",
+        name: "Default",
+        dark: DEFAULT_DARK,
+        light: DEFAULT_LIGHT,
+    },
+    ThemeInfo {
+        id: "cloudflare",
+        name: "Cloudflare",
+        dark: palettes::CLOUDFLARE_DARK,
+        light: palettes::CLOUDFLARE_LIGHT,
+    },
+    ThemeInfo {
+        id: "cottoncandy",
+        name: "Cottoncandy",
+        dark: palettes::COTTONCANDY_DARK,
+        light: palettes::COTTONCANDY_LIGHT,
+    },
+    ThemeInfo {
+        id: "doom",
+        name: "Doom",
+        dark: palettes::DOOM_DARK,
+        light: palettes::DOOM_LIGHT,
+    },
+    ThemeInfo {
+        id: "green_apple",
+        name: "Green Apple",
+        dark: palettes::GREEN_APPLE_DARK,
+        light: palettes::GREEN_APPLE_LIGHT,
+    },
+    ThemeInfo {
+        id: "lavender",
+        name: "Lavender",
+        dark: palettes::LAVENDER_DARK,
+        light: palettes::LAVENDER_LIGHT,
+    },
+    ThemeInfo {
+        id: "matrix",
+        name: "Matrix",
+        dark: palettes::MATRIX_DARK,
+        light: palettes::MATRIX_LIGHT,
+    },
+    ThemeInfo {
+        id: "midnight_dusk",
+        name: "Midnight Dusk",
+        dark: palettes::MIDNIGHT_DUSK_DARK,
+        light: palettes::MIDNIGHT_DUSK_LIGHT,
+    },
+    ThemeInfo {
+        id: "mocha",
+        name: "Mocha",
+        dark: palettes::MOCHA_DARK,
+        light: palettes::MOCHA_LIGHT,
+    },
+    ThemeInfo {
+        id: "monochrome",
+        name: "Monochrome",
+        dark: palettes::MONOCHROME_DARK,
+        light: palettes::MONOCHROME_LIGHT,
+    },
+    ThemeInfo {
+        id: "nord",
+        name: "Nord",
+        dark: palettes::NORD_DARK,
+        light: palettes::NORD_LIGHT,
+    },
+    ThemeInfo {
+        id: "sapphire",
+        name: "Sapphire",
+        dark: palettes::SAPPHIRE_DARK,
+        light: palettes::SAPPHIRE_LIGHT,
+    },
+    ThemeInfo {
+        id: "strawberry",
+        name: "Strawberry Daiquiri",
+        dark: palettes::STRAWBERRY_DARK,
+        light: palettes::STRAWBERRY_LIGHT,
+    },
+    ThemeInfo {
+        id: "tako",
+        name: "Tako",
+        dark: palettes::TAKO_DARK,
+        light: palettes::TAKO_LIGHT,
+    },
+    ThemeInfo {
+        id: "teal_turquoise",
+        name: "Teal & Turquoise",
+        dark: palettes::TEAL_TURQUOISE_DARK,
+        light: palettes::TEAL_TURQUOISE_LIGHT,
+    },
+    ThemeInfo {
+        id: "tokyo_night",
+        name: "Tokyo Night",
+        dark: palettes::TOKYO_NIGHT_DARK,
+        light: palettes::TOKYO_NIGHT_LIGHT,
+    },
+    ThemeInfo {
+        id: "yin_yang",
+        name: "Yin & Yang",
+        dark: palettes::YIN_YANG_DARK,
+        light: palettes::YIN_YANG_LIGHT,
+    },
+    ThemeInfo {
+        id: "yotsuba",
+        name: "Yotsuba",
+        dark: palettes::YOTSUBA_DARK,
+        light: palettes::YOTSUBA_LIGHT,
+    },
 ];
 
 static ACTIVE: std::sync::RwLock<Theme> = std::sync::RwLock::new(CLASSIC_DARK);
@@ -320,14 +420,22 @@ pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> u32 {
 pub fn relative_luminance(rgb: u32) -> f32 {
     let lin = |shift: u32| {
         let c = ((rgb >> shift) & 0xFF) as f32 / 255.0;
-        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
     };
     0.2126 * lin(16) + 0.7152 * lin(8) + 0.0722 * lin(0)
 }
 
 /// Picks a high-contrast dark or light foreground color for `bg`.
 pub fn contrast_fg(bg: u32) -> u32 {
-    if relative_luminance(bg) > 0.20 { 0x111114 } else { 0xFFFFFF }
+    if relative_luminance(bg) > 0.20 {
+        0x111114
+    } else {
+        0xFFFFFF
+    }
 }
 
 fn mix_rgb(a: u32, b: u32, t: f32) -> u32 {
@@ -341,7 +449,10 @@ fn mix_rgb(a: u32, b: u32, t: f32) -> u32 {
 }
 
 pub fn system_dark(window: &gpui::Window) -> bool {
-    matches!(window.appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark)
+    matches!(
+        window.appearance(),
+        gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+    )
 }
 
 pub fn apply_pure_black(mut t: Theme, dark: bool, pure_black: bool) -> Theme {
@@ -370,7 +481,11 @@ pub fn compose_custom(custom: &crate::store::CustomTheme, dark: bool) -> Theme {
     let base_is_hex = parse_hex(&custom.base).is_some();
     let mut t = if let Some(bg) = parse_hex(&custom.base) {
         let light_bg = relative_luminance(bg) > 0.25;
-        let mut base = if light_bg { DEFAULT_LIGHT } else { DEFAULT_DARK };
+        let mut base = if light_bg {
+            DEFAULT_LIGHT
+        } else {
+            DEFAULT_DARK
+        };
         base.background = bg;
         if !light_bg {
             base.surface_container = mix_rgb(bg, 0xFFFFFF, 0.05);
@@ -429,7 +544,15 @@ pub fn compose_custom(custom: &crate::store::CustomTheme, dark: bool) -> Theme {
         t.tertiary = if s > 0.08 {
             hsv_to_rgb((h + 45.0).rem_euclid(360.0), s, v)
         } else {
-            mix_rgb(c, if relative_luminance(c) > 0.25 { 0x000000 } else { 0xFFFFFF }, 0.22)
+            mix_rgb(
+                c,
+                if relative_luminance(c) > 0.25 {
+                    0x000000
+                } else {
+                    0xFFFFFF
+                },
+                0.22,
+            )
         };
         t.on_tertiary = contrast_fg(t.tertiary);
     } else if !custom.badges.is_empty() || !base_is_hex {
@@ -457,7 +580,12 @@ pub fn custom_slot_rgb(custom: &crate::store::CustomTheme, slot: usize, dark: bo
     }
 }
 
-pub fn resolve(app_theme: &str, mode: ThemeMode, system_is_dark: bool, pure_black: bool) -> (Theme, bool) {
+pub fn resolve(
+    app_theme: &str,
+    mode: ThemeMode,
+    system_is_dark: bool,
+    pure_black: bool,
+) -> (Theme, bool) {
     let dark = match mode {
         ThemeMode::System => system_is_dark,
         ThemeMode::Dark => true,
@@ -629,10 +757,16 @@ mod tests {
 
     #[test]
     fn hsv_rgb_round_trip() {
-        for &rgb in &[0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0x00FFFF, 0xFF00FF, 0x000000, 0xFFFFFF, 0x808080, 0x5ED4FC, 0x2B4C7E] {
+        for &rgb in &[
+            0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0x00FFFF, 0xFF00FF, 0x000000, 0xFFFFFF,
+            0x808080, 0x5ED4FC, 0x2B4C7E,
+        ] {
             let (h, s, v) = rgb_to_hsv(rgb);
             let back = hsv_to_rgb(h, s, v);
-            assert_eq!(back, rgb, "round trip mismatch for #{rgb:06X}: hsv=({h}, {s}, {v}) -> #{back:06X}");
+            assert_eq!(
+                back, rgb,
+                "round trip mismatch for #{rgb:06X}: hsv=({h}, {s}, {v}) -> #{back:06X}"
+            );
         }
     }
 

@@ -35,7 +35,10 @@ pub fn choose(chosen: &HashMap<String, String>) {
 }
 
 fn family(slot: usize) -> SharedString {
-    CHOSEN.read().unwrap()[slot].clone().unwrap_or_else(|| SLOTS[slot].2.to_string()).into()
+    CHOSEN.read().unwrap()[slot]
+        .clone()
+        .unwrap_or_else(|| SLOTS[slot].2.to_string())
+        .into()
 }
 
 pub fn display() -> SharedString {
@@ -51,18 +54,29 @@ pub fn mono() -> SharedString {
 }
 
 pub fn files() -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(dir()) else { return vec![] };
-    let names = entries.flatten().filter_map(|e| e.file_name().into_string().ok()).map(|n| n.to_lowercase());
-    names.filter(|n| n.ends_with(".ttf") || n.ends_with(".otf")).collect()
+    let Ok(entries) = std::fs::read_dir(dir()) else {
+        return vec![];
+    };
+    let names = entries
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .map(|n| n.to_lowercase());
+    names
+        .filter(|n| n.ends_with(".ttf") || n.ends_with(".otf"))
+        .collect()
 }
 
 pub fn installed(files: &[String], family: &str) -> bool {
     let want = family.replace(' ', "").to_lowercase();
-    files.iter().any(|f| f.split(['-', '[', '.']).next() == Some(&want))
+    files
+        .iter()
+        .any(|f| f.split(['-', '[', '.']).next() == Some(&want))
 }
 
 pub fn load(cx: &App) {
-    let Ok(entries) = std::fs::read_dir(dir()) else { return };
+    let Ok(entries) = std::fs::read_dir(dir()) else {
+        return;
+    };
     let mut loaded = LOADED.lock().unwrap();
     let new: Vec<(PathBuf, Vec<u8>)> = entries
         .flatten()
@@ -84,7 +98,15 @@ fn faces(css: &str) -> Vec<(u32, String)> {
     css.split("@font-face")
         .skip(1)
         .filter_map(|block| {
-            let weight = block.split("font-weight:").nth(1)?.trim_start().split(';').next()?.trim().parse().ok()?;
+            let weight = block
+                .split("font-weight:")
+                .nth(1)?
+                .trim_start()
+                .split(';')
+                .next()?
+                .trim()
+                .parse()
+                .ok()?;
             let url = block.split("url(").nth(1)?.split(')').next()?.to_string();
             Some((weight, url))
         })
@@ -92,12 +114,21 @@ fn faces(css: &str) -> Vec<(u32, String)> {
 }
 
 pub fn download(name: &str) -> Result<usize, String> {
-    let agent = ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).build());
+    let agent = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(30)))
+            .build(),
+    );
     let family = name.replace(' ', "+");
     // Not every family has every weight
     let css = [format!("{family}:400,500,600,700"), family]
         .iter()
-        .find_map(|f| agent.get(format!("https://fonts.googleapis.com/css?family={f}")).call().ok())
+        .find_map(|f| {
+            agent
+                .get(format!("https://fonts.googleapis.com/css?family={f}"))
+                .call()
+                .ok()
+        })
         .ok_or("couldn't reach Google Fonts")?
         .body_mut()
         .read_to_string()
@@ -108,7 +139,13 @@ pub fn download(name: &str) -> Result<usize, String> {
     }
     std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
     for (weight, url) in &faces {
-        let bytes = agent.get(url).call().map_err(|e| e.to_string())?.body_mut().read_to_vec().map_err(|e| e.to_string())?;
+        let bytes = agent
+            .get(url)
+            .call()
+            .map_err(|e| e.to_string())?
+            .body_mut()
+            .read_to_vec()
+            .map_err(|e| e.to_string())?;
         let file = dir().join(format!("{}-{weight}.ttf", name.replace(' ', "")));
         std::fs::write(file, bytes).map_err(|e| e.to_string())?;
     }
@@ -123,7 +160,10 @@ pub fn folder() -> String {
 mod tests {
     #[test]
     fn installed_matches_whole_families() {
-        let files = vec!["robotomono-400.ttf".to_string(), "inter[opsz,wght].ttf".to_string()];
+        let files = vec![
+            "robotomono-400.ttf".to_string(),
+            "inter[opsz,wght].ttf".to_string(),
+        ];
         assert!(super::installed(&files, "Roboto Mono") && super::installed(&files, "Inter"));
         assert!(!super::installed(&files, "Roboto") && !super::installed(&files, "Google Sans"));
     }
@@ -136,7 +176,13 @@ mod tests {
     #[test]
     fn reads_weights_and_urls_from_google_css() {
         let css = "@font-face {\n  font-weight: 400;\n  src: url(https://x/a.ttf) format('truetype');\n}\n@font-face {\n  font-weight: 700;\n  src: url(https://x/b.ttf) format('truetype');\n}";
-        assert_eq!(super::faces(css), vec![(400, "https://x/a.ttf".into()), (700, "https://x/b.ttf".into())]);
+        assert_eq!(
+            super::faces(css),
+            vec![
+                (400, "https://x/a.ttf".into()),
+                (700, "https://x/b.ttf".into())
+            ]
+        );
         assert!(super::faces("nope").is_empty());
     }
 }

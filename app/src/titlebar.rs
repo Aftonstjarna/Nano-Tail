@@ -1,7 +1,9 @@
 use gpui::{
-    AnyElement, Bounds, BoxShadow, CursorStyle, Decorations, Div, HitboxBehavior, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Point, ResizeEdge, Size, Stateful, StatefulInteractiveElement, Styled, Tiling, TitlebarOptions, Window,
-    WindowControlArea, WindowDecorations, canvas, div, point, prelude::FluentBuilder, px, rgb, size, transparent_black,
+    AnyElement, Bounds, BoxShadow, CursorStyle, Decorations, Div, HitboxBehavior, Hsla,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, ResizeEdge, Size,
+    Stateful, StatefulInteractiveElement, Styled, Tiling, TitlebarOptions, Window,
+    WindowControlArea, WindowDecorations, canvas, div, point, prelude::FluentBuilder, px, rgb,
+    size, transparent_black,
 };
 
 const BAR: f32 = 32.;
@@ -11,11 +13,30 @@ const SHADOW: f32 = 10.;
 pub fn options() -> (TitlebarOptions, Option<WindowDecorations>) {
     let title = Some("Nano-Tail".into());
     if cfg!(target_os = "macos") {
-        (TitlebarOptions { title, ..Default::default() }, None)
+        (
+            TitlebarOptions {
+                title,
+                ..Default::default()
+            },
+            None,
+        )
     } else if cfg!(windows) {
-        (TitlebarOptions { title, appears_transparent: true, ..Default::default() }, None)
+        (
+            TitlebarOptions {
+                title,
+                appears_transparent: true,
+                ..Default::default()
+            },
+            None,
+        )
     } else {
-        (TitlebarOptions { title, ..Default::default() }, Some(WindowDecorations::Client))
+        (
+            TitlebarOptions {
+                title,
+                ..Default::default()
+            },
+            Some(WindowDecorations::Client),
+        )
     }
 }
 
@@ -27,14 +48,21 @@ fn client(window: &Window) -> Option<Tiling> {
 }
 
 fn shown(window: &Window) -> bool {
-    !cfg!(target_os = "macos") && !window.is_fullscreen() && (cfg!(windows) || client(window).is_some())
+    !cfg!(target_os = "macos")
+        && !window.is_fullscreen()
+        && (cfg!(windows) || client(window).is_some())
 }
 
 pub fn viewport(window: &Window) -> Size<Pixels> {
     let full = window.viewport_size();
     let edges = |a: bool, b: bool| (u8::from(!a) + u8::from(!b)) as f32 * (SHADOW + 1.);
-    let (across, down) = client(window).map_or((0., 0.), |t| (edges(t.left, t.right), edges(t.top, t.bottom)));
-    size(full.width - px(across), full.height - px(down + if shown(window) { BAR } else { 0. }))
+    let (across, down) = client(window).map_or((0., 0.), |t| {
+        (edges(t.left, t.right), edges(t.top, t.bottom))
+    });
+    size(
+        full.width - px(across),
+        full.height - px(down + if shown(window) { BAR } else { 0. }),
+    )
 }
 
 pub fn origin(window: &Window) -> (f32, f32) {
@@ -56,7 +84,9 @@ pub fn wrap(page: Div, window: &mut Window) -> AnyElement {
         .bg(rgb(crate::theme().background))
         .children(show.then(|| bar(window)))
         .child(div().relative().flex_1().min_h_0().child(page));
-    let Some(tiling) = tiling else { return body.into_any_element() };
+    let Some(tiling) = tiling else {
+        return body.into_any_element();
+    };
     window.set_client_inset(px(SHADOW));
     frame(body, tiling)
 }
@@ -87,7 +117,9 @@ fn bar(window: &Window) -> Stateful<Div> {
                     window.start_window_move();
                 }
             })
-            .on_mouse_down(MouseButton::Right, |e, window, _| window.show_window_menu(e.position));
+            .on_mouse_down(MouseButton::Right, |e, window, _| {
+                window.show_window_menu(e.position)
+            });
     }
     div()
         .id("titlebar")
@@ -99,15 +131,41 @@ fn bar(window: &Window) -> Stateful<Div> {
         .border_b_1()
         .border_color(rgb(crate::theme().outline_variant))
         .child(drag)
-        .child(button("min", "icons/win-min.svg", WindowControlArea::Min, false).when(linux, |b| b.on_click(|_, window, _| window.minimize_window())))
         .child(
-            button("max", if maximized { "icons/win-restore.svg" } else { "icons/win-max.svg" }, WindowControlArea::Max, false)
-                .when(linux, |b| b.on_click(|_, window, _| window.zoom_window())),
+            button("min", "icons/win-min.svg", WindowControlArea::Min, false).when(linux, |b| {
+                b.on_click(|_, window, _| window.minimize_window())
+            }),
         )
-        .child(button("close", "icons/win-close.svg", WindowControlArea::Close, true).when(linux, |b| b.on_click(|_, window, _| window.remove_window())))
+        .child(
+            button(
+                "max",
+                if maximized {
+                    "icons/win-restore.svg"
+                } else {
+                    "icons/win-max.svg"
+                },
+                WindowControlArea::Max,
+                false,
+            )
+            .when(linux, |b| b.on_click(|_, window, _| window.zoom_window())),
+        )
+        .child(
+            button(
+                "close",
+                "icons/win-close.svg",
+                WindowControlArea::Close,
+                true,
+            )
+            .when(linux, |b| b.on_click(|_, window, _| window.remove_window())),
+        )
 }
 
-fn button(id: &'static str, icon: &'static str, area: WindowControlArea, close: bool) -> Stateful<Div> {
+fn button(
+    id: &'static str,
+    icon: &'static str,
+    area: WindowControlArea,
+    close: bool,
+) -> Stateful<Div> {
     div()
         .id(id)
         .flex_none()
@@ -117,22 +175,50 @@ fn button(id: &'static str, icon: &'static str, area: WindowControlArea, close: 
         .items_center()
         .justify_center()
         .window_control_area(area)
-        .hover(move |s| s.bg(rgb(if close { 0xC42B1C } else { crate::theme().surface_container_highest })))
-        .child(gpui::svg().path(icon).flex_none().size(px(12.)).text_color(rgb(crate::theme().on_surface)))
+        .hover(move |s| {
+            s.bg(rgb(if close {
+                0xC42B1C
+            } else {
+                crate::theme().surface_container_highest
+            }))
+        })
+        .child(
+            gpui::svg()
+                .path(icon)
+                .flex_none()
+                .size(px(12.))
+                .text_color(rgb(crate::theme().on_surface)),
+        )
 }
 
 fn frame(body: Div, tiling: Tiling) -> AnyElement {
     let inset = px(SHADOW);
-    let shadow = BoxShadow::new(px(0.), px(0.), Hsla { h: 0., s: 0., l: 0., a: 0.4 }).blur_radius(inset / 2.);
+    let shadow = BoxShadow::new(
+        px(0.),
+        px(0.),
+        Hsla {
+            h: 0.,
+            s: 0.,
+            l: 0.,
+            a: 0.4,
+        },
+    )
+    .blur_radius(inset / 2.);
     div()
         .id("frame")
         .size_full()
         .bg(transparent_black())
         .child(
             canvas(
-                |_, window, _| window.insert_hitbox(Bounds::new(point(px(0.), px(0.)), window.viewport_size()), HitboxBehavior::Normal),
+                |_, window, _| {
+                    window.insert_hitbox(
+                        Bounds::new(point(px(0.), px(0.)), window.viewport_size()),
+                        HitboxBehavior::Normal,
+                    )
+                },
                 move |_, hitbox, window, _| {
-                    if let Some(edge) = resize_edge(window, window.mouse_position(), inset, tiling) {
+                    if let Some(edge) = resize_edge(window, window.mouse_position(), inset, tiling)
+                    {
                         window.set_cursor_style(cursor(edge), &hitbox);
                     }
                 },
@@ -174,7 +260,12 @@ fn cursor(edge: ResizeEdge) -> CursorStyle {
 
 /// `window_bounds()` is the size to restore to while maximized or fullscreen, not the current one, so use the viewport.
 /// A maximized or fullscreen window has no edges to drag, and neither does a side that's tiled against something.
-fn resize_edge(window: &Window, pos: Point<Pixels>, inset: Pixels, tiling: Tiling) -> Option<ResizeEdge> {
+fn resize_edge(
+    window: &Window,
+    pos: Point<Pixels>,
+    inset: Pixels,
+    tiling: Tiling,
+) -> Option<ResizeEdge> {
     if window.is_maximized() || window.is_fullscreen() {
         return None;
     }

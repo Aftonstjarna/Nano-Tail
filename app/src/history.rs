@@ -1,22 +1,20 @@
 //! Recently read series as covers, with the chapter and page you stopped at.
 
-use crate::u;
 use crate::browse::OpenManga;
 use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover, grid};
+use crate::heading;
 use crate::images::ImageCache;
 use crate::library::Resume;
 use crate::registry::Registry;
 use crate::store::{Series, Store, ago, now_ms};
-use crate::{heading};
+use crate::u;
 use gpui::{
-    UniformListScrollHandle,
     AnyElement, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder, rgb, uniform_list,
+    MouseButton, MouseDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled,
+    Subscription, UniformListScrollHandle, Window, div, prelude::FluentBuilder, rgb, uniform_list,
 };
 use std::ops::Range;
 use std::sync::Arc;
-
 
 pub struct History {
     /// Held here so the position survives the reader covering this screen
@@ -37,12 +35,29 @@ impl EventEmitter<Resume> for History {}
 impl EventEmitter<OpenManga> for History {}
 
 impl History {
-    pub fn new(store: Entity<Store>, registry: Entity<Registry>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        store: Entity<Store>,
+        registry: Entity<Registry>,
+        cache: Entity<ImageCache>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let sub = cx.observe(&store, |this, _, cx| {
             this.data_gen += 1;
             cx.notify();
         });
-        History { grid: UniformListScrollHandle::new(), store, registry, cache, covers: Covers::default(), rows: vec![], cols: 1, card_w: CARD_W, data_gen: 0, built: None, _sub: sub }
+        History {
+            grid: UniformListScrollHandle::new(),
+            store,
+            registry,
+            cache,
+            covers: Covers::default(),
+            rows: vec![],
+            cols: 1,
+            card_w: CARD_W,
+            data_gen: 0,
+            built: None,
+            _sub: sub,
+        }
     }
 
     fn card(&mut self, i: usize, now: i64, cx: &mut Context<Self>) -> AnyElement {
@@ -59,21 +74,34 @@ impl History {
             cx,
         );
         let s = &self.rows[i];
-        let Some(p) = s.progress.clone() else { return div().into_any_element() };
+        let Some(p) = s.progress.clone() else {
+            return div().into_any_element();
+        };
         let w = self.card_w;
         div()
             .id(("history", i))
             .relative()
-            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                let s = &this.rows[i];
-                let source = this.registry.read(cx).source_or_saved(&s.source, &s.source_name);
-                crate::menu::show(source, s.manga.clone(), None, ev.position, cx);
-            }))
-            .child(crate::long_press_target(cx.listener(move |this, ev: &gpui::LongPressEvent, _, cx| {
-                let s = &this.rows[i];
-                let source = this.registry.read(cx).source_or_saved(&s.source, &s.source_name);
-                crate::menu::show(source, s.manga.clone(), None, ev.start_position, cx);
-            })))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    let s = &this.rows[i];
+                    let source = this
+                        .registry
+                        .read(cx)
+                        .source_or_saved(&s.source, &s.source_name);
+                    crate::menu::show(source, s.manga.clone(), None, ev.position, cx);
+                }),
+            )
+            .child(crate::long_press_target(cx.listener(
+                move |this, ev: &gpui::LongPressEvent, _, cx| {
+                    let s = &this.rows[i];
+                    let source = this
+                        .registry
+                        .read(cx)
+                        .source_or_saved(&s.source, &s.source_name);
+                    crate::menu::show(source, s.manga.clone(), None, ev.start_position, cx);
+                },
+            )))
             .group("history-card")
             .w(u(w))
             .flex()
@@ -110,12 +138,24 @@ impl History {
                     .child(s.title().to_string())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let s = &this.rows[i];
-                        let source = this.registry.read(cx).source_or_saved(&s.source, &s.source_name);
-                        cx.emit(OpenManga { source, manga: s.manga.clone() });
+                        let source = this
+                            .registry
+                            .read(cx)
+                            .source_or_saved(&s.source, &s.source_name);
+                        cx.emit(OpenManga {
+                            source,
+                            manga: s.manga.clone(),
+                        });
                         cx.stop_propagation();
                     })),
             )
-            .child(div().text_size(u(13.)).text_color(rgb(crate::theme().body)).truncate().child(p.chapter_name.clone()))
+            .child(
+                div()
+                    .text_size(u(13.))
+                    .text_color(rgb(crate::theme().body))
+                    .truncate()
+                    .child(p.chapter_name.clone()),
+            )
             .child(
                 div()
                     .font_family(crate::fonts::mono())
@@ -130,9 +170,19 @@ impl History {
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 let s = &this.rows[i];
-                let (Some(source), Some(index)) = (this.registry.read(cx).source(&s.source), s.reading_index()) else { return };
+                let (Some(source), Some(index)) =
+                    (this.registry.read(cx).source(&s.source), s.reading_index())
+                else {
+                    return;
+                };
                 let page = s.progress.as_ref().map_or(0, |p| p.page);
-                cx.emit(Resume { source, manga: s.manga.clone(), chapters: s.chapters.clone(), index, page });
+                cx.emit(Resume {
+                    source,
+                    manga: s.manga.clone(),
+                    chapters: s.chapters.clone(),
+                    index,
+                    page,
+                });
             }))
             .into_any_element()
     }
@@ -158,7 +208,12 @@ impl Render for History {
                 .collect();
             self.built = Some(self.data_gen);
         }
-        (self.cols, self.card_w) = grid(crate::content_width(window), crate::page_pad(), crate::grid_gap(), CARD_W);
+        (self.cols, self.card_w) = grid(
+            crate::content_width(window),
+            crate::page_pad(),
+            crate::grid_gap(),
+            CARD_W,
+        );
         let (count, cols) = (self.rows.len(), self.cols);
         div()
             .size_full()
@@ -184,11 +239,16 @@ impl Render for History {
                     }),
             )
             .when(undo_count > 0, |d| {
-                d.child(div().px(u(crate::page_pad())).mb(u(8.)).child(crate::history_undo_banner(
-                    "hist",
-                    self.store.clone(),
-                    undo_count,
-                )))
+                d.child(
+                    div()
+                        .px(u(crate::page_pad()))
+                        .mb(u(8.))
+                        .child(crate::history_undo_banner(
+                            "hist",
+                            self.store.clone(),
+                            undo_count,
+                        )),
+                )
             })
             .children((count == 0).then(|| {
                 div()
@@ -210,9 +270,16 @@ impl Render for History {
                                 let now = now_ms();
                                 range
                                     .map(|row| {
-                                        let cards: Vec<AnyElement> =
-                                            (row * cols..((row + 1) * cols).min(this.rows.len())).map(|i| this.card(i, now, cx)).collect();
-                                        div().flex().gap(u(crate::grid_gap())).px(u(crate::page_pad())).py(u(crate::grid_gap() / 2.)).children(cards)
+                                        let cards: Vec<AnyElement> = (row * cols
+                                            ..((row + 1) * cols).min(this.rows.len()))
+                                            .map(|i| this.card(i, now, cx))
+                                            .collect();
+                                        div()
+                                            .flex()
+                                            .gap(u(crate::grid_gap()))
+                                            .px(u(crate::page_pad()))
+                                            .py(u(crate::grid_gap() / 2.))
+                                            .children(cards)
                                     })
                                     .collect::<Vec<_>>()
                             }),

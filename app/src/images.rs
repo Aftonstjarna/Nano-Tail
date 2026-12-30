@@ -40,7 +40,12 @@ struct Entry {
 
 impl ImageCache {
     pub fn new(budget: usize) -> Self {
-        ImageCache { budget, used: 0, tick: 0, entries: HashMap::new() }
+        ImageCache {
+            budget,
+            used: 0,
+            tick: 0,
+            entries: HashMap::new(),
+        }
     }
 
     pub fn get(&mut self, key: &str) -> Option<Picture> {
@@ -70,11 +75,25 @@ impl ImageCache {
 
     /// Returns the evicted tiles (never the new ones) for `cx.drop_image`.
     pub fn insert(&mut self, key: String, picture: Picture) -> Vec<Arc<RenderImage>> {
-        let mut evicted: Vec<Arc<RenderImage>> = self.remove(&key).into_iter().flat_map(|p| p.to_vec()).collect();
+        let mut evicted: Vec<Arc<RenderImage>> = self
+            .remove(&key)
+            .into_iter()
+            .flat_map(|p| p.to_vec())
+            .collect();
         self.tick += 1;
-        let bytes = picture.iter().map(|t| t.as_bytes(0).map_or(0, <[u8]>::len)).sum();
+        let bytes = picture
+            .iter()
+            .map(|t| t.as_bytes(0).map_or(0, <[u8]>::len))
+            .sum();
         self.used += bytes;
-        self.entries.insert(key.clone(), Entry { picture, bytes, last_used: self.tick });
+        self.entries.insert(
+            key.clone(),
+            Entry {
+                picture,
+                bytes,
+                last_used: self.tick,
+            },
+        );
         while self.used > self.budget && self.entries.len() > 1 {
             // Linear scan for the oldest. Fine at a few hundred entries.
             let oldest = self
@@ -98,7 +117,10 @@ impl ImageCache {
 
     pub fn clear(&mut self) -> Vec<Arc<RenderImage>> {
         self.used = 0;
-        self.entries.drain().flat_map(|(_, e)| e.picture.to_vec()).collect()
+        self.entries
+            .drain()
+            .flat_map(|(_, e)| e.picture.to_vec())
+            .collect()
     }
 
     pub fn used_bytes(&self) -> usize {
@@ -142,7 +164,11 @@ pub async fn decode_bytes(
 
 /// Width and height from the header. AVIF has none here.
 pub fn size(bytes: &[u8]) -> Option<(u32, u32)> {
-    image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()
+    image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
 }
 
 /// Rejects images that expand past a small decode budget.
@@ -202,16 +228,59 @@ pub fn validate_image(bytes: &[u8]) -> Result<&'static str, String> {
 
 fn avif(bytes: &[u8]) -> Result<DynamicImage, String> {
     use avif_decode::{Decoder, Image};
-    let img = Decoder::from_avif(bytes).and_then(|d| d.to_image()).map_err(|e| format!("not an image ({e})"))?;
+    let img = Decoder::from_avif(bytes)
+        .and_then(|d| d.to_image())
+        .map_err(|e| format!("not an image ({e})"))?;
     let (w, h, rgba): (usize, usize, Vec<u8>) = match img {
-        Image::Rgb8(i) => (i.width(), i.height(), i.pixels().flat_map(|p| [p.r, p.g, p.b, 255]).collect()),
-        Image::Rgba8(i) => (i.width(), i.height(), i.pixels().flat_map(|p| [p.r, p.g, p.b, p.a]).collect()),
-        Image::Gray8(i) => (i.width(), i.height(), i.pixels().flat_map(|p| [p.value(); 3].into_iter().chain([255])).collect()),
-        Image::Rgb16(i) => (i.width(), i.height(), i.pixels().flat_map(|p| [(p.r >> 8) as u8, (p.g >> 8) as u8, (p.b >> 8) as u8, 255]).collect()),
-        Image::Rgba16(i) => (i.width(), i.height(), i.pixels().flat_map(|p| [(p.r >> 8) as u8, (p.g >> 8) as u8, (p.b >> 8) as u8, (p.a >> 8) as u8]).collect()),
-        Image::Gray16(i) => (i.width(), i.height(), i.pixels().flat_map(|p| [(p.value() >> 8) as u8; 3].into_iter().chain([255])).collect()),
+        Image::Rgb8(i) => (
+            i.width(),
+            i.height(),
+            i.pixels().flat_map(|p| [p.r, p.g, p.b, 255]).collect(),
+        ),
+        Image::Rgba8(i) => (
+            i.width(),
+            i.height(),
+            i.pixels().flat_map(|p| [p.r, p.g, p.b, p.a]).collect(),
+        ),
+        Image::Gray8(i) => (
+            i.width(),
+            i.height(),
+            i.pixels()
+                .flat_map(|p| [p.value(); 3].into_iter().chain([255]))
+                .collect(),
+        ),
+        Image::Rgb16(i) => (
+            i.width(),
+            i.height(),
+            i.pixels()
+                .flat_map(|p| [(p.r >> 8) as u8, (p.g >> 8) as u8, (p.b >> 8) as u8, 255])
+                .collect(),
+        ),
+        Image::Rgba16(i) => (
+            i.width(),
+            i.height(),
+            i.pixels()
+                .flat_map(|p| {
+                    [
+                        (p.r >> 8) as u8,
+                        (p.g >> 8) as u8,
+                        (p.b >> 8) as u8,
+                        (p.a >> 8) as u8,
+                    ]
+                })
+                .collect(),
+        ),
+        Image::Gray16(i) => (
+            i.width(),
+            i.height(),
+            i.pixels()
+                .flat_map(|p| [(p.value() >> 8) as u8; 3].into_iter().chain([255]))
+                .collect(),
+        ),
     };
-    image::RgbaImage::from_raw(w as u32, h as u32, rgba).map(DynamicImage::ImageRgba8).ok_or_else(|| "not an image (AVIF size mismatch)".into())
+    image::RgbaImage::from_raw(w as u32, h as u32, rgba)
+        .map(DynamicImage::ImageRgba8)
+        .ok_or_else(|| "not an image (AVIF size mismatch)".into())
 }
 
 // `thumbnail` instead of `resize`, which keeps a full-height f32 copy (30-40 MB for one page).
@@ -219,14 +288,27 @@ fn avif(bytes: &[u8]) -> Result<DynamicImage, String> {
 pub fn fill(w: u32, h: u32) -> impl FnOnce(DynamicImage) -> Vec<DynamicImage> {
     move |img| {
         let scale = (w as f64 / img.width() as f64).max(h as f64 / img.height() as f64);
-        let (sw, sh) = ((img.width() as f64 * scale).ceil() as u32, (img.height() as f64 * scale).ceil() as u32);
-        let scaled = if scale < 1.0 { img.thumbnail_exact(sw.max(w), sh.max(h)) } else { img.resize_exact(sw, sh, FilterType::Triangle) };
+        let (sw, sh) = (
+            (img.width() as f64 * scale).ceil() as u32,
+            (img.height() as f64 * scale).ceil() as u32,
+        );
+        let scaled = if scale < 1.0 {
+            img.thumbnail_exact(sw.max(w), sh.max(h))
+        } else {
+            img.resize_exact(sw, sh, FilterType::Triangle)
+        };
         vec![scaled.crop_imm((scaled.width() - w) / 2, (scaled.height() - h) / 2, w, h)]
     }
 }
 
 pub fn fit(w: u32, h: u32) -> impl FnOnce(DynamicImage) -> Vec<DynamicImage> {
-    move |img| vec![if img.width() > w || img.height() > h { img.thumbnail(w, h) } else { img }]
+    move |img| {
+        vec![if img.width() > w || img.height() > h {
+            img.thumbnail(w, h)
+        } else {
+            img
+        }]
+    }
 }
 
 /// Trims plain white or black margins around a page. Leaves the page alone when the margins
@@ -237,7 +319,12 @@ pub fn crop_borders(img: DynamicImage) -> DynamicImage {
         return img;
     }
     let luma = img.to_luma8();
-    let corners = [luma.get_pixel(0, 0)[0], luma.get_pixel(w - 1, 0)[0], luma.get_pixel(0, h - 1)[0], luma.get_pixel(w - 1, h - 1)[0]];
+    let corners = [
+        luma.get_pixel(0, 0)[0],
+        luma.get_pixel(w - 1, 0)[0],
+        luma.get_pixel(0, h - 1)[0],
+        luma.get_pixel(w - 1, h - 1)[0],
+    ];
     let bg = if corners.iter().all(|&c| c >= 225) {
         255i16
     } else if corners.iter().all(|&c| c <= 30) {
@@ -247,15 +334,24 @@ pub fn crop_borders(img: DynamicImage) -> DynamicImage {
     };
     let near = |v: u8| (v as i16 - bg).abs() <= 40;
     // A row or column counts as margin when nearly all of it is the margin color (specks allowed)
-    let row_blank = |y: u32| (0..w).filter(|&x| !near(luma.get_pixel(x, y)[0])).count() as u32 <= w / 200;
-    let col_blank = |x: u32, top: u32, bottom: u32| (top..bottom).filter(|&y| !near(luma.get_pixel(x, y)[0])).count() as u32 <= (bottom - top) / 200;
+    let row_blank =
+        |y: u32| (0..w).filter(|&x| !near(luma.get_pixel(x, y)[0])).count() as u32 <= w / 200;
+    let col_blank = |x: u32, top: u32, bottom: u32| {
+        (top..bottom)
+            .filter(|&y| !near(luma.get_pixel(x, y)[0]))
+            .count() as u32
+            <= (bottom - top) / 200
+    };
     let top = (0..h).find(|&y| !row_blank(y)).unwrap_or(0);
     let bottom = (top..h).rev().find(|&y| !row_blank(y)).map_or(h, |y| y + 1);
     if bottom <= top {
         return img;
     }
     let left = (0..w).find(|&x| !col_blank(x, top, bottom)).unwrap_or(0);
-    let right = (left..w).rev().find(|&x| !col_blank(x, top, bottom)).map_or(w, |x| x + 1);
+    let right = (left..w)
+        .rev()
+        .find(|&x| !col_blank(x, top, bottom))
+        .map_or(w, |x| x + 1);
     let (cw, ch) = (right.saturating_sub(left), bottom - top);
     if cw * 2 < w || ch * 2 < h || (cw == w && ch == h) {
         return img;
@@ -266,11 +362,18 @@ pub fn crop_borders(img: DynamicImage) -> DynamicImage {
 
 pub fn fit_width(w: u32) -> impl FnOnce(DynamicImage) -> Vec<DynamicImage> {
     move |img| {
-        let img = if img.width() > w { img.thumbnail(w, u32::MAX) } else { img };
+        let img = if img.width() > w {
+            img.thumbnail(w, u32::MAX)
+        } else {
+            img
+        };
         if img.height() <= WHOLE_H {
             return vec![img];
         }
-        (0..img.height()).step_by(TILE_H as usize).map(|y| img.crop_imm(0, y, img.width(), TILE_H.min(img.height() - y))).collect()
+        (0..img.height())
+            .step_by(TILE_H as usize)
+            .map(|y| img.crop_imm(0, y, img.width(), TILE_H.min(img.height() - y)))
+            .collect()
     }
 }
 
@@ -280,7 +383,9 @@ pub fn blurred(picture: &RenderImage) -> Option<Arc<RenderImage>> {
     let (w, h) = (u32::from(size.width), u32::from(size.height));
     let pixels = image::RgbaImage::from_raw(w, h, picture.as_bytes(0)?.to_vec())?;
     let small = image::imageops::thumbnail(&pixels, 240, (240 * h / w.max(1)).max(1));
-    Some(Arc::new(RenderImage::new(vec![image::Frame::new(image::imageops::blur(&small, 1.2))])))
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(
+        image::imageops::blur(&small, 1.2),
+    )])))
 }
 
 /// Applies per-pixel reader color adjustments (invert, positive brightness, and non-Default RGBA blend modes).
@@ -289,9 +394,16 @@ pub fn apply_page_filter(img: DynamicImage, f: crate::store::ReaderFilter) -> Dy
         return img;
     }
     let mut rgba = img.into_rgba8();
-    let bright_gain = (f.custom_brightness && f.brightness > 0).then(|| 1.0 + f.brightness.clamp(0, 100) as f32 / 100.0);
+    let bright_gain = (f.custom_brightness && f.brightness > 0)
+        .then(|| 1.0 + f.brightness.clamp(0, 100) as f32 / 100.0);
     let blend = (f.enabled && f.a > 0 && f.blend_mode != crate::store::ColorBlendMode::Default)
-        .then_some((f.blend_mode, f.r as f32 / 255., f.g as f32 / 255., f.b as f32 / 255., f.a as f32 / 255.));
+        .then_some((
+            f.blend_mode,
+            f.r as f32 / 255.,
+            f.g as f32 / 255.,
+            f.b as f32 / 255.,
+            f.a as f32 / 255.,
+        ));
     for px in rgba.pixels_mut() {
         for c in 0..3 {
             let mut v = px.0[c];
@@ -308,11 +420,19 @@ pub fn apply_page_filter(img: DynamicImage, f: crate::store::ReaderFilter) -> Dy
                     crate::store::ColorBlendMode::Default => d,
                     crate::store::ColorBlendMode::Multiply => d * s,
                     crate::store::ColorBlendMode::Screen => 1. - (1. - d) * (1. - s),
-                    crate::store::ColorBlendMode::Overlay => if d < 0.5 { 2. * d * s } else { 1. - 2. * (1. - d) * (1. - s) },
+                    crate::store::ColorBlendMode::Overlay => {
+                        if d < 0.5 {
+                            2. * d * s
+                        } else {
+                            1. - 2. * (1. - d) * (1. - s)
+                        }
+                    }
                     crate::store::ColorBlendMode::Lighten => d.max(s),
                     crate::store::ColorBlendMode::Darken => d.min(s),
                 };
-                v = ((d * (1. - sa) + blended * sa) * 255.).round().clamp(0., 255.) as u8;
+                v = ((d * (1. - sa) + blended * sa) * 255.)
+                    .round()
+                    .clamp(0., 255.) as u8;
             }
             px.0[c] = v;
         }
@@ -371,7 +491,9 @@ pub fn choose_background_color(img: &DynamicImage) -> u32 {
         && (bot_left_dark || bot_right_dark || top_right_dark || mid_left_dark || top_mid_dark))
         || (top_right_dark && (bot_right_dark || bot_left_dark || mid_right_dark || top_mid_dark));
 
-    let top_and_bot = [top_left, top_center, top_right, bot_right, bot_center, bot_left];
+    let top_and_bot = [
+        top_left, top_center, top_right, bot_right, bot_center, bot_left,
+    ];
     if top_and_bot.iter().enumerate().all(|(idx, &color)| {
         let other = top_and_bot[(idx + 1) % top_and_bot.len()];
         !is_white(color) && is_close_to(color, other)
@@ -412,7 +534,11 @@ pub fn choose_background_color(img: &DynamicImage) -> u32 {
         let mut black_streak = false;
         let mut white_streak = false;
         let not_offset = x == left || x == right;
-        let off_x = if x < mid_x { x.saturating_sub(offset_x) } else { (x + offset_x).min(w - 1) };
+        let off_x = if x < mid_x {
+            x.saturating_sub(offset_x)
+        } else {
+            (x + offset_x).min(w - 1)
+        };
 
         for (index, y) in (0..h).step_by(step).enumerate() {
             let pixel = px(x, y);
@@ -519,8 +645,9 @@ fn to_render(img: DynamicImage) -> Arc<RenderImage> {
 /// A PNG header claiming 30000 by 30000 pixels, for decode-limit tests.
 #[cfg(test)]
 pub const HUGE_PNG: [u8; 33] = [
-    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00,
-    0x75, 0x30, 0x00, 0x00, 0x75, 0x30, 0x08, 0x06, 0x00, 0x00, 0x00, 0x66, 0x27, 0xf8, 0xba,
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x75, 0x30, 0x00, 0x00, 0x75, 0x30, 0x08, 0x06, 0x00, 0x00, 0x00, 0x66, 0x27, 0xf8,
+    0xba,
 ];
 
 #[cfg(test)]
@@ -529,14 +656,20 @@ mod tests {
 
     #[test]
     fn avif_covers_decode() {
-        let img = open(include_bytes!("../testdata/red.avif")).unwrap().to_rgba8();
+        let img = open(include_bytes!("../testdata/red.avif"))
+            .unwrap()
+            .to_rgba8();
         assert_eq!(img.dimensions(), (16, 24));
         let p = img.get_pixel(8, 12);
         assert!(p[0] > 200 && p[1] < 60 && p[2] < 60 && p[3] == 255, "{p:?}");
     }
 
     fn red(w: u32, h: u32) -> DynamicImage {
-        DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(w, h, image::Rgba([255, 0, 0, 255])))
+        DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            w,
+            h,
+            image::Rgba([255, 0, 0, 255]),
+        ))
     }
 
     #[test]
@@ -575,7 +708,10 @@ mod tests {
 
     #[test]
     fn validate_image_decodes_and_names_real_format() {
-        assert_eq!(validate_image(include_bytes!("../testdata/red.avif")).unwrap(), "avif");
+        assert_eq!(
+            validate_image(include_bytes!("../testdata/red.avif")).unwrap(),
+            "avif"
+        );
         for (format, ext) in [
             (image::ImageFormat::Png, "png"),
             (image::ImageFormat::Jpeg, "jpg"),
@@ -588,7 +724,10 @@ mod tests {
         assert!(validate_image(b"not an image").is_err());
         assert!(validate_image(b"").is_err());
         assert_eq!(extension_of(&[0xff, 0x0a]), Some("jxl"));
-        assert_eq!(extension_of(b"\x00\x00\x00\x0CJXL \x0D\x0A\x87\x0A"), Some("jxl"));
+        assert_eq!(
+            extension_of(b"\x00\x00\x00\x0CJXL \x0D\x0A\x87\x0A"),
+            Some("jxl")
+        );
     }
 
     fn solid(w: u32, h: u32) -> Picture {
@@ -598,7 +737,9 @@ mod tests {
     #[test]
     fn sizes_come_from_the_header() {
         let mut png = std::io::Cursor::new(vec![]);
-        DynamicImage::new_rgb8(9, 135).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        DynamicImage::new_rgb8(9, 135)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
         let png = png.into_inner();
         assert_eq!(size(&png), Some((9, 135)));
         assert_eq!(size(b"<html>not found</html>"), None);
@@ -638,7 +779,12 @@ mod tests {
 
     #[test]
     fn decode_helpers_size_and_convert() {
-        let t: Picture = Arc::new(fill(336, 504)(red(1000, 1500)).into_iter().map(to_render).collect());
+        let t: Picture = Arc::new(
+            fill(336, 504)(red(1000, 1500))
+                .into_iter()
+                .map(to_render)
+                .collect(),
+        );
         assert_eq!(picture_size(&t), (336, 504));
         assert_eq!(&t[0].as_bytes(0).unwrap()[..4], &[0, 0, 255, 255]); // red in BGRA
         assert_eq!(fit(800, 800)(red(1000, 1500))[0].height(), 800);
@@ -648,10 +794,18 @@ mod tests {
     #[test]
     fn long_strips_are_tiled_for_the_gpu() {
         let tiles = fit_width(720)(red(800, 10_000));
-        assert!(tiles.iter().all(|t| t.width() == 720 && t.height() <= TILE_H));
+        assert!(
+            tiles
+                .iter()
+                .all(|t| t.width() == 720 && t.height() <= TILE_H)
+        );
         assert_eq!(tiles.iter().map(|t| t.height()).sum::<u32>(), 9000); // 10000 * 720/800
         assert_eq!(fit_width(720)(red(500, 700)).len(), 1);
-        assert_eq!(fit_width(720)(red(720, WHOLE_H)).len(), 1, "an ordinary page has no joins");
+        assert_eq!(
+            fit_width(720)(red(720, WHOLE_H)).len(),
+            1,
+            "an ordinary page has no joins"
+        );
     }
 
     #[test]
@@ -661,7 +815,10 @@ mod tests {
         let first = tall_slot(tall).now_or_never().flatten();
         assert!(first.is_some());
         assert!(tall_slot(tall).now_or_never().is_none(), "the second waits");
-        assert!(matches!(tall_slot(Some((800, 1475))).now_or_never(), Some(None)), "an ordinary page doesn't");
+        assert!(
+            matches!(tall_slot(Some((800, 1475))).now_or_never(), Some(None)),
+            "an ordinary page doesn't"
+        );
         assert!(matches!(tall_slot(None).now_or_never(), Some(None)));
         drop(first);
         assert!(tall_slot(tall).now_or_never().flatten().is_some());
@@ -670,28 +827,75 @@ mod tests {
     #[test]
     fn valid_rejects_images_that_expand_past_the_budget() {
         assert!(valid(b"not an image").is_err());
-        assert!(valid(include_bytes!("../testdata/red.avif")).is_err(), "AVIF has no decode limit");
+        assert!(
+            valid(include_bytes!("../testdata/red.avif")).is_err(),
+            "AVIF has no decode limit"
+        );
         let mut small = HUGE_PNG;
         small[16..24].copy_from_slice(&[0, 0, 0, 8, 0, 0, 0, 8]);
-        assert!(valid(&small).is_err(), "a header with no data isn't an image");
-        assert!(valid(&HUGE_PNG).unwrap_err().contains("decode budget"), "a huge image stops before it allocates");
+        assert!(
+            valid(&small).is_err(),
+            "a header with no data isn't an image"
+        );
+        assert!(
+            valid(&HUGE_PNG).unwrap_err().contains("decode budget"),
+            "a huge image stops before it allocates"
+        );
     }
 
     #[test]
     fn page_filter_applies_invert_brightness_and_blend_modes() {
         use crate::store::{ColorBlendMode, ReaderFilter};
 
-        let sample = || DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(2, 2, image::Rgba([100, 150, 200, 255])));
+        let sample = || {
+            DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+                2,
+                2,
+                image::Rgba([100, 150, 200, 255]),
+            ))
+        };
 
         // No-op when only overlay-only modes are enabled
-        let overlay_only = ReaderFilter { custom_brightness: true, brightness: -40, enabled: true, r: 255, g: 0, b: 0, a: 80, blend_mode: ColorBlendMode::Default, grayscale: false, inverted: false };
+        let overlay_only = ReaderFilter {
+            custom_brightness: true,
+            brightness: -40,
+            enabled: true,
+            r: 255,
+            g: 0,
+            b: 0,
+            a: 80,
+            blend_mode: ColorBlendMode::Default,
+            grayscale: false,
+            inverted: false,
+        };
         assert!(!overlay_only.needs_pixel_pass());
-        assert_eq!(apply_page_filter(sample(), overlay_only).to_rgba8().get_pixel(0, 0).0, [100, 150, 200, 255]);
+        assert_eq!(
+            apply_page_filter(sample(), overlay_only)
+                .to_rgba8()
+                .get_pixel(0, 0)
+                .0,
+            [100, 150, 200, 255]
+        );
 
         // Invert + positive brightness
-        let inv = apply_page_filter(sample(), ReaderFilter { inverted: true, ..Default::default() }).to_rgba8();
+        let inv = apply_page_filter(
+            sample(),
+            ReaderFilter {
+                inverted: true,
+                ..Default::default()
+            },
+        )
+        .to_rgba8();
         assert_eq!(inv.get_pixel(0, 0).0, [155, 105, 55, 255]);
-        let bright = apply_page_filter(sample(), ReaderFilter { custom_brightness: true, brightness: 50, ..Default::default() }).to_rgba8();
+        let bright = apply_page_filter(
+            sample(),
+            ReaderFilter {
+                custom_brightness: true,
+                brightness: 50,
+                ..Default::default()
+            },
+        )
+        .to_rgba8();
         assert_eq!(bright.get_pixel(0, 0).0, [150, 225, 255, 255]);
 
         // All 5 non-default pixel blend modes mix by alpha
@@ -702,21 +906,51 @@ mod tests {
             ColorBlendMode::Lighten,
             ColorBlendMode::Darken,
         ] {
-            let f = ReaderFilter { enabled: true, r: 255, g: 128, b: 0, a: 255, blend_mode: mode, ..Default::default() };
+            let f = ReaderFilter {
+                enabled: true,
+                r: 255,
+                g: 128,
+                b: 0,
+                a: 255,
+                blend_mode: mode,
+                ..Default::default()
+            };
             let px = apply_page_filter(sample(), f).to_rgba8().get_pixel(0, 0).0;
-            assert_ne!(px, [100, 150, 200, 255], "expected blend mode {mode:?} to modify pixels");
+            assert_ne!(
+                px,
+                [100, 150, 200, 255],
+                "expected blend mode {mode:?} to modify pixels"
+            );
         }
     }
 
     #[test]
     fn choose_background_color_handles_white_dark_and_colored_edges() {
-        let solid = |r, g, b, w, h| DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(w, h, image::Rgba([r, g, b, 255])));
+        let solid = |r, g, b, w, h| {
+            DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+                w,
+                h,
+                image::Rgba([r, g, b, 255]),
+            ))
+        };
 
-        assert_eq!(choose_background_color(&solid(255, 255, 255, 200, 300)), 0xFFFFFF);
-        assert_eq!(choose_background_color(&solid(16, 18, 20, 200, 300)), 0x101214);
-        assert_eq!(choose_background_color(&solid(210, 196, 168, 200, 300)), 0xD2C4A8);
+        assert_eq!(
+            choose_background_color(&solid(255, 255, 255, 200, 300)),
+            0xFFFFFF
+        );
+        assert_eq!(
+            choose_background_color(&solid(16, 18, 20, 200, 300)),
+            0x101214
+        );
+        assert_eq!(
+            choose_background_color(&solid(210, 196, 168, 200, 300)),
+            0xD2C4A8
+        );
         // Tiny images return white
-        assert_eq!(choose_background_color(&solid(10, 10, 10, 32, 32)), 0xFFFFFF);
+        assert_eq!(
+            choose_background_color(&solid(10, 10, 10, 32, 32)),
+            0xFFFFFF
+        );
 
         assert!(is_light_rgb(0xFFFFFF));
         assert!(is_light_rgb(0xD2C4A8));

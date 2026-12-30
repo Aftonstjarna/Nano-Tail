@@ -4,8 +4,10 @@ use crate::input::{TextInput, ime_hook};
 use crate::u;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Animation, AnimationExt, AppContext, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, ScrollDelta,
-    ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, deferred, div, ease_out_quint, rgb,
+    Animation, AnimationExt, AppContext, Context, Entity, EventEmitter, FocusHandle,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, ScrollDelta, ScrollEvent,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, deferred, div,
+    ease_out_quint, rgb,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -55,7 +57,11 @@ fn first_row(at: f32, n: usize) -> f32 {
 }
 fn place(r: f32, at: f32, n: usize) -> (f32, f32, f32) {
     let d = (r - at).abs().min(3.5);
-    ((r - first_row(at, n)) * ROW, 15. - d * 1.2, (1. - d * 0.22).max(0.12))
+    (
+        (r - first_row(at, n)) * ROW,
+        15. - d * 1.2,
+        (1. - d * 0.22).max(0.12),
+    )
 }
 const ROW_INSET: f32 = 6.;
 const LABEL_X: f32 = 16.;
@@ -75,12 +81,32 @@ impl Dial {
             }
             cx.notify();
         });
-        Dial { labels: vec![], selected: 0, phase: Phase::Closed, at: 0, from: 0., moves: 0, opens: 0, spun: 0., query: String::new(), typed, _typed, focus, closed_at: None, pill_w: Rc::default(), label_w: Rc::default(), drawer_x: 0., drawer_w: 0., _leave: None }
+        Dial {
+            labels: vec![],
+            selected: 0,
+            phase: Phase::Closed,
+            at: 0,
+            from: 0.,
+            moves: 0,
+            opens: 0,
+            spun: 0.,
+            query: String::new(),
+            typed,
+            _typed,
+            focus,
+            closed_at: None,
+            pill_w: Rc::default(),
+            label_w: Rc::default(),
+            drawer_x: 0.,
+            drawer_w: 0.,
+            _leave: None,
+        }
     }
 
     /// Only takes `at` when the options changed, so a pick still flying isn't undone.
     pub fn set(&mut self, labels: Vec<String>, at: usize) {
-        if self.labels.len() != labels.len() || self.labels.iter().zip(&labels).any(|(a, b)| a != b) {
+        if self.labels.len() != labels.len() || self.labels.iter().zip(&labels).any(|(a, b)| a != b)
+        {
             self.labels = labels.into_iter().map(SharedString::from).collect();
             self.selected = at.min(self.labels.len().saturating_sub(1));
         }
@@ -88,7 +114,9 @@ impl Dial {
 
     fn shown(&self) -> Vec<usize> {
         let q = self.query.trim().to_lowercase();
-        (0..self.labels.len()).filter(|&i| q.is_empty() || self.labels[i].to_lowercase().contains(&q)).collect()
+        (0..self.labels.len())
+            .filter(|&i| q.is_empty() || self.labels[i].to_lowercase().contains(&q))
+            .collect()
     }
 
     fn turn(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -112,10 +140,23 @@ impl Dial {
         self.drawer_x = self.pill_w.get() + 10.;
         let style = window.text_style();
         let widest = self.labels.iter().map(|l| {
-            let run = gpui::TextRun { len: l.len(), font: style.font(), color: style.color, background_color: None, underline: None, strikethrough: None };
-            f32::from(window.text_system().shape_line(l.clone(), u(15.), &[run], None).width) / crate::zoom()
+            let run = gpui::TextRun {
+                len: l.len(),
+                font: style.font(),
+                color: style.color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            f32::from(
+                window
+                    .text_system()
+                    .shape_line(l.clone(), u(15.), &[run], None)
+                    .width,
+            ) / crate::zoom()
         });
-        self.drawer_w = (widest.fold(0., f32::max) + 2. * (crate::dial_pad() + ROW_INSET + 13.)).clamp(150., 340.);
+        self.drawer_w = (widest.fold(0., f32::max) + 2. * (crate::dial_pad() + ROW_INSET + 13.))
+            .clamp(150., 340.);
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -125,7 +166,11 @@ impl Dial {
         let pick = row.and_then(|r| shown.get(r).map(|&i| (r, i)));
         let fly = pick.map(|(r, i)| {
             let (top, _, _) = place(r as f32, self.at as f32, shown.len());
-            (self.labels[i].clone(), self.drawer_x + crate::dial_pad() + ROW_INSET, crate::dial_pad() + SEARCH_H + ARROW_H + top)
+            (
+                self.labels[i].clone(),
+                self.drawer_x + crate::dial_pad() + ROW_INSET,
+                crate::dial_pad() + SEARCH_H + ARROW_H + top,
+            )
         });
         if let Some((_, i)) = pick {
             self.selected = i;
@@ -167,14 +212,32 @@ impl Dial {
         let shown = self.shown();
         let last = shown.len().saturating_sub(1);
         let (from, to) = (self.from, self.at as f32);
-        let rows: Vec<(usize, SharedString)> = shown.iter().map(|&i| (i, self.labels[i].clone())).collect();
+        let rows: Vec<(usize, SharedString)> =
+            shown.iter().map(|&i| (i, self.labels[i].clone())).collect();
         let selected = self.selected;
         let listener = cx.listener(|this, row: &usize, _, cx| this.leave(Some(*row), cx));
         let pick = std::rc::Rc::new(listener);
         let n = rows.len();
-        let wheel = div().id("dial-wheel").relative().h(u(rows_shown(n) as f32 * ROW)).overflow_hidden()
+        let wheel = div()
+            .id("dial-wheel")
+            .relative()
+            .h(u(rows_shown(n) as f32 * ROW))
+            .overflow_hidden()
             .when(rows.is_empty(), |d| {
-                d.child(div().absolute().left_0().right_0().top_0().h(u(ROW)).flex().items_center().justify_center().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_faint)).child("Nothing matches"))
+                d.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top_0()
+                        .h(u(ROW))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(u(13.))
+                        .text_color(rgb(crate::theme().on_surface_faint))
+                        .child("Nothing matches"),
+                )
             })
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
                 this.spun += match ev.delta {
@@ -188,42 +251,79 @@ impl Dial {
                 }
                 cx.stop_propagation();
             }))
-            .with_animation(("dial-turn", self.moves), Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()), move |d, t| {
-                let at = from + (to - from) * t;
-                let start = first_row(at, n);
-                let band = div().absolute().left(u(6.)).right(u(6.)).top(u((at - start) * ROW)).h(u(ROW)).rounded(u(8.)).bg(rgb(crate::theme().surface_container_highest));
-                d.when(n > 0, |d| d.child(band)).children(rows.iter().enumerate().filter(|(r, _)| *r as f32 > start - 1. && (*r as f32) < start + rows_shown(n) as f32).map(|(r, (i, label))| {
-                    let (top, size, alpha) = place(r as f32, at, n);
-                    let pick = pick.clone();
-                    let middle = (r as f32 - at).abs() < 0.5;
-                    div()
-                        .id(("dial-row", r))
+            .with_animation(
+                ("dial-turn", self.moves),
+                Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
+                move |d, t| {
+                    let at = from + (to - from) * t;
+                    let start = first_row(at, n);
+                    let band = div()
                         .absolute()
-                        .left(u(ROW_INSET))
-                        .right(u(ROW_INSET))
-                        .top(u(top))
+                        .left(u(6.))
+                        .right(u(6.))
+                        .top(u((at - start) * ROW))
                         .h(u(ROW))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap(u(8.))
-                        .opacity(alpha)
-                        .text_size(u(size))
-                        .text_color(rgb(if middle { crate::theme().on_surface } else { crate::theme().body }))
-                        .cursor_pointer()
-                        .hover(|d| d.text_color(rgb(crate::theme().on_surface)))
-                        .child(
-                            div()
-                                .relative()
-                                .min_w_0()
-                                .child(div().truncate().child(label.clone()))
-                                .when(*i == selected, |d| {
-                                    d.child(div().absolute().left_full().top_0().bottom_0().pl(u(8.)).flex().items_center().child(div().size(u(5.)).rounded_full().bg(rgb(crate::theme().primary))))
-                                }),
-                        )
-                        .on_click(move |_, window, cx| pick(&r, window, cx))
-                }))
-            });
+                        .rounded(u(8.))
+                        .bg(rgb(crate::theme().surface_container_highest));
+                    d.when(n > 0, |d| d.child(band)).children(
+                        rows.iter()
+                            .enumerate()
+                            .filter(|(r, _)| {
+                                *r as f32 > start - 1. && (*r as f32) < start + rows_shown(n) as f32
+                            })
+                            .map(|(r, (i, label))| {
+                                let (top, size, alpha) = place(r as f32, at, n);
+                                let pick = pick.clone();
+                                let middle = (r as f32 - at).abs() < 0.5;
+                                div()
+                                    .id(("dial-row", r))
+                                    .absolute()
+                                    .left(u(ROW_INSET))
+                                    .right(u(ROW_INSET))
+                                    .top(u(top))
+                                    .h(u(ROW))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(u(8.))
+                                    .opacity(alpha)
+                                    .text_size(u(size))
+                                    .text_color(rgb(if middle {
+                                        crate::theme().on_surface
+                                    } else {
+                                        crate::theme().body
+                                    }))
+                                    .cursor_pointer()
+                                    .hover(|d| d.text_color(rgb(crate::theme().on_surface)))
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .min_w_0()
+                                            .child(div().truncate().child(label.clone()))
+                                            .when(*i == selected, |d| {
+                                                d.child(
+                                                    div()
+                                                        .absolute()
+                                                        .left_full()
+                                                        .top_0()
+                                                        .bottom_0()
+                                                        .pl(u(8.))
+                                                        .flex()
+                                                        .items_center()
+                                                        .child(
+                                                            div()
+                                                                .size(u(5.))
+                                                                .rounded_full()
+                                                                .bg(rgb(crate::theme().primary)),
+                                                        ),
+                                                )
+                                            }),
+                                    )
+                                    .on_click(move |_, window, cx| pick(&r, window, cx))
+                            }),
+                    )
+                },
+            );
         let arrow = |id: &'static str, up: bool, enabled: bool| {
             div()
                 .id(id)
@@ -232,13 +332,24 @@ impl Dial {
                 .items_center()
                 .justify_center()
                 .rounded(u(6.))
-                .when(enabled, |d| d.cursor_pointer().hover(|d| d.bg(rgb(crate::theme().surface_container_highest))))
+                .when(enabled, |d| {
+                    d.cursor_pointer()
+                        .hover(|d| d.bg(rgb(crate::theme().surface_container_highest)))
+                })
                 .child(
                     gpui::svg()
                         .path("icons/chevron.svg")
                         .size(u(12.))
-                        .text_color(rgb(if enabled { crate::theme().on_surface_variant } else { crate::theme().outline }))
-                        .when(up, |d| d.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI)))),
+                        .text_color(rgb(if enabled {
+                            crate::theme().on_surface_variant
+                        } else {
+                            crate::theme().outline
+                        }))
+                        .when(up, |d| {
+                            d.with_transformation(gpui::Transformation::rotate(gpui::radians(
+                                std::f32::consts::PI,
+                            )))
+                        }),
                 )
         };
         let typed = self.typed.read(cx).composed();
@@ -251,12 +362,35 @@ impl Dial {
             .gap(u(8.))
             .border_b_1()
             .border_color(rgb(crate::theme().outline_variant))
-            .child(gpui::svg().path("icons/search.svg").flex_none().size(u(13.)).text_color(rgb(crate::theme().on_surface_faint)))
-            .child(div().relative().flex_1().min_w_0().children(hook).child(if self.query.is_empty() {
-                div().text_size(u(12.5)).text_color(rgb(crate::theme().on_surface_faint)).child("Type to search")
-            } else {
-                div().flex().items_center().text_size(u(13.)).text_color(rgb(crate::theme().on_surface)).child(typed).child(div().ml(u(1.)).w(u(1.5)).h(u(15.)).bg(rgb(crate::theme().primary)))
-            }));
+            .child(
+                gpui::svg()
+                    .path("icons/search.svg")
+                    .flex_none()
+                    .size(u(13.))
+                    .text_color(rgb(crate::theme().on_surface_faint)),
+            )
+            .child(div().relative().flex_1().min_w_0().children(hook).child(
+                if self.query.is_empty() {
+                    div()
+                        .text_size(u(12.5))
+                        .text_color(rgb(crate::theme().on_surface_faint))
+                        .child("Type to search")
+                } else {
+                    div()
+                        .flex()
+                        .items_center()
+                        .text_size(u(13.))
+                        .text_color(rgb(crate::theme().on_surface))
+                        .child(typed)
+                        .child(
+                            div()
+                                .ml(u(1.))
+                                .w(u(1.5))
+                                .h(u(15.))
+                                .bg(rgb(crate::theme().primary)),
+                        )
+                },
+            ));
         div()
             .id("dial-drawer")
             .track_focus(&self.focus)
@@ -271,9 +405,15 @@ impl Dial {
             .occlude()
             .overflow_hidden()
             .child(search)
-            .child(arrow("dial-up", true, self.at > 0).on_click(cx.listener(|this, _, _, cx| this.turn(-1, cx))))
+            .child(
+                arrow("dial-up", true, self.at > 0)
+                    .on_click(cx.listener(|this, _, _, cx| this.turn(-1, cx))),
+            )
             .child(wheel)
-            .child(arrow("dial-down", false, self.at < last).on_click(cx.listener(|this, _, _, cx| this.turn(1, cx))))
+            .child(
+                arrow("dial-down", false, self.at < last)
+                    .on_click(cx.listener(|this, _, _, cx| this.turn(1, cx))),
+            )
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 if matches!(this.phase, Phase::Open) {
                     this.leave(None, cx);
@@ -283,7 +423,12 @@ impl Dial {
 }
 
 fn measure(into: Rc<Cell<f32>>) -> impl IntoElement {
-    gpui::canvas(move |bounds, _, _| into.set(f32::from(bounds.size.width) / crate::zoom()), |_, _, _, _| {}).absolute().size_full()
+    gpui::canvas(
+        move |bounds, _, _| into.set(f32::from(bounds.size.width) / crate::zoom()),
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
 }
 
 impl Render for Dial {
@@ -305,13 +450,36 @@ impl Render for Dial {
             .gap(u(8.))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(crate::theme().surface_container_high)))
-            .when(matches!(self.phase, Phase::Open), |d| d.bg(rgb(crate::theme().surface_container_high)))
-            .child(div().relative().min_w_0().truncate().text_size(u(13.)).text_color(rgb(crate::theme().body)).when(flying, |d| d.opacity(0.)).child(label).child(measure(self.label_w.clone())))
-            .child(gpui::svg().path("icons/chevron.svg").flex_none().size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2))))
+            .when(matches!(self.phase, Phase::Open), |d| {
+                d.bg(rgb(crate::theme().surface_container_high))
+            })
+            .child(
+                div()
+                    .relative()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(u(13.))
+                    .text_color(rgb(crate::theme().body))
+                    .when(flying, |d| d.opacity(0.))
+                    .child(label)
+                    .child(measure(self.label_w.clone())),
+            )
+            .child(
+                gpui::svg()
+                    .path("icons/chevron.svg")
+                    .flex_none()
+                    .size(u(13.))
+                    .text_color(rgb(crate::theme().on_surface_variant))
+                    .with_transformation(gpui::Transformation::rotate(gpui::radians(
+                        -std::f32::consts::FRAC_PI_2,
+                    ))),
+            )
             .child(measure(self.pill_w.clone()))
             .on_click(cx.listener(|this, _, window, cx| {
                 // The click that closes the drawer also lands here, so don't reopen it.
-                let just_closed = this.closed_at.is_some_and(|t| t.elapsed() < Duration::from_millis(300));
+                let just_closed = this
+                    .closed_at
+                    .is_some_and(|t| t.elapsed() < Duration::from_millis(300));
                 match this.phase {
                     Phase::Open => this.leave(None, cx),
                     Phase::Closed if !just_closed => this.open(window, cx),
@@ -327,26 +495,62 @@ impl Render for Dial {
                     .absolute()
                     .top_0()
                     .left(u(dx))
-                    .with_animation(("dial-open", moves), Animation::new(Duration::from_millis(260)).with_easing(ease_out_quint()), move |d, t| {
-                        d.opacity(t).left(u(dx - 24. * (1. - t)))
-                    })
+                    .with_animation(
+                        ("dial-open", moves),
+                        Animation::new(Duration::from_millis(260)).with_easing(ease_out_quint()),
+                        move |d, t| d.opacity(t).left(u(dx - 24. * (1. - t))),
+                    )
                     .into_any_element(),
             ),
             Phase::Leaving(fly) => {
-                let drawer = self.drawer(cx).absolute().top_0().left(u(dx)).with_animation(("dial-close", moves), Animation::new(LEAVE).with_easing(ease_out_quint()), move |d, t| {
-                    d.opacity(1. - t).left(u(dx - 24. * t))
-                });
+                let drawer = self
+                    .drawer(cx)
+                    .absolute()
+                    .top_0()
+                    .left(u(dx))
+                    .with_animation(
+                        ("dial-close", moves),
+                        Animation::new(LEAVE).with_easing(ease_out_quint()),
+                        move |d, t| d.opacity(1. - t).left(u(dx - 24. * t)),
+                    );
                 let flier = fly.clone().map(|(label, x, y)| {
                     let w = self.drawer_w - 2. * crate::dial_pad() - 2. * ROW_INSET;
-                    div().absolute().h(u(ROW)).flex().items_center().justify_center().overflow_hidden().text_color(rgb(crate::theme().on_surface)).whitespace_nowrap().child(label).with_animation(
-                        ("dial-fly", moves),
-                        Animation::new(LEAVE).with_easing(ease_out_quint()),
-                        move |d, t| d.left(u(x + (LABEL_X - x) * t)).w(u(w + (label_w - w) * t)).top(u(y + (3. - y) * t)).text_size(u(15. + (13. - 15.) * t)),
-                    )
+                    div()
+                        .absolute()
+                        .h(u(ROW))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .overflow_hidden()
+                        .text_color(rgb(crate::theme().on_surface))
+                        .whitespace_nowrap()
+                        .child(label)
+                        .with_animation(
+                            ("dial-fly", moves),
+                            Animation::new(LEAVE).with_easing(ease_out_quint()),
+                            move |d, t| {
+                                d.left(u(x + (LABEL_X - x) * t))
+                                    .w(u(w + (label_w - w) * t))
+                                    .top(u(y + (3. - y) * t))
+                                    .text_size(u(15. + (13. - 15.) * t))
+                            },
+                        )
                 });
-                Some(div().absolute().top_0().left_0().child(drawer).children(flier).into_any_element())
+                Some(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .child(drawer)
+                        .children(flier)
+                        .into_any_element(),
+                )
             }
         };
-        div().flex_none().relative().child(pill).children(layer.map(|l| deferred(l).with_priority(1)))
+        div()
+            .flex_none()
+            .relative()
+            .child(pill)
+            .children(layer.map(|l| deferred(l).with_priority(1)))
     }
 }

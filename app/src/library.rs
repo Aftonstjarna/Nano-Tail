@@ -1,6 +1,5 @@
 //! The library screen: what you're reading, your saved series, and their new chapters.
 
-use crate::u;
 use crate::browse::OpenManga;
 use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover, grid};
 use crate::images::ImageCache;
@@ -9,18 +8,21 @@ use crate::store::{
     LibraryBadges, LibraryDisplayMode, LibraryFilters, LibraryGroup, LibrarySort, Prefs, Series,
     Store, TriState, ago, now_ms,
 };
-use gpui::{AnimationExt, App, ClickEvent, Div, MouseButton, MouseDownEvent, Pixels, Point, Task, px};
+use crate::u;
 use crate::{Source, heading, pill};
 use gpui::{
-    AnyElement, AppContext, Context, Entity, EventEmitter, SharedString, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState,
-    ParentElement, Render, StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, div, list,
+    AnimationExt, App, ClickEvent, Div, MouseButton, MouseDownEvent, Pixels, Point, Task, px,
+};
+use gpui::{
+    AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement,
+    IntoElement, ListAlignment, ListState, ParentElement, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, div, list, point,
     prelude::FluentBuilder, relative, rgb,
-    ScrollHandle, point
 };
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use std::time::{Duration, Instant};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 static BAR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
@@ -49,14 +51,22 @@ struct Failing {
 impl Failing {
     /// Whether to skip this series, noting it if so
     fn skips(all: &mut [Failing], source: &str, url: &str) -> bool {
-        let Some(f) = all.iter_mut().find(|f| f.id == source && f.run >= TRIES) else { return false };
+        let Some(f) = all.iter_mut().find(|f| f.id == source && f.run >= TRIES) else {
+            return false;
+        };
         f.left.push(url.into());
         true
     }
 
     fn note(all: &mut Vec<Failing>, id: &str, name: &str, url: &str, error: Option<&str>) {
         let i = all.iter().position(|f| f.id == id).unwrap_or_else(|| {
-            all.push(Failing { id: id.into(), name: name.into(), run: 0, error: String::new(), left: vec![] });
+            all.push(Failing {
+                id: id.into(),
+                name: name.into(),
+                run: 0,
+                error: String::new(),
+                left: vec![],
+            });
             all.len() - 1
         });
         match error {
@@ -292,10 +302,17 @@ pub(crate) fn new_chapters_for_download(
     include: &[i64],
     exclude: &[i64],
 ) -> Vec<Value> {
-    let known: std::collections::HashSet<String> =
-        s.chapters.iter().filter_map(|c| c["url"].as_str().map(str::to_string)).collect();
+    let known: std::collections::HashSet<String> = s
+        .chapters
+        .iter()
+        .filter_map(|c| c["url"].as_str().map(str::to_string))
+        .collect();
     // Only when the list was known before, or a first check would download everything.
-    if !auto || !s.in_library || known.is_empty() || !crate::store::matches_category_scope(&s.categories, include, exclude) {
+    if !auto
+        || !s.in_library
+        || known.is_empty()
+        || !crate::store::matches_category_scope(&s.categories, include, exclude)
+    {
         return vec![];
     }
     let fresh: Vec<Value> = chapters
@@ -312,7 +329,11 @@ pub(crate) fn new_chapters_for_download(
     let mut updated = s.clone();
     updated.chapters = Arc::new(chapters.to_vec());
     let visible = updated.visible();
-    fresh.into_iter().filter(|c| visible.iter().any(|v| v["url"] == c["url"])).rev().collect()
+    fresh
+        .into_iter()
+        .filter(|c| visible.iter().any(|v| v["url"] == c["url"]))
+        .rev()
+        .collect()
 }
 
 fn unread_updates_in<'a>(series: impl Iterator<Item = &'a Series>) -> usize {
@@ -329,7 +350,11 @@ fn unread_updates_in<'a>(series: impl Iterator<Item = &'a Series>) -> usize {
         })
         .collect();
     updates.sort_by_key(|u| -u.0);
-    updates.into_iter().take(UPDATES).filter(|(_, unread)| *unread).count()
+    updates
+        .into_iter()
+        .take(UPDATES)
+        .filter(|(_, unread)| *unread)
+        .count()
 }
 
 /// How many recent library chapters on the Updates feed are still unread.
@@ -418,16 +443,28 @@ fn compare_latest_chapter(a: i64, b: i64, asc: bool) -> std::cmp::Ordering {
         (true, true) => std::cmp::Ordering::Equal,
         (true, false) => std::cmp::Ordering::Greater,
         (false, true) => std::cmp::Ordering::Less,
-        (false, false) => if asc { a.cmp(&b) } else { b.cmp(&a) },
+        (false, false) => {
+            if asc {
+                a.cmp(&b)
+            } else {
+                b.cmp(&a)
+            }
+        }
     }
 }
 
-fn category_header_counts(series: &[Series], stats: &[crate::store::Stats], category: Option<i64>) -> (usize, usize) {
+fn category_header_counts(
+    series: &[Series],
+    stats: &[crate::store::Stats],
+    category: Option<i64>,
+) -> (usize, usize) {
     series
         .iter()
         .zip(stats.iter())
         .filter(|(s, _)| category.is_none_or(|c| crate::store::in_category(&s.categories, c)))
-        .fold((0, 0), |(count, unread), (_, st)| (count + 1, unread + st.unread))
+        .fold((0, 0), |(count, unread), (_, st)| {
+            (count + 1, unread + st.unread)
+        })
 }
 
 /// The sort in force for the selected category. With categorized display on, a category's own
@@ -495,11 +532,48 @@ fn status_order(status: i64) -> i64 {
 /// repeating, and so on), so the raw number alone means the wrong thing.
 fn track_status(tracker: i64, status: i64) -> Option<(i64, &'static str)> {
     let (order, label) = match tracker {
-        1 => match status { 1 => (0, "Reading"), 7 => (1, "Repeating"), 6 => (2, "Plan to read"), 3 => (3, "On hold"), 2 => (4, "Completed"), 4 => (5, "Dropped"), _ => return None },
-        2 => match status { 1 => (0, "Reading"), 6 => (1, "Repeating"), 5 => (2, "Plan to read"), 3 => (3, "On hold"), 2 => (4, "Completed"), 4 => (5, "Dropped"), _ => return None },
-        3 => match status { 1 => (0, "Reading"), 5 => (2, "Plan to read"), 3 => (3, "On hold"), 2 => (4, "Completed"), 4 => (5, "Dropped"), _ => return None },
-        7 => match status { 0 => (0, "Reading"), 1 => (2, "Plan to read"), 4 => (3, "On hold"), 2 => (4, "Completed"), 3 => (5, "Dropped"), _ => return None },
-        11 => match status { 1 => (0, "Reading"), 6 => (1, "Repeating"), 5 => (2, "Plan to read"), 2 => (4, "Completed"), 4 => (5, "Dropped"), _ => return None },
+        1 => match status {
+            1 => (0, "Reading"),
+            7 => (1, "Repeating"),
+            6 => (2, "Plan to read"),
+            3 => (3, "On hold"),
+            2 => (4, "Completed"),
+            4 => (5, "Dropped"),
+            _ => return None,
+        },
+        2 => match status {
+            1 => (0, "Reading"),
+            6 => (1, "Repeating"),
+            5 => (2, "Plan to read"),
+            3 => (3, "On hold"),
+            2 => (4, "Completed"),
+            4 => (5, "Dropped"),
+            _ => return None,
+        },
+        3 => match status {
+            1 => (0, "Reading"),
+            5 => (2, "Plan to read"),
+            3 => (3, "On hold"),
+            2 => (4, "Completed"),
+            4 => (5, "Dropped"),
+            _ => return None,
+        },
+        7 => match status {
+            0 => (0, "Reading"),
+            1 => (2, "Plan to read"),
+            4 => (3, "On hold"),
+            2 => (4, "Completed"),
+            3 => (5, "Dropped"),
+            _ => return None,
+        },
+        11 => match status {
+            1 => (0, "Reading"),
+            6 => (1, "Repeating"),
+            5 => (2, "Plan to read"),
+            2 => (4, "Completed"),
+            4 => (5, "Dropped"),
+            _ => return None,
+        },
         _ => return None,
     };
     Some((order, label))
@@ -540,18 +614,25 @@ fn toggle_group_members(selected: &mut BTreeSet<usize>, members: &[usize]) -> bo
 
 /// A group's header: its name in bold with the member count beside it.
 fn group_header(name: &str, count: usize) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(u(10.))
-        .child(
-            div()
-                .flex()
-                .items_baseline()
-                .gap_2()
-                .child(div().font_weight(FontWeight::SEMIBOLD).text_size(u(17.)).child(name.to_string()))
-                .child(div().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).child(format!("· {count}"))),
-        )
+    div().flex().items_center().gap(u(10.)).child(
+        div()
+            .flex()
+            .items_baseline()
+            .gap_2()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(u(17.))
+                    .child(name.to_string()),
+            )
+            .child(
+                div()
+                    .font_family(crate::fonts::mono())
+                    .text_size(u(12.))
+                    .text_color(rgb(crate::theme().on_surface_faint))
+                    .child(format!("· {count}")),
+            ),
+    )
 }
 
 /// A splitmix64 step, for a deterministic Random shuffle.
@@ -568,7 +649,15 @@ fn random_key(seed: i64, index: usize) -> u64 {
 }
 
 /// The filter rows' labels, in panel order.
-const FILTER_LABELS: [&str; 7] = ["Downloaded", "Unread", "Started", "Bookmarked", "Completed", "Tracked", "Suggestive / Ecchi / NSFW"];
+const FILTER_LABELS: [&str; 7] = [
+    "Downloaded",
+    "Unread",
+    "Started",
+    "Bookmarked",
+    "Completed",
+    "Tracked",
+    "Suggestive / Ecchi / NSFW",
+];
 
 fn filter_state(filters: LibraryFilters, i: usize) -> TriState {
     match i {
@@ -596,7 +685,10 @@ fn filter_set(filters: &mut LibraryFilters, i: usize, state: TriState) {
 
 fn is_suggestive_or_nsfw(series: &Series, prefs: &crate::store::Prefs) -> bool {
     if prefs.effective_source_rating(&series.source) == crate::store::SourceRating::Nsfw
-        || prefs.nsfw_categories.iter().any(|&c| crate::store::in_category(&series.categories, c))
+        || prefs
+            .nsfw_categories
+            .iter()
+            .any(|&c| crate::store::in_category(&series.categories, c))
     {
         return true;
     }
@@ -616,7 +708,12 @@ fn is_suggestive_or_nsfw(series: &Series, prefs: &crate::store::Prefs) -> bool {
         "r-18",
     ];
     let matches_tag = |raw: &str| {
-        let trimmed = raw.split(':').next_back().unwrap_or(raw).trim().to_lowercase();
+        let trimmed = raw
+            .split(':')
+            .next_back()
+            .unwrap_or(raw)
+            .trim()
+            .to_lowercase();
         TAGS.contains(&trimmed.as_str())
     };
     match &series.manga["genre"] {
@@ -626,7 +723,11 @@ fn is_suggestive_or_nsfw(series: &Series, prefs: &crate::store::Prefs) -> bool {
     }
 }
 
-fn count_tab_entries(series: &[Series], matching: &[bool], shelves: &[crate::store::Category]) -> (usize, usize, Vec<usize>) {
+fn count_tab_entries(
+    series: &[Series],
+    matching: &[bool],
+    shelves: &[crate::store::Category],
+) -> (usize, usize, Vec<usize>) {
     let mut all = 0;
     let mut default = 0;
     let mut counts = vec![0; shelves.len()];
@@ -738,7 +839,16 @@ pub struct Library {
     /// Uppercase source language tag for each series (`""` for local or multi/unknown), indexed like `series`.
     source_langs: Vec<String>,
     built_data: Option<(u64, bool)>,
-    built_view: Option<(Option<i64>, LibrarySort, bool, i64, LibraryFilters, LibraryGroup, String, bool)>,
+    built_view: Option<(
+        Option<i64>,
+        LibrarySort,
+        bool,
+        i64,
+        LibraryFilters,
+        LibraryGroup,
+        String,
+        bool,
+    )>,
     disk_seen: u64,
     fresh_total: usize,
     random_picks: usize,
@@ -785,7 +895,14 @@ impl ToolbarMetrics {
         let display_w = 122. + menu_chrome;
         let random_w = 48. + 2. * button_pad_x;
         let select_w = 40. + 2. * button_pad_x;
-        self.search_min_w + filters_w + sort_w + group_w + display_w + random_w + select_w + 6. * self.bar_gap
+        self.search_min_w
+            + filters_w
+            + sort_w
+            + group_w
+            + display_w
+            + random_w
+            + select_w
+            + 6. * self.bar_gap
     }
 }
 
@@ -821,7 +938,11 @@ fn toolbar_metrics(density: crate::store::Density) -> ToolbarMetrics {
 }
 
 /// Slides a sideways row of cards by one card. Dropping the task stops the slide.
-pub(crate) fn page_shelf<V: 'static>(handle: ScrollHandle, dir: i32, cx: &mut Context<V>) -> Option<Task<()>> {
+pub(crate) fn page_shelf<V: 'static>(
+    handle: ScrollHandle,
+    dir: i32,
+    cx: &mut Context<V>,
+) -> Option<Task<()>> {
     const EPS: f32 = 1.0;
     const ANIMATION_DURATION: u64 = 16;
 
@@ -902,7 +1023,11 @@ pub(crate) fn shelf_arrow(
         .child(
             div()
                 .id(id)
-                .size(u(if crate::density().is_touch() { 38. } else { 28. }))
+                .size(u(if crate::density().is_touch() {
+                    38.
+                } else {
+                    28.
+                }))
                 .rounded_full()
                 .flex()
                 .items_center()
@@ -911,13 +1036,23 @@ pub(crate) fn shelf_arrow(
                 .invisible()
                 .group_hover(group, |s| s.visible())
                 .hover(|s| s.bg(rgb(crate::theme().surface_container_high)))
-                .child(div().text_size(u(22.)).text_color(rgb(crate::theme().on_surface)).child(glyph))
+                .child(
+                    div()
+                        .text_size(u(22.))
+                        .text_color(rgb(crate::theme().on_surface))
+                        .child(glyph),
+                )
                 .on_click(on_click),
         )
 }
 
 impl Library {
-    pub fn new(store: Entity<Store>, registry: Entity<Registry>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        store: Entity<Store>,
+        registry: Entity<Registry>,
+        cache: Entity<ImageCache>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let dial = gpui::AppContext::new(cx, crate::dial::Dial::new);
         let search = cx.new(|cx| crate::input::TextInput::new("Search library…", cx));
         let downloads = crate::downloads::get(cx);
@@ -963,7 +1098,11 @@ impl Library {
         ];
         // NANO_LIBRARY=list starts in the list view (for testing).
         let list_override = std::env::var("NANO_LIBRARY").as_deref() == Ok("list");
-        let display_mode_seen = if list_override { LibraryDisplayMode::List } else { store.read(cx).prefs().library_display_mode };
+        let display_mode_seen = if list_override {
+            LibraryDisplayMode::List
+        } else {
+            store.read(cx).prefs().library_display_mode
+        };
         let initial_category = store
             .read(cx)
             .prefs()
@@ -1046,7 +1185,11 @@ impl Library {
     }
 
     pub fn pick_first(&mut self, key: (String, String), cx: &mut Context<Self>) {
-        if let Some(i) = self.series.iter().position(|s| s.source == key.0 && s.url() == key.1) {
+        if let Some(i) = self
+            .series
+            .iter()
+            .position(|s| s.source == key.0 && s.url() == key.1)
+        {
             self.selecting = true;
             self.selected.clear();
             self.selected.insert(i);
@@ -1075,7 +1218,13 @@ impl Library {
     }
 
     pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.display_open || self.sort_open || self.group_open || self.filters_open || self.cat_menu.is_some() || self.move_menu.is_some() {
+        if self.display_open
+            || self.sort_open
+            || self.group_open
+            || self.filters_open
+            || self.cat_menu.is_some()
+            || self.move_menu.is_some()
+        {
             self.close_menu(window, cx);
             return true;
         }
@@ -1120,7 +1269,9 @@ impl Library {
         if !force && hours > 0 && now - checked < hours * 3_600_000 {
             return;
         }
-        self.store.update(cx, |s, cx| s.save_prefs(cx, |p| p.library_update_check = now));
+        self.store.update(cx, |s, cx| {
+            s.save_prefs(cx, |p| p.library_update_check = now)
+        });
         let targets: Vec<(Source, Value, Arc<Vec<Value>>)> = {
             let registry = self.registry.read(cx);
             let store = self.store.read(cx);
@@ -1129,8 +1280,23 @@ impl Library {
                 .library()
                 .iter()
                 .filter(|s| !prefs.pauses(s))
-                .filter(|s| should_update_series(s, &include, &exclude, skip_unread, skip_unstarted, skip_completed))
-                .filter_map(|s| Some((registry.source(&s.source)?, s.manga.clone(), s.chapters.clone())))
+                .filter(|s| {
+                    should_update_series(
+                        s,
+                        &include,
+                        &exclude,
+                        skip_unread,
+                        skip_unstarted,
+                        skip_completed,
+                    )
+                })
+                .filter_map(|s| {
+                    Some((
+                        registry.source(&s.source)?,
+                        s.manga.clone(),
+                        s.chapters.clone(),
+                    ))
+                })
                 .collect()
         };
         if targets.is_empty() {
@@ -1192,28 +1358,54 @@ impl Library {
 
     fn resume(&mut self, ix: usize, chapter: Option<usize>, cx: &mut Context<Self>) {
         let s = &self.series[ix];
-        let source = self.registry.read(cx).source_or_saved(&s.source, &s.source_name);
+        let source = self
+            .registry
+            .read(cx)
+            .source_or_saved(&s.source, &s.source_name);
         let target = match chapter {
             Some(c) => Some((c, 0)),
             // These chapters are filtered, so the saved series is needed to know what comes next
-            None => self.store.read(cx).get(&s.source, s.url()).and_then(|full| full.resume_at(&s.chapters)),
+            None => self
+                .store
+                .read(cx)
+                .get(&s.source, s.url())
+                .and_then(|full| full.resume_at(&s.chapters)),
         };
         // With nothing to read next, or no extension to read it with, the series page is the place to go
-        let Some((index, page)) = target.filter(|_| !s.chapters.is_empty() && source.installed) else {
-            return cx.emit(OpenManga { source, manga: s.manga.clone() });
+        let Some((index, page)) = target.filter(|_| !s.chapters.is_empty() && source.installed)
+        else {
+            return cx.emit(OpenManga {
+                source,
+                manga: s.manga.clone(),
+            });
         };
-        cx.emit(Resume { source, manga: s.manga.clone(), chapters: s.chapters.clone(), index, page });
+        cx.emit(Resume {
+            source,
+            manga: s.manga.clone(),
+            chapters: s.chapters.clone(),
+            index,
+            page,
+        });
     }
 
     fn open(&mut self, ix: usize, cx: &mut Context<Self>) {
         let s = &self.series[ix];
-        let source = self.registry.read(cx).source_or_saved(&s.source, &s.source_name);
-        cx.emit(OpenManga { source, manga: s.manga.clone() });
+        let source = self
+            .registry
+            .read(cx)
+            .source_or_saved(&s.source, &s.source_name);
+        cx.emit(OpenManga {
+            source,
+            manga: s.manga.clone(),
+        });
     }
 
     fn menu(&self, ix: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
         let s = &self.series[ix];
-        let source = self.registry.read(cx).source_or_saved(&s.source, &s.source_name);
+        let source = self
+            .registry
+            .read(cx)
+            .source_or_saved(&s.source, &s.source_name);
         crate::menu::show(source, s.manga.clone(), None, at, cx);
     }
 
@@ -1223,7 +1415,10 @@ impl Library {
             return;
         }
         let s = &self.series[ix];
-        let source = self.registry.read(cx).source_or_saved(&s.source, &s.source_name);
+        let source = self
+            .registry
+            .read(cx)
+            .source_or_saved(&s.source, &s.source_name);
         crate::menu::show_with_select(source, s.manga.clone(), at, cx);
     }
 
@@ -1264,14 +1459,29 @@ impl Library {
         let url = {
             let id = &self.series[ix].source;
             let registry = self.registry.read(cx);
-            let pkg = registry.sources.iter().find(|s| &s.id == id).map(|s| s.pkg.as_str());
-            pkg.and_then(|p| registry.icons.get(p).cloned()).or_else(|| {
-                let ext = registry.index.as_ref()?.iter().find(|e| pkg == Some(e.pkg.as_str()) || e.source_ids.contains(id))?;
-                Some(ext.icon_url.clone()).filter(|u| !u.is_empty())
-            })
+            let pkg = registry
+                .sources
+                .iter()
+                .find(|s| &s.id == id)
+                .map(|s| s.pkg.as_str());
+            pkg.and_then(|p| registry.icons.get(p).cloned())
+                .or_else(|| {
+                    let ext = registry
+                        .index
+                        .as_ref()?
+                        .iter()
+                        .find(|e| pkg == Some(e.pkg.as_str()) || e.source_ids.contains(id))?;
+                    Some(ext.icon_url.clone()).filter(|u| !u.is_empty())
+                })
         };
         let dir = self.registry.read(cx).data_dir().to_path_buf();
-        self.source_icons.get(&self.cache, Some(Fetch::Icon(dir)), url.as_deref(), |l: &mut Library| &mut l.source_icons, cx)
+        self.source_icons.get(
+            &self.cache,
+            Some(Fetch::Icon(dir)),
+            url.as_deref(),
+            |l: &mut Library| &mut l.source_icons,
+            cx,
+        )
     }
 
     fn item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -1468,7 +1678,12 @@ impl Library {
     }
 
     fn section_title(text: &'static str) -> impl IntoElement {
-        div().font_family(crate::fonts::mono()).text_size(u(13.)).font_weight(FontWeight::MEDIUM).text_color(rgb(crate::theme().on_surface_variant)).child(text)
+        div()
+            .font_family(crate::fonts::mono())
+            .text_size(u(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(crate::theme().on_surface_variant))
+            .child(text)
     }
 
     fn page_continue_read(&mut self, dir: i32, cx: &mut Context<Self>) {
@@ -1484,131 +1699,163 @@ impl Library {
         let avail = self.width / crate::zoom() - 2. * crate::page_pad();
         let n = ((avail + 14.) / 314.).floor().clamp(1., 3.) as usize;
         let w = (avail - 14. * (n - 1) as f32) / n as f32;
-        let cards: Vec<AnyElement> = if show_continue {
-            self.shelf.clone().into_iter().take(CONTINUE_READING_SIZE).map(|ix| {
-            let image = self.cover_of(ix, cx);
-            let s = &self.series[ix];
-            let p = s.progress.clone().unwrap_or_else(|| unreachable!());
-                let page = if p.pages == 0 {
-                    0.
-                } else {
-                    ((p.page + 1) as f32 / p.pages as f32).min(1.)
-                };
-            div()
-                .id(("shelf", ix))
-                .relative()
-                .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(ix, ev.position, cx)))
-                .child(crate::long_press_target(cx.listener(move |this, ev: &gpui::LongPressEvent, _, cx| this.menu(ix, ev.start_position, cx))))
-                    .group("shelf-card")
-                .w(u(w))
-                .flex_none()
-                .flex()
-                .gap(u(14.))
-                .p(u(12.))
-                .rounded(u(12.))
-                .border_1()
-                .border_color(rgb(crate::theme().outline))
-                .bg(rgb(crate::theme().surface_container_high))
-                .cursor_pointer()
-                .hover(|d| d.bg(rgb(crate::theme().surface_container_highest)))
-                .child(
-                    div()
-                        .id(("shelf-cover", ix))
-                        .flex_none()
-                        .child(cover(image, s.title(), 74., 106., 0))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open(ix, cx);
-                            cx.stop_propagation();
-                        })),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(u(5.))
-                        .child(
+        let cards: Vec<AnyElement> =
+            if show_continue {
+                self.shelf
+                    .clone()
+                    .into_iter()
+                    .take(CONTINUE_READING_SIZE)
+                    .map(|ix| {
+                        let image = self.cover_of(ix, cx);
+                        let s = &self.series[ix];
+                        let p = s.progress.clone().unwrap_or_else(|| unreachable!());
+                        let page = if p.pages == 0 {
+                            0.
+                        } else {
+                            ((p.page + 1) as f32 / p.pages as f32).min(1.)
+                        };
+                        div()
+                            .id(("shelf", ix))
+                            .relative()
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                    this.menu(ix, ev.position, cx)
+                                }),
+                            )
+                            .child(crate::long_press_target(cx.listener(
+                                move |this, ev: &gpui::LongPressEvent, _, cx| {
+                                    this.menu(ix, ev.start_position, cx)
+                                },
+                            )))
+                            .group("shelf-card")
+                            .w(u(w))
+                            .flex_none()
+                            .flex()
+                            .gap(u(14.))
+                            .p(u(12.))
+                            .rounded(u(12.))
+                            .border_1()
+                            .border_color(rgb(crate::theme().outline))
+                            .bg(rgb(crate::theme().surface_container_high))
+                            .cursor_pointer()
+                            .hover(|d| d.bg(rgb(crate::theme().surface_container_highest)))
+                            .child(
                                 div()
+                                    .id(("shelf-cover", ix))
+                                    .flex_none()
+                                    .child(cover(image, s.title(), 74., 106., 0))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open(ix, cx);
+                                        cx.stop_propagation();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .flex()
-                                    .items_center()
-                                    .gap(u(6.))
+                                    .flex_col()
+                                    .gap(u(5.))
                                     .child(
-                                        div().flex_1().min_w_0().child(
-                            div()
-                                .id(("shelf-title", ix))
-                                .self_start()
-                                .max_w_full()
-                                .text_size(u(15.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .truncate()
-                                .child(s.title().to_string())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.open(ix, cx);
-                                    cx.stop_propagation();
-                                })),
-                                        ),
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(u(6.))
+                                            .child(
+                                                div().flex_1().min_w_0().child(
+                                                    div()
+                                                        .id(("shelf-title", ix))
+                                                        .self_start()
+                                                        .max_w_full()
+                                                        .text_size(u(15.))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .truncate()
+                                                        .child(s.title().to_string())
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.open(ix, cx);
+                                                                cx.stop_propagation();
+                                                            },
+                                                        )),
+                                                ),
+                                            )
+                                            .child(
+                                                crate::remove_history_button(
+                                                    ("shelf-rm", ix),
+                                                    "shelf-card",
+                                                    false,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    let (source, url) = {
+                                                        let s = &this.series[ix];
+                                                        (s.source.clone(), s.url().to_string())
+                                                    };
+                                                    this.store.update(cx, |store, cx| {
+                                                        store
+                                                            .remove_from_history(&source, &url, cx);
+                                                    });
+                                                })),
+                                            ),
                                     )
                                     .child(
-                                        crate::remove_history_button(
-                                            ("shelf-rm", ix),
-                                            "shelf-card",
-                                            false,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                let (source, url) = {
-                                                    let s = &this.series[ix];
-                                                    (s.source.clone(), s.url().to_string())
-                                                };
-                                                this.store.update(cx, |store, cx| {
-                                                    store.remove_from_history(&source, &url, cx);
-                                                });
+                                        div()
+                                            .text_size(u(13.))
+                                            .text_color(rgb(crate::theme().on_surface_variant))
+                                            .truncate()
+                                            .child(if p.pages > 0 {
+                                                format!(
+                                                    "{} · page {} of {}",
+                                                    p.chapter_name,
+                                                    p.page + 1,
+                                                    p.pages
+                                                )
+                                            } else {
+                                                format!("{} · page {}", p.chapter_name, p.page + 1)
                                             }),
-                                        ),
+                                    )
+                                    .child(div().flex_1())
+                                    .child(
+                                        div()
+                                            .h(u(3.))
+                                            .rounded(u(2.))
+                                            .bg(rgb(crate::theme().outline))
+                                            .child(
+                                                div()
+                                                    .h_full()
+                                                    .rounded(u(2.))
+                                                    .w(relative(page))
+                                                    .bg(rgb(crate::theme().primary)),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .justify_between()
+                                            .gap_2()
+                                            .font_family(crate::fonts::mono())
+                                            .text_size(u(11.))
+                                            .text_color(rgb(crate::theme().on_surface_faint))
+                                            .child(
+                                                div().truncate().child(
+                                                    crate::sources::visible_name(
+                                                        &s.source_name,
+                                                        hide_komga,
+                                                    )
+                                                    .to_string(),
+                                                ),
+                                            )
+                                            .child(div().flex_none().child(ago(p.at, now_ms()))),
                                     ),
                             )
-                            .child(
-                                div()
-                                    .text_size(u(13.))
-                                    .text_color(rgb(crate::theme().on_surface_variant))
-                                    .truncate()
-                                    .child(if p.pages > 0 {
-                                        format!("{} · page {} of {}", p.chapter_name, p.page + 1, p.pages)
-                                    } else {
-                                        format!("{} · page {}", p.chapter_name, p.page + 1)
-                                    }),
-                        )
-                        .child(div().flex_1())
-                            .child(
-                                div().h(u(3.)).rounded(u(2.)).bg(rgb(crate::theme().outline)).child(
-                                    div()
-                                        .h_full()
-                                        .rounded(u(2.))
-                                        .w(relative(page))
-                                        .bg(rgb(crate::theme().primary)),
-                                ),
-                            )
-                        .child(
-                            div()
-                                .flex()
-                                .justify_between()
-                                .gap_2()
-                                .font_family(crate::fonts::mono())
-                                .text_size(u(11.))
-                                .text_color(rgb(crate::theme().on_surface_faint))
-                                .child(div().truncate().child(crate::sources::visible_name(&s.source_name, hide_komga).to_string()))
-                                .child(div().flex_none().child(ago(p.at, now_ms()))),
-                        ),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.resume(ix, None, cx)))
-                .into_any_element()
-            })
-            .collect()
-        } else {
-            vec![]
-        };
+                            .on_click(cx.listener(move |this, _, _, cx| this.resume(ix, None, cx)))
+                            .into_any_element()
+                    })
+                    .collect()
+            } else {
+                vec![]
+            };
 
         let (undo_count, picking) = (self.undo_count, self.selecting);
 
@@ -1620,54 +1867,66 @@ impl Library {
             .flex_col()
             .gap(u(14.))
             .when(!cards.is_empty(), |d| {
-                d.child(div().when(picking, |d| d.opacity(0.4)).child(Self::section_title("CONTINUE READING")))
-                    .child(
-                        div()
-                            .w_full()
-                            .relative()
-                            .when(picking, |d| d.opacity(0.4))
-                            .flex()
-                            .flex_row()
-                            .group("continue-reading")
-                            .child(
-                                // Scrollable area of continue reading
-                                div()
-                                    .id("continue-reading-scroll")
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .gap(u(14.))
-                                    .pb(u(6.))
-                                    .overflow_x_scroll()
-                                    .restrict_scroll_to_axis()
-                                    .track_scroll(&self.shelf_scroll)
-                                    .children(cards),
-                            )
-                            .child(
-                                // Left arrow key
-                                shelf_arrow(
-                                    "continue-reading-prev", "‹", true, "continue-reading",
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.page_continue_read(-1, cx);
-                                            cx.notify();
-                                            cx.stop_propagation();
-                                    }),
-                                )
-                            )
-                            .child(
-                                // Right arrow key
-                                shelf_arrow(
-                                    "continue-reading-next", "›", false, "continue-reading",
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.page_continue_read(1, cx);
-                                            cx.notify();
-                                            cx.stop_propagation();
-                                    }),
-                                )
-                            )
-                            // Not part of a selection, so it can't be clicked
-                            .when(picking, |d| d.child(div().absolute().inset_0().block_mouse_except_scroll()))
+                d.child(
+                    div()
+                        .when(picking, |d| d.opacity(0.4))
+                        .child(Self::section_title("CONTINUE READING")),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .relative()
+                        .when(picking, |d| d.opacity(0.4))
+                        .flex()
+                        .flex_row()
+                        .group("continue-reading")
+                        .child(
+                            // Scrollable area of continue reading
+                            div()
+                                .id("continue-reading-scroll")
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .gap(u(14.))
+                                .pb(u(6.))
+                                .overflow_x_scroll()
+                                .restrict_scroll_to_axis()
+                                .track_scroll(&self.shelf_scroll)
+                                .children(cards),
                         )
+                        .child(
+                            // Left arrow key
+                            shelf_arrow(
+                                "continue-reading-prev",
+                                "‹",
+                                true,
+                                "continue-reading",
+                                cx.listener(move |this, _, _, cx| {
+                                    this.page_continue_read(-1, cx);
+                                    cx.notify();
+                                    cx.stop_propagation();
+                                }),
+                            ),
+                        )
+                        .child(
+                            // Right arrow key
+                            shelf_arrow(
+                                "continue-reading-next",
+                                "›",
+                                false,
+                                "continue-reading",
+                                cx.listener(move |this, _, _, cx| {
+                                    this.page_continue_read(1, cx);
+                                    cx.notify();
+                                    cx.stop_propagation();
+                                }),
+                            ),
+                        )
+                        // Not part of a selection, so it can't be clicked
+                        .when(picking, |d| {
+                            d.child(div().absolute().inset_0().block_mouse_except_scroll())
+                        }),
+                )
             })
             .when(undo_count > 0, |d| {
                 d.child(crate::history_undo_banner(
@@ -1725,9 +1984,19 @@ impl Library {
             .map(|i| {
                 let d = &self.drops[i];
                 let s = &self.series[d.series];
-                let source = self.registry.read(cx).source_or_saved(&s.source, &s.source_name);
-                let chapters: Vec<Value> = d.chapters.iter().map(|&ci| s.chapters[ci].clone()).collect();
-                let urls: Vec<String> = chapters.iter().filter_map(|c| c["url"].as_str().map(String::from)).collect();
+                let source = self
+                    .registry
+                    .read(cx)
+                    .source_or_saved(&s.source, &s.source_name);
+                let chapters: Vec<Value> = d
+                    .chapters
+                    .iter()
+                    .map(|&ci| s.chapters[ci].clone())
+                    .collect();
+                let urls: Vec<String> = chapters
+                    .iter()
+                    .filter_map(|c| c["url"].as_str().map(String::from))
+                    .collect();
                 (source, s.manga.clone(), urls, chapters)
             })
             .collect();
@@ -1738,7 +2007,11 @@ impl Library {
                     for chapter in chapters {
                         crate::downloads::remove_after_read(source, manga, chapter, store);
                     }
-                    store.sync_tracks_on_mark_read(&source.id, manga["url"].as_str().unwrap_or_default(), cx);
+                    store.sync_tracks_on_mark_read(
+                        &source.id,
+                        manga["url"].as_str().unwrap_or_default(),
+                        cx,
+                    );
                 }
             }
         });
@@ -1752,8 +2025,17 @@ impl Library {
             .map(|i| {
                 let d = &self.drops[i];
                 let s = &self.series[d.series];
-                let urls: Vec<String> = d.chapters.iter().filter_map(|&ci| s.chapters[ci]["url"].as_str().map(String::from)).collect();
-                (s.source.clone(), s.source_name.clone(), s.manga.clone(), urls)
+                let urls: Vec<String> = d
+                    .chapters
+                    .iter()
+                    .filter_map(|&ci| s.chapters[ci]["url"].as_str().map(String::from))
+                    .collect();
+                (
+                    s.source.clone(),
+                    s.source_name.clone(),
+                    s.manga.clone(),
+                    urls,
+                )
             })
             .collect();
         self.store.update(cx, |store, cx| {
@@ -1783,7 +2065,9 @@ impl Library {
                 }
                 let d = &self.drops[i];
                 let s = &self.series[d.series];
-                let Some(source) = registry.source(&s.source) else { continue };
+                let Some(source) = registry.source(&s.source) else {
+                    continue;
+                };
                 if source.id == crate::local::ID {
                     continue;
                 }
@@ -1817,7 +2101,11 @@ impl Library {
                     let d = &self.drops[i];
                     let s = &self.series[d.series];
                     let source = registry.source_or_saved(&s.source, &s.source_name);
-                    let chapters: Vec<Value> = d.chapters.iter().map(|&ci| s.chapters[ci].clone()).collect();
+                    let chapters: Vec<Value> = d
+                        .chapters
+                        .iter()
+                        .map(|&ci| s.chapters[ci].clone())
+                        .collect();
                     (source, s.download_title().to_string(), chapters)
                 })
                 .collect()
@@ -1835,11 +2123,27 @@ impl Library {
     }
 
     fn updates_controls(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let mut bar = div().w_full().px(u(crate::page_pad())).pt(u(20.)).flex().flex_wrap().items_center().gap(u(10.));
+        let mut bar = div()
+            .w_full()
+            .px(u(crate::page_pad()))
+            .pt(u(20.))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(u(10.));
         if self.updates_selecting {
             let visible = self.visible_drop_indices();
-            let n = visible.iter().filter(|&&i| self.updates_selected.contains(&self.drop_key(i))).count();
-            let (mut any_unread, mut any_read, mut any_unbookmarked, mut any_undownloaded, mut any_downloaded) = (false, false, false, false, false);
+            let n = visible
+                .iter()
+                .filter(|&&i| self.updates_selected.contains(&self.drop_key(i)))
+                .count();
+            let (
+                mut any_unread,
+                mut any_read,
+                mut any_unbookmarked,
+                mut any_undownloaded,
+                mut any_downloaded,
+            ) = (false, false, false, false, false);
             {
                 let registry = self.registry.read(cx);
                 for &i in &visible {
@@ -1850,7 +2154,10 @@ impl Library {
                     let s = &self.series[d.series];
                     let flags = s.read_flags(&s.chapters);
                     let source = registry.source(&s.source);
-                    let dl_set = source.as_ref().filter(|src| src.id != crate::local::ID).map(|src| crate::downloads::downloaded(src, s.download_title()));
+                    let dl_set = source
+                        .as_ref()
+                        .filter(|src| src.id != crate::local::ID)
+                        .map(|src| crate::downloads::downloaded(src, s.download_title()));
                     for &ci in &d.chapters {
                         if flags[ci] {
                             any_read = true;
@@ -1871,28 +2178,46 @@ impl Library {
                     }
                 }
             }
-            let all_keys: Vec<(String, String, String)> = visible.iter().map(|&i| self.drop_key(i)).collect();
+            let all_keys: Vec<(String, String, String)> =
+                visible.iter().map(|&i| self.drop_key(i)).collect();
             let invert_keys = all_keys.clone();
             bar = bar
-                .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(format!("{n} selected")))
-                .child(crate::catalog::small_button("upd-sel-all", "All", false).on_click(cx.listener(move |this, _, _, cx| {
-                    for k in &all_keys {
-                        this.updates_selected.insert(k.clone());
-                    }
-                    cx.notify();
-                })))
-                .child(crate::catalog::small_button("upd-sel-invert", "Invert", false).on_click(cx.listener(move |this, _, _, cx| {
-                    for k in &invert_keys {
-                        if !this.updates_selected.remove(k) {
-                            this.updates_selected.insert(k.clone());
-                        }
-                    }
-                    cx.notify();
-                })))
-                .child(crate::catalog::small_button("upd-sel-none", "None", false).on_click(cx.listener(|this, _, _, cx| {
-                    this.updates_selected.clear();
-                    cx.notify();
-                })))
+                .child(
+                    div()
+                        .text_size(u(13.))
+                        .text_color(rgb(crate::theme().on_surface_variant))
+                        .child(format!("{n} selected")),
+                )
+                .child(
+                    crate::catalog::small_button("upd-sel-all", "All", false).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            for k in &all_keys {
+                                this.updates_selected.insert(k.clone());
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(
+                    crate::catalog::small_button("upd-sel-invert", "Invert", false).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            for k in &invert_keys {
+                                if !this.updates_selected.remove(k) {
+                                    this.updates_selected.insert(k.clone());
+                                }
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(
+                    crate::catalog::small_button("upd-sel-none", "None", false).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.updates_selected.clear();
+                            cx.notify();
+                        }),
+                    ),
+                )
                 .child(
                     div()
                         .ml_auto()
@@ -1900,36 +2225,103 @@ impl Library {
                         .flex_wrap()
                         .items_center()
                         .gap(u(10.))
-                        .when(any_unread, |d| d.child(crate::catalog::small_button("upd-sel-read", "Mark read", false).on_click(cx.listener(|this, _, _, cx| this.mark_selected_updates(true, cx)))))
-                        .when(any_read, |d| d.child(crate::catalog::small_button("upd-sel-unread", "Mark unread", false).on_click(cx.listener(|this, _, _, cx| this.mark_selected_updates(false, cx)))))
-                        .when(n > 0, |d| {
-                            d.child(crate::catalog::small_button("upd-sel-bm", if any_unbookmarked { "Bookmark" } else { "Unbookmark" }, false).on_click(cx.listener(move |this, _, _, cx| this.bookmark_selected_updates(any_unbookmarked, cx))))
+                        .when(any_unread, |d| {
+                            d.child(
+                                crate::catalog::small_button("upd-sel-read", "Mark read", false)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.mark_selected_updates(true, cx)
+                                    })),
+                            )
                         })
-                        .when(any_undownloaded, |d| d.child(crate::catalog::small_button("upd-sel-dl", "Download", false).on_click(cx.listener(|this, _, _, cx| this.download_selected_updates(cx)))))
-                        .when(any_downloaded, |d| d.child(crate::catalog::small_button("upd-sel-del", "Delete dl", false).on_click(cx.listener(|this, _, _, cx| this.delete_selected_update_downloads(cx)))))
-                        .child(crate::catalog::small_button("upd-sel-done", "Done", true).on_click(cx.listener(|this, _, _, cx| this.end_updates_selection(cx)))),
+                        .when(any_read, |d| {
+                            d.child(
+                                crate::catalog::small_button(
+                                    "upd-sel-unread",
+                                    "Mark unread",
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| this.mark_selected_updates(false, cx),
+                                )),
+                            )
+                        })
+                        .when(n > 0, |d| {
+                            d.child(
+                                crate::catalog::small_button(
+                                    "upd-sel-bm",
+                                    if any_unbookmarked {
+                                        "Bookmark"
+                                    } else {
+                                        "Unbookmark"
+                                    },
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.bookmark_selected_updates(any_unbookmarked, cx)
+                                    },
+                                )),
+                            )
+                        })
+                        .when(any_undownloaded, |d| {
+                            d.child(
+                                crate::catalog::small_button("upd-sel-dl", "Download", false)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.download_selected_updates(cx)
+                                    })),
+                            )
+                        })
+                        .when(any_downloaded, |d| {
+                            d.child(
+                                crate::catalog::small_button("upd-sel-del", "Delete dl", false)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.delete_selected_update_downloads(cx)
+                                    })),
+                            )
+                        })
+                        .child(
+                            crate::catalog::small_button("upd-sel-done", "Done", true).on_click(
+                                cx.listener(|this, _, _, cx| this.end_updates_selection(cx)),
+                            ),
+                        ),
                 );
         } else {
             let checking = self.checking.is_some();
             bar = bar
                 .child(
-                    crate::catalog::small_button("upd-refresh", if checking { "Checking…" } else { "Refresh" }, checking).on_click(cx.listener(|this, _, _, cx| {
+                    crate::catalog::small_button(
+                        "upd-refresh",
+                        if checking { "Checking…" } else { "Refresh" },
+                        checking,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
                         if this.checking.is_none() {
                             this.check_for_updates(true, cx);
                         }
                     })),
                 )
-                .child(crate::catalog::small_button("upd-unread", "Unread only", self.updates_unread_only).on_click(cx.listener(|this, _, _, cx| {
-                    this.updates_unread_only = !this.updates_unread_only;
-                    this.relayout = true;
-                    cx.notify();
-                })))
-                .when(!self.drops.is_empty(), |d| {
-                    d.child(div().ml_auto().child(crate::catalog::small_button("upd-select", "Select", false).on_click(cx.listener(|this, _, _, cx| {
-                        this.updates_selecting = true;
+                .child(
+                    crate::catalog::small_button(
+                        "upd-unread",
+                        "Unread only",
+                        self.updates_unread_only,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.updates_unread_only = !this.updates_unread_only;
                         this.relayout = true;
                         cx.notify();
-                    }))))
+                    })),
+                )
+                .when(!self.drops.is_empty(), |d| {
+                    d.child(div().ml_auto().child(
+                        crate::catalog::small_button("upd-select", "Select", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.updates_selecting = true;
+                                this.relayout = true;
+                                cx.notify();
+                            }),
+                        ),
+                    ))
                 });
         }
         bar.into_any_element()
@@ -1947,11 +2339,15 @@ impl Library {
             .gap(u(6.))
             .child(div().flex_1().min_w_0().child(self.search.clone()))
             .when(searching, |d| {
-                d.child(crate::catalog::small_button("lib-search-clear", "Clear", false).on_click(cx.listener(|this, _, _, cx| {
-                    this.search.update(cx, |i, cx| i.clear(cx));
-                    this.relayout = true;
-                    cx.notify();
-                })))
+                d.child(
+                    crate::catalog::small_button("lib-search-clear", "Clear", false).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.search.update(cx, |i, cx| i.clear(cx));
+                            this.relayout = true;
+                            cx.notify();
+                        }),
+                    ),
+                )
             })
             .into_any_element()
     }
@@ -1960,11 +2356,17 @@ impl Library {
         let filters = prefs.library_filters;
         let s = &self.series[i];
         matches_library_query(s, query)
-            && filters.downloaded.allows(self.downloaded_counts.get(i).copied().unwrap_or(0) > 0)
-            && filters.unread.allows(self.stats.get(i).is_some_and(|st| st.unread > 0))
+            && filters
+                .downloaded
+                .allows(self.downloaded_counts.get(i).copied().unwrap_or(0) > 0)
+            && filters
+                .unread
+                .allows(self.stats.get(i).is_some_and(|st| st.unread > 0))
             && filters.started.allows(s.progress.is_some())
             && filters.bookmarked.allows(!s.bookmarks.is_empty())
-            && filters.completed.allows(s.manga["status"].as_i64() == Some(2))
+            && filters
+                .completed
+                .allows(s.manga["status"].as_i64() == Some(2))
             && filters.tracked.allows(!s.tracks.is_empty())
             && filters.suggestive.allows(is_suggestive_or_nsfw(s, prefs))
     }
@@ -1973,16 +2375,27 @@ impl Library {
         let len = self.library_len.min(self.series.len());
         let prefs = self.store.read(cx).prefs();
         let query = self.search.read(cx).text.trim().to_string();
-        let matching: Vec<bool> = (0..len).map(|i| self.matches_filters(i, prefs, &query)).collect();
-        let (all_count, default_count, counts) = count_tab_entries(&self.series[..len], &matching, &self.shelves);
+        let matching: Vec<bool> = (0..len)
+            .map(|i| self.matches_filters(i, prefs, &query))
+            .collect();
+        let (all_count, default_count, counts) =
+            count_tab_entries(&self.series[..len], &matching, &self.shelves);
         let mut tabs: Vec<gpui::Stateful<Div>> = Vec::with_capacity(self.tab_order.len());
         for (slot, &tab_id) in self.tab_order.iter().enumerate() {
             let (label, count, active_order) = if tab_id == crate::store::ALL_CATEGORY {
                 ("All".to_string(), all_count, None)
             } else if tab_id == crate::store::DEFAULT_CATEGORY {
-                ("Default".to_string(), default_count, Some(crate::store::DEFAULT_CATEGORY))
+                (
+                    "Default".to_string(),
+                    default_count,
+                    Some(crate::store::DEFAULT_CATEGORY),
+                )
             } else if let Some(idx) = self.shelves.iter().position(|c| c.order == tab_id) {
-                (self.shelves[idx].name.to_string(), counts[idx], Some(tab_id))
+                (
+                    self.shelves[idx].name.to_string(),
+                    counts[idx],
+                    Some(tab_id),
+                )
             } else {
                 continue;
             };
@@ -1992,14 +2405,19 @@ impl Library {
         let add = div()
             .id("cat-tab-add")
             .flex_none()
-            .when(touch, |d| d.size(u(40.)).mb(u(2.)).rounded_full().text_size(u(20.)))
+            .when(touch, |d| {
+                d.size(u(40.)).mb(u(2.)).rounded_full().text_size(u(20.))
+            })
             .when(!touch, |d| d.h(u(44.)).px(u(14.)).text_size(u(18.)))
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
             .text_color(rgb(crate::theme().on_surface_variant))
-            .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(crate::theme().on_surface)))
+            .hover(|s| {
+                s.bg(rgb(crate::theme().surface_container_highest))
+                    .text_color(rgb(crate::theme().on_surface))
+            })
             .on_click(cx.listener(|this, _, window, cx| this.open_cat_edit(None, window, cx)))
             .child("+");
         div()
@@ -2036,7 +2454,10 @@ impl Library {
                         .text_size(u(13.))
                         .cursor_pointer()
                         .text_color(rgb(crate::theme().body))
-                        .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(crate::theme().on_surface)))
+                        .hover(|s| {
+                            s.bg(rgb(crate::theme().surface_container_highest))
+                                .text_color(rgb(crate::theme().on_surface))
+                        })
                         .child(label)
                 };
                 let pos = self.tab_order.iter().position(|&t| t == order);
@@ -2053,14 +2474,21 @@ impl Library {
                     .bg(rgb(crate::theme().surface_container_high))
                     .shadow_lg()
                     .when_some(prev_order, |d, prev| {
-                        d.child(item("cat-move-left", "Move left").on_click(cx.listener(move |this, _, _, cx| this.reorder_shelf(order, prev, cx))))
+                        d.child(item("cat-move-left", "Move left").on_click(
+                            cx.listener(move |this, _, _, cx| this.reorder_shelf(order, prev, cx)),
+                        ))
                     })
                     .when_some(next_order, |d, next| {
-                        d.child(item("cat-move-right", "Move right").on_click(cx.listener(move |this, _, _, cx| this.reorder_shelf(order, next, cx))))
+                        d.child(item("cat-move-right", "Move right").on_click(
+                            cx.listener(move |this, _, _, cx| this.reorder_shelf(order, next, cx)),
+                        ))
                     })
                     .when(order >= 0, |d| {
-                        d.child(item("cat-rename", "Rename...").on_click(cx.listener(move |this, _, window, cx| this.open_cat_edit(Some(order), window, cx))))
-                            .child(item("cat-delete", "Delete").on_click(cx.listener(move |this, _, _, cx| {
+                        d.child(item("cat-rename", "Rename...").on_click(cx.listener(
+                            move |this, _, window, cx| this.open_cat_edit(Some(order), window, cx),
+                        )))
+                        .child(item("cat-delete", "Delete").on_click(cx.listener(
+                            move |this, _, _, cx| {
                                 this.cat_menu = None;
                                 if this.category == Some(order) {
                                     this.category = None;
@@ -2069,13 +2497,22 @@ impl Library {
                                 crate::sync::run(this.store.clone(), cx);
                                 this.relayout = true;
                                 cx.notify();
-                            })))
+                            },
+                        )))
                     })
                     .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                         this.cat_menu = None;
                         cx.notify();
                     }));
-                d.child(gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(u(8.)).child(menu)).with_priority(2))
+                d.child(
+                    gpui::deferred(
+                        gpui::anchored()
+                            .position(at)
+                            .snap_to_window_with_margin(u(8.))
+                            .child(menu),
+                    )
+                    .with_priority(2),
+                )
             })
             .into_any_element()
     }
@@ -2132,7 +2569,9 @@ impl Library {
     }
 
     fn reorder_shelf(&mut self, from_tab: i64, to_tab: i64, cx: &mut Context<Self>) {
-        let (remap, sync_needed) = self.store.update(cx, |s, cx| s.reorder_category_tab(from_tab, to_tab, cx));
+        let (remap, sync_needed) = self
+            .store
+            .update(cx, |s, cx| s.reorder_category_tab(from_tab, to_tab, cx));
         if let Some(cur) = self.category
             && let Some(&next) = remap.get(&cur)
         {
@@ -2146,7 +2585,15 @@ impl Library {
         cx.notify();
     }
 
-    fn category_tab(&self, slot: usize, label: String, count: usize, tab_id: i64, order: Option<i64>, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn category_tab(
+        &self,
+        slot: usize,
+        label: String,
+        count: usize,
+        tab_id: i64,
+        order: Option<i64>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
         let on = self.category == order;
         let drag_label = label.clone();
         let line = self.tab_order.clone();
@@ -2161,10 +2608,22 @@ impl Library {
             .gap(u(8.))
             .cursor_pointer()
             .text_size(u(14.))
-            .font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-            .text_color(rgb(if on { crate::theme().primary } else { crate::theme().on_surface_variant }))
+            .font_weight(if on {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::NORMAL
+            })
+            .text_color(rgb(if on {
+                crate::theme().primary
+            } else {
+                crate::theme().on_surface_variant
+            }))
             .border_b_2()
-            .border_color(if on { rgb(crate::theme().primary) } else { crate::with_alpha(crate::theme().primary, 0x00) })
+            .border_color(if on {
+                rgb(crate::theme().primary)
+            } else {
+                crate::with_alpha(crate::theme().primary, 0x00)
+            })
             .hover(|s| s.text_color(rgb(crate::theme().on_surface)))
             .child(label)
             .child(
@@ -2172,9 +2631,17 @@ impl Library {
                     .px(u(6.))
                     .py(u(1.))
                     .rounded_full()
-                    .bg(rgb(if on { crate::theme().secondary_container } else { crate::theme().surface_container_highest }))
+                    .bg(rgb(if on {
+                        crate::theme().secondary_container
+                    } else {
+                        crate::theme().surface_container_highest
+                    }))
                     .text_size(u(10.))
-                    .text_color(rgb(if on { crate::theme().on_secondary_container } else { crate::theme().on_surface_faint }))
+                    .text_color(rgb(if on {
+                        crate::theme().on_secondary_container
+                    } else {
+                        crate::theme().on_surface_faint
+                    }))
                     .child(count.to_string()),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -2187,7 +2654,9 @@ impl Library {
                     cx.notify();
                 }
             }))
-            .on_drag(DraggedTab(tab_id), move |_, _, _, cx| cx.new(|_| crate::Tip(drag_label.clone().into())))
+            .on_drag(DraggedTab(tab_id), move |_, _, _, cx| {
+                cx.new(|_| crate::Tip(drag_label.clone().into()))
+            })
             .drag_over::<DraggedTab>(move |d, from, _, _| {
                 let at = |o: i64| line.iter().position(|&x| x == o);
                 if from.0 == here {
@@ -2201,21 +2670,34 @@ impl Library {
             .on_drop(cx.listener(move |this, from: &DraggedTab, _, cx| {
                 this.reorder_shelf(from.0, tab_id, cx);
             }))
-            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                cx.stop_propagation();
-                this.cat_menu = Some((tab_id, ev.position));
-                cx.notify();
-            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.cat_menu = Some((tab_id, ev.position));
+                    cx.notify();
+                }),
+            )
     }
 
     fn open_cat_edit(&mut self, order: Option<i64>, window: &mut Window, cx: &mut Context<Self>) {
         let name = match order {
-            Some(o) => self.store.read(cx).categories().into_iter().find(|c| c.order == o).map(|c| c.name.to_string()).unwrap_or_default(),
+            Some(o) => self
+                .store
+                .read(cx)
+                .categories()
+                .into_iter()
+                .find(|c| c.order == o)
+                .map(|c| c.name.to_string())
+                .unwrap_or_default(),
             None => String::new(),
         };
         let input = cx.new(|cx| crate::input::TextInput::new("Category name", cx));
         input.update(cx, |i, _| i.text = name);
-        cx.subscribe(&input, |this, _, _: &crate::input::InputEvent, cx| this.save_cat_edit(cx)).detach();
+        cx.subscribe(&input, |this, _, _: &crate::input::InputEvent, cx| {
+            this.save_cat_edit(cx)
+        })
+        .detach();
         input.update(cx, |i, cx| i.focus(window, cx));
         self.cat_menu = None;
         self.cat_edit = Some(CatEdit { order, input });
@@ -2223,11 +2705,15 @@ impl Library {
     }
 
     fn save_cat_edit(&mut self, cx: &mut Context<Self>) {
-        let Some(edit) = self.cat_edit.take() else { return };
+        let Some(edit) = self.cat_edit.take() else {
+            return;
+        };
         let name = edit.input.read(cx).text.trim().to_string();
         if !name.is_empty() {
             match edit.order {
-                Some(order) => self.store.update(cx, |s, cx| s.rename_category(order, &name, cx)),
+                Some(order) => self
+                    .store
+                    .update(cx, |s, cx| s.rename_category(order, &name, cx)),
                 None => self.store.update(cx, |s, cx| s.add_category(&name, cx)),
             }
             crate::sync::run(self.store.clone(), cx);
@@ -2257,18 +2743,32 @@ impl Library {
             .gap(u(m.pill_gap))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(crate::theme().surface_container_high)))
-            .child(div().flex_1().min_w_0().truncate().text_size(u(m.pill_text)).text_color(rgb(crate::theme().body)).child(format!("{} {}", sort_label(sort), sort_arrow(sort, asc))))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(u(m.pill_text))
+                    .text_color(rgb(crate::theme().body))
+                    .child(format!("{} {}", sort_label(sort), sort_arrow(sort, asc))),
+            )
             .child(
                 gpui::svg()
                     .path("icons/chevron.svg")
                     .flex_none()
                     .size(u(m.chevron))
                     .text_color(rgb(crate::theme().on_surface_variant))
-                    .when(open, |d| d.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI)))),
+                    .when(open, |d| {
+                        d.with_transformation(gpui::Transformation::rotate(gpui::radians(
+                            std::f32::consts::PI,
+                        )))
+                    }),
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 // The click that closes the menu also lands on the button, so don't reopen it.
-                let just_closed = this.sort_closed.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(300));
+                let just_closed = this
+                    .sort_closed
+                    .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(300));
                 this.sort_open = !this.sort_open && !just_closed;
                 cx.notify();
             }));
@@ -2286,9 +2786,20 @@ impl Library {
                 .rounded(u(7.))
                 .text_size(u(13.))
                 .cursor_pointer()
-                .text_color(rgb(if on { crate::theme().primary_text } else { crate::theme().body }))
+                .text_color(rgb(if on {
+                    crate::theme().primary_text
+                } else {
+                    crate::theme().body
+                }))
                 .when(on, |d| d.bg(rgb(crate::theme().surface_container_highest)))
-                .hover(|d| d.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(if on { crate::theme().primary_text } else { crate::theme().on_surface })))
+                .hover(|d| {
+                    d.bg(rgb(crate::theme().surface_container_highest))
+                        .text_color(rgb(if on {
+                            crate::theme().primary_text
+                        } else {
+                            crate::theme().on_surface
+                        }))
+                })
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.pick_sort(candidate, cx);
@@ -2318,9 +2829,12 @@ impl Library {
             .relative()
             .child(button)
             .when(open, |d| {
-                let panel = panel.absolute().left_0().with_animation("sort-in", gpui::Animation::new(std::time::Duration::from_millis(140)).with_easing(gpui::ease_out_quint()), move |d, t| {
-                    d.opacity(t).top(u(m.pill_h - 6. * (1. - t)))
-                });
+                let panel = panel.absolute().left_0().with_animation(
+                    "sort-in",
+                    gpui::Animation::new(std::time::Duration::from_millis(140))
+                        .with_easing(gpui::ease_out_quint()),
+                    move |d, t| d.opacity(t).top(u(m.pill_h - 6. * (1. - t))),
+                );
                 d.child(gpui::deferred(panel).with_priority(1))
             })
             .into_any_element()
@@ -2342,18 +2856,30 @@ impl Library {
             .gap(u(m.pill_gap))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(crate::theme().surface_container_high)))
-            .child(div().whitespace_nowrap().text_size(u(m.pill_text)).text_color(rgb(crate::theme().body)).child(format!("Group · {}", group_label(active))))
+            .child(
+                div()
+                    .whitespace_nowrap()
+                    .text_size(u(m.pill_text))
+                    .text_color(rgb(crate::theme().body))
+                    .child(format!("Group · {}", group_label(active))),
+            )
             .child(
                 gpui::svg()
                     .path("icons/chevron.svg")
                     .flex_none()
                     .size(u(m.chevron))
                     .text_color(rgb(crate::theme().on_surface_variant))
-                    .when(open, |d| d.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI)))),
+                    .when(open, |d| {
+                        d.with_transformation(gpui::Transformation::rotate(gpui::radians(
+                            std::f32::consts::PI,
+                        )))
+                    }),
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 // The click that closes the menu also lands on the button, so don't reopen it.
-                let just_closed = this.group_closed.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(300));
+                let just_closed = this
+                    .group_closed
+                    .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(300));
                 this.group_open = !this.group_open && !just_closed;
                 cx.notify();
             }));
@@ -2370,11 +2896,24 @@ impl Library {
                 .gap(u(10.))
                 .text_size(u(13.))
                 .cursor_pointer()
-                .text_color(rgb(if on { crate::theme().primary_text } else { crate::theme().body }))
+                .text_color(rgb(if on {
+                    crate::theme().primary_text
+                } else {
+                    crate::theme().body
+                }))
                 .when(on, |d| d.bg(rgb(crate::theme().surface_container_highest)))
-                .hover(|d| d.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(if on { crate::theme().primary_text } else { crate::theme().on_surface })))
+                .hover(|d| {
+                    d.bg(rgb(crate::theme().surface_container_highest))
+                        .text_color(rgb(if on {
+                            crate::theme().primary_text
+                        } else {
+                            crate::theme().on_surface
+                        }))
+                })
                 .child(group_label(candidate))
-                .when(on, |d| d.child(crate::check(14., crate::theme().primary_text)))
+                .when(on, |d| {
+                    d.child(crate::check(14., crate::theme().primary_text))
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.pick_group(candidate, cx);
                     this.group_open = false;
@@ -2403,9 +2942,12 @@ impl Library {
             .relative()
             .child(button)
             .when(open, |d| {
-                let panel = panel.absolute().left_0().with_animation("group-in", gpui::Animation::new(std::time::Duration::from_millis(140)).with_easing(gpui::ease_out_quint()), move |d, t| {
-                    d.opacity(t).top(u(m.pill_h - 6. * (1. - t)))
-                });
+                let panel = panel.absolute().left_0().with_animation(
+                    "group-in",
+                    gpui::Animation::new(std::time::Duration::from_millis(140))
+                        .with_easing(gpui::ease_out_quint()),
+                    move |d, t| d.opacity(t).top(u(m.pill_h - 6. * (1. - t))),
+                );
                 d.child(gpui::deferred(panel).with_priority(1))
             })
             .into_any_element()
@@ -2418,17 +2960,36 @@ impl Library {
             LibraryGroup::Source => {
                 let mut by_name: Vec<(String, Vec<usize>)> = vec![];
                 for (pos, &series) in self.shown.iter().enumerate() {
-                    let name = crate::sources::visible_name(&self.series[series].source_name, hide_komga).to_string();
-                    add_to_group(&mut by_name, if name.is_empty() { "Unknown".to_string() } else { name }, pos);
+                    let name =
+                        crate::sources::visible_name(&self.series[series].source_name, hide_komga)
+                            .to_string();
+                    add_to_group(
+                        &mut by_name,
+                        if name.is_empty() {
+                            "Unknown".to_string()
+                        } else {
+                            name
+                        },
+                        pos,
+                    );
                 }
                 by_name.sort_by(|a, b| a.0.cmp(&b.0));
-                groups = by_name.into_iter().map(|(name, items)| Group { name, items }).collect();
+                groups = by_name
+                    .into_iter()
+                    .map(|(name, items)| Group { name, items })
+                    .collect();
             }
             LibraryGroup::Tag => {
                 let mut by_name: Vec<(String, Vec<usize>)> = vec![];
                 for (pos, &series) in self.shown.iter().enumerate() {
-                    let genre = self.series[series].manga["genre"].as_str().unwrap_or_default();
-                    let mut tags: Vec<&str> = genre.split(',').map(str::trim).filter(|t| !t.is_empty()).collect();
+                    let genre = self.series[series].manga["genre"]
+                        .as_str()
+                        .unwrap_or_default();
+                    let mut tags: Vec<&str> = genre
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty())
+                        .collect();
                     tags.dedup();
                     for tag in tags {
                         add_to_group(&mut by_name, tag.to_string(), pos);
@@ -2437,24 +2998,40 @@ impl Library {
                 // Animetail drops tags with too few members and leaves untagged series out entirely.
                 by_name.retain(|(_, items)| items.len() > 3);
                 by_name.sort_by(|a, b| a.0.cmp(&b.0));
-                groups = by_name.into_iter().map(|(name, items)| Group { name, items }).collect();
+                groups = by_name
+                    .into_iter()
+                    .map(|(name, items)| Group { name, items })
+                    .collect();
             }
             LibraryGroup::Status => {
                 let mut by_status: Vec<(i64, String, Vec<usize>)> = vec![];
                 for (pos, &series) in self.shown.iter().enumerate() {
                     let status = self.series[series].manga["status"].as_i64().unwrap_or(0);
-                    match by_status.iter_mut().find(|(o, _, _)| *o == status_order(status)) {
+                    match by_status
+                        .iter_mut()
+                        .find(|(o, _, _)| *o == status_order(status))
+                    {
                         Some((_, _, items)) => items.push(pos),
-                        None => by_status.push((status_order(status), status_label(status).to_string(), vec![pos])),
+                        None => by_status.push((
+                            status_order(status),
+                            status_label(status).to_string(),
+                            vec![pos],
+                        )),
                     }
                 }
                 by_status.sort_by_key(|(o, _, _)| *o);
-                groups = by_status.into_iter().map(|(_, name, items)| Group { name, items }).collect();
+                groups = by_status
+                    .into_iter()
+                    .map(|(_, name, items)| Group { name, items })
+                    .collect();
             }
             LibraryGroup::TrackStatus => {
                 let mut by_status: Vec<(i64, String, Vec<usize>)> = vec![];
                 for (pos, &series) in self.shown.iter().enumerate() {
-                    let first = self.series[series].tracks.iter().find_map(|t| track_status(t.tracker, t.status));
+                    let first = self.series[series]
+                        .tracks
+                        .iter()
+                        .find_map(|t| track_status(t.tracker, t.status));
                     let (order, label) = first.unwrap_or((6, "Not tracked"));
                     match by_status.iter_mut().find(|(o, _, _)| *o == order) {
                         Some((_, _, items)) => items.push(pos),
@@ -2462,7 +3039,10 @@ impl Library {
                     }
                 }
                 by_status.sort_by_key(|(o, _, _)| *o);
-                groups = by_status.into_iter().map(|(_, name, items)| Group { name, items }).collect();
+                groups = by_status
+                    .into_iter()
+                    .map(|(_, name, items)| Group { name, items })
+                    .collect();
             }
             LibraryGroup::Ungrouped => {
                 let mut by_cat: Vec<(String, Vec<usize>)> = vec![];
@@ -2477,11 +3057,22 @@ impl Library {
                         }
                     }
                 }
-                let order_key: std::collections::HashMap<String, usize> = self.shelves.iter().enumerate().map(|(i, c)| (c.name.clone(), i)).collect();
+                let order_key: std::collections::HashMap<String, usize> = self
+                    .shelves
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| (c.name.clone(), i))
+                    .collect();
                 by_cat.sort_by_key(|(name, _)| order_key.get(name).copied().unwrap_or(usize::MAX));
-                groups = by_cat.into_iter().map(|(name, items)| Group { name, items }).collect();
+                groups = by_cat
+                    .into_iter()
+                    .map(|(name, items)| Group { name, items })
+                    .collect();
                 if !ungrouped.is_empty() {
-                    groups.push(Group { name: "Default".to_string(), items: ungrouped });
+                    groups.push(Group {
+                        name: "Default".to_string(),
+                        items: ungrouped,
+                    });
                 }
             }
             LibraryGroup::Default => {}
@@ -2491,7 +3082,11 @@ impl Library {
 
     /// A category's display name, or its order number for one that isn't shown.
     fn category_name(&self, order: i64) -> String {
-        self.shelves.iter().find(|c| c.order == order).map(|c| c.name.clone()).unwrap_or_else(|| order.to_string())
+        self.shelves
+            .iter()
+            .find(|c| c.order == order)
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| order.to_string())
     }
 
     fn select_check(on: bool, i: usize) -> AnyElement {
@@ -2506,8 +3101,15 @@ impl Library {
             .flex()
             .items_center()
             .justify_center()
-            .when(on, |d| d.bg(rgb(crate::theme().primary)).border_color(rgb(crate::theme().primary)).child(crate::check(14., crate::theme().background)))
-            .when(!on, |d| d.bg(crate::with_alpha(crate::theme().background, 0xCC)).border_color(rgb(crate::theme().on_surface)))
+            .when(on, |d| {
+                d.bg(rgb(crate::theme().primary))
+                    .border_color(rgb(crate::theme().primary))
+                    .child(crate::check(14., crate::theme().background))
+            })
+            .when(!on, |d| {
+                d.bg(crate::with_alpha(crate::theme().background, 0xCC))
+                    .border_color(rgb(crate::theme().on_surface))
+            })
             .into_any_element()
     }
 
@@ -2526,8 +3128,14 @@ impl Library {
     }
 
     fn toggle_group_selection(&mut self, g: usize, cx: &mut Context<Self>) {
-        let Some(group) = self.groups.get(g) else { return };
-        let members: Vec<usize> = group.items.iter().filter_map(|&pos| self.shown.get(pos).copied()).collect();
+        let Some(group) = self.groups.get(g) else {
+            return;
+        };
+        let members: Vec<usize> = group
+            .items
+            .iter()
+            .filter_map(|&pos| self.shown.get(pos).copied())
+            .collect();
         if members.is_empty() {
             return;
         }
@@ -2549,16 +3157,33 @@ impl Library {
 
     /// Marks every visible chapter of each selected series read or unread.
     fn mark_selected(&mut self, read: bool, cx: &mut Context<Self>) {
-        let targets: Vec<(String, String, Value, Vec<String>)> = self.selected.iter().map(|&i| {
-            let s = &self.series[i];
-            let urls = s.chapters.iter().filter_map(|c| c["url"].as_str().map(String::from)).collect();
-            (s.source.clone(), s.source_name.clone(), s.manga.clone(), urls)
-        }).collect();
+        let targets: Vec<(String, String, Value, Vec<String>)> = self
+            .selected
+            .iter()
+            .map(|&i| {
+                let s = &self.series[i];
+                let urls = s
+                    .chapters
+                    .iter()
+                    .filter_map(|c| c["url"].as_str().map(String::from))
+                    .collect();
+                (
+                    s.source.clone(),
+                    s.source_name.clone(),
+                    s.manga.clone(),
+                    urls,
+                )
+            })
+            .collect();
         self.store.update(cx, |store, cx| {
             for (source, name, manga, urls) in &targets {
                 store.update(source, name, manga, cx, |s| s.mark(urls, read));
                 if read {
-                    store.sync_tracks_on_mark_read(source, manga["url"].as_str().unwrap_or_default(), cx);
+                    store.sync_tracks_on_mark_read(
+                        source,
+                        manga["url"].as_str().unwrap_or_default(),
+                        cx,
+                    );
                 }
             }
         });
@@ -2568,10 +3193,14 @@ impl Library {
 
     /// Removes each selected series from the library, ready to be undone.
     fn remove_selected(&mut self, cx: &mut Context<Self>) {
-        let targets: Vec<(String, String)> = self.selected.iter().map(|&i| {
-            let s = &self.series[i];
-            (s.source.clone(), s.url().to_string())
-        }).collect();
+        let targets: Vec<(String, String)> = self
+            .selected
+            .iter()
+            .map(|&i| {
+                let s = &self.series[i];
+                (s.source.clone(), s.url().to_string())
+            })
+            .collect();
         self.store.update(cx, |store, cx| {
             store.remove_from_library(&targets, cx);
         });
@@ -2581,10 +3210,14 @@ impl Library {
 
     /// Moves every selected series into the built-in Default category (clears custom categories).
     fn set_default_category(&mut self, cx: &mut Context<Self>) {
-        let targets: Vec<(String, String, Value)> = self.selected.iter().map(|&i| {
-            let s = &self.series[i];
-            (s.source.clone(), s.source_name.clone(), s.manga.clone())
-        }).collect();
+        let targets: Vec<(String, String, Value)> = self
+            .selected
+            .iter()
+            .map(|&i| {
+                let s = &self.series[i];
+                (s.source.clone(), s.source_name.clone(), s.manga.clone())
+            })
+            .collect();
         self.store.update(cx, |store, cx| {
             for (source, name, manga) in &targets {
                 store.update(source, name, manga, cx, |s| s.categories.clear());
@@ -2595,15 +3228,21 @@ impl Library {
 
     /// Adds or removes `order` from every selected series, per its presence in each.
     fn toggle_category(&mut self, order: i64, cx: &mut Context<Self>) {
-        let targets: Vec<(String, String, Value)> = self.selected.iter().map(|&i| {
-            let s = &self.series[i];
-            (s.source.clone(), s.source_name.clone(), s.manga.clone())
-        }).collect();
+        let targets: Vec<(String, String, Value)> = self
+            .selected
+            .iter()
+            .map(|&i| {
+                let s = &self.series[i];
+                (s.source.clone(), s.source_name.clone(), s.manga.clone())
+            })
+            .collect();
         self.store.update(cx, |store, cx| {
             for (source, name, manga) in &targets {
-                store.update(source, name, manga, cx, |s| match s.categories.iter().position(|o| *o == order) {
-                    Some(i) => _ = s.categories.remove(i),
-                    None => s.categories.push(order),
+                store.update(source, name, manga, cx, |s| {
+                    match s.categories.iter().position(|o| *o == order) {
+                        Some(i) => _ = s.categories.remove(i),
+                        None => s.categories.push(order),
+                    }
                 });
             }
         });
@@ -2612,7 +3251,9 @@ impl Library {
 
     fn move_category_menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> AnyElement {
         let first = self.selected.iter().next().copied();
-        let current: Vec<i64> = first.map(|i| self.series[i].categories.clone()).unwrap_or_default();
+        let current: Vec<i64> = first
+            .map(|i| self.series[i].categories.clone())
+            .unwrap_or_default();
         let default_on = current.is_empty();
         let default_row = div()
             .id("move-category-default")
@@ -2634,7 +3275,11 @@ impl Library {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .when(default_on, |d| d.bg(rgb(crate::theme().primary)).border_color(rgb(crate::theme().primary)).child(crate::check(12., crate::theme().background)))
+                    .when(default_on, |d| {
+                        d.bg(rgb(crate::theme().primary))
+                            .border_color(rgb(crate::theme().primary))
+                            .child(crate::check(12., crate::theme().background))
+                    })
                     .when(!default_on, |d| d.border_color(rgb(crate::theme().outline))),
             )
             .child(div().flex_1().min_w_0().truncate().child("Default"))
@@ -2663,7 +3308,11 @@ impl Library {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .when(on, |d| d.bg(rgb(crate::theme().primary)).border_color(rgb(crate::theme().primary)).child(crate::check(12., crate::theme().background)))
+                            .when(on, |d| {
+                                d.bg(rgb(crate::theme().primary))
+                                    .border_color(rgb(crate::theme().primary))
+                                    .child(crate::check(12., crate::theme().background))
+                            })
                             .when(!on, |d| d.border_color(rgb(crate::theme().outline))),
                     )
                     .child(div().flex_1().min_w_0().truncate().child(c.name))
@@ -2686,7 +3335,14 @@ impl Library {
                 this.move_menu = None;
                 cx.notify();
             }));
-        gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(u(8.)).child(menu)).with_priority(2).into_any_element()
+        gpui::deferred(
+            gpui::anchored()
+                .position(at)
+                .snap_to_window_with_margin(u(8.))
+                .child(menu),
+        )
+        .with_priority(2)
+        .into_any_element()
     }
 
     fn display_menu(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -2706,17 +3362,29 @@ impl Library {
             .gap(u(m.pill_gap))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(crate::theme().surface_container_high)))
-            .child(div().whitespace_nowrap().text_size(u(m.pill_text)).text_color(rgb(crate::theme().body)).child(format!("Display · {}", display_mode_label(mode))))
+            .child(
+                div()
+                    .whitespace_nowrap()
+                    .text_size(u(m.pill_text))
+                    .text_color(rgb(crate::theme().body))
+                    .child(format!("Display · {}", display_mode_label(mode))),
+            )
             .child(
                 gpui::svg()
                     .path("icons/chevron.svg")
                     .flex_none()
                     .size(u(m.chevron))
                     .text_color(rgb(crate::theme().on_surface_variant))
-                    .when(open, |d| d.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI)))),
+                    .when(open, |d| {
+                        d.with_transformation(gpui::Transformation::rotate(gpui::radians(
+                            std::f32::consts::PI,
+                        )))
+                    }),
             )
             .on_click(cx.listener(|this, _, _, cx| {
-                let just_closed = this.display_closed.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(300));
+                let just_closed = this
+                    .display_closed
+                    .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(300));
                 this.display_open = !this.display_open && !just_closed;
                 cx.notify();
             }));
@@ -2733,14 +3401,29 @@ impl Library {
                 .gap(u(10.))
                 .text_size(u(13.))
                 .cursor_pointer()
-                .text_color(rgb(if on { crate::theme().primary_text } else { crate::theme().body }))
+                .text_color(rgb(if on {
+                    crate::theme().primary_text
+                } else {
+                    crate::theme().body
+                }))
                 .when(on, |d| d.bg(rgb(crate::theme().surface_container_highest)))
-                .hover(|d| d.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(if on { crate::theme().primary_text } else { crate::theme().on_surface })))
+                .hover(|d| {
+                    d.bg(rgb(crate::theme().surface_container_highest))
+                        .text_color(rgb(if on {
+                            crate::theme().primary_text
+                        } else {
+                            crate::theme().on_surface
+                        }))
+                })
                 .child(label)
-                .when(on, |d| d.child(crate::check(14., crate::theme().primary_text)))
+                .when(on, |d| {
+                    d.child(crate::check(14., crate::theme().primary_text))
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.list_override = false;
-                    this.store.update(cx, |store, cx| store.save_prefs(cx, |p| p.library_display_mode = candidate));
+                    this.store.update(cx, |store, cx| {
+                        store.save_prefs(cx, |p| p.library_display_mode = candidate)
+                    });
                     this.display_open = false;
                     this.relayout = true;
                     cx.notify();
@@ -2748,7 +3431,9 @@ impl Library {
         });
         let badge_defs: [(&'static str, bool, fn(&mut LibraryBadges)); 4] = [
             ("Unread", badges.unread, |b| b.unread = !b.unread),
-            ("Downloaded", badges.downloaded, |b| b.downloaded = !b.downloaded),
+            ("Downloaded", badges.downloaded, |b| {
+                b.downloaded = !b.downloaded
+            }),
             ("Local", badges.local, |b| b.local = !b.local),
             ("Language", badges.language, |b| b.language = !b.language),
         ];
@@ -2764,8 +3449,15 @@ impl Library {
                 .gap(u(10.))
                 .text_size(u(13.))
                 .cursor_pointer()
-                .text_color(rgb(if on { crate::theme().on_surface } else { crate::theme().body }))
-                .hover(|d| d.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(crate::theme().on_surface)))
+                .text_color(rgb(if on {
+                    crate::theme().on_surface
+                } else {
+                    crate::theme().body
+                }))
+                .hover(|d| {
+                    d.bg(rgb(crate::theme().surface_container_highest))
+                        .text_color(rgb(crate::theme().on_surface))
+                })
                 .child(label)
                 .child(
                     div()
@@ -2776,11 +3468,17 @@ impl Library {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .when(on, |d| d.bg(rgb(crate::theme().primary)).border_color(rgb(crate::theme().primary)).child(crate::check(11., crate::theme().background)))
+                        .when(on, |d| {
+                            d.bg(rgb(crate::theme().primary))
+                                .border_color(rgb(crate::theme().primary))
+                                .child(crate::check(11., crate::theme().background))
+                        })
                         .when(!on, |d| d.border_color(rgb(crate::theme().outline))),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.store.update(cx, |store, cx| store.save_prefs(cx, |p| flip(&mut p.library_badges)));
+                    this.store.update(cx, |store, cx| {
+                        store.save_prefs(cx, |p| flip(&mut p.library_badges))
+                    });
                     cx.notify();
                 }))
         });
@@ -2807,7 +3505,12 @@ impl Library {
             .occlude()
             .child(section_hdr("Display mode"))
             .children(mode_items)
-            .child(div().my(u(4.)).h(px(1.)).bg(rgb(crate::theme().outline_variant)))
+            .child(
+                div()
+                    .my(u(4.))
+                    .h(px(1.))
+                    .bg(rgb(crate::theme().outline_variant)),
+            )
             .child(section_hdr("Badges"))
             .children(badge_items)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -2820,9 +3523,12 @@ impl Library {
             .relative()
             .child(button)
             .when(open, |d| {
-                let panel = panel.absolute().right_0().with_animation("display-in", gpui::Animation::new(std::time::Duration::from_millis(140)).with_easing(gpui::ease_out_quint()), move |d, t| {
-                    d.opacity(t).top(u(m.pill_h - 6. * (1. - t)))
-                });
+                let panel = panel.absolute().right_0().with_animation(
+                    "display-in",
+                    gpui::Animation::new(std::time::Duration::from_millis(140))
+                        .with_easing(gpui::ease_out_quint()),
+                    move |d, t| d.opacity(t).top(u(m.pill_h - 6. * (1. - t))),
+                );
                 d.child(gpui::deferred(panel).with_priority(1))
             })
             .into_any_element()
@@ -2839,34 +3545,67 @@ impl Library {
         if self.selecting {
             let n = self.selected.len();
             controls = controls
-                .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(format!("{n} selected")))
-                .child(crate::catalog::small_button("sel-all", "All", false).on_click(cx.listener(|this, _, _, cx| {
-                    this.selected = this.shown.iter().copied().collect();
-                    cx.notify();
-                })))
-                .child(crate::catalog::small_button("sel-invert", "Invert", false).on_click(cx.listener(|this, _, _, cx| {
-                    let shown = this.shown.clone();
-                    for i in shown {
-                        if !this.selected.remove(&i) {
-                            this.selected.insert(i);
-                        }
-                    }
-                    cx.notify();
-                })))
-                .child(crate::catalog::small_button("sel-none", "None", false).on_click(cx.listener(|this, _, _, cx| {
-                    this.selected.clear();
-                    cx.notify();
-                })))
-                .child(crate::catalog::small_button("sel-read", "Mark read", false).on_click(cx.listener(|this, _, _, cx| this.mark_selected(true, cx))))
-                .child(crate::catalog::small_button("sel-unread", "Mark unread", false).on_click(cx.listener(|this, _, _, cx| this.mark_selected(false, cx))))
-                .child(crate::catalog::small_button("sel-move", "Move to category", false).on_click(cx.listener(|this, _, window, cx| {
-                    if !this.selected.is_empty() {
-                        this.move_menu = Some(window.mouse_position());
-                    }
-                    cx.notify();
-                })))
-                .child(crate::catalog::small_button("sel-remove", "Remove", false).on_click(cx.listener(|this, _, _, cx| this.remove_selected(cx))))
-                .child(crate::catalog::small_button("sel-done", "Done", true).on_click(cx.listener(|this, _, _, cx| this.end_selection(cx))));
+                .child(
+                    div()
+                        .text_size(u(13.))
+                        .text_color(rgb(crate::theme().on_surface_variant))
+                        .child(format!("{n} selected")),
+                )
+                .child(
+                    crate::catalog::small_button("sel-all", "All", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.selected = this.shown.iter().copied().collect();
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    crate::catalog::small_button("sel-invert", "Invert", false).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            let shown = this.shown.clone();
+                            for i in shown {
+                                if !this.selected.remove(&i) {
+                                    this.selected.insert(i);
+                                }
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(
+                    crate::catalog::small_button("sel-none", "None", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.selected.clear();
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    crate::catalog::small_button("sel-read", "Mark read", false)
+                        .on_click(cx.listener(|this, _, _, cx| this.mark_selected(true, cx))),
+                )
+                .child(
+                    crate::catalog::small_button("sel-unread", "Mark unread", false)
+                        .on_click(cx.listener(|this, _, _, cx| this.mark_selected(false, cx))),
+                )
+                .child(
+                    crate::catalog::small_button("sel-move", "Move to category", false).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            if !this.selected.is_empty() {
+                                this.move_menu = Some(window.mouse_position());
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(
+                    crate::catalog::small_button("sel-remove", "Remove", false)
+                        .on_click(cx.listener(|this, _, _, cx| this.remove_selected(cx))),
+                )
+                .child(
+                    crate::catalog::small_button("sel-done", "Done", true)
+                        .on_click(cx.listener(|this, _, _, cx| this.end_selection(cx))),
+                );
             if let Some(at) = self.move_menu {
                 controls = controls.child(self.move_category_menu(at, cx));
             }
@@ -2876,21 +3615,32 @@ impl Library {
                 .child(self.group_menu(cx))
                 .child(self.display_menu(cx))
                 .when(!self.shown.is_empty(), |d| {
-                    d.child(crate::catalog::small_button("lib-random", "Random", false).on_click(cx.listener(|this, _, _, cx| {
-                        if this.shown.is_empty() {
-                            return;
-                        }
-                        this.random_picks = this.random_picks.wrapping_add(1);
-                        let pick = (random_key(now_ms(), this.shown.len() ^ this.random_picks) as usize) % this.shown.len();
-                        let ix = this.shown[pick];
-                        this.open(ix, cx);
-                    })))
+                    d.child(
+                        crate::catalog::small_button("lib-random", "Random", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                if this.shown.is_empty() {
+                                    return;
+                                }
+                                this.random_picks = this.random_picks.wrapping_add(1);
+                                let pick =
+                                    (random_key(now_ms(), this.shown.len() ^ this.random_picks)
+                                        as usize)
+                                        % this.shown.len();
+                                let ix = this.shown[pick];
+                                this.open(ix, cx);
+                            }),
+                        ),
+                    )
                 })
-                .child(crate::catalog::small_button("select", "Select", false).on_click(cx.listener(|this, _, _, cx| {
-                    this.selecting = true;
-                    this.relayout = true;
-                    cx.notify();
-                })));
+                .child(
+                    crate::catalog::small_button("select", "Select", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.selecting = true;
+                            this.relayout = true;
+                            cx.notify();
+                        },
+                    )),
+                );
         }
         controls.into_any_element()
     }
@@ -2903,7 +3653,11 @@ impl Library {
         // With categorized display on and a category tab chosen, the sort belongs to that category.
         let category = {
             let p = self.store.read(cx).prefs();
-            if p.categorized_display { self.category } else { None }
+            if p.categorized_display {
+                self.category
+            } else {
+                None
+            }
         };
         self.store.update(cx, |store, cx| {
             store.save_prefs(cx, |p| {
@@ -2963,18 +3717,30 @@ impl Library {
             .gap(u(m.pill_gap))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(crate::theme().surface_container_high)))
-            .child(div().whitespace_nowrap().text_size(u(m.pill_text)).text_color(rgb(crate::theme().body)).child(format!("Filters · {active}")))
+            .child(
+                div()
+                    .whitespace_nowrap()
+                    .text_size(u(m.pill_text))
+                    .text_color(rgb(crate::theme().body))
+                    .child(format!("Filters · {active}")),
+            )
             .child(
                 gpui::svg()
                     .path("icons/chevron.svg")
                     .flex_none()
                     .size(u(m.chevron))
                     .text_color(rgb(crate::theme().on_surface_variant))
-                    .when(open, |d| d.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI)))),
+                    .when(open, |d| {
+                        d.with_transformation(gpui::Transformation::rotate(gpui::radians(
+                            std::f32::consts::PI,
+                        )))
+                    }),
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 // The click that closes the menu also lands on the button, so don't reopen it.
-                let just_closed = this.filters_closed.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(300));
+                let just_closed = this
+                    .filters_closed
+                    .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(300));
                 this.filters_open = !this.filters_open && !just_closed;
                 cx.notify();
             }));
@@ -2989,9 +3755,23 @@ impl Library {
                     .rounded(u(14.))
                     .text_size(u(12.))
                     .cursor_pointer()
-                    .text_color(rgb(if on { crate::theme().background } else { crate::theme().body }))
-                    .when(on, |d| d.bg(rgb(crate::theme().primary)).font_weight(FontWeight::SEMIBOLD))
-                    .when(!on, |d| d.border_1().border_color(rgb(crate::theme().outline)).hover(|s| s.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(crate::theme().on_surface))))
+                    .text_color(rgb(if on {
+                        crate::theme().background
+                    } else {
+                        crate::theme().body
+                    }))
+                    .when(on, |d| {
+                        d.bg(rgb(crate::theme().primary))
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .when(!on, |d| {
+                        d.border_1()
+                            .border_color(rgb(crate::theme().outline))
+                            .hover(|s| {
+                                s.bg(rgb(crate::theme().surface_container_highest))
+                                    .text_color(rgb(crate::theme().on_surface))
+                            })
+                    })
                     .child(name)
                     .on_click(cx.listener(move |this, _, _, cx| this.set_filter(i, choice, cx)))
             });
@@ -3002,7 +3782,14 @@ impl Library {
                 .items_center()
                 .justify_between()
                 .gap(u(10.))
-                .child(div().flex_1().whitespace_nowrap().text_size(u(13.)).text_color(rgb(crate::theme().body)).child(FILTER_LABELS[i]))
+                .child(
+                    div()
+                        .flex_1()
+                        .whitespace_nowrap()
+                        .text_size(u(13.))
+                        .text_color(rgb(crate::theme().body))
+                        .child(FILTER_LABELS[i]),
+                )
                 .child(div().flex_none().flex().gap(u(6.)).children(chips))
         });
         let panel = div()
@@ -3028,9 +3815,12 @@ impl Library {
             .relative()
             .child(button)
             .when(open, |d| {
-                let panel = panel.absolute().left_0().with_animation("filters-in", gpui::Animation::new(std::time::Duration::from_millis(140)).with_easing(gpui::ease_out_quint()), move |d, t| {
-                    d.opacity(t).top(u(m.pill_h - 6. * (1. - t)))
-                });
+                let panel = panel.absolute().left_0().with_animation(
+                    "filters-in",
+                    gpui::Animation::new(std::time::Duration::from_millis(140))
+                        .with_easing(gpui::ease_out_quint()),
+                    move |d, t| d.opacity(t).top(u(m.pill_h - 6. * (1. - t))),
+                );
                 d.child(gpui::deferred(panel).with_priority(1))
             })
             .into_any_element()
@@ -3047,8 +3837,14 @@ impl Library {
         let s = &self.series[i];
         let source_label = crate::sources::visible_name(&s.source_name, hide_komga).to_string();
         let is_local = s.source == crate::local::ID;
-        let chapter = s.progress.as_ref().map_or_else(|| format!("{} chapters", s.chapters.len()), |p| p.chapter_name.clone());
-        let when = s.progress.as_ref().map_or(String::new(), |p| ago(p.at, now_ms()));
+        let chapter = s.progress.as_ref().map_or_else(
+            || format!("{} chapters", s.chapters.len()),
+            |p| p.chapter_name.clone(),
+        );
+        let when = s
+            .progress
+            .as_ref()
+            .map_or(String::new(), |p| ago(p.at, now_ms()));
         let unread = self.stats[i].unread_chapters;
         let caught_up = self.stats[i].caught_up;
         let (selecting, selected) = (self.selecting, self.selected.contains(&i));
@@ -3075,7 +3871,11 @@ impl Library {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .when(selected, |d| d.bg(rgb(crate::theme().primary)).border_color(rgb(crate::theme().primary)).child(crate::check(12., crate::theme().background)))
+                        .when(selected, |d| {
+                            d.bg(rgb(crate::theme().primary))
+                                .border_color(rgb(crate::theme().primary))
+                                .child(crate::check(12., crate::theme().background))
+                        })
                         .when(!selected, |d| d.border_color(rgb(crate::theme().outline))),
                 )
             })
@@ -3084,14 +3884,58 @@ impl Library {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(div().font_weight(FontWeight::MEDIUM).truncate().child(s.title().to_string()))
-                    .child(div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).truncate().child(chapter)),
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .truncate()
+                            .child(s.title().to_string()),
+                    )
+                    .child(
+                        div()
+                            .text_size(u(13.))
+                            .text_color(rgb(crate::theme().on_surface_variant))
+                            .truncate()
+                            .child(chapter),
+                    ),
             )
-            .when(badges.local && is_local, |d| d.child(cover_pill("LOCAL", crate::theme().surface_container_highest, crate::theme().on_surface_variant)))
-            .when(badges.language && !lang.is_empty(), |d| d.child(cover_pill(&lang, crate::theme().surface_container_highest, crate::theme().on_surface_variant)))
-            .when(badges.downloaded && dl > 0, |d| d.child(cover_pill(&format!("↓{dl}"), crate::theme().secondary_container, crate::theme().on_secondary_container)))
-            .child(div().w(u(160.)).flex_none().truncate().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(source_label))
-            .child(div().w(u(110.)).flex_none().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(when))
+            .when(badges.local && is_local, |d| {
+                d.child(cover_pill(
+                    "LOCAL",
+                    crate::theme().surface_container_highest,
+                    crate::theme().on_surface_variant,
+                ))
+            })
+            .when(badges.language && !lang.is_empty(), |d| {
+                d.child(cover_pill(
+                    &lang,
+                    crate::theme().surface_container_highest,
+                    crate::theme().on_surface_variant,
+                ))
+            })
+            .when(badges.downloaded && dl > 0, |d| {
+                d.child(cover_pill(
+                    &format!("↓{dl}"),
+                    crate::theme().secondary_container,
+                    crate::theme().on_secondary_container,
+                ))
+            })
+            .child(
+                div()
+                    .w(u(160.))
+                    .flex_none()
+                    .truncate()
+                    .text_size(u(13.))
+                    .text_color(rgb(crate::theme().on_surface_variant))
+                    .child(source_label),
+            )
+            .child(
+                div()
+                    .w(u(110.))
+                    .flex_none()
+                    .text_size(u(13.))
+                    .text_color(rgb(crate::theme().on_surface_variant))
+                    .child(when),
+            )
             .child(
                 div()
                     .w(u(70.))
@@ -3111,14 +3955,19 @@ impl Library {
                         }
                     }),
             )
-            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(i, ev.position, cx)))
-            .child(crate::long_press_target(cx.listener(move |this, _ev: &gpui::LongPressEvent, _, cx| {
-                if this.selecting {
-                    this.toggle_selected(i, cx);
-                } else {
-                    this.enter_selection(i, cx);
-                }
-            })))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(i, ev.position, cx)),
+            )
+            .child(crate::long_press_target(cx.listener(
+                move |this, _ev: &gpui::LongPressEvent, _, cx| {
+                    if this.selecting {
+                        this.toggle_selected(i, cx);
+                    } else {
+                        this.enter_selection(i, cx);
+                    }
+                },
+            )))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.selecting {
                     this.toggle_selected(i, cx);
@@ -3126,7 +3975,12 @@ impl Library {
                     this.open(i, cx);
                 }
             }));
-        div().w_full().px(u(crate::page_pad())).pt(u(above)).child(row).into_any_element()
+        div()
+            .w_full()
+            .px(u(crate::page_pad()))
+            .pt(u(above))
+            .child(row)
+            .into_any_element()
     }
 
     fn card(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -3172,22 +4026,47 @@ impl Library {
                         selecting,
                     ))
                     .children(icon.map(|icon| {
-                        div().absolute().bottom(u(8.)).right(u(8.)).size(u(24.)).rounded(u(6.)).overflow_hidden().child(gpui::img(icon).size_full())
+                        div()
+                            .absolute()
+                            .bottom(u(8.))
+                            .right(u(8.))
+                            .size(u(24.))
+                            .rounded(u(6.))
+                            .overflow_hidden()
+                            .child(gpui::img(icon).size_full())
                     }))
                     .when(selecting, |d| d.child(Self::select_check(selected, i))),
             )
             .when(mode == LibraryDisplayMode::ComfortableGrid, |d| {
-                d.child(div().text_size(u(13.5)).font_weight(FontWeight::MEDIUM).truncate().child(title))
-                    .child(div().mt(u(-5.)).text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).truncate().child(sub))
+                d.child(
+                    div()
+                        .text_size(u(13.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .truncate()
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .mt(u(-5.))
+                        .text_size(u(12.))
+                        .text_color(rgb(crate::theme().on_surface_faint))
+                        .truncate()
+                        .child(sub),
+                )
             })
-            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(i, ev.position, cx)))
-            .child(crate::long_press_target(cx.listener(move |this, _ev: &gpui::LongPressEvent, _, cx| {
-                if this.selecting {
-                    this.toggle_selected(i, cx);
-                } else {
-                    this.enter_selection(i, cx);
-                }
-            })))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(i, ev.position, cx)),
+            )
+            .child(crate::long_press_target(cx.listener(
+                move |this, _ev: &gpui::LongPressEvent, _, cx| {
+                    if this.selecting {
+                        this.toggle_selected(i, cx);
+                    } else {
+                        this.enter_selection(i, cx);
+                    }
+                },
+            )))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.selecting {
                     this.toggle_selected(i, cx);
@@ -3222,9 +4101,24 @@ impl Library {
                     .items_center()
                     .gap(u(8.))
                     .text_size(u(13.5))
-                    .text_color(rgb(if new { crate::theme().body } else { crate::theme().on_surface_faint }))
-                    .child(div().flex_none().size(u(5.)).rounded(u(3.)).bg(rgb(if new { crate::theme().primary } else { crate::theme().outline })))
-                    .child(div().min_w_0().truncate().child(s.chapters[ci]["name"].as_str().unwrap_or("Chapter").to_string()))
+                    .text_color(rgb(if new {
+                        crate::theme().body
+                    } else {
+                        crate::theme().on_surface_faint
+                    }))
+                    .child(div().flex_none().size(u(5.)).rounded(u(3.)).bg(rgb(if new {
+                        crate::theme().primary
+                    } else {
+                        crate::theme().outline
+                    })))
+                    .child(
+                        div().min_w_0().truncate().child(
+                            s.chapters[ci]["name"]
+                                .as_str()
+                                .unwrap_or("Chapter")
+                                .to_string(),
+                        ),
+                    )
                     .into_any_element()
             })
             .collect();
@@ -3247,21 +4141,32 @@ impl Library {
         let card = div()
             .id(("drop", i))
             .relative()
-            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(si, ev.position, cx)))
-            .child(crate::long_press_target(cx.listener(move |this, _ev: &gpui::LongPressEvent, _, cx| {
-                if this.updates_selecting {
-                    this.toggle_update_selected(lp_key.clone(), cx);
-                } else {
-                    this.enter_updates_selection(lp_key.clone(), cx);
-                }
-            })))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(si, ev.position, cx)),
+            )
+            .child(crate::long_press_target(cx.listener(
+                move |this, _ev: &gpui::LongPressEvent, _, cx| {
+                    if this.updates_selecting {
+                        this.toggle_update_selected(lp_key.clone(), cx);
+                    } else {
+                        this.enter_updates_selection(lp_key.clone(), cx);
+                    }
+                },
+            )))
             .flex()
             .gap(u(16.))
             .p(u(12.))
             .rounded(u(12.))
             .border_1()
-            .border_color(rgb(if selected { crate::theme().primary } else { crate::theme().outline_variant }))
-            .when(selected, |d| d.bg(rgb(crate::theme().surface_container_high)))
+            .border_color(rgb(if selected {
+                crate::theme().primary
+            } else {
+                crate::theme().outline_variant
+            }))
+            .when(selected, |d| {
+                d.bg(rgb(crate::theme().surface_container_high))
+            })
             .cursor_pointer()
             .hover(|d| d.bg(rgb(crate::theme().surface_container_high)))
             .when(fresh.is_empty() && !selecting, |d| d.opacity(0.6))
@@ -3289,25 +4194,63 @@ impl Library {
                             .flex()
                             .items_baseline()
                             .gap(u(10.))
-                            .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(s.title().to_string()))
-                            .child(div().flex_none().text_size(u(12.)).text_color(rgb(crate::theme().on_surface_faint)).child(crate::sources::visible_name(&s.source_name, self.store.read(cx).prefs().hide_komga_source_name).to_string())),
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(s.title().to_string()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(u(12.))
+                                    .text_color(rgb(crate::theme().on_surface_faint))
+                                    .child(
+                                        crate::sources::visible_name(
+                                            &s.source_name,
+                                            self.store.read(cx).prefs().hide_komga_source_name,
+                                        )
+                                        .to_string(),
+                                    ),
+                            ),
                     )
                     .children(lines)
-                    .when(more > 0, |d| d.child(div().pl(u(13.)).text_size(u(12.5)).text_color(rgb(crate::theme().on_surface_faint)).child(format!("+{more} more")))),
+                    .when(more > 0, |d| {
+                        d.child(
+                            div()
+                                .pl(u(13.))
+                                .text_size(u(12.5))
+                                .text_color(rgb(crate::theme().on_surface_faint))
+                                .child(format!("+{more} more")),
+                        )
+                    }),
             )
-            .child(div().flex_none().flex().items_center().gap(u(8.)).child(badge).when(selecting, |d| {
-                d.child(
-                    div()
-                        .size(u(20.))
-                        .rounded(u(5.))
-                        .border_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(selected, |d| d.bg(rgb(crate::theme().primary)).border_color(rgb(crate::theme().primary)).child(crate::check(12., crate::theme().background)))
-                        .when(!selected, |d| d.border_color(rgb(crate::theme().outline))),
-                )
-            }))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(u(8.))
+                    .child(badge)
+                    .when(selecting, |d| {
+                        d.child(
+                            div()
+                                .size(u(20.))
+                                .rounded(u(5.))
+                                .border_1()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when(selected, |d| {
+                                    d.bg(rgb(crate::theme().primary))
+                                        .border_color(rgb(crate::theme().primary))
+                                        .child(crate::check(12., crate::theme().background))
+                                })
+                                .when(!selected, |d| d.border_color(rgb(crate::theme().outline))),
+                        )
+                    }),
+            )
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.updates_selecting {
                     this.toggle_update_selected(click_key.clone(), cx);
@@ -3322,10 +4265,19 @@ impl Library {
 /// "SUN 16 NOV" for a date in milliseconds.
 fn day_label(ms: i64) -> String {
     const DAYS: [&str; 7] = ["THU", "FRI", "SAT", "SUN", "MON", "TUE", "WED"];
-    const MONTHS: [&str; 12] = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+    const MONTHS: [&str; 12] = [
+        "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
+    ];
     let ymd = crate::manga::ymd(ms);
-    let (month, day) = (ymd[5..7].parse::<usize>().unwrap_or(1), ymd[8..10].trim_start_matches('0').to_string());
-    format!("{} {day} {}", DAYS[ms.div_euclid(86_400_000).rem_euclid(7) as usize], MONTHS[month - 1])
+    let (month, day) = (
+        ymd[5..7].parse::<usize>().unwrap_or(1),
+        ymd[8..10].trim_start_matches('0').to_string(),
+    );
+    format!(
+        "{} {day} {}",
+        DAYS[ms.div_euclid(86_400_000).rem_euclid(7) as usize],
+        MONTHS[month - 1]
+    )
 }
 
 fn cover_pill(text: &str, bg: u32, fg: u32) -> Div {
@@ -3368,7 +4320,14 @@ fn card_cover(
         .rounded(u(4.))
         .overflow_hidden()
         .child(cover)
-        .when(caught_up, |d| d.child(div().absolute().inset_0().bg(crate::with_alpha(crate::theme().background, 0x99))))
+        .when(caught_up, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(crate::with_alpha(crate::theme().background, 0x99)),
+            )
+        })
         .when(has_tl, |d| {
             d.child(
                 div()
@@ -3378,9 +4337,23 @@ fn card_cover(
                     .flex()
                     .items_center()
                     .gap(u(4.))
-                    .when(downloaded > 0, |d| d.child(cover_pill(&format!("↓{downloaded}"), crate::theme().secondary_container, crate::theme().on_secondary_container)))
-                    .when(unread > 0, |d| d.child(cover_pill(&unread.to_string(), crate::theme().primary, crate::theme().background)))
-                    .when(caught_up && downloaded == 0 && unread == 0, |d| d.child(cover_pill("CAUGHT UP", 0x0D0C0B, crate::theme().on_surface))),
+                    .when(downloaded > 0, |d| {
+                        d.child(cover_pill(
+                            &format!("↓{downloaded}"),
+                            crate::theme().secondary_container,
+                            crate::theme().on_secondary_container,
+                        ))
+                    })
+                    .when(unread > 0, |d| {
+                        d.child(cover_pill(
+                            &unread.to_string(),
+                            crate::theme().primary,
+                            crate::theme().background,
+                        ))
+                    })
+                    .when(caught_up && downloaded == 0 && unread == 0, |d| {
+                        d.child(cover_pill("CAUGHT UP", 0x0D0C0B, crate::theme().on_surface))
+                    }),
             )
         })
         .when(has_tr, |d| {
@@ -3455,7 +4428,12 @@ fn card_cover(
                     .right_0()
                     .h(u(3.))
                     .bg(crate::with_alpha(crate::theme().background, 0x80))
-                    .child(div().h_full().w(relative(f)).bg(rgb(crate::theme().primary))),
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(f))
+                            .bg(rgb(crate::theme().primary)),
+                    ),
             )
         })
 }
@@ -3488,10 +4466,14 @@ impl Render for Library {
             let pinned_only = s.prefs().library_source_buttons_pinned_only;
             let hide_komga = s.prefs().hide_komga_source_name;
             let ids = if show {
-                filter_library_source_buttons(self.registry.read(cx).browsable(s), &s.prefs().pinned, pinned_only)
-                    .into_iter()
-                    .map(|src| src.id)
-                    .collect()
+                filter_library_source_buttons(
+                    self.registry.read(cx).browsable(s),
+                    &s.prefs().pinned,
+                    pinned_only,
+                )
+                .into_iter()
+                .map(|src| src.id)
+                .collect()
             } else {
                 vec![]
             };
@@ -3508,16 +4490,21 @@ impl Render for Library {
         (self.cols, self.card_w) = grid(width, crate::page_pad(), crate::library_gap(), CARD_W);
         let undo_count = self.store.read(cx).history_undo().len();
         self.undo_count = undo_count;
-        let kept_selected: Option<std::collections::HashSet<(String, String)>> = if !self.selected.is_empty() {
-            Some(
-                self.selected
-                    .iter()
-                    .filter_map(|&i| self.series.get(i).map(|s| (s.source.clone(), s.url().to_string())))
-                    .collect(),
-            )
-        } else {
-            None
-        };
+        let kept_selected: Option<std::collections::HashSet<(String, String)>> =
+            if !self.selected.is_empty() {
+                Some(
+                    self.selected
+                        .iter()
+                        .filter_map(|&i| {
+                            self.series
+                                .get(i)
+                                .map(|s| (s.source.clone(), s.url().to_string()))
+                        })
+                        .collect(),
+                )
+            } else {
+                None
+            };
         let disk = crate::downloads::disk_gen();
         if self.disk_seen != disk {
             self.disk_seen = disk;
@@ -3526,16 +4513,26 @@ impl Render for Library {
         let data_key = (self.data_gen, self.updates_page);
         if self.built_data != Some(data_key) {
             let store = self.store.read(cx);
-            let area = if self.updates_page { crate::store::Area::Updates } else { crate::store::Area::Library };
-            (self.series, self.stats) = store.library().into_iter().filter(|s| !store.hides_series(area, s)).cloned().map(|mut s| {
-                // Counted before filtering, which drops chapters only a hidden scanlator has
-                let stats = s.stats();
-                // Chapters after the scanlator filter. Not saved.
-                s.chapters = Arc::new(s.visible());
-                s.hidden_scanlators.clear();
-                s.scanlators_chosen = true;
-                (s, stats)
-            }).unzip();
+            let area = if self.updates_page {
+                crate::store::Area::Updates
+            } else {
+                crate::store::Area::Library
+            };
+            (self.series, self.stats) = store
+                .library()
+                .into_iter()
+                .filter(|s| !store.hides_series(area, s))
+                .cloned()
+                .map(|mut s| {
+                    // Counted before filtering, which drops chapters only a hidden scanlator has
+                    let stats = store.stats(&s);
+                    // Chapters after the scanlator filter. Not saved.
+                    s.chapters = Arc::new(s.visible());
+                    s.hidden_scanlators.clear();
+                    s.scanlators_chosen = true;
+                    (s, stats)
+                })
+                .unzip();
             self.library_len = self.series.len();
             let mut downloaded_counts = Vec::with_capacity(self.series.len());
             let mut source_langs = Vec::with_capacity(self.series.len());
@@ -3543,8 +4540,12 @@ impl Render for Library {
                 let registry = self.registry.read(cx);
                 for s in &self.series {
                     let source = registry.source_or_saved(&s.source, &s.source_name);
-                    downloaded_counts.push(crate::downloads::downloaded(&source, s.download_title()).len());
-                    let lang = if source.id == crate::local::ID || source.lang.is_empty() || source.lang.eq_ignore_ascii_case("all") {
+                    downloaded_counts
+                        .push(crate::downloads::downloaded(&source, s.download_title()).len());
+                    let lang = if source.id == crate::local::ID
+                        || source.lang.is_empty()
+                        || source.lang.eq_ignore_ascii_case("all")
+                    {
                         String::new()
                     } else {
                         source.lang.to_uppercase()
@@ -3555,7 +4556,11 @@ impl Render for Library {
             self.downloaded_counts = downloaded_counts;
             self.source_langs = source_langs;
             self.show_default = !store.hides_category(crate::store::DEFAULT_CATEGORY);
-            self.shelves = store.categories().into_iter().filter(|c| !store.hides_category(c.order)).collect();
+            self.shelves = store
+                .categories()
+                .into_iter()
+                .filter(|c| !store.hides_category(c.order))
+                .collect();
             self.tab_order = store
                 .category_display_order()
                 .into_iter()
@@ -3578,7 +4583,10 @@ impl Render for Library {
                 .history()
                 .into_iter()
                 .filter(|s| !store.hides_series(crate::store::Area::History, s))
-                .filter(|s| self.category.is_none_or(|o| crate::store::in_category(&s.categories, o)))
+                .filter(|s| {
+                    self.category
+                        .is_none_or(|o| crate::store::in_category(&s.categories, o))
+                })
                 .take(CONTINUE_READING_SIZE)
                 .cloned()
                 .map(|mut s| {
@@ -3589,25 +4597,40 @@ impl Render for Library {
                 })
                 .collect();
             if self.updates_page {
-                let mut updates: Vec<(usize, usize, i64)> = self
-                    .series
-                    .iter()
-                    .enumerate()
-                    .flat_map(|(si, s)| {
-                        s.chapters.iter().take(UPDATES).enumerate().filter_map(move |(ci, c)| Some((si, ci, c["dateUpload"].as_i64().filter(|d| *d > 0)?)))
-                    })
-                    .collect();
+                let mut updates: Vec<(usize, usize, i64)> =
+                    self.series
+                        .iter()
+                        .enumerate()
+                        .flat_map(|(si, s)| {
+                            s.chapters.iter().take(UPDATES).enumerate().filter_map(
+                                move |(ci, c)| {
+                                    Some((si, ci, c["dateUpload"].as_i64().filter(|d| *d > 0)?))
+                                },
+                            )
+                        })
+                        .collect();
                 updates.sort_by_key(|u| -u.2);
                 let updates: Vec<(usize, usize, i64)> = updates.into_iter().take(UPDATES).collect();
                 self.updates = updates.iter().map(|&(s, c, _)| (s, c)).collect();
-                self.fresh_total = self.updates.iter().filter(|(si, ci)| !self.series[*si].read_flags(&self.series[*si].chapters)[*ci]).count();
+                self.fresh_total = self
+                    .updates
+                    .iter()
+                    .filter(|(si, ci)| {
+                        !self.series[*si].read_flags(&self.series[*si].chapters)[*ci]
+                    })
+                    .count();
                 // UTC days. Switch to local time if sources start giving hours.
                 let mut drops: Vec<Drop> = vec![];
                 for (si, ci, at) in updates {
                     let day = crate::manga::ymd(at);
                     match drops.iter_mut().find(|d| d.day == day && d.series == si) {
                         Some(d) => d.chapters.push(ci),
-                        None => drops.push(Drop { at, day, series: si, chapters: vec![ci] }),
+                        None => drops.push(Drop {
+                            at,
+                            day,
+                            series: si,
+                            chapters: vec![ci],
+                        }),
                     }
                 }
                 // Chapter lists run newest first, so this puts each day's newest chapter on top.
@@ -3622,11 +4645,17 @@ impl Render for Library {
             // Something read from Browse without saving still belongs on the shelf.
             self.shelf = reading
                 .into_iter()
-                .map(|r| match self.series.iter().position(|x| x.source == r.source && x.url() == r.url()) {
-                    Some(i) => i,
-                    None => {
-                        self.series.push(r);
-                        self.series.len() - 1
+                .map(|r| {
+                    match self
+                        .series
+                        .iter()
+                        .position(|x| x.source == r.source && x.url() == r.url())
+                    {
+                        Some(i) => i,
+                        None => {
+                            self.series.push(r);
+                            self.series.len() - 1
+                        }
                     }
                 })
                 .collect();
@@ -3637,10 +4666,26 @@ impl Render for Library {
         let (sort, asc, seed, filters, group, hide_komga) = {
             let p = self.store.read(cx).prefs();
             let (sort, asc) = effective_sort(p, self.category);
-            (sort, asc, p.library_random_seed, p.library_filters, p.library_group, p.hide_komga_source_name)
+            (
+                sort,
+                asc,
+                p.library_random_seed,
+                p.library_filters,
+                p.library_group,
+                p.hide_komga_source_name,
+            )
         };
         let query = self.search.read(cx).text.trim().to_string();
-        let view_key = (self.category, sort, asc, seed, filters, group, query.clone(), hide_komga);
+        let view_key = (
+            self.category,
+            sort,
+            asc,
+            seed,
+            filters,
+            group,
+            query.clone(),
+            hide_komga,
+        );
         if self.built_view.as_ref() != Some(&view_key) {
             self.move_menu = None;
             let tab_name = |tab_id: i64| -> String {
@@ -3649,16 +4694,27 @@ impl Render for Library {
                 } else if tab_id == crate::store::DEFAULT_CATEGORY {
                     "Default".to_string()
                 } else {
-                    self.shelves.iter().find(|c| c.order == tab_id).map(|c| c.name.to_string()).unwrap_or_default()
+                    self.shelves
+                        .iter()
+                        .find(|c| c.order == tab_id)
+                        .map(|c| c.name.to_string())
+                        .unwrap_or_default()
                 }
             };
             let labels: Vec<String> = self.tab_order.iter().copied().map(tab_name).collect();
             let active_tab = self.category.unwrap_or(crate::store::ALL_CATEGORY);
-            let at = self.tab_order.iter().position(|&t| t == active_tab).unwrap_or(0);
+            let at = self
+                .tab_order
+                .iter()
+                .position(|&t| t == active_tab)
+                .unwrap_or(0);
             self.dial_labels = Some((labels, at));
             let prefs = self.store.read(cx).prefs();
             let mut shown: Vec<usize> = (0..self.library_len)
-                .filter(|&i| self.category.is_none_or(|o| crate::store::in_category(&self.series[i].categories, o)))
+                .filter(|&i| {
+                    self.category
+                        .is_none_or(|o| crate::store::in_category(&self.series[i].categories, o))
+                })
                 .filter(|&i| self.matches_filters(i, prefs, &query))
                 .collect();
             match sort {
@@ -3673,7 +4729,13 @@ impl Render for Library {
                     let latest: Vec<i64> = self
                         .series
                         .iter()
-                        .map(|s| s.chapters.iter().filter_map(|c| c["dateUpload"].as_i64()).max().unwrap_or(0))
+                        .map(|s| {
+                            s.chapters
+                                .iter()
+                                .filter_map(|c| c["dateUpload"].as_i64())
+                                .max()
+                                .unwrap_or(0)
+                        })
                         .collect();
                     shown.sort_by(|&a, &b| compare_latest_chapter(latest[a], latest[b], asc));
                 }
@@ -3684,7 +4746,13 @@ impl Render for Library {
                     }
                 }
                 LibrarySort::UnreadChapters => {
-                    shown.sort_by(|&a, &b| compare_unread_chapters(self.stats[a].unread_chapters, self.stats[b].unread_chapters, asc));
+                    shown.sort_by(|&a, &b| {
+                        compare_unread_chapters(
+                            self.stats[a].unread_chapters,
+                            self.stats[b].unread_chapters,
+                            asc,
+                        )
+                    });
                 }
                 LibrarySort::Title => {
                     shown.sort_by_cached_key(|&i| self.series[i].title().to_lowercase());
@@ -3699,7 +4767,8 @@ impl Render for Library {
                     }
                 }
                 LibrarySort::LastUpdate => {
-                    shown.sort_by_key(|&i| self.series[i].manga["lastUpdate"].as_i64().unwrap_or(0));
+                    shown
+                        .sort_by_key(|&i| self.series[i].manga["lastUpdate"].as_i64().unwrap_or(0));
                     if !asc {
                         shown.reverse();
                     }
@@ -3711,7 +4780,11 @@ impl Render for Library {
                     }
                 }
                 LibrarySort::TrackerScore => {
-                    shown.sort_by(|&a, &b| self.series[a].tracker_score().total_cmp(&self.series[b].tracker_score()));
+                    shown.sort_by(|&a, &b| {
+                        self.series[a]
+                            .tracker_score()
+                            .total_cmp(&self.series[b].tracker_score())
+                    });
                     if !asc {
                         shown.reverse();
                     }
@@ -3726,7 +4799,11 @@ impl Render for Library {
                 None => BTreeSet::new(),
             };
             self.grouping = group != LibraryGroup::Default;
-            self.groups = if self.grouping { self.group_series(group, hide_komga) } else { Vec::new() };
+            self.groups = if self.grouping {
+                self.group_series(group, hide_komga)
+            } else {
+                Vec::new()
+            };
             self.built_view = Some(view_key);
         }
 
@@ -3745,7 +4822,11 @@ impl Render for Library {
             while start < visible_drops.len() {
                 let first = visible_drops[start];
                 let day = &self.drops[first].day;
-                let end = start + visible_drops[start..].iter().take_while(|&&i| &self.drops[i].day == day).count();
+                let end = start
+                    + visible_drops[start..]
+                        .iter()
+                        .take_while(|&&i| &self.drops[i].day == day)
+                        .count();
                 items.push(Item::Day(first));
                 let mut row = start;
                 while row < end {
@@ -3785,7 +4866,10 @@ impl Render for Library {
                         if as_list {
                             items.extend(group.items.iter().copied().map(Item::Line));
                         } else {
-                            items.extend((0..group.items.len().div_ceil(self.cols)).map(|row| Item::GroupRow(g, row)));
+                            items.extend(
+                                (0..group.items.len().div_ceil(self.cols))
+                                    .map(|row| Item::GroupRow(g, row)),
+                            );
                         }
                     }
                 } else if as_list {
@@ -3799,7 +4883,10 @@ impl Render for Library {
             }
         }
         let est_row_h = estimated_row_height(self.updates_page, mode, self.card_w);
-        let keep = items.iter().position(|i| matches!(i, Item::Controls | Item::UpdatesControls)).map_or(0, |c| c + 1);
+        let keep = items
+            .iter()
+            .position(|i| matches!(i, Item::Controls | Item::UpdatesControls))
+            .map_or(0, |c| c + 1);
         let width_changed = was_width != width && was_width > 0.;
         let old = self.list.item_count();
         if page_changed {
@@ -3815,12 +4902,24 @@ impl Render for Library {
             self.list.reset_with_uniform_height(items.len(), est_row_h);
             if preserve_pos {
                 let mut item_ix = top.item_ix;
-                if width_changed && !self.updates_page && !as_list && !self.grouping && item_ix > keep {
+                if width_changed
+                    && !self.updates_page
+                    && !as_list
+                    && !self.grouping
+                    && item_ix > keep
+                {
                     item_ix = keep + (item_ix - keep) * was_cols / self.cols;
                 }
                 let clamped_ix = item_ix.min(items.len() - 1);
-                let offset = if clamped_ix == top.item_ix { top.offset_in_item } else { px(0.) };
-                self.list.scroll_to(gpui::ListOffset { item_ix: clamped_ix, offset_in_item: offset });
+                let offset = if clamped_ix == top.item_ix {
+                    top.offset_in_item
+                } else {
+                    px(0.)
+                };
+                self.list.scroll_to(gpui::ListOffset {
+                    item_ix: clamped_ix,
+                    offset_in_item: offset,
+                });
             }
         }
         self.items = items;
@@ -3836,7 +4935,14 @@ impl Render for Library {
         }
         self.controls_sticky = sticky;
 
-        BAR.store(if self.selecting && !self.updates_page { 62 } else { 0 }, std::sync::atomic::Ordering::Relaxed);
+        BAR.store(
+            if self.selecting && !self.updates_page {
+                62
+            } else {
+                0
+            },
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let dialog = self.cat_edit.as_ref().map(|edit| {
             let adding = edit.order.is_none();
             div()
@@ -3872,7 +4978,11 @@ impl Render for Library {
                                 .text_size(u(16.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(crate::theme().on_surface))
-                                .child(if adding { "New category" } else { "Rename category" }),
+                                .child(if adding {
+                                    "New category"
+                                } else {
+                                    "Rename category"
+                                }),
                         )
                         .child(edit.input.clone())
                         .child(
@@ -3880,11 +4990,15 @@ impl Render for Library {
                                 .flex()
                                 .justify_end()
                                 .gap(u(8.))
-                                .child(pill("cat-cancel", "Cancel", false).on_click(cx.listener(|this, _, _, cx| {
-                                    this.cat_edit = None;
-                                    cx.notify();
-                                })))
-                                .child(pill("cat-save", "Save", true).on_click(cx.listener(|this, _, _, cx| this.save_cat_edit(cx)))),
+                                .child(pill("cat-cancel", "Cancel", false).on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.cat_edit = None;
+                                        cx.notify();
+                                    },
+                                )))
+                                .child(pill("cat-save", "Save", true).on_click(
+                                    cx.listener(|this, _, _, cx| this.save_cat_edit(cx)),
+                                )),
                         ),
                 )
                 .into_any_element()
@@ -3915,12 +5029,23 @@ impl Render for Library {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)).border_color(rgb(crate::theme().primary)))
+                .hover(|s| {
+                    s.bg(rgb(crate::theme().surface_container_highest))
+                        .border_color(rgb(crate::theme().primary))
+                })
                 .tooltip(|_, cx| cx.new(|_| crate::Tip("Back to top".into())).into())
-                .child(gpui::svg().path("icons/arrow-up.svg").size(u(20.)).text_color(rgb(crate::theme().on_surface)))
+                .child(
+                    gpui::svg()
+                        .path("icons/arrow-up.svg")
+                        .size(u(20.))
+                        .text_color(rgb(crate::theme().on_surface)),
+                )
                 .on_click(cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
-                    this.list.scroll_to(gpui::ListOffset { item_ix: 0, offset_in_item: px(0.) });
+                    this.list.scroll_to(gpui::ListOffset {
+                        item_ix: 0,
+                        offset_in_item: px(0.),
+                    });
                     this.controls_sticky = false;
                     cx.notify();
                 }))
@@ -3930,11 +5055,20 @@ impl Render for Library {
             .size_full()
             .relative()
             .pb(u(24.))
-            .child(list(self.list.clone(), move |ix, _window, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
+            .child(
+                list(self.list.clone(), move |ix, _window, cx| {
+                    this.update(cx, |this, cx| this.item(ix, cx))
+                })
+                .size_full(),
+            )
             .child(crate::scrollbar::vertical(
                 "lib-sb",
                 crate::scrollbar::ScrollTarget::List(self.list.clone()),
-                if self.controls_sticky { self.controls_h } else { px(0.) },
+                if self.controls_sticky {
+                    self.controls_h
+                } else {
+                    px(0.)
+                },
             ))
             .children(sticky_bar)
             .children(jump_top)
@@ -3957,7 +5091,9 @@ fn estimated_row_height(updates_page: bool, mode: LibraryDisplayMode, card_w: f3
         match mode {
             LibraryDisplayMode::List => u(73.),
             LibraryDisplayMode::ComfortableGrid => u(card_w * CARD_H / CARD_W + 64.),
-            LibraryDisplayMode::CompactGrid | LibraryDisplayMode::CoverOnlyGrid => u(card_w * CARD_H / CARD_W + 24.),
+            LibraryDisplayMode::CompactGrid | LibraryDisplayMode::CoverOnlyGrid => {
+                u(card_w * CARD_H / CARD_W + 24.)
+            }
         }
     }
 }
@@ -3979,7 +5115,12 @@ mod tests {
         let a: Vec<u64> = (0..32).map(|i| super::random_key(1, i)).collect();
         let b: Vec<u64> = (0..32).map(|i| super::random_key(2, i)).collect();
         assert_ne!(a, b);
-        assert_eq!((0..32).map(|i| super::random_key(1, i)).collect::<Vec<u64>>(), a);
+        assert_eq!(
+            (0..32)
+                .map(|i| super::random_key(1, i))
+                .collect::<Vec<u64>>(),
+            a
+        );
     }
 
     #[test]
@@ -3988,20 +5129,37 @@ mod tests {
         let mut p = Prefs::default();
         p.library_sort = LibrarySort::Title;
         p.library_sort_asc = false;
-        p.category_sorts.insert(2, (LibrarySort::LatestChapter, true));
-        p.category_sorts.insert(DEFAULT_CATEGORY, (LibrarySort::DateAdded, true));
+        p.category_sorts
+            .insert(2, (LibrarySort::LatestChapter, true));
+        p.category_sorts
+            .insert(DEFAULT_CATEGORY, (LibrarySort::DateAdded, true));
 
         // Categorized display off uses the global sort even with a category chosen.
-        assert_eq!(super::effective_sort(&p, Some(2)), (LibrarySort::Title, false));
-        assert_eq!(super::effective_sort(&p, Some(DEFAULT_CATEGORY)), (LibrarySort::Title, false));
+        assert_eq!(
+            super::effective_sort(&p, Some(2)),
+            (LibrarySort::Title, false)
+        );
+        assert_eq!(
+            super::effective_sort(&p, Some(DEFAULT_CATEGORY)),
+            (LibrarySort::Title, false)
+        );
 
         // On, a category (including Default) with its own sort wins over All (`None`).
         p.categorized_display = true;
-        assert_eq!(super::effective_sort(&p, Some(2)), (LibrarySort::LatestChapter, true));
-        assert_eq!(super::effective_sort(&p, Some(DEFAULT_CATEGORY)), (LibrarySort::DateAdded, true));
+        assert_eq!(
+            super::effective_sort(&p, Some(2)),
+            (LibrarySort::LatestChapter, true)
+        );
+        assert_eq!(
+            super::effective_sort(&p, Some(DEFAULT_CATEGORY)),
+            (LibrarySort::DateAdded, true)
+        );
 
         // A category without an entry, or no category, falls back to the global sort.
-        assert_eq!(super::effective_sort(&p, Some(3)), (LibrarySort::Title, false));
+        assert_eq!(
+            super::effective_sort(&p, Some(3)),
+            (LibrarySort::Title, false)
+        );
         assert_eq!(super::effective_sort(&p, None), (LibrarySort::Title, false));
     }
 
@@ -4051,31 +5209,64 @@ mod tests {
             let s = serde_json::to_string(&g).unwrap();
             serde_json::from_str::<super::LibraryGroup>(&s).unwrap()
         };
-        assert_eq!(round(super::LibraryGroup::Default), super::LibraryGroup::Default);
-        assert_eq!(round(super::LibraryGroup::TrackStatus), super::LibraryGroup::TrackStatus);
-        assert_eq!(serde_json::to_string(&super::LibraryGroup::TrackStatus).unwrap(), r#""track_status""#);
-
+        assert_eq!(
+            round(super::LibraryGroup::Default),
+            super::LibraryGroup::Default
+        );
+        assert_eq!(
+            round(super::LibraryGroup::TrackStatus),
+            super::LibraryGroup::TrackStatus
+        );
+        assert_eq!(
+            serde_json::to_string(&super::LibraryGroup::TrackStatus).unwrap(),
+            r#""track_status""#
+        );
     }
 
     #[test]
     fn selection_survives_library_rebuilds_by_series_key() {
         use std::collections::{BTreeSet, HashSet};
 
-        let s1 = crate::store::Series::new("src".into(), "Src".into(), serde_json::json!({ "url": "/a", "title": "A" }));
-        let s2 = crate::store::Series::new("src".into(), "Src".into(), serde_json::json!({ "url": "/b", "title": "B" }));
-        let s3 = crate::store::Series::new("src".into(), "Src".into(), serde_json::json!({ "url": "/c", "title": "C" }));
+        let s1 = crate::store::Series::new(
+            "src".into(),
+            "Src".into(),
+            serde_json::json!({ "url": "/a", "title": "A" }),
+        );
+        let s2 = crate::store::Series::new(
+            "src".into(),
+            "Src".into(),
+            serde_json::json!({ "url": "/b", "title": "B" }),
+        );
+        let s3 = crate::store::Series::new(
+            "src".into(),
+            "Src".into(),
+            serde_json::json!({ "url": "/c", "title": "C" }),
+        );
         let rebuilt = vec![s3, s2, s1];
-        let kept = HashSet::from([("src".to_string(), "/a".to_string()), ("src".to_string(), "/c".to_string())]);
+        let kept = HashSet::from([
+            ("src".to_string(), "/a".to_string()),
+            ("src".to_string(), "/c".to_string()),
+        ]);
 
         // Reordered rebuild preserves both if both are in shown, or drops whichever is filtered out.
-        assert_eq!(super::remap_selected_series(&rebuilt, &[0, 1, 2], &kept), BTreeSet::from([0usize, 2usize]));
-        assert_eq!(super::remap_selected_series(&rebuilt, &[1, 2], &kept), BTreeSet::from([2usize]));
+        assert_eq!(
+            super::remap_selected_series(&rebuilt, &[0, 1, 2], &kept),
+            BTreeSet::from([0usize, 2usize])
+        );
+        assert_eq!(
+            super::remap_selected_series(&rebuilt, &[1, 2], &kept),
+            BTreeSet::from([2usize])
+        );
     }
 
     #[test]
     fn smart_update_rules_respect_categories_completed_unread_and_unstarted() {
         use std::sync::Arc;
-        let mut s = crate::store::Series::new("src".into(), "Src".into(), serde_json::json!({ "url": "/a", "title": "A", "status": 1 }));
+        let mut s = crate::store::Series::new(
+            "src".into(),
+            "Src".into(),
+            serde_json::json!({ "url": "/a", "title": "A", "status": 1 }),
+        );
         s.categories = vec![2];
         s.chapters = Arc::new(vec![
             serde_json::json!({ "url": "/c2", "name": "Ch 2" }),
@@ -4083,18 +5274,78 @@ mod tests {
         ]);
 
         // Category include/exclude checks (including Default for uncategorized series).
-        assert!(!super::should_update_series(&s, &[1], &[], false, false, false));
-        assert!(!super::should_update_series(&s, &[], &[2], false, false, false));
-        assert!(super::should_update_series(&s, &[2], &[1], false, false, false));
-        let mut uncat = crate::store::Series::new("src".into(), "Src".into(), serde_json::json!({ "url": "/u", "title": "U", "status": 1 }));
+        assert!(!super::should_update_series(
+            &s,
+            &[1],
+            &[],
+            false,
+            false,
+            false
+        ));
+        assert!(!super::should_update_series(
+            &s,
+            &[],
+            &[2],
+            false,
+            false,
+            false
+        ));
+        assert!(super::should_update_series(
+            &s,
+            &[2],
+            &[1],
+            false,
+            false,
+            false
+        ));
+        let mut uncat = crate::store::Series::new(
+            "src".into(),
+            "Src".into(),
+            serde_json::json!({ "url": "/u", "title": "U", "status": 1 }),
+        );
         uncat.categories = vec![];
-        assert!(super::should_update_series(&uncat, &[crate::store::DEFAULT_CATEGORY], &[], false, false, false));
-        assert!(!super::should_update_series(&uncat, &[], &[crate::store::DEFAULT_CATEGORY], false, false, false));
-        assert!(!super::should_update_series(&uncat, &[0], &[], false, false, false));
+        assert!(super::should_update_series(
+            &uncat,
+            &[crate::store::DEFAULT_CATEGORY],
+            &[],
+            false,
+            false,
+            false
+        ));
+        assert!(!super::should_update_series(
+            &uncat,
+            &[],
+            &[crate::store::DEFAULT_CATEGORY],
+            false,
+            false,
+            false
+        ));
+        assert!(!super::should_update_series(
+            &uncat,
+            &[0],
+            &[],
+            false,
+            false,
+            false
+        ));
 
         // Unstarted series (no progress and no read chapters): skipped when skip_unstarted or skip_unread is set.
-        assert!(!super::should_update_series(&s, &[], &[], false, true, false));
-        assert!(!super::should_update_series(&s, &[], &[], true, false, false));
+        assert!(!super::should_update_series(
+            &s,
+            &[],
+            &[],
+            false,
+            true,
+            false
+        ));
+        assert!(!super::should_update_series(
+            &s,
+            &[],
+            &[],
+            true,
+            false,
+            false
+        ));
 
         // Started and caught up (all read): allowed under skip_unread & skip_unstarted.
         s.mark(&["/c1".into(), "/c2".into()], true);
@@ -4134,7 +5385,11 @@ mod tests {
     #[test]
     fn unread_updates_counts_only_unread_dated_chapters_up_to_cap() {
         use std::sync::Arc;
-        let mut s1 = crate::store::Series::new("src".into(), "Src".into(), serde_json::json!({ "url": "/a" }));
+        let mut s1 = crate::store::Series::new(
+            "src".into(),
+            "Src".into(),
+            serde_json::json!({ "url": "/a" }),
+        );
         s1.chapters = Arc::new(vec![
             serde_json::json!({ "url": "/a1", "dateUpload": 1000 }),
             serde_json::json!({ "url": "/a2", "dateUpload": 2000 }),
@@ -4142,7 +5397,11 @@ mod tests {
         ]);
         s1.mark(&["/a1".into()], true);
 
-        let mut s2 = crate::store::Series::new("src".into(), "Src".into(), serde_json::json!({ "url": "/b" }));
+        let mut s2 = crate::store::Series::new(
+            "src".into(),
+            "Src".into(),
+            serde_json::json!({ "url": "/b" }),
+        );
         s2.chapters = Arc::new(
             (1..=110)
                 .map(|i| serde_json::json!({ "url": format!("/b{i}"), "dateUpload": 10_000 + i }))
@@ -4150,7 +5409,10 @@ mod tests {
         );
         // Capped at super::UPDATES (100) total dated updates across the library.
         assert_eq!(super::unread_updates_in([&s1].into_iter()), 1);
-        assert_eq!(super::unread_updates_in([&s1, &s2].into_iter()), super::UPDATES);
+        assert_eq!(
+            super::unread_updates_in([&s1, &s2].into_iter()),
+            super::UPDATES
+        );
     }
 
     #[test]
@@ -4183,7 +5445,10 @@ mod tests {
         asc.sort_by(|&a, &b| super::compare_unread_chapters(a, b, true));
         assert_eq!(asc, vec![1, 3, 12, 50, 0, 0]);
 
-        assert_eq!(super::sort_label(crate::store::LibrarySort::UnreadChapters), "Unread chapters");
+        assert_eq!(
+            super::sort_label(crate::store::LibrarySort::UnreadChapters),
+            "Unread chapters"
+        );
         let serialized = serde_json::to_string(&crate::store::LibrarySort::UnreadChapters).unwrap();
         assert_eq!(serialized, r#""unread_chapters""#);
         let parsed: crate::store::LibrarySort = serde_json::from_str(&serialized).unwrap();
@@ -4194,30 +5459,86 @@ mod tests {
     fn sticky_controls_activates_once_scrolled_past_controls_item() {
         use gpui::{ListOffset, px};
         let controls_ix = 3;
-        assert!(!super::is_controls_sticky(ListOffset { item_ix: 2, offset_in_item: px(12.) }, controls_ix));
-        assert!(!super::is_controls_sticky(ListOffset { item_ix: 3, offset_in_item: px(0.) }, controls_ix));
-        assert!(super::is_controls_sticky(ListOffset { item_ix: 3, offset_in_item: px(1.) }, controls_ix));
-        assert!(super::is_controls_sticky(ListOffset { item_ix: 4, offset_in_item: px(0.) }, controls_ix));
+        assert!(!super::is_controls_sticky(
+            ListOffset {
+                item_ix: 2,
+                offset_in_item: px(12.)
+            },
+            controls_ix
+        ));
+        assert!(!super::is_controls_sticky(
+            ListOffset {
+                item_ix: 3,
+                offset_in_item: px(0.)
+            },
+            controls_ix
+        ));
+        assert!(super::is_controls_sticky(
+            ListOffset {
+                item_ix: 3,
+                offset_in_item: px(1.)
+            },
+            controls_ix
+        ));
+        assert!(super::is_controls_sticky(
+            ListOffset {
+                item_ix: 4,
+                offset_in_item: px(0.)
+            },
+            controls_ix
+        ));
     }
 
     #[test]
     fn jump_to_top_appears_after_scrolling_down() {
         use gpui::{ListOffset, px};
-        assert!(!super::show_jump_to_top(ListOffset { item_ix: 0, offset_in_item: px(0.) }));
-        assert!(!super::show_jump_to_top(ListOffset { item_ix: 1, offset_in_item: px(40.) }));
-        assert!(super::show_jump_to_top(ListOffset { item_ix: 1, offset_in_item: px(81.) }));
-        assert!(super::show_jump_to_top(ListOffset { item_ix: 2, offset_in_item: px(0.) }));
+        assert!(!super::show_jump_to_top(ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.)
+        }));
+        assert!(!super::show_jump_to_top(ListOffset {
+            item_ix: 1,
+            offset_in_item: px(40.)
+        }));
+        assert!(super::show_jump_to_top(ListOffset {
+            item_ix: 1,
+            offset_in_item: px(81.)
+        }));
+        assert!(super::show_jump_to_top(ListOffset {
+            item_ix: 2,
+            offset_in_item: px(0.)
+        }));
     }
 
     #[test]
     fn estimated_row_height_covers_updates_and_all_display_modes() {
         use crate::store::LibraryDisplayMode;
         let card_w = 168.;
-        let updates = f32::from(super::estimated_row_height(true, LibraryDisplayMode::ComfortableGrid, card_w));
-        let list = f32::from(super::estimated_row_height(false, LibraryDisplayMode::List, card_w));
-        let comf = f32::from(super::estimated_row_height(false, LibraryDisplayMode::ComfortableGrid, card_w));
-        let compact = f32::from(super::estimated_row_height(false, LibraryDisplayMode::CompactGrid, card_w));
-        let cover_only = f32::from(super::estimated_row_height(false, LibraryDisplayMode::CoverOnlyGrid, card_w));
+        let updates = f32::from(super::estimated_row_height(
+            true,
+            LibraryDisplayMode::ComfortableGrid,
+            card_w,
+        ));
+        let list = f32::from(super::estimated_row_height(
+            false,
+            LibraryDisplayMode::List,
+            card_w,
+        ));
+        let comf = f32::from(super::estimated_row_height(
+            false,
+            LibraryDisplayMode::ComfortableGrid,
+            card_w,
+        ));
+        let compact = f32::from(super::estimated_row_height(
+            false,
+            LibraryDisplayMode::CompactGrid,
+            card_w,
+        ));
+        let cover_only = f32::from(super::estimated_row_height(
+            false,
+            LibraryDisplayMode::CoverOnlyGrid,
+            card_w,
+        ));
         assert!(updates > 0.);
         assert!(list > 0.);
         assert!(comf > compact);
@@ -4229,7 +5550,13 @@ mod tests {
         use crate::store::{Prefs, Series, SourceRating, TriState};
         use serde_json::Value;
         let prefs = Prefs::default();
-        let with_genre = |genre: Value| Series::new("1".into(), "S".into(), serde_json::json!({ "url": "/a", "title": "A", "genre": genre }));
+        let with_genre = |genre: Value| {
+            Series::new(
+                "1".into(),
+                "S".into(),
+                serde_json::json!({ "url": "/a", "title": "A", "genre": genre }),
+            )
+        };
 
         for tag in [
             Value::String("Action, Ecchi".into()),
@@ -4272,13 +5599,31 @@ mod tests {
         rated_prefs.set_source_rating("mixed-src", SourceRating::Mixed);
         rated_prefs.nsfw_categories.push(2);
 
-        let nsfw_source_series = Series::new("nsfw-src".into(), "N".into(), serde_json::json!({ "url": "/n", "title": "N" }));
-        assert!(super::is_suggestive_or_nsfw(&nsfw_source_series, &rated_prefs));
+        let nsfw_source_series = Series::new(
+            "nsfw-src".into(),
+            "N".into(),
+            serde_json::json!({ "url": "/n", "title": "N" }),
+        );
+        assert!(super::is_suggestive_or_nsfw(
+            &nsfw_source_series,
+            &rated_prefs
+        ));
 
-        let mixed_source_series = Series::new("mixed-src".into(), "M".into(), serde_json::json!({ "url": "/m", "title": "M", "genre": "Comedy" }));
-        assert!(!super::is_suggestive_or_nsfw(&mixed_source_series, &rated_prefs));
+        let mixed_source_series = Series::new(
+            "mixed-src".into(),
+            "M".into(),
+            serde_json::json!({ "url": "/m", "title": "M", "genre": "Comedy" }),
+        );
+        assert!(!super::is_suggestive_or_nsfw(
+            &mixed_source_series,
+            &rated_prefs
+        ));
 
-        let mut nsfw_cat_series = Series::new("safe-src".into(), "C".into(), serde_json::json!({ "url": "/c", "title": "C" }));
+        let mut nsfw_cat_series = Series::new(
+            "safe-src".into(),
+            "C".into(),
+            serde_json::json!({ "url": "/c", "title": "C" }),
+        );
         nsfw_cat_series.categories = vec![2];
         assert!(super::is_suggestive_or_nsfw(&nsfw_cat_series, &rated_prefs));
     }
@@ -4287,11 +5632,22 @@ mod tests {
     fn count_tab_entries_reflects_active_filters() {
         use crate::store::{Category, Series};
         let make = |url: &str, cats: Vec<i64>| {
-            let mut s = Series::new("1".into(), "S".into(), serde_json::json!({ "url": url, "title": url }));
+            let mut s = Series::new(
+                "1".into(),
+                "S".into(),
+                serde_json::json!({ "url": url, "title": url }),
+            );
             s.categories = cats;
             s
         };
-        let cat = |order: i64, name: &str| Category { name: name.into(), order, flags: 0, uid: 0, version: 0, modified: 0 };
+        let cat = |order: i64, name: &str| Category {
+            name: name.into(),
+            order,
+            flags: 0,
+            uid: 0,
+            version: 0,
+            modified: 0,
+        };
         let series = vec![
             make("/def", vec![]),
             make("/a", vec![0]),
@@ -4301,11 +5657,20 @@ mod tests {
         let shelves = vec![cat(0, "Action"), cat(1, "Drama")];
 
         // Unfiltered counts
-        assert_eq!(super::count_tab_entries(&series, &[true, true, true, true], &shelves), (4, 1, vec![2, 2]));
+        assert_eq!(
+            super::count_tab_entries(&series, &[true, true, true, true], &shelves),
+            (4, 1, vec![2, 2])
+        );
         // Filtered counts: Drama drops to 0 when only /def and /a match
-        assert_eq!(super::count_tab_entries(&series, &[true, true, false, false], &shelves), (2, 1, vec![1, 0]));
+        assert_eq!(
+            super::count_tab_entries(&series, &[true, true, false, false], &shelves),
+            (2, 1, vec![1, 0])
+        );
         // Multi-category series /ab increments both shelves
-        assert_eq!(super::count_tab_entries(&series, &[false, false, true, false], &shelves), (1, 0, vec![1, 1]));
+        assert_eq!(
+            super::count_tab_entries(&series, &[false, false, true, false], &shelves),
+            (1, 0, vec![1, 1])
+        );
     }
 
     #[test]
@@ -4338,16 +5703,47 @@ mod tests {
             s.categories = cats;
             s
         };
-        let series = vec![make("/def", vec![]), make("/a", vec![0]), make("/ab", vec![0, 1])];
-        let stats = vec![
-            Stats { unread: 2, unread_chapters: 2, caught_up: false, read_fraction: None },
-            Stats { unread: 5, unread_chapters: 5, caught_up: false, read_fraction: None },
-            Stats { unread: 3, unread_chapters: 3, caught_up: false, read_fraction: None },
+        let series = vec![
+            make("/def", vec![]),
+            make("/a", vec![0]),
+            make("/ab", vec![0, 1]),
         ];
-        assert_eq!(super::category_header_counts(&series, &stats, None), (3, 10));
-        assert_eq!(super::category_header_counts(&series, &stats, Some(DEFAULT_CATEGORY)), (1, 2));
-        assert_eq!(super::category_header_counts(&series, &stats, Some(0)), (2, 8));
-        assert_eq!(super::category_header_counts(&series, &stats, Some(1)), (1, 3));
+        let stats = vec![
+            Stats {
+                unread: 2,
+                unread_chapters: 2,
+                caught_up: false,
+                read_fraction: None,
+            },
+            Stats {
+                unread: 5,
+                unread_chapters: 5,
+                caught_up: false,
+                read_fraction: None,
+            },
+            Stats {
+                unread: 3,
+                unread_chapters: 3,
+                caught_up: false,
+                read_fraction: None,
+            },
+        ];
+        assert_eq!(
+            super::category_header_counts(&series, &stats, None),
+            (3, 10)
+        );
+        assert_eq!(
+            super::category_header_counts(&series, &stats, Some(DEFAULT_CATEGORY)),
+            (1, 2)
+        );
+        assert_eq!(
+            super::category_header_counts(&series, &stats, Some(0)),
+            (2, 8)
+        );
+        assert_eq!(
+            super::category_header_counts(&series, &stats, Some(1)),
+            (1, 3)
+        );
     }
 
     #[test]
@@ -4360,16 +5756,33 @@ mod tests {
             supports_latest: false,
             base_url: String::new(),
         };
-        let list = || vec![
-            mk(crate::local::ID, ""),
-            mk("s1", "pkg.one"),
-            mk("s2", "pkg.two"),
-            mk("s3", "pkg.one"),
-        ];
-        let ids = |v: Vec<crate::registry::SourceInfo>| v.into_iter().map(|s| s.id).collect::<Vec<_>>();
+        let list = || {
+            vec![
+                mk(crate::local::ID, ""),
+                mk("s1", "pkg.one"),
+                mk("s2", "pkg.two"),
+                mk("s3", "pkg.one"),
+            ]
+        };
+        let ids =
+            |v: Vec<crate::registry::SourceInfo>| v.into_iter().map(|s| s.id).collect::<Vec<_>>();
 
-        assert_eq!(ids(super::filter_library_source_buttons(list(), &["pkg.one".into()], false)), vec![crate::local::ID, "s1", "s2", "s3"]);
-        assert_eq!(ids(super::filter_library_source_buttons(list(), &["pkg.one".into()], true)), vec!["s1", "s3"]);
+        assert_eq!(
+            ids(super::filter_library_source_buttons(
+                list(),
+                &["pkg.one".into()],
+                false
+            )),
+            vec![crate::local::ID, "s1", "s2", "s3"]
+        );
+        assert_eq!(
+            ids(super::filter_library_source_buttons(
+                list(),
+                &["pkg.one".into()],
+                true
+            )),
+            vec!["s1", "s3"]
+        );
         assert!(super::filter_library_source_buttons(list(), &[], true).is_empty());
     }
 }
@@ -4398,6 +5811,10 @@ fn remap_selected_series(
     shown
         .iter()
         .copied()
-        .filter(|&i| series.get(i).is_some_and(|s| kept.contains(&(s.source.clone(), s.url().to_string()))))
+        .filter(|&i| {
+            series
+                .get(i)
+                .is_some_and(|s| kept.contains(&(s.source.clone(), s.url().to_string())))
+        })
         .collect()
 }

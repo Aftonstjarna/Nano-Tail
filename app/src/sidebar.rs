@@ -8,7 +8,16 @@ struct Tip(SharedString);
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().px(u(8.)).py(u(4.)).rounded(u(6.)).bg(rgb(crate::theme().surface_container_high)).border_1().border_color(rgb(crate::theme().outline)).text_size(u(12.)).text_color(rgb(crate::theme().on_surface)).child(self.0.clone())
+        div()
+            .px(u(8.))
+            .py(u(4.))
+            .rounded(u(6.))
+            .bg(rgb(crate::theme().surface_container_high))
+            .border_1()
+            .border_color(rgb(crate::theme().outline))
+            .text_size(u(12.))
+            .text_color(rgb(crate::theme().on_surface))
+            .child(self.0.clone())
     }
 }
 
@@ -96,7 +105,15 @@ fn sidebar_metrics(density: crate::store::Density, narrow: bool) -> SidebarMetri
 }
 
 /// A row with a short label that stays when collapsed and a long one that hides.
-fn item(id: impl Into<gpui::ElementId>, short: AnyElement, label: SharedString, on: bool, narrow: bool, item_h: f32, icons: bool) -> gpui::Stateful<gpui::Div> {
+fn item(
+    id: impl Into<gpui::ElementId>,
+    short: AnyElement,
+    label: SharedString,
+    on: bool,
+    narrow: bool,
+    item_h: f32,
+    icons: bool,
+) -> gpui::Stateful<gpui::Div> {
     let tip = label.clone();
     let touch = crate::density().is_touch();
     let rail = narrow && touch;
@@ -113,23 +130,50 @@ fn item(id: impl Into<gpui::ElementId>, short: AnyElement, label: SharedString, 
                 .justify_center()
                 .gap(u(2.))
                 .px(u(4.))
-                .text_color(rgb(if on { crate::theme().on_secondary_container } else { crate::theme().body }))
-                .when(on, |d| d.bg(rgb(crate::theme().secondary_container)).font_weight(FontWeight::MEDIUM))
+                .text_color(rgb(if on {
+                    crate::theme().on_secondary_container
+                } else {
+                    crate::theme().body
+                }))
+                .when(on, |d| {
+                    d.bg(rgb(crate::theme().secondary_container))
+                        .font_weight(FontWeight::MEDIUM)
+                })
         })
         .when(!rail, |d| {
             d.px(u(10.))
                 .gap(u(if icons { 8. } else { 10. }))
                 .when(narrow, |d| d.justify_center().px_0())
-                .text_color(rgb(if on { crate::theme().on_surface } else { crate::theme().body }))
-                .when(on, |d| d.bg(rgb(crate::theme().surface_container_high)).font_weight(FontWeight::MEDIUM))
+                .text_color(rgb(if on {
+                    crate::theme().on_surface
+                } else {
+                    crate::theme().body
+                }))
+                .when(on, |d| {
+                    d.bg(rgb(crate::theme().surface_container_high))
+                        .font_weight(FontWeight::MEDIUM)
+                })
         })
-        .when(!on, |d| d.hover(|s| s.bg(rgb(crate::theme().surface_container_highest))))
+        .when(!on, |d| {
+            d.hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
+        })
         .child(short)
         .when(rail, |d| {
-            d.child(div().w_full().text_center().text_size(u(11.)).truncate().child(label.clone()))
+            d.child(
+                div()
+                    .w_full()
+                    .text_center()
+                    .text_size(u(11.))
+                    .truncate()
+                    .child(label.clone()),
+            )
         })
-        .when(!narrow, |d| d.child(div().flex_1().min_w_0().truncate().child(label)))
-        .when(narrow && !touch, |d| d.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into()))
+        .when(!narrow, |d| {
+            d.child(div().flex_1().min_w_0().truncate().child(label))
+        })
+        .when(narrow && !touch, |d| {
+            d.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+        })
 }
 
 const MOVE: std::time::Duration = std::time::Duration::from_millis(320);
@@ -149,8 +193,16 @@ impl Reflow {
     pub(crate) fn step(&mut self, pins: &[String], rows: impl IntoIterator<Item = (String, f32)>) {
         let rows: std::collections::HashMap<String, f32> = rows.into_iter().collect();
         if let Some(old) = self.pins.as_ref().filter(|old| old.as_slice() != pins) {
-            self.changed = old.iter().filter(|p| !pins.contains(p)).chain(pins.iter().filter(|p| !old.contains(p))).cloned().collect();
-            self.from = rows.iter().filter_map(|(k, y)| Some((k.clone(), self.at.get(k)? - y))).collect();
+            self.changed = old
+                .iter()
+                .filter(|p| !pins.contains(p))
+                .chain(pins.iter().filter(|p| !old.contains(p)))
+                .cloned()
+                .collect();
+            self.from = rows
+                .iter()
+                .filter_map(|(k, y)| Some((k.clone(), self.at.get(k)? - y)))
+                .collect();
             self.moves += 1;
             self.since = Some(std::time::Instant::now());
         } else if self.since.is_some_and(|t| t.elapsed() > MOVE) {
@@ -165,20 +217,38 @@ impl Reflow {
     pub(crate) fn slide(&self, key: &str, pkg: &str, bg: u32, row: AnyElement) -> AnyElement {
         let dy = self.from.get(key).copied().unwrap_or(0.);
         // Ends a little early so the row is back in the list, and clipped by it, when the slide stops
-        let lifted = dy != 0. && self.changed.iter().any(|p| p == pkg) && self.since.is_some_and(|t| t.elapsed() + std::time::Duration::from_millis(40) < MOVE);
+        let lifted = dy != 0.
+            && self.changed.iter().any(|p| p == pkg)
+            && self
+                .since
+                .is_some_and(|t| t.elapsed() + std::time::Duration::from_millis(40) < MOVE);
         let moving = div()
             .flex_none()
             .relative()
             .rounded(u(7.))
             .when(lifted, |d| d.bg(rgb(bg)))
             .child(row)
-            .with_animation(SharedString::from(format!("move-{key}-{}", self.moves)), Animation::new(MOVE).with_easing(gpui::ease_in_out), move |d, t| d.top(u(dy * (1. - t))));
-        if lifted { gpui::deferred(moving).with_priority(1).into_any_element() } else { moving.into_any_element() }
+            .with_animation(
+                SharedString::from(format!("move-{key}-{}", self.moves)),
+                Animation::new(MOVE).with_easing(gpui::ease_in_out),
+                move |d, t| d.top(u(dy * (1. - t))),
+            );
+        if lifted {
+            gpui::deferred(moving).with_priority(1).into_any_element()
+        } else {
+            moving.into_any_element()
+        }
     }
 }
 
 fn ja(text: &'static str, icon: &'static str, on: bool, narrow: bool, icons: bool) -> AnyElement {
-    let color = if on { crate::theme().on_surface } else if narrow { crate::theme().on_surface_variant } else { crate::theme().on_surface_faint };
+    let color = if on {
+        crate::theme().on_surface
+    } else if narrow {
+        crate::theme().on_surface_variant
+    } else {
+        crate::theme().on_surface_faint
+    };
     let slot = div()
         .flex_none()
         .flex()
@@ -187,7 +257,12 @@ fn ja(text: &'static str, icon: &'static str, on: bool, narrow: bool, icons: boo
         .when(!narrow && !icons, |d| d.w(u(26.)));
     if icons {
         return slot
-            .child(gpui::svg().path(icon).size(u(if narrow { 18. } else { 16. })).text_color(rgb(color)))
+            .child(
+                gpui::svg()
+                    .path(icon)
+                    .size(u(if narrow { 18. } else { 16. }))
+                    .text_color(rgb(color)),
+            )
             .into_any_element();
     }
     slot.font_family(CJK)
@@ -204,11 +279,19 @@ const TIP: SpringConfig = SpringConfig::new(144., 24., 1.);
 fn hat(on: bool, t: f32) -> (f32, f32) {
     let stops: &[(f32, f32, f32)] = if on {
         // Lifts, dips too far, then rests on the glasses
-        &[(0., -1., 0.), (0.79, -4., 7.), (0.98, 4., -11.), (1., 3., -8.)]
+        &[
+            (0., -1., 0.),
+            (0.79, -4., 7.),
+            (0.98, 4., -11.),
+            (1., 3., -8.),
+        ]
     } else {
         &[(0., -1., 0.), (1., 3., -8.)]
     };
-    let i = stops[1..stops.len() - 1].iter().take_while(|s| s.0 < t).count();
+    let i = stops[1..stops.len() - 1]
+        .iter()
+        .take_while(|s| s.0 < t)
+        .count();
     let (a, b) = (stops[i], stops[i + 1]);
     let k = (t - a.0) / (b.0 - a.0);
     (a.1 + (b.1 - a.1) * k, a.2 + (b.2 - a.2) * k)
@@ -217,8 +300,17 @@ fn hat(on: bool, t: f32) -> (f32, f32) {
 /// The hat and glasses, drawn part way between off and on
 pub(crate) fn spy(on: bool, t: f32, color: gpui::Rgba, size: f32) -> gpui::Div {
     let (drop, tilt) = hat(on, t);
-    let layer = |path: &'static str| gpui::svg().path(path).absolute().top_0().left_0().size(u(size)).text_color(color);
-    let tip = gpui::Transformation::translate(gpui::point(px(0.), u(drop * size / 24.))).with_rotation(gpui::radians(tilt.to_radians()));
+    let layer = |path: &'static str| {
+        gpui::svg()
+            .path(path)
+            .absolute()
+            .top_0()
+            .left_0()
+            .size(u(size))
+            .text_color(color)
+    };
+    let tip = gpui::Transformation::translate(gpui::point(px(0.), u(drop * size / 24.)))
+        .with_rotation(gpui::radians(tilt.to_radians()));
     div()
         .relative()
         .flex_none()
@@ -229,13 +321,21 @@ pub(crate) fn spy(on: bool, t: f32, color: gpui::Rgba, size: f32) -> gpui::Div {
 }
 
 fn label(text: &'static str, pb: f32) -> impl IntoElement {
-    div().flex_none().px(u(10.)).pb(u(pb)).text_size(u(12.)).font_weight(FontWeight::MEDIUM).text_color(rgb(crate::theme().on_surface_faint)).child(text)
+    div()
+        .flex_none()
+        .px(u(10.))
+        .pb(u(pb))
+        .text_size(u(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(crate::theme().on_surface_faint))
+        .child(text)
 }
 
 impl Root {
     pub(crate) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         let on = !self.store.read(cx).prefs().sidebar_collapsed;
-        self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.sidebar_collapsed = on));
+        self.store
+            .update(cx, |s, cx| s.edit_prefs(cx, |p| p.sidebar_collapsed = on));
         self.sidebar_moves += 1;
         cx.notify();
     }
@@ -244,13 +344,35 @@ impl Root {
         let narrow = self.store.read(cx).prefs().sidebar_collapsed;
         let tab_icons = self.store.read(cx).prefs().sidebar_icons;
         let in_screen = self.migrate.is_none();
-        let updates_badge = if self.store.read(cx).prefs().hide_updates_badge { 0 } else { self.updates_count };
+        let updates_badge = if self.store.read(cx).prefs().hide_updates_badge {
+            0
+        } else {
+            self.updates_count
+        };
         let metrics = sidebar_metrics(crate::density(), narrow);
-        let nav = |tab: Tab, jp: &'static str, icon: &'static str, en: &'static str, badge: usize, cx: &mut Context<Self>| {
-            let on = in_screen && (self.tab == tab || (tab == Tab::Sources && self.tab == Tab::Browse));
-            let mut row = item(en, ja(jp, icon, on, narrow, tab_icons), en.into(), on, narrow, metrics.item_h, tab_icons);
+        let nav = |tab: Tab,
+                   jp: &'static str,
+                   icon: &'static str,
+                   en: &'static str,
+                   badge: usize,
+                   cx: &mut Context<Self>| {
+            let on =
+                in_screen && (self.tab == tab || (tab == Tab::Sources && self.tab == Tab::Browse));
+            let mut row = item(
+                en,
+                ja(jp, icon, on, narrow, tab_icons),
+                en.into(),
+                on,
+                narrow,
+                metrics.item_h,
+                tab_icons,
+            );
             if badge > 0 {
-                let text = if badge > 99 { "99+".to_string() } else { badge.to_string() };
+                let text = if badge > 99 {
+                    "99+".to_string()
+                } else {
+                    badge.to_string()
+                };
                 let pill = div()
                     .flex_none()
                     .h(u(if narrow { 16. } else { 18. }))
@@ -267,7 +389,9 @@ impl Root {
                     .text_color(rgb(crate::theme().background))
                     .child(text);
                 if narrow {
-                    row = row.relative().child(div().absolute().top(u(3.)).right(u(3.)).child(pill));
+                    row = row
+                        .relative()
+                        .child(div().absolute().top(u(3.)).right(u(3.)).child(pill));
                 } else {
                     row = row.child(pill);
                 }
@@ -294,7 +418,11 @@ impl Root {
             match &store.sync_status {
                 SyncStatus::Idle if configured => Some(SyncButton {
                     icon: "icons/sync.svg",
-                    icon_color: if narrow { crate::theme().on_surface_variant } else { crate::theme().on_surface_faint },
+                    icon_color: if narrow {
+                        crate::theme().on_surface_variant
+                    } else {
+                        crate::theme().on_surface_faint
+                    },
                     border_color: crate::theme().outline_variant,
                     text: "Sync now".to_string(),
                     tip: "Click to sync now".to_string(),
@@ -370,7 +498,19 @@ impl Root {
             .child(search_icon())
             .when(!narrow, |d| {
                 d.child(div().flex_1().child("Search")).child(
-                    div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(crate::theme().on_surface_faint)).px(u(5.)).border_1().border_color(rgb(crate::theme().outline)).rounded(u(4.)).child(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" }),
+                    div()
+                        .font_family(crate::fonts::mono())
+                        .text_size(u(11.))
+                        .text_color(rgb(crate::theme().on_surface_faint))
+                        .px(u(5.))
+                        .border_1()
+                        .border_color(rgb(crate::theme().outline))
+                        .rounded(u(4.))
+                        .child(if cfg!(target_os = "macos") {
+                            "⌘K"
+                        } else {
+                            "Ctrl K"
+                        }),
                 )
             })
             .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx)));
@@ -388,7 +528,16 @@ impl Root {
                     .gap(u(8.))
                     .when(!narrow, |d| d.pl(u(8.)).pr(u(4.)).min_w_0())
                     .child(gpui::img("icons/logo.png").size(u(22.)).flex_none())
-                    .when(!narrow, |d| d.child(div().font_family(crate::fonts::display()).font_weight(FontWeight::BLACK).text_size(u(24.)).whitespace_nowrap().child("NANO-TAIL"))),
+                    .when(!narrow, |d| {
+                        d.child(
+                            div()
+                                .font_family(crate::fonts::display())
+                                .font_weight(FontWeight::BLACK)
+                                .text_size(u(24.))
+                                .whitespace_nowrap()
+                                .child("NANO-TAIL"),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -400,15 +549,35 @@ impl Root {
                     .justify_center()
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
-                    .child(gpui::svg().path("icons/sidebar.svg").size(u(16.)).text_color(rgb(crate::theme().on_surface_faint)))
+                    .child(
+                        gpui::svg()
+                            .path("icons/sidebar.svg")
+                            .size(u(16.))
+                            .text_color(rgb(crate::theme().on_surface_faint)),
+                    )
                     .tooltip(move |_, cx| {
-                        let key = if cfg!(target_os = "macos") { "⌘\\" } else { "Ctrl \\" };
-                        cx.new(|_| Tip(format!("{} sidebar ({key})", if narrow { "Expand" } else { "Collapse" }).into())).into()
+                        let key = if cfg!(target_os = "macos") {
+                            "⌘\\"
+                        } else {
+                            "Ctrl \\"
+                        };
+                        cx.new(|_| {
+                            Tip(format!(
+                                "{} sidebar ({key})",
+                                if narrow { "Expand" } else { "Collapse" }
+                            )
+                            .into())
+                        })
+                        .into()
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
             );
 
-        let (from, to) = if narrow { (crate::sidebar_wide(), crate::sidebar_narrow()) } else { (crate::sidebar_narrow(), crate::sidebar_wide()) };
+        let (from, to) = if narrow {
+            (crate::sidebar_wide(), crate::sidebar_narrow())
+        } else {
+            (crate::sidebar_narrow(), crate::sidebar_wide())
+        };
         // The first frame starts settled, so launching doesn't play the slide.
         let from = if self.sidebar_moves == 0 { to } else { from };
         div()
@@ -446,12 +615,54 @@ impl Root {
                                     .flex_col()
                                     .gap(u(2.))
                                     .when(!narrow, |d| d.child(label("Reading", metrics.label_pb)))
-                                    .child(nav(Tab::Library, "書庫", "icons/nav-library.svg", "Library", 0, cx))
-                                    .child(nav(Tab::Updates, "新着", "icons/nav-updates.svg", "Updates", updates_badge, cx))
-                                    .child(nav(Tab::History, "履歴", "icons/nav-history.svg", "History", 0, cx))
-                                    .child(nav(Tab::Bookmarks, "栞", "icons/bookmark.svg", "Bookmarks", 0, cx))
-                                    .child(nav(Tab::Saved, "取得", "icons/nav-downloaded.svg", "Downloaded", 0, cx))
-                                    .child(nav(Tab::Downloads, "保存", "icons/nav-downloads.svg", "Downloads", 0, cx)),
+                                    .child(nav(
+                                        Tab::Library,
+                                        "書庫",
+                                        "icons/nav-library.svg",
+                                        "Library",
+                                        0,
+                                        cx,
+                                    ))
+                                    .child(nav(
+                                        Tab::Updates,
+                                        "新着",
+                                        "icons/nav-updates.svg",
+                                        "Updates",
+                                        updates_badge,
+                                        cx,
+                                    ))
+                                    .child(nav(
+                                        Tab::History,
+                                        "履歴",
+                                        "icons/nav-history.svg",
+                                        "History",
+                                        0,
+                                        cx,
+                                    ))
+                                    .child(nav(
+                                        Tab::Bookmarks,
+                                        "栞",
+                                        "icons/bookmark.svg",
+                                        "Bookmarks",
+                                        0,
+                                        cx,
+                                    ))
+                                    .child(nav(
+                                        Tab::Saved,
+                                        "取得",
+                                        "icons/nav-downloaded.svg",
+                                        "Downloaded",
+                                        0,
+                                        cx,
+                                    ))
+                                    .child(nav(
+                                        Tab::Downloads,
+                                        "保存",
+                                        "icons/nav-downloads.svg",
+                                        "Downloads",
+                                        0,
+                                        cx,
+                                    )),
                             )
                             .child(div().flex_1().min_h(u(metrics.section_gap)))
                             .child(
@@ -460,9 +671,30 @@ impl Root {
                                     .flex()
                                     .flex_col()
                                     .gap(u(2.))
-                                    .child(nav(Tab::Sources, "出典", "icons/nav-sources.svg", "Sources", 0, cx))
-                                    .child(nav(Tab::Extensions, "拡張", "icons/nav-extensions.svg", "Extensions", 0, cx))
-                                    .child(nav(Tab::Settings, "設定", "icons/nav-settings.svg", "Settings", 0, cx)),
+                                    .child(nav(
+                                        Tab::Sources,
+                                        "出典",
+                                        "icons/nav-sources.svg",
+                                        "Sources",
+                                        0,
+                                        cx,
+                                    ))
+                                    .child(nav(
+                                        Tab::Extensions,
+                                        "拡張",
+                                        "icons/nav-extensions.svg",
+                                        "Extensions",
+                                        0,
+                                        cx,
+                                    ))
+                                    .child(nav(
+                                        Tab::Settings,
+                                        "設定",
+                                        "icons/nav-settings.svg",
+                                        "Settings",
+                                        0,
+                                        cx,
+                                    )),
                             ),
                     )
                     .child(crate::scrollbar::vertical(
@@ -481,7 +713,11 @@ impl Root {
                     .when(narrow, |d| d.justify_center().px_0())
                     .rounded(u(8.))
                     .border_1()
-                    .border_color(rgb(if incognito { crate::theme().primary } else { crate::theme().outline_variant }))
+                    .border_color(rgb(if incognito {
+                        crate::theme().primary
+                    } else {
+                        crate::theme().outline_variant
+                    }))
                     .when(incognito, |d| d.bg(rgb(crate::theme().secondary_container)))
                     .flex()
                     .items_center()
@@ -490,14 +726,19 @@ impl Root {
                     .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
                     .child({
                         let icon_size = if narrow { 20. } else { 18. };
-                        let off_color = if narrow { crate::theme().on_surface_variant } else { crate::theme().on_surface_faint };
+                        let off_color = if narrow {
+                            crate::theme().on_surface_variant
+                        } else {
+                            crate::theme().on_surface_faint
+                        };
                         let on_color = crate::theme().on_secondary_container;
                         div().flex_none().with_spring(
                             "incognito-tip",
                             SpringAnimation::new(TIP).to(AnimationPhase::from(incognito)),
                             move |d, phase| {
                                 let t = phase.interpolate_clamped(0., 1.);
-                                let color = phase.interpolate_clamped(rgb(off_color), rgb(on_color));
+                                let color =
+                                    phase.interpolate_clamped(rgb(off_color), rgb(on_color));
                                 d.child(spy(incognito, t, color, icon_size))
                             },
                         )
@@ -508,8 +749,16 @@ impl Root {
                                 .flex_1()
                                 .min_w_0()
                                 .text_size(u(13.))
-                                .font_weight(if incognito { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                                .text_color(rgb(if incognito { crate::theme().on_secondary_container } else { crate::theme().body }))
+                                .font_weight(if incognito {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(rgb(if incognito {
+                                    crate::theme().on_secondary_container
+                                } else {
+                                    crate::theme().body
+                                }))
                                 .child("Incognito"),
                         )
                         .when(incognito, |d| {
@@ -524,11 +773,20 @@ impl Root {
                     })
                     .when(narrow, |d| {
                         d.tooltip(move |_, cx| {
-                            cx.new(|_| Tip(if incognito { "Incognito: ON" } else { "Incognito: OFF" }.into())).into()
+                            cx.new(|_| {
+                                Tip(if incognito {
+                                    "Incognito: ON"
+                                } else {
+                                    "Incognito: OFF"
+                                }
+                                .into())
+                            })
+                            .into()
                         })
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.incognito = !p.incognito));
+                        this.store
+                            .update(cx, |s, cx| s.edit_prefs(cx, |p| p.incognito = !p.incognito));
                         cx.notify();
                     }));
 
@@ -542,7 +800,11 @@ impl Root {
                         icon.with_animation(
                             ("side-sync-spin", s.run),
                             Animation::new(std::time::Duration::from_millis(900)).repeat(),
-                            |svg, t| svg.with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::TAU * t))),
+                            |svg, t| {
+                                svg.with_transformation(gpui::Transformation::rotate(
+                                    gpui::radians(-std::f32::consts::TAU * t),
+                                ))
+                            },
                         )
                         .into_any_element()
                     } else {
@@ -559,7 +821,9 @@ impl Root {
                         .rounded(u(8.))
                         .border_1()
                         .border_color(rgb(s.border_color))
-                        .when(s.syncing, |d| d.bg(rgb(crate::theme().surface_container_high)))
+                        .when(s.syncing, |d| {
+                            d.bg(rgb(crate::theme().surface_container_high))
+                        })
                         .flex()
                         .items_center()
                         .gap(u(8.))
@@ -581,8 +845,16 @@ impl Root {
                                     .min_w_0()
                                     .truncate()
                                     .text_size(u(12.5))
-                                    .font_weight(if s.syncing || s.failed { FontWeight::MEDIUM } else { FontWeight::NORMAL })
-                                    .text_color(rgb(if s.syncing || s.failed { crate::theme().on_surface } else { crate::theme().body }))
+                                    .font_weight(if s.syncing || s.failed {
+                                        FontWeight::MEDIUM
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(rgb(if s.syncing || s.failed {
+                                        crate::theme().on_surface
+                                    } else {
+                                        crate::theme().body
+                                    }))
                                     .child(s.text),
                             )
                             .when(s.hover_sync, |d| {
@@ -607,11 +879,15 @@ impl Root {
                     .child(incognito_btn)
                     .children(sync_btn)
             })
-            .with_animation(("sidebar", self.sidebar_moves), Animation::new(SLIDE).with_easing(gpui::ease_out_quint()), move |d, t| {
-                let w = from + (to - from) * t;
-                set_sidebar_width(w);
-                d.w(u(w))
-            })
+            .with_animation(
+                ("sidebar", self.sidebar_moves),
+                Animation::new(SLIDE).with_easing(gpui::ease_out_quint()),
+                move |d, t| {
+                    let w = from + (to - from) * t;
+                    set_sidebar_width(w);
+                    d.w(u(w))
+                },
+            )
     }
 }
 
@@ -642,9 +918,21 @@ mod tests {
                 physical_h <= 700.,
                 "Touch7 sidebar (narrow={narrow}) exceeds 720p budget: {physical_h}px"
             );
-            assert!(m.item_h * scale >= 40., "nav row too small for touch: {}", m.item_h * scale);
-            assert!(m.footer_h * scale >= 40., "footer button too small for touch: {}", m.footer_h * scale);
-            assert!(m.search_h * scale >= 40., "search button too small for touch: {}", m.search_h * scale);
+            assert!(
+                m.item_h * scale >= 40.,
+                "nav row too small for touch: {}",
+                m.item_h * scale
+            );
+            assert!(
+                m.footer_h * scale >= 40.,
+                "footer button too small for touch: {}",
+                m.footer_h * scale
+            );
+            assert!(
+                m.search_h * scale >= 40.,
+                "search button too small for touch: {}",
+                m.search_h * scale
+            );
         }
 
         let touch_m = sidebar_metrics(Density::Touch, false);

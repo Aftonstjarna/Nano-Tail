@@ -3,13 +3,15 @@
 
 use crate::host::Host;
 use futures::StreamExt;
-use gpui::{App, AppContext, Context, Entity, IntoElement, Render, Styled, Window, div, px, size};
+use gpui::{App, AppContext, Context, Entity, IntoElement, Render, Styled, Window, div};
 #[cfg(not(target_os = "linux"))]
-use gpui::{Bounds, WindowBounds, WindowHandle, WindowOptions};
+use gpui::{Bounds, WindowBounds, WindowHandle, WindowOptions, px, size};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
+#[cfg(not(target_os = "linux"))]
+use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 /// More than this means an extension is leaking views.
 // Fixed cap. Queue instead if an extension ever needs more.
@@ -132,7 +134,9 @@ pub fn clear_cookies(cx: &mut gpui::App) {
     }
     #[cfg(target_os = "linux")]
     if !cleared_live && !SHARED_CONTEXT.with(|c| c.borrow().is_some()) {
-        let dir = crate::portable::data().unwrap_or_else(crate::data_dir).join("webview");
+        let dir = crate::portable::data()
+            .unwrap_or_else(crate::data_dir)
+            .join("webview");
         let _ = std::fs::remove_file(dir.join("cookies"));
     }
 }
@@ -144,7 +148,9 @@ impl Render for WebViewHost {
 }
 
 pub fn start(cx: &mut App, host: Arc<Host>) {
-    let Some(mut requests) = host.take_webview_requests() else { return };
+    let Some(mut requests) = host.take_webview_requests() else {
+        return;
+    };
     #[cfg(target_os = "linux")]
     native::start(cx);
     cx.spawn(async move |cx| {
@@ -163,8 +169,18 @@ pub fn start(cx: &mut App, host: Arc<Host>) {
             if !std::mem::replace(&mut started, true) {
                 native::started().await;
             }
+            debug("wv>", &msg.to_string());
+            let new_view = (msg["wv"] == "create").then(|| msg["view"].as_i64().unwrap_or(-1));
             #[cfg(target_os = "linux")]
-            let shown_done = linux_host.update(cx, |this, _| this.handle(msg, None));
+            if let Some(view) = new_view {
+                if linux_host.update(cx, |this, _| this.room_for(view)) {
+                    let built = build(&host, view, &msg);
+                    linux_host.update(cx, |this, _| this.add(view, built));
+                }
+                continue;
+            }
+            #[cfg(target_os = "linux")]
+            let shown_done = linux_host.update(cx, |this, _| this.handle(msg));
             #[cfg(not(target_os = "linux"))]
             let shown_done = {
                 let handle = match window {
@@ -174,7 +190,10 @@ pub fn start(cx: &mut App, host: Arc<Host>) {
                         let opened = cx.update(|cx| {
                             cx.open_window(
                                 WindowOptions {
-                                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(Default::default(), size(px(411.), px(891.))))),
+                                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                                        Default::default(),
+                                        size(px(411.), px(891.)),
+                                    ))),
                                     show: false,
                                     focus: false,
                                     app_id: Some(crate::APP_ID.into()),
@@ -186,7 +205,9 @@ pub fn start(cx: &mut App, host: Arc<Host>) {
                                         let this = cx.entity().downgrade();
                                         window.on_window_should_close(cx, move |_, cx| {
                                             if let Some(this) = this.upgrade() {
-                                                this.update(cx, |this: &mut WebViewHost, _| this.cancel_presented());
+                                                this.update(cx, |this: &mut WebViewHost, _| {
+                                                    this.cancel_presented()
+                                                });
                                             }
                                             false
                                         });
@@ -198,8 +219,11 @@ pub fn start(cx: &mut App, host: Arc<Host>) {
                             )
                         });
                         // Opening a window, even a hidden one, can steal focus. Give it back.
-                        let _ = cx.update(|cx| {
-                            let main = cx.windows().into_iter().find(|w| w.downcast::<WebViewHost>().is_none());
+                        cx.update(|cx| {
+                            let main = cx
+                                .windows()
+                                .into_iter()
+                                .find(|w| w.downcast::<WebViewHost>().is_none());
                             if let Some(main) = main {
                                 let _ = main.update(cx, |_, window, _| window.activate_window());
                             }
@@ -213,7 +237,19 @@ pub fn start(cx: &mut App, host: Arc<Host>) {
                         }
                     }
                 };
-                let shown_done = handle.update(cx, |this, window, _| this.handle(msg, Some(window))).unwrap_or(false);
+                if let Some(view) = new_view {
+                    let parent = handle.update(cx, |this, window, _| {
+                        this.room_for(view).then(|| raw_handle(window))
+                    });
+                    if let Ok(Some(parent)) = parent {
+                        let built = build(&host, view, &msg, parent);
+                        let _ = handle.update(cx, |this, _, _| this.add(view, built));
+                    }
+                    continue;
+                }
+                let shown_done = handle
+                    .update(cx, |this, _, _| this.handle(msg))
+                    .unwrap_or(false);
                 // The view is shown inside the app's window instead of this one.
                 #[cfg(not(target_os = "linux"))]
                 {
@@ -224,8 +260,11 @@ pub fn start(cx: &mut App, host: Arc<Host>) {
             };
             if shown_done {
                 // A captcha window just closed, so put the user back in the app's window.
-                let _ = cx.update(|cx| {
-                    let main = cx.windows().into_iter().find(|w| w.downcast::<WebViewHost>().is_none());
+                cx.update(|cx| {
+                    let main = cx
+                        .windows()
+                        .into_iter()
+                        .find(|w| w.downcast::<WebViewHost>().is_none());
                     if let Some(main) = main {
                         let _ = main.update(cx, |_, window, _| window.activate_window());
                     }
@@ -239,20 +278,33 @@ pub fn start(cx: &mut App, host: Arc<Host>) {
 /// The user clicked away from a view shown inside the app.
 #[cfg(not(target_os = "linux"))]
 pub fn cancel_shown(cx: &mut App) {
-    let Some(window) = cx.windows().into_iter().find_map(|w| w.downcast::<WebViewHost>()) else { return };
+    let Some(window) = cx
+        .windows()
+        .into_iter()
+        .find_map(|w| w.downcast::<WebViewHost>())
+    else {
+        return;
+    };
     let _ = window.update(cx, |this, _, _| this.cancel_presented());
     crate::challenge::sync_extension(cx, None);
 }
 
 pub fn is_webview_window(cx: &App, id: gpui::WindowId) -> bool {
-    cx.windows().iter().any(|w| w.window_id() == id && w.downcast::<WebViewHost>().is_some())
+    cx.windows()
+        .iter()
+        .any(|w| w.window_id() == id && w.downcast::<WebViewHost>().is_some())
 }
 
 /// The cookies the browser sends to `url`.
 pub fn cookies_for(wv: &wry::WebView, url: &str) -> Vec<wry::cookie::Cookie<'static>> {
     // On macOS wry misses those a parent site set.
     #[cfg(target_os = "macos")]
-    return wv.cookies().unwrap_or_default().into_iter().filter(|c| c.domain().is_some_and(|d| covers(d, url))).collect();
+    return wv
+        .cookies()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|c| c.domain().is_some_and(|d| covers(d, url)))
+        .collect();
     #[cfg(not(target_os = "macos"))]
     wv.cookies_for_url(url).unwrap_or_default()
 }
@@ -260,15 +312,23 @@ pub fn cookies_for(wv: &wry::WebView, url: &str) -> Vec<wry::cookie::Cookie<'sta
 /// Whether `url` is on `domain` or a subdomain of it.
 #[cfg(any(target_os = "macos", test))]
 fn covers(domain: &str, url: &str) -> bool {
-    let host = url.split("://").nth(1).and_then(|r| r.split(['/', ':', '?', '#']).next()).unwrap_or_default();
-    host.strip_suffix(domain).is_some_and(|sub| !host.is_empty() && (sub.is_empty() || sub.ends_with('.')))
+    let host = url
+        .split("://")
+        .nth(1)
+        .and_then(|r| r.split(['/', ':', '?', '#']).next())
+        .unwrap_or_default();
+    host.strip_suffix(domain)
+        .is_some_and(|sub| !host.is_empty() && (sub.is_empty() || sub.ends_with('.')))
 }
 
 /// Each view's address and its cookies
 fn cookies_of(views: &[Rc<wry::WebView>]) -> Vec<(String, Vec<String>)> {
     let read = |wv: &Rc<wry::WebView>| {
         let url = wv.url().ok()?;
-        let cookies = cookies_for(wv, &url).iter().map(|c| c.to_string()).collect();
+        let cookies = cookies_for(wv, &url)
+            .iter()
+            .map(|c| c.to_string())
+            .collect();
         Some((url, cookies))
     };
     views.iter().filter_map(read).collect()
@@ -279,13 +339,27 @@ impl WebViewHost {
         // Android has one cookie store, so extensions expect to read the cookies their views were given.
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
-                let Ok((host, views)) = this.update(cx, |this: &mut Self, _| (this.host.clone(), this.views.values().cloned().collect::<Vec<_>>())) else { break };
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(500))
+                    .await;
+                let Ok((host, views)) = this.update(cx, |this: &mut Self, _| {
+                    (
+                        this.host.clone(),
+                        this.views.values().cloned().collect::<Vec<_>>(),
+                    )
+                }) else {
+                    break;
+                };
                 // Reading runs the event loop, and a locked app would miss frames
                 let found = cookies_of(&views);
                 drop(views);
                 for (url, mut cookies) in found {
-                    if this.update(cx, |this: &mut Self, _| cookies.retain(|c| this.known_cookies.insert(c.clone()))).is_err() {
+                    if this
+                        .update(cx, |this: &mut Self, _| {
+                            cookies.retain(|c| this.known_cookies.insert(c.clone()))
+                        })
+                        .is_err()
+                    {
                         return;
                     }
                     if !cookies.is_empty() {
@@ -295,7 +369,12 @@ impl WebViewHost {
             }
         })
         .detach();
-        WebViewHost { host, views: HashMap::new(), presented: None, known_cookies: HashSet::new() }
+        WebViewHost {
+            host,
+            views: HashMap::new(),
+            presented: None,
+            known_cookies: HashSet::new(),
+        }
     }
 
     fn event(&self, view: i64, kind: &str, mut fields: Value) {
@@ -327,39 +406,53 @@ impl WebViewHost {
         }
     }
 
-    fn handle(&mut self, msg: Value, mut window: Option<&mut Window>) -> bool {
-        debug("wv>", &msg.to_string());
+    /// Tells the host when there's no room for a view.
+    fn room_for(&self, view: i64) -> bool {
+        if self.views.len() < MAX_VIEWS {
+            return true;
+        }
+        eprintln!("webview: refusing view {view}; {MAX_VIEWS} already open");
+        self.event(view, "gone", json!({ "crashed": false }));
+        false
+    }
+
+    fn add(&mut self, view: i64, built: wry::Result<(wry::WebView, Vec<String>)>) {
+        match built {
+            Ok((wv, cookies)) => {
+                // What the store already holds may be older than the host's copy, so only later changes go back.
+                self.known_cookies.extend(cookies);
+                if self.views.is_empty() && self.presented.is_none() {
+                    native::hide_window(&wv);
+                }
+                self.views.insert(view, Rc::new(wv));
+            }
+            Err(e) => {
+                eprintln!("webview {view}: {e}");
+                self.event(view, "gone", json!({ "crashed": true }));
+            }
+        }
+    }
+
+    fn handle(&mut self, msg: Value) -> bool {
         let view = msg["view"].as_i64().unwrap_or(-1);
         let s = |k: &str| msg[k].as_str().unwrap_or_default().to_string();
         let op = s("wv");
-        if op == "create" {
-            if self.views.len() >= MAX_VIEWS {
-                eprintln!("webview: refusing view {view}; {MAX_VIEWS} already open");
-                self.event(view, "gone", json!({ "crashed": false }));
-                return false;
-            }
-            match self.build(view, msg["width"].as_f64().unwrap_or(411.), msg["height"].as_f64().unwrap_or(891.), window.as_deref_mut()) {
-                Ok(wv) => {
-                    // What the store already holds may be older than the host's copy, so only later changes go back.
-                    self.known_cookies.extend(wv.cookies().unwrap_or_default().iter().map(|c| c.to_string()));
-                    if self.views.is_empty() && self.presented.is_none() {
-                        native::hide_window(&wv);
-                    }
-                    self.views.insert(view, Rc::new(wv));
-                }
-                Err(e) => {
-                    eprintln!("webview {view}: {e}");
-                    self.event(view, "gone", json!({ "crashed": true }));
-                }
-            }
-            return false;
-        }
         if op == "cookies" {
             // WebKit's cookie store is shared by every view, so any view will do.
             if let Some(wv) = self.views.values().next() {
                 let url = s("url");
-                let host = url.split("://").nth(1).and_then(|r| r.split(['/', ':']).next()).unwrap_or_default().to_string();
-                for raw in msg["cookies"].as_array().into_iter().flatten().filter_map(|c| c.as_str()) {
+                let host = url
+                    .split("://")
+                    .nth(1)
+                    .and_then(|r| r.split(['/', ':']).next())
+                    .unwrap_or_default()
+                    .to_string();
+                for raw in msg["cookies"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|c| c.as_str())
+                {
                     if let Ok(mut c) = wry::cookie::Cookie::parse(raw.to_string()) {
                         if c.domain().is_none() {
                             c.set_domain(host.clone());
@@ -402,31 +495,27 @@ impl WebViewHost {
             }
             #[cfg(target_os = "linux")]
             {
-                let Some(wv) = self.views.get(&view) else { return false };
+                let Some(wv) = self.views.get(&view) else {
+                    return false;
+                };
                 for (id, other) in &self.views {
                     let _ = other.set_visible(*id == view);
-                }
-                if let Some(window) = window.as_deref_mut() {
-                    if let Ok(b) = wv.bounds() {
-                        let s = b.size.to_logical::<f64>(window.scale_factor() as f64);
-                        window.resize(size(px(s.width as f32), px(s.height as f32)));
-                    }
-                    window.set_window_title("Verify to continue");
                 }
                 native::show_window(wv);
                 #[cfg(target_os = "linux")]
                 {
                     let host = self.host.clone();
-                    native::present(wv, "Verify to continue", move || host.notify(&json!({ "wvEvent": "presentClosed", "view": view })));
-                }
-                if let Some(window) = window {
-                    window.activate_window();
+                    native::present(wv, "Verify to continue", move || {
+                        host.notify(&json!({ "wvEvent": "presentClosed", "view": view }))
+                    });
                 }
                 self.presented = Some(view);
             }
             return false;
         }
-        let Some(wv) = self.views.get(&view) else { return false };
+        let Some(wv) = self.views.get(&view) else {
+            return false;
+        };
         match op.as_str() {
             "settings" => {
                 native::set_user_agent(wv, &s("userAgent"));
@@ -438,15 +527,20 @@ impl WebViewHost {
                 let mut headers = wry::http::HeaderMap::new();
                 if let Some(map) = msg["headers"].as_object() {
                     for (k, v) in map {
-                        if let (Ok(name), Ok(value)) =
-                            (wry::http::HeaderName::try_from(k.as_str()), wry::http::HeaderValue::try_from(v.as_str().unwrap_or_default()))
-                        {
+                        if let (Ok(name), Ok(value)) = (
+                            wry::http::HeaderName::try_from(k.as_str()),
+                            wry::http::HeaderValue::try_from(v.as_str().unwrap_or_default()),
+                        ) {
                             headers.insert(name, value);
                         }
                     }
                 }
                 let url = s("url");
-                let _ = if headers.is_empty() { wv.load_url(&url) } else { wv.load_url_with_headers(&url, headers) };
+                let _ = if headers.is_empty() {
+                    wv.load_url(&url)
+                } else {
+                    wv.load_url_with_headers(&url, headers)
+                };
             }
             "loadHtml" => native::load_html(wv, &s("html"), &s("baseUrl")),
             "eval" => {
@@ -465,7 +559,9 @@ impl WebViewHost {
             // Answers like eval, but the page can't see it.
             "read" => {
                 let (host, cb) = (self.host.clone(), msg["cb"].clone());
-                read_page(wv, &s("script"), move |r| host.notify(&json!({ "wvEvent": "eval", "view": view, "cb": cb, "value": r })));
+                read_page(wv, &s("script"), move |r| {
+                    host.notify(&json!({ "wvEvent": "eval", "view": view, "cb": cb, "value": r }))
+                });
             }
             "addInterface" => {
                 // window.<name>.<method>(...args) calls the Java object's @JavascriptInterface method.
@@ -487,7 +583,12 @@ impl WebViewHost {
                 self.add_script(wv, &js);
             }
             "addScript" => {
-                let rules: Vec<String> = msg["rules"].as_array().into_iter().flatten().filter_map(|r| r.as_str().map(str::to_string)).collect();
+                let rules: Vec<String> = msg["rules"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|r| r.as_str().map(str::to_string))
+                    .collect();
                 let script = s("script");
                 let js = if rules.iter().any(|r| r == "*") {
                     script
@@ -499,13 +600,23 @@ impl WebViewHost {
             }
             "touch" => {
                 // Real mouse events, because sites ignore scripted clicks.
-                let (x, y) = (msg["x"].as_f64().unwrap_or(0.), msg["y"].as_f64().unwrap_or(0.));
+                let (x, y) = (
+                    msg["x"].as_f64().unwrap_or(0.),
+                    msg["y"].as_f64().unwrap_or(0.),
+                );
                 native::touch(wv, msg["action"].as_i64().unwrap_or(-1), x, y);
             }
             "resize" => {
                 #[cfg(target_os = "linux")]
-                native::resize(wv, msg["width"].as_f64().unwrap_or(411.), msg["height"].as_f64().unwrap_or(891.));
-                let _ = wv.set_bounds(rect(msg["width"].as_f64().unwrap_or(411.), msg["height"].as_f64().unwrap_or(891.)));
+                native::resize(
+                    wv,
+                    msg["width"].as_f64().unwrap_or(411.),
+                    msg["height"].as_f64().unwrap_or(891.),
+                );
+                let _ = wv.set_bounds(rect(
+                    msg["width"].as_f64().unwrap_or(411.),
+                    msg["height"].as_f64().unwrap_or(891.),
+                ));
             }
             "stop" => native::stop(wv),
             _ => {}
@@ -516,46 +627,75 @@ impl WebViewHost {
     fn add_script(&self, wv: &wry::WebView, js: &str) {
         native::add_script(wv, js);
     }
+}
 
-    fn build(&self, view: i64, width: f64, height: f64, _window: Option<&mut Window>) -> wry::Result<wry::WebView> {
-        let ipc_host = self.host.clone();
-        let load_host = self.host.clone();
-        let wv = with_context(|context| {
-            let b = builder(context)
-                .with_bounds(rect(width, height))
-                // Or the hidden window takes the keyboard on Windows
-                .with_focused(false)
-                .with_initialization_script_for_main_only(BOOTSTRAP, false)
-                .with_ipc_handler(move |req| {
-                    let Ok(mut m) = serde_json::from_str::<Value>(req.body()) else { return };
-                    let kind = m["t"].as_str().unwrap_or_default().to_string();
-                    if let Some(o) = m.as_object_mut() {
-                        o.remove("t");
-                    }
-                    m["wvEvent"] = kind.into();
-                    m["view"] = view.into();
-                    debug("wv<", &m.to_string());
-                    ipc_host.notify(&m);
-                })
-                .with_on_page_load_handler(move |event, url| {
-                    let kind = match event {
-                        wry::PageLoadEvent::Started => "pageStarted",
-                        wry::PageLoadEvent::Finished => "pageFinished",
-                    };
-                    debug("wv<", &format!("{kind} {view} {url}"));
-                    load_host.notify(&json!({ "wvEvent": kind, "view": view, "url": url }));
-                });
-            // WebKitGTK can't be a child of gpui's window, so Linux gives each view its own GTK window.
-            #[cfg(target_os = "linux")]
-            let wv = native::build(b, width, height)?;
-            #[cfg(not(target_os = "linux"))]
-            let wv = b.build_as_child(_window.expect("the host window"))?;
-            wry::Result::Ok(wv)
-        })?;
-        native::keep_running_hidden(&wv);
-        native::prepare_image_blocker();
-        Ok(wv)
-    }
+/// An extension's hidden view and its first cookies.
+fn build(
+    host: &Arc<Host>,
+    view: i64,
+    msg: &Value,
+    #[cfg(not(target_os = "linux"))] parent: RawWindowHandle,
+) -> wry::Result<(wry::WebView, Vec<String>)> {
+    let ipc_host = host.clone();
+    let load_host = host.clone();
+    let width = msg["width"].as_f64().unwrap_or(411.);
+    let height = msg["height"].as_f64().unwrap_or(891.);
+    let wv = with_context(|context| {
+        let b = builder(context)
+            .with_bounds(rect(width, height))
+            // Or the hidden window takes the keyboard on Windows
+            .with_focused(false)
+            .with_initialization_script_for_main_only(BOOTSTRAP, false)
+            .with_ipc_handler(move |req| {
+                let Ok(mut m) = serde_json::from_str::<Value>(req.body()) else {
+                    return;
+                };
+                let kind = m["t"].as_str().unwrap_or_default().to_string();
+                if let Some(o) = m.as_object_mut() {
+                    o.remove("t");
+                }
+                m["wvEvent"] = kind.into();
+                m["view"] = view.into();
+                debug("wv<", &m.to_string());
+                ipc_host.notify(&m);
+            })
+            .with_on_page_load_handler(move |event, url| {
+                let kind = match event {
+                    wry::PageLoadEvent::Started => "pageStarted",
+                    wry::PageLoadEvent::Finished => "pageFinished",
+                };
+                debug("wv<", &format!("{kind} {view} {url}"));
+                load_host.notify(&json!({ "wvEvent": kind, "view": view, "url": url }));
+            });
+        // WebKitGTK can't be a child of gpui's window, so Linux gives each view its own GTK window.
+        #[cfg(target_os = "linux")]
+        let wv = native::build(b, width, height)?;
+        #[cfg(not(target_os = "linux"))]
+        let wv = build_child(b, parent)?;
+        wry::Result::Ok(wv)
+    })?;
+    native::keep_running_hidden(&wv);
+    native::prepare_image_blocker();
+    let cookies = wv.cookies().unwrap_or_default();
+    Ok((wv, cookies.iter().map(|c| c.to_string()).collect()))
+}
+
+/// The native window behind `window`, for `build_child`.
+#[cfg(not(target_os = "linux"))]
+pub fn raw_handle(window: &Window) -> RawWindowHandle {
+    HasWindowHandle::window_handle(window)
+        .expect("an open window")
+        .as_raw()
+}
+
+/// Windows runs other work meanwhile, so never call this with the app locked.
+#[cfg(not(target_os = "linux"))]
+pub fn build_child(
+    b: wry::WebViewBuilder<'_>,
+    parent: RawWindowHandle,
+) -> wry::Result<wry::WebView> {
+    // SAFETY: the handle comes from a window still open.
+    b.build_as_child(&unsafe { wry::raw_window_handle::WindowHandle::borrow_raw(parent) })
 }
 
 /// WebKit calls wry doesn't wrap. Linux gets stand-ins for now, so pages that need them don't work there yet.
@@ -563,11 +703,13 @@ impl WebViewHost {
 pub(crate) mod native {
     use objc2::MainThreadOnly;
     use objc2::rc::Retained;
-    use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSView, NSWindowCollectionBehavior};
+    use objc2_app_kit::{
+        NSEvent, NSEventModifierFlags, NSEventType, NSView, NSWindowCollectionBehavior,
+    };
     use objc2_foundation::{NSError, NSPoint, NSRect, NSSize, NSString, NSURL};
     use objc2_web_kit::{
-        WKContentRuleList, WKContentRuleListStore, WKInactiveSchedulingPolicy, WKUserContentController,
-        WKUserScript, WKUserScriptInjectionTime, WKWebsiteDataStore,
+        WKContentRuleList, WKContentRuleListStore, WKInactiveSchedulingPolicy,
+        WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebsiteDataStore,
     };
     use std::cell::{Cell, RefCell};
     use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -592,32 +734,53 @@ pub(crate) mod native {
                     let _ = done.send(());
                 }
             });
-            unsafe { WKWebsiteDataStore::defaultDataStore(mtm).httpCookieStore().getAllCookies(&answered) };
+            unsafe {
+                WKWebsiteDataStore::defaultDataStore(mtm)
+                    .httpCookieStore()
+                    .getAllCookies(&answered)
+            };
         }
         let _ = ready.await;
     }
 
     // A separate script world shares the page's DOM, and the page can't see what runs in it.
     pub fn read_page(wv: &WebView, js: &str, done: impl Fn(String) + 'static) {
-        let Some(mtm) = objc2::MainThreadMarker::new() else { return };
-        let handler = block2::RcBlock::new(move |value: *mut objc2::runtime::AnyObject, _: *mut NSError| {
-            let text = unsafe { value.as_ref() }.and_then(|v| v.downcast_ref::<NSString>()).map(|s| s.to_string());
-            done(text.unwrap_or_else(|| "null".into()));
-        });
+        let Some(mtm) = objc2::MainThreadMarker::new() else {
+            return;
+        };
+        let handler = block2::RcBlock::new(
+            move |value: *mut objc2::runtime::AnyObject, _: *mut NSError| {
+                let text = unsafe { value.as_ref() }
+                    .and_then(|v| v.downcast_ref::<NSString>())
+                    .map(|s| s.to_string());
+                done(text.unwrap_or_else(|| "null".into()));
+            },
+        );
         let js = NSString::from_str(&format!("JSON.stringify(\n{js}\n)"));
         unsafe {
             let world = objc2_web_kit::WKContentWorld::defaultClientWorld(mtm);
-            wv.webview().evaluateJavaScript_inFrame_inContentWorld_completionHandler(&js, None, &world, Some(&handler));
+            wv.webview()
+                .evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                    &js,
+                    None,
+                    &world,
+                    Some(&handler),
+                );
         }
     }
 
     pub fn prepare_image_blocker() {
-        let already = BLOCK_IMAGES_RULE.with(|c| c.borrow().is_some()) || COMPILING_RULE.with(|c| c.get());
+        let already =
+            BLOCK_IMAGES_RULE.with(|c| c.borrow().is_some()) || COMPILING_RULE.with(|c| c.get());
         if already {
             return;
         }
-        let Some(mtm) = objc2::MainThreadMarker::new() else { return };
-        let Some(store) = (unsafe { WKContentRuleListStore::defaultStore(mtm) }) else { return };
+        let Some(mtm) = objc2::MainThreadMarker::new() else {
+            return;
+        };
+        let Some(store) = (unsafe { WKContentRuleListStore::defaultStore(mtm) }) else {
+            return;
+        };
         COMPILING_RULE.with(|c| c.set(true));
         let block = block2::RcBlock::new(|list: *mut WKContentRuleList, _err: *mut NSError| {
             COMPILING_RULE.with(|c| c.set(false));
@@ -625,7 +788,8 @@ pub(crate) mod native {
                 && let Some(rule) = unsafe { Retained::retain(list) }
             {
                 BLOCK_IMAGES_RULE.with(|cell| *cell.borrow_mut() = Some(rule.clone()));
-                let waiting: Vec<_> = PENDING_CONTROLLERS.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
+                let waiting: Vec<_> =
+                    PENDING_CONTROLLERS.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
                 for ctrl in waiting {
                     unsafe { ctrl.addContentRuleList(&rule) };
                 }
@@ -644,7 +808,8 @@ pub(crate) mod native {
         let ctrl = wv.manager();
         if allow_images {
             PENDING_CONTROLLERS.with(|cell| {
-                cell.borrow_mut().retain(|c| !std::ptr::eq(Retained::as_ptr(c), Retained::as_ptr(&ctrl)));
+                cell.borrow_mut()
+                    .retain(|c| !std::ptr::eq(Retained::as_ptr(c), Retained::as_ptr(&ctrl)));
             });
             unsafe { ctrl.removeAllContentRuleLists() };
             return;
@@ -655,7 +820,10 @@ pub(crate) mod native {
         }
         PENDING_CONTROLLERS.with(|cell| {
             let mut list = cell.borrow_mut();
-            if !list.iter().any(|c| std::ptr::eq(Retained::as_ptr(c), Retained::as_ptr(&ctrl))) {
+            if !list
+                .iter()
+                .any(|c| std::ptr::eq(Retained::as_ptr(c), Retained::as_ptr(&ctrl)))
+            {
                 list.push(ctrl);
             }
         });
@@ -677,7 +845,9 @@ pub(crate) mod native {
     impl Crop {
         pub fn new(wv: &WebView, window: &impl HasWindowHandle) -> Option<Self> {
             let mtm = objc2::MainThreadMarker::new()?;
-            let RawWindowHandle::AppKit(handle) = window.window_handle().ok()?.as_raw() else { return None };
+            let RawWindowHandle::AppKit(handle) = window.window_handle().ok()?.as_raw() else {
+                return None;
+            };
             let app = unsafe { Retained::retain(handle.ns_view.as_ptr().cast::<NSView>()) }?;
             let page: Retained<NSView> = Retained::into_super(Retained::into_super(wv.webview()));
             let home = unsafe { page.superview() }?;
@@ -686,7 +856,13 @@ pub(crate) mod native {
             frame.setClipsToBounds(true);
             app.addSubview(&frame);
             frame.addSubview(&page);
-            Some(Self { frame, app, home, was, page })
+            Some(Self {
+                frame,
+                app,
+                home,
+                was,
+                page,
+            })
         }
 
         pub fn give_keys_back(&self) {
@@ -698,8 +874,13 @@ pub(crate) mod native {
         /// Shows `frame` of the window, with the page's top left `offset` points above and left of it.
         pub fn place(&self, wv: &WebView, frame: [f32; 4], offset: (f32, f32), page: (f32, f32)) {
             let [x, y, width, height] = frame.map(f64::from);
-            let y = if self.app.isFlipped() { y } else { self.app.frame().size.height - y - height };
-            self.frame.setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(width, height)));
+            let y = if self.app.isFlipped() {
+                y
+            } else {
+                self.app.frame().size.height - y - height
+            };
+            self.frame
+                .setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(width, height)));
             let _ = wv.set_bounds(wry::Rect {
                 position: wry::dpi::LogicalPosition::new(-offset.0, -offset.1).into(),
                 size: wry::dpi::LogicalSize::new(page.0, page.1).into(),
@@ -718,13 +899,18 @@ pub(crate) mod native {
     }
 
     pub fn set_user_agent(wv: &WebView, ua: &str) {
-        unsafe { wv.webview().setCustomUserAgent(Some(&NSString::from_str(ua))) };
+        unsafe {
+            wv.webview()
+                .setCustomUserAgent(Some(&NSString::from_str(ua)))
+        };
     }
 
     pub fn load_html(wv: &WebView, html: &str, base: &str) {
         unsafe {
             let base = NSURL::URLWithString(&NSString::from_str(base));
-            let _ = wv.webview().loadHTMLString_baseURL(&NSString::from_str(html), base.as_deref());
+            let _ = wv
+                .webview()
+                .loadHTMLString_baseURL(&NSString::from_str(html), base.as_deref());
         }
     }
 
@@ -747,7 +933,9 @@ pub(crate) mod native {
     pub fn keep_running_hidden(wv: &WebView) {
         let wk = wv.webview();
         unsafe {
-            wk.configuration().preferences().setInactiveSchedulingPolicy(WKInactiveSchedulingPolicy::None);
+            wk.configuration()
+                .preferences()
+                .setInactiveSchedulingPolicy(WKInactiveSchedulingPolicy::None);
             let sel = objc2::sel!(_setWindowOcclusionDetectionEnabled:);
             let responds: bool = objc2::msg_send![&*wk, respondsToSelector: sel];
             if responds {
@@ -761,7 +949,9 @@ pub(crate) mod native {
     /// Runs `js` at document start in every frame of every later page.
     pub fn add_script(wv: &WebView, js: &str) {
         // GPUI calls this on the main thread, where WebKit objects have to be made.
-        let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+        let Some(mtm) = objc2::MainThreadMarker::new() else {
+            return;
+        };
         unsafe {
             let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
                 WKUserScript::alloc(mtm),
@@ -786,7 +976,11 @@ pub(crate) mod native {
         // Window coordinates start at the bottom.
         let zoom = unsafe { wk.pageZoom() };
         let (x, y) = (x * zoom, y * zoom);
-        let y = if wk.isFlipped() { y } else { wk.bounds().size.height - y };
+        let y = if wk.isFlipped() {
+            y
+        } else {
+            wk.bounds().size.height - y
+        };
         let point = wk.convertPoint_toView(NSPoint::new(x, y), None);
         let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
             kind,
@@ -816,7 +1010,9 @@ pub(crate) mod native {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, LazyLock, Mutex};
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
-    use webview2_com::{CallDevToolsProtocolMethodCompletedHandler, WebResourceRequestedEventHandler};
+    use webview2_com::{
+        CallDevToolsProtocolMethodCompletedHandler, WebResourceRequestedEventHandler,
+    };
     use windows::Win32::Foundation::{HWND, RECT};
     use windows::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -827,10 +1023,14 @@ pub(crate) mod native {
     use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use wry::{WebView, WebViewExtWindows};
 
-    static BLOCK_IMAGES: LazyLock<Mutex<HashMap<i64, Arc<AtomicBool>>>> = LazyLock::new(Mutex::default);
+    static BLOCK_IMAGES: LazyLock<Mutex<HashMap<i64, Arc<AtomicBool>>>> =
+        LazyLock::new(Mutex::default);
 
     /// Every handler on a view gets every request that matches any of its filters, so each one checks the kind it wants.
-    fn is_kind(args: &ICoreWebView2WebResourceRequestedEventArgs, kind: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> bool {
+    fn is_kind(
+        args: &ICoreWebView2WebResourceRequestedEventArgs,
+        kind: COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
+    ) -> bool {
         let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
         unsafe { args.ResourceContext(&mut context) }.is_ok() && context == kind
     }
@@ -847,7 +1047,9 @@ pub(crate) mod native {
 
     impl Crop {
         pub fn new(wv: &WebView, window: &impl HasWindowHandle) -> Option<Self> {
-            let RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw() else { return None };
+            let RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw() else {
+                return None;
+            };
             let app = HWND(handle.hwnd.get() as *mut _);
             let controller = wv.controller();
             let mut view = HWND::default();
@@ -856,7 +1058,13 @@ pub(crate) mod native {
             let mut was = RECT::default();
             unsafe { GetClientRect(view, &mut was) }.ok()?;
             unsafe { SetParent(view, Some(app)) }.ok()?;
-            Some(Self { view, app, home, was, controller })
+            Some(Self {
+                view,
+                app,
+                home,
+                was,
+                controller,
+            })
         }
 
         pub fn give_keys_back(&self) {
@@ -874,7 +1082,12 @@ pub(crate) mod native {
             let scale = unsafe { GetDpiForWindow(self.view) } as f32 / 96.;
             let px = |v: f32| (v * scale).round() as i32;
             unsafe {
-                let region = CreateRectRgn(px(offset.0), px(offset.1), px(offset.0 + width), px(offset.1 + height));
+                let region = CreateRectRgn(
+                    px(offset.0),
+                    px(offset.1),
+                    px(offset.0 + width),
+                    px(offset.1 + height),
+                );
                 SetWindowRgn(self.view, Some(region), true);
             }
         }
@@ -885,7 +1098,15 @@ pub(crate) mod native {
             unsafe {
                 SetWindowRgn(self.view, None, false);
                 let _ = SetParent(self.view, Some(self.home));
-                let _ = SetWindowPos(self.view, None, 0, 0, self.was.right, self.was.bottom, SWP_NOZORDER | SWP_NOACTIVATE);
+                let _ = SetWindowPos(
+                    self.view,
+                    None,
+                    0,
+                    0,
+                    self.was.right,
+                    self.was.bottom,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
                 let _ = self.controller.SetBounds(self.was);
             }
             self.give_keys_back();
@@ -908,18 +1129,22 @@ pub(crate) mod native {
         let (webview, env) = (wv.webview(), wv.environment());
         let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
-            if !flag.load(Ordering::Relaxed) || !is_kind(&args, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE) {
+            if !flag.load(Ordering::Relaxed)
+                || !is_kind(&args, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE)
+            {
                 return Ok(());
             }
             unsafe {
-                let response = env.CreateWebResourceResponse(None, 204, w!("No Content"), w!(""))?;
+                let response =
+                    env.CreateWebResourceResponse(None, 204, w!("No Content"), w!(""))?;
                 args.SetResponse(&response)?;
             }
             Ok(())
         }));
         unsafe {
             let mut token = Default::default();
-            let _ = webview.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE);
+            let _ = webview
+                .AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE);
             let _ = webview.add_WebResourceRequested(&handler, &mut token);
         }
     }
@@ -938,7 +1163,11 @@ pub(crate) mod native {
             return;
         }
         unsafe {
-            if let Ok(settings) = wv.webview().Settings().and_then(|s| s.cast::<ICoreWebView2Settings2>()) {
+            if let Ok(settings) = wv
+                .webview()
+                .Settings()
+                .and_then(|s| s.cast::<ICoreWebView2Settings2>())
+            {
                 let _ = settings.SetUserAgent(&HSTRING::from(ua));
             }
         }
@@ -956,12 +1185,19 @@ pub(crate) mod native {
         // ponytail: each call leaves a spent handler behind; remove them by token if views ever load many documents.
         let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
-            if !is_kind(&args, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT) || served.swap(true, Ordering::SeqCst) {
+            if !is_kind(&args, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT)
+                || served.swap(true, Ordering::SeqCst)
+            {
                 return Ok(());
             }
             unsafe {
                 let stream = SHCreateMemStream(Some(&body));
-                let response = env.CreateWebResourceResponse(stream.as_ref(), 200, w!("OK"), w!("Content-Type: text/html; charset=utf-8"))?;
+                let response = env.CreateWebResourceResponse(
+                    stream.as_ref(),
+                    200,
+                    w!("OK"),
+                    w!("Content-Type: text/html; charset=utf-8"),
+                )?;
                 args.SetResponse(&response)?;
             }
             Ok(())
@@ -969,10 +1205,34 @@ pub(crate) mod native {
         unsafe {
             let mut token = Default::default();
             let filter = HSTRING::from(format!("{}*", base.trim_end_matches('/')));
-            let ok = webview.AddWebResourceRequestedFilter(&filter, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT).is_ok()
-                && webview.add_WebResourceRequested(&handler, &mut token).is_ok();
-            if !ok || webview.Navigate(&HSTRING::from(base)).is_err() {
+            let ok = webview
+                .AddWebResourceRequestedFilter(&filter, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT)
+                .is_ok()
+                && webview
+                    .add_WebResourceRequested(&handler, &mut token)
+                    .is_ok();
+            if !ok {
                 let _ = wv.load_html(html);
+                return;
+            }
+            let (view, url, html) = (webview.clone(), HSTRING::from(base), HSTRING::from(html));
+            let go = move || {
+                view.Navigate(&url)
+                    .or_else(|_| view.NavigateToString(&html))
+            };
+            // The site's service worker would answer first, so skip it.
+            let enabled =
+                CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+            let _ = webview.CallDevToolsProtocolMethod(w!("Network.enable"), w!("{}"), &enabled);
+            let then = go.clone();
+            let skipped =
+                CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, _| then()));
+            let skip = w!("Network.setBypassServiceWorker");
+            if webview
+                .CallDevToolsProtocolMethod(skip, w!(r#"{"bypass":true}"#), &skipped)
+                .is_err()
+            {
+                let _ = go();
             }
         }
     }
@@ -991,8 +1251,21 @@ pub(crate) mod native {
         unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
             let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (style | WS_EX_TOOLWINDOW.0 as isize | WS_EX_NOACTIVATE.0 as isize) & !(WS_EX_APPWINDOW.0 as isize));
-            let _ = SetWindowPos(hwnd, Some(HWND_BOTTOM), -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            SetWindowLongPtrW(
+                hwnd,
+                GWL_EXSTYLE,
+                (style | WS_EX_TOOLWINDOW.0 as isize | WS_EX_NOACTIVATE.0 as isize)
+                    & !(WS_EX_APPWINDOW.0 as isize),
+            );
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_BOTTOM),
+                -32000,
+                -32000,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
         }
     }
 
@@ -1002,8 +1275,13 @@ pub(crate) mod native {
 
     /// Runs `js` at document start in every frame of every later page.
     pub fn add_script(wv: &WebView, js: &str) {
-        let handler = webview2_com::AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(())));
-        let _ = unsafe { wv.webview().AddScriptToExecuteOnDocumentCreated(&HSTRING::from(js), &handler) };
+        let handler = webview2_com::AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(
+            Box::new(|_, _| Ok(())),
+        );
+        let _ = unsafe {
+            wv.webview()
+                .AddScriptToExecuteOnDocumentCreated(&HSTRING::from(js), &handler)
+        };
     }
 
     /// action is 0 down, 1 up, 2 move. (x, y) are CSS pixels from the top-left.
@@ -1017,7 +1295,13 @@ pub(crate) mod native {
         };
         let params = serde_json::json!({ "type": kind, "x": x, "y": y, "button": "left", "buttons": buttons, "clickCount": 1 }).to_string();
         let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
-        let _ = unsafe { wv.webview().CallDevToolsProtocolMethod(w!("Input.dispatchMouseEvent"), &HSTRING::from(params), &done) };
+        let _ = unsafe {
+            wv.webview().CallDevToolsProtocolMethod(
+                w!("Input.dispatchMouseEvent"),
+                &HSTRING::from(params),
+                &done,
+            )
+        };
     }
 }
 
@@ -1029,7 +1313,10 @@ pub(crate) mod native {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::sync::Arc;
-    use webkit2gtk::{SettingsExt, URIResponseExt, UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebResourceExt, WebViewExt};
+    use webkit2gtk::{
+        SettingsExt, URIResponseExt, UserContentInjectedFrames, UserContentManagerExt, UserScript,
+        UserScriptInjectionTime, WebResourceExt, WebViewExt,
+    };
     use wry::{WebView, WebViewBuilderExtUnix, WebViewExtUnix};
 
     /// GTK has its own loop, so gpui's loop turns it.
@@ -1041,7 +1328,9 @@ pub(crate) mod native {
         }
         cx.spawn(async move |cx| {
             loop {
-                cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(16))
+                    .await;
                 while gtk::events_pending() {
                     gtk::main_iteration_do(false);
                 }
@@ -1059,30 +1348,58 @@ pub(crate) mod native {
         window.show_all();
         let wv = b.build_gtk(&vbox)?;
         if std::env::var_os("NANO_WV_DEBUG").is_some() {
-            wv.webview().connect_resource_load_started(|_, resource, _| {
-                let uri = resource.uri().map(|u| u.to_string()).unwrap_or_default();
-                let u = uri.clone();
-                resource.connect_finished(move |r| {
-                    let res = r.response();
-                    let code = res.as_ref().map_or(0, |x| x.status_code());
-                    let head = |k: &str| res.as_ref().and_then(|x| x.http_headers()).and_then(|h| h.one(k)).map(|v| v.to_string()).unwrap_or_default();
-                    if code < 400 && !head("content-type").contains("text/html") && !u.contains("/api/") {
-                        return;
-                    }
-                    super::debug("wk", &format!("{code} {u} mitigated={} type={} server={}", head("cf-mitigated"), head("content-type"), head("server")));
+            wv.webview()
+                .connect_resource_load_started(|_, resource, _| {
+                    let uri = resource.uri().map(|u| u.to_string()).unwrap_or_default();
+                    let u = uri.clone();
+                    resource.connect_finished(move |r| {
+                        let res = r.response();
+                        let code = res.as_ref().map_or(0, |x| x.status_code());
+                        let head = |k: &str| {
+                            res.as_ref()
+                                .and_then(|x| x.http_headers())
+                                .and_then(|h| h.one(k))
+                                .map(|v| v.to_string())
+                                .unwrap_or_default()
+                        };
+                        if code < 400
+                            && !head("content-type").contains("text/html")
+                            && !u.contains("/api/")
+                        {
+                            return;
+                        }
+                        super::debug(
+                            "wk",
+                            &format!(
+                                "{code} {u} mitigated={} type={} server={}",
+                                head("cf-mitigated"),
+                                head("content-type"),
+                                head("server")
+                            ),
+                        );
+                    });
+                    resource.connect_failed(move |_, e| {
+                        super::debug("wk", &format!("failed {uri}: {e}"))
+                    });
                 });
-                resource.connect_failed(move |_, e| super::debug("wk", &format!("failed {uri}: {e}")));
-            });
         }
         Ok(wv)
     }
 
     /// Runs in a world of its own, so the page can't see it.
     pub fn read_page(wv: &WebView, js: &str, done: impl Fn(String) + 'static) {
-        wv.webview().run_javascript_in_world(js, "nano", None::<&gtk::gio::Cancellable>, move |result| {
-            let json = result.ok().and_then(|r| r.js_value()).and_then(|v| v.to_json(0));
-            done(json.map_or_else(|| "null".into(), |j| j.to_string()));
-        });
+        wv.webview().run_javascript_in_world(
+            js,
+            "nano",
+            None::<&gtk::gio::Cancellable>,
+            move |result| {
+                let json = result
+                    .ok()
+                    .and_then(|r| r.js_value())
+                    .and_then(|v| v.to_json(0));
+                done(json.map_or_else(|| "null".into(), |j| j.to_string()));
+            },
+        );
     }
 
     /// Set each time the offscreen page draws something new.
@@ -1100,11 +1417,17 @@ pub(crate) mod native {
 
     /// Part of the offscreen page as [left, top, width, height], ready for GPUI to draw.
     pub fn picture(wv: &WebView, part: [f32; 4]) -> Option<Arc<gpui::RenderImage>> {
-        let page = wv.webview().toplevel()?.downcast::<gtk::OffscreenWindow>().ok()?.surface()?;
+        let page = wv
+            .webview()
+            .toplevel()?
+            .downcast::<gtk::OffscreenWindow>()
+            .ok()?
+            .surface()?;
         let scale = page.device_scale().0;
         let [x, y, w, h] = part.map(f64::from);
         let (width, height) = ((w * scale).ceil() as i32, (h * scale).ceil() as i32);
-        let copy = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, width, height).ok()?;
+        let copy =
+            gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, width, height).ok()?;
         let draw = gtk::cairo::Context::new(&copy).ok()?;
         draw.scale(scale, scale);
         draw.set_source_surface(&page, -x, -y).ok()?;
@@ -1113,7 +1436,9 @@ pub(crate) mod native {
         // Cairo's BGRA is what GPUI wants.
         let pixels = copy.take_data().ok()?.to_vec();
         let frame = image::RgbaImage::from_raw(width as u32, height as u32, pixels)?;
-        Some(Arc::new(gpui::RenderImage::new(vec![image::Frame::new(frame)])))
+        Some(Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
+            frame,
+        )])))
     }
 
     fn window(wv: &WebView) -> Option<gtk::Window> {
@@ -1154,7 +1479,8 @@ pub(crate) mod native {
     }
 
     pub fn load_html(wv: &WebView, html: &str, base: &str) {
-        wv.webview().load_html(html, (!base.is_empty()).then_some(base));
+        wv.webview()
+            .load_html(html, (!base.is_empty()).then_some(base));
     }
 
     pub fn stop(wv: &WebView) {
@@ -1172,10 +1498,15 @@ pub(crate) mod native {
         if SHOWN.with(|s| s.borrow().iter().any(|e| e.0 == widget)) {
             return;
         }
-        let Some(home) = widget.parent().and_then(|p| p.downcast::<gtk::Box>().ok()) else { return };
+        let Some(home) = widget.parent().and_then(|p| p.downcast::<gtk::Box>().ok()) else {
+            return;
+        };
         let window = gtk::Window::new(gtk::WindowType::Toplevel);
         window.set_title(title);
-        window.set_default_size(widget.allocated_width().max(1), widget.allocated_height().clamp(1, 800));
+        window.set_default_size(
+            widget.allocated_width().max(1),
+            widget.allocated_height().clamp(1, 800),
+        );
         let vbox = gtk::Box::new(gtk::Orientation::Vertical, 0);
         window.add(&vbox);
         let _ = wv.reparent(&vbox);
@@ -1208,7 +1539,13 @@ pub(crate) mod native {
     /// Runs at the start of every page, in every frame.
     pub fn add_script(wv: &WebView, js: &str) {
         if let Some(m) = wv.webview().user_content_manager() {
-            m.add_script(&UserScript::new(js, UserContentInjectedFrames::AllFrames, UserScriptInjectionTime::Start, &[], &[]));
+            m.add_script(&UserScript::new(
+                js,
+                UserContentInjectedFrames::AllFrames,
+                UserScriptInjectionTime::Start,
+                &[],
+                &[],
+            ));
         }
     }
 
@@ -1216,18 +1553,33 @@ pub(crate) mod native {
     pub fn touch(wv: &WebView, action: i64, x: f64, y: f64) {
         use glib::translate::{ToGlibPtr, ToGlibPtrMut};
         let widget = wv.webview();
-        let Some(window) = widget.window() else { return };
-        let Some(pointer) = gtk::gdk::Display::default().and_then(|d| d.default_seat()).and_then(|s| s.pointer()) else { return };
+        let Some(window) = widget.window() else {
+            return;
+        };
+        let Some(pointer) = gtk::gdk::Display::default()
+            .and_then(|d| d.default_seat())
+            .and_then(|s| s.pointer())
+        else {
+            return;
+        };
         // A down is preceded by a move, so the page has the pointer in place.
         let steps: &[gtk::gdk::EventType] = match action {
-            0 => &[gtk::gdk::EventType::MotionNotify, gtk::gdk::EventType::ButtonPress],
+            0 => &[
+                gtk::gdk::EventType::MotionNotify,
+                gtk::gdk::EventType::ButtonPress,
+            ],
             1 => &[gtk::gdk::EventType::ButtonRelease],
             2 | 3 => &[gtk::gdk::EventType::MotionNotify],
             _ => return,
         };
         for kind in steps {
             let mut event = gtk::gdk::Event::new(*kind);
-            let held = if action == 3 || (action == 0 && *kind == gtk::gdk::EventType::MotionNotify) { 0 } else { gtk::gdk::ModifierType::BUTTON1_MASK.bits() };
+            let held = if action == 3 || (action == 0 && *kind == gtk::gdk::EventType::MotionNotify)
+            {
+                0
+            } else {
+                gtk::gdk::ModifierType::BUTTON1_MASK.bits()
+            };
             unsafe {
                 let raw: *mut gtk::gdk::ffi::GdkEvent = event.to_glib_none_mut().0;
                 // Button and motion events share their leading fields.
@@ -1262,7 +1614,9 @@ pub fn with_context<T>(f: impl FnOnce(&mut wry::WebContext) -> T) -> T {
         SHARED_CONTEXT.with(|cell| {
             let mut slot = cell.borrow_mut();
             let ctx = slot.get_or_insert_with(|| {
-                let dir = crate::portable::data().unwrap_or_else(crate::data_dir).join("webview");
+                let dir = crate::portable::data()
+                    .unwrap_or_else(crate::data_dir)
+                    .join("webview");
                 let _ = std::fs::create_dir_all(&dir);
                 wry::WebContext::new(Some(dir))
             });
@@ -1280,7 +1634,8 @@ pub fn with_context<T>(f: impl FnOnce(&mut wry::WebContext) -> T) -> T {
 pub fn builder(context: &mut wry::WebContext) -> wry::WebViewBuilder<'_> {
     let builder = wry::WebViewBuilder::new_with_web_context(context);
     #[cfg(windows)]
-    let builder = wry::WebViewBuilderExtWindows::with_additional_browser_args(builder, native::BROWSER_ARGS);
+    let builder =
+        wry::WebViewBuilderExtWindows::with_additional_browser_args(builder, native::BROWSER_ARGS);
     builder
 }
 
@@ -1297,7 +1652,11 @@ fn origin_check(rules: &[String]) -> String {
             None => format!("location.origin === {}", Value::from(r.trim_end_matches('/'))),
         })
         .collect();
-    if checks.is_empty() { "false".into() } else { checks.join(" || ") }
+    if checks.is_empty() {
+        "false".into()
+    } else {
+        checks.join(" || ")
+    }
 }
 
 /// Runs `js`, an expression, unseen by the page's scripts, since Cloudflare asks forever once it sees a read.
@@ -1312,7 +1671,10 @@ pub fn read_page(wv: &wry::WebView, js: &str, done: impl Fn(String) + Send + 'st
 fn debug(dir: &str, text: &str) {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     if std::env::var_os("NANO_WV_DEBUG").is_some() {
-        let t = START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64();
+        let t = START
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_secs_f64();
         eprintln!("[{t:9.3}] {dir} {}", truncate(text, 300));
     }
 }
@@ -1341,7 +1703,10 @@ mod tests {
     #[test]
     fn a_site_shares_cookies_with_its_subdomains() {
         assert!(super::covers("example.com", "https://example.com/"));
-        assert!(super::covers("example.com", "https://cdn.example.com:8443/1.jpg"));
+        assert!(super::covers(
+            "example.com",
+            "https://cdn.example.com:8443/1.jpg"
+        ));
         assert!(!super::covers("cdn.example.com", "https://example.com/"));
         assert!(!super::covers("example.com", "https://notexample.com/"));
         assert!(!super::covers("example.com", "about:blank"));

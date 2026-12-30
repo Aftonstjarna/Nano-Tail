@@ -7,12 +7,15 @@ use crate::catalog::small_button;
 use crate::covers::{Covers, Fetch};
 use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput};
-use crate::store::{CustomLink, CustomSeriesInfo, Store, default_link_label, normalize_custom_url, parse_genre_list};
+use crate::store::{
+    CustomLink, CustomSeriesInfo, Store, default_link_label, normalize_custom_url, parse_genre_list,
+};
 use crate::u;
 use gpui::{
-    AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    ObjectFit, ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage, Subscription, Window, div, img, prelude::FluentBuilder, relative, rgb, rgba,
+    AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, ObjectFit, ParentElement, PathPromptOptions, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, div, img,
+    prelude::FluentBuilder, relative, rgb, rgba,
 };
 use serde_json::Value;
 
@@ -84,7 +87,12 @@ pub struct EditInfo {
 
 impl EventEmitter<Close> for EditInfo {}
 
-fn field_input(placeholder: impl Into<SharedString>, initial: String, multiline: bool, cx: &mut Context<EditInfo>) -> Entity<TextInput> {
+fn field_input(
+    placeholder: impl Into<SharedString>,
+    initial: String,
+    multiline: bool,
+    cx: &mut Context<EditInfo>,
+) -> Entity<TextInput> {
     let placeholder: SharedString = placeholder.into();
     cx.new(|cx| {
         let mut input = TextInput::new(placeholder, cx);
@@ -107,7 +115,14 @@ impl EditInfo {
         let url = manga["url"].as_str().unwrap_or_default().to_string();
         let saved = store.read(cx).get(&source.id, &url).cloned();
 
-        let (source_title, source_author, source_artist, source_description, source_genres, source_status) = match &saved {
+        let (
+            source_title,
+            source_author,
+            source_artist,
+            source_description,
+            source_genres,
+            source_status,
+        ) = match &saved {
             Some(s) => (
                 s.source_title(),
                 s.source_author(),
@@ -120,7 +135,10 @@ impl EditInfo {
                 manga["title"].as_str().unwrap_or_default().to_string(),
                 manga["author"].as_str().unwrap_or_default().to_string(),
                 manga["artist"].as_str().unwrap_or_default().to_string(),
-                manga["description"].as_str().unwrap_or_default().to_string(),
+                manga["description"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
                 parse_genre_list(&manga["genre"]),
                 manga["status"].as_i64().unwrap_or(0),
             ),
@@ -130,25 +148,54 @@ impl EditInfo {
         let cur_title = active["title"].as_str().unwrap_or_default().to_string();
         let cur_author = active["author"].as_str().unwrap_or_default().to_string();
         let cur_artist = active["artist"].as_str().unwrap_or_default().to_string();
-        let cur_desc = active["description"].as_str().unwrap_or_default().to_string();
+        let cur_desc = active["description"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
         let cur_tags = parse_genre_list(&active["genre"]);
 
         let custom = saved.as_ref().and_then(|s| s.custom_info.as_ref());
         let cur_status = custom.and_then(|c| c.status);
         let cur_links = custom.map(|c| c.links.clone()).unwrap_or_default();
 
-        let title = field_input(hint_with_default("Title", &source_title, 48), cur_title, false, cx);
-        let author = field_input(hint_with_default("Author", &source_author, 48), cur_author, false, cx);
-        let artist = field_input(hint_with_default("Artist", &source_artist, 48), cur_artist, false, cx);
-        let description = field_input(hint_with_default("Description", &source_description, 56), cur_desc, true, cx);
+        let title = field_input(
+            hint_with_default("Title", &source_title, 48),
+            cur_title,
+            false,
+            cx,
+        );
+        let author = field_input(
+            hint_with_default("Author", &source_author, 48),
+            cur_author,
+            false,
+            cx,
+        );
+        let artist = field_input(
+            hint_with_default("Artist", &source_artist, 48),
+            cur_artist,
+            false,
+            cx,
+        );
+        let description = field_input(
+            hint_with_default("Description", &source_description, 56),
+            cur_desc,
+            true,
+            cx,
+        );
         let tag_input = field_input("Add tag(s), comma-separated", String::new(), false, cx);
         let link_label = field_input("Label (optional)", String::new(), false, cx);
         let link_url = field_input("https://…", String::new(), false, cx);
 
         let subs = vec![
-            cx.subscribe(&tag_input, |this, _, _: &InputEvent, cx| this.add_tags_from_input(cx)),
-            cx.subscribe(&link_label, |this, _, _: &InputEvent, cx| this.add_link_from_input(cx)),
-            cx.subscribe(&link_url, |this, _, _: &InputEvent, cx| this.add_link_from_input(cx)),
+            cx.subscribe(&tag_input, |this, _, _: &InputEvent, cx| {
+                this.add_tags_from_input(cx)
+            }),
+            cx.subscribe(&link_label, |this, _, _: &InputEvent, cx| {
+                this.add_link_from_input(cx)
+            }),
+            cx.subscribe(&link_url, |this, _, _: &InputEvent, cx| {
+                this.add_link_from_input(cx)
+            }),
         ];
 
         Self {
@@ -216,22 +263,21 @@ impl EditInfo {
             let outcome = cx
                 .background_executor()
                 .spawn(async move {
-                    let bytes = std::fs::read(&path).map_err(|e| format!("Couldn't read image ({e})"))?;
+                    let bytes =
+                        std::fs::read(&path).map_err(|e| format!("Couldn't read image ({e})"))?;
                     crate::images::open(&bytes)?;
                     crate::covers::set_cover(&cover_url, &bytes)?;
                     Ok::<String, String>(cover_url)
                 })
                 .await;
-            let _ = this.update(cx, |this, cx| {
-                match outcome {
-                    Ok(url) => {
-                        this.notice = "Cover updated.".into();
-                        this.invalidate_cover_cache(&url, cx);
-                    }
-                    Err(e) => {
-                        this.notice = e.into();
-                        cx.notify();
-                    }
+            let _ = this.update(cx, |this, cx| match outcome {
+                Ok(url) => {
+                    this.notice = "Cover updated.".into();
+                    this.invalidate_cover_cache(&url, cx);
+                }
+                Err(e) => {
+                    this.notice = e.into();
+                    cx.notify();
                 }
             });
         })
@@ -255,7 +301,11 @@ impl EditInfo {
             if trimmed.is_empty() {
                 continue;
             }
-            if !self.tags.iter().any(|existing| existing.eq_ignore_ascii_case(trimmed)) {
+            if !self
+                .tags
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(trimmed))
+            {
                 self.tags.push(trimmed.to_string());
                 added = true;
             }
@@ -359,8 +409,17 @@ impl EditInfo {
 impl Render for EditInfo {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cover_url = self.cover_url();
-        let fetch = self.source.installed.then(|| Fetch::Cover(self.source.clone()));
-        let cover = self.covers.get(&self.cache, fetch, cover_url.as_deref(), |v: &mut EditInfo| &mut v.covers, cx);
+        let fetch = self
+            .source
+            .installed
+            .then(|| Fetch::Cover(self.source.clone()));
+        let cover = self.covers.get(
+            &self.cache,
+            fetch,
+            cover_url.as_deref(),
+            |v: &mut EditInfo| &mut v.covers,
+            cx,
+        );
         let src_status = self.source_status;
         let status_chips = STATUS_OPTIONS.iter().enumerate().map(|(ix, (val, label))| {
             let active = self.status == *val;
@@ -376,10 +435,18 @@ impl Render for EditInfo {
                 .py(u(5.))
                 .rounded(u(14.))
                 .border_1()
-                .border_color(rgb(if active { crate::theme().primary } else { crate::theme().outline }))
+                .border_color(rgb(if active {
+                    crate::theme().primary
+                } else {
+                    crate::theme().outline
+                }))
                 .when(active, |d| d.bg(rgb(crate::theme().primary)))
                 .text_size(u(12.))
-                .text_color(rgb(if active { crate::theme().background } else { crate::theme().on_surface }))
+                .text_color(rgb(if active {
+                    crate::theme().background
+                } else {
+                    crate::theme().on_surface
+                }))
                 .cursor_pointer()
                 .hover(|s| {
                     if active {
@@ -463,8 +530,21 @@ impl Render for EditInfo {
                         .flex()
                         .flex_col()
                         .gap(u(2.))
-                        .child(div().truncate().text_size(u(13.)).font_weight(FontWeight::MEDIUM).text_color(rgb(crate::theme().on_surface)).child(link.label.clone()))
-                        .child(div().truncate().text_size(u(11.5)).text_color(rgb(crate::theme().on_surface_faint)).child(link.url.clone())),
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(u(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(crate::theme().on_surface))
+                                .child(link.label.clone()),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(u(11.5))
+                                .text_color(rgb(crate::theme().on_surface_faint))
+                                .child(link.url.clone()),
+                        ),
                 )
                 .child(
                     div()
@@ -476,7 +556,10 @@ impl Render for EditInfo {
                         .text_size(u(13.))
                         .text_color(rgb(crate::theme().on_surface_variant))
                         .cursor_pointer()
-                        .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(crate::theme().on_surface)))
+                        .hover(|s| {
+                            s.bg(rgb(crate::theme().surface_container_highest))
+                                .text_color(rgb(crate::theme().on_surface))
+                        })
                         .child("×")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if ix < this.links.len() {
@@ -544,7 +627,10 @@ impl Render for EditInfo {
                                     .text_color(rgb(crate::theme().on_surface))
                                     .child("Edit info"),
                             )
-                            .child(small_button("edit-info-close", "✕", false).on_click(cx.listener(|_, _, _, cx| cx.emit(Close)))),
+                            .child(
+                                small_button("edit-info-close", "✕", false)
+                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Close))),
+                            ),
                     )
                     .child(
                         div()
@@ -577,12 +663,22 @@ impl Render for EditInfo {
                                                     .h(u(150.))
                                                     .rounded(u(6.))
                                                     .border_1()
-                                                    .border_color(rgb(crate::theme().outline_variant))
+                                                    .border_color(rgb(
+                                                        crate::theme().outline_variant
+                                                    ))
                                                     .overflow_hidden()
                                                     .bg(rgb(crate::theme().surface_container))
                                                     .cursor_pointer()
-                                                    .when_some(cover, |d, image| d.child(img(image).size_full().object_fit(ObjectFit::Cover)))
-                                                    .on_click(cx.listener(|this, _, _, cx| this.pick_cover(cx))),
+                                                    .when_some(cover, |d, image| {
+                                                        d.child(
+                                                            img(image)
+                                                                .size_full()
+                                                                .object_fit(ObjectFit::Cover),
+                                                        )
+                                                    })
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.pick_cover(cx)
+                                                    })),
                                             )
                                             .child(
                                                 div()
@@ -590,9 +686,29 @@ impl Render for EditInfo {
                                                     .flex_wrap()
                                                     .justify_center()
                                                     .gap(u(8.))
-                                                    .child(small_button("edit-cover-pick", "Change cover", false).on_click(cx.listener(|this, _, _, cx| this.pick_cover(cx))))
+                                                    .child(
+                                                        small_button(
+                                                            "edit-cover-pick",
+                                                            "Change cover",
+                                                            false,
+                                                        )
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.pick_cover(cx)
+                                                        })),
+                                                    )
                                                     .when(cover_url.is_some(), |d| {
-                                                        d.child(small_button("edit-cover-reset", "Reset cover", false).on_click(cx.listener(|this, _, _, cx| this.reset_cover(cx))))
+                                                        d.child(
+                                                            small_button(
+                                                                "edit-cover-reset",
+                                                                "Reset cover",
+                                                                false,
+                                                            )
+                                                            .on_click(cx.listener(
+                                                                |this, _, _, cx| {
+                                                                    this.reset_cover(cx)
+                                                                },
+                                                            )),
+                                                        )
                                                     }),
                                             ),
                                     )
@@ -604,7 +720,15 @@ impl Render for EditInfo {
                                             .items_center()
                                             .gap(u(8.))
                                             .child(Self::section_label("Status"))
-                                            .child(div().w_full().flex().flex_wrap().justify_center().gap(u(6.)).children(status_chips)),
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .flex()
+                                                    .flex_wrap()
+                                                    .justify_center()
+                                                    .gap(u(6.))
+                                                    .children(status_chips),
+                                            ),
                                     )
                                     .child(
                                         div()
@@ -629,7 +753,9 @@ impl Render for EditInfo {
                                                     .flex_col()
                                                     .gap(u(6.))
                                                     .child(Self::section_label("Author"))
-                                                    .child(div().w_full().child(self.author.clone())),
+                                                    .child(
+                                                        div().w_full().child(self.author.clone()),
+                                                    ),
                                             )
                                             .child(
                                                 div()
@@ -639,7 +765,9 @@ impl Render for EditInfo {
                                                     .flex_col()
                                                     .gap(u(6.))
                                                     .child(Self::section_label("Artist"))
-                                                    .child(div().w_full().child(self.artist.clone())),
+                                                    .child(
+                                                        div().w_full().child(self.artist.clone()),
+                                                    ),
                                             ),
                                     )
                                     .child(
@@ -664,17 +792,46 @@ impl Render for EditInfo {
                                                     .items_center()
                                                     .justify_between()
                                                     .child(Self::section_label("Tags"))
-                                                    .child(small_button("edit-reset-tags", "Reset tags", false).on_click(cx.listener(|this, _, _, cx| this.reset_tags(cx)))),
+                                                    .child(
+                                                        small_button(
+                                                            "edit-reset-tags",
+                                                            "Reset tags",
+                                                            false,
+                                                        )
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.reset_tags(cx)
+                                                        })),
+                                                    ),
                                             )
-                                            .child(div().w_full().flex().flex_wrap().gap(u(6.)).children(tag_chips).child(add_tag_chip))
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .flex()
+                                                    .flex_wrap()
+                                                    .gap(u(6.))
+                                                    .children(tag_chips)
+                                                    .child(add_tag_chip),
+                                            )
                                             .child(
                                                 div()
                                                     .w_full()
                                                     .flex()
                                                     .items_center()
                                                     .gap(u(8.))
-                                                    .child(div().flex_1().min_w_0().child(self.tag_input.clone()))
-                                                    .child(small_button("edit-add-tag", "Add", false).on_click(cx.listener(|this, _, _, cx| this.add_tags_from_input(cx)))),
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .child(self.tag_input.clone()),
+                                                    )
+                                                    .child(
+                                                        small_button("edit-add-tag", "Add", false)
+                                                            .on_click(cx.listener(
+                                                                |this, _, _, cx| {
+                                                                    this.add_tags_from_input(cx)
+                                                                },
+                                                            )),
+                                                    ),
                                             ),
                                     )
                                     .child(
@@ -684,7 +841,16 @@ impl Render for EditInfo {
                                             .flex_col()
                                             .gap(u(8.))
                                             .child(Self::section_label("Links"))
-                                            .when(!self.links.is_empty(), |d| d.child(div().w_full().flex().flex_col().gap(u(6.)).children(link_rows)))
+                                            .when(!self.links.is_empty(), |d| {
+                                                d.child(
+                                                    div()
+                                                        .w_full()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap(u(6.))
+                                                        .children(link_rows),
+                                                )
+                                            })
                                             .child(
                                                 div()
                                                     .w_full()
@@ -692,13 +858,37 @@ impl Render for EditInfo {
                                                     .flex_wrap()
                                                     .items_center()
                                                     .gap(u(8.))
-                                                    .child(div().w(u(165.)).flex_none().child(self.link_label.clone()))
-                                                    .child(div().flex_1().min_w(u(200.)).child(self.link_url.clone()))
-                                                    .child(small_button("edit-add-link", "Add link", false).on_click(cx.listener(|this, _, _, cx| this.add_link_from_input(cx)))),
+                                                    .child(
+                                                        div()
+                                                            .w(u(165.))
+                                                            .flex_none()
+                                                            .child(self.link_label.clone()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w(u(200.))
+                                                            .child(self.link_url.clone()),
+                                                    )
+                                                    .child(
+                                                        small_button(
+                                                            "edit-add-link",
+                                                            "Add link",
+                                                            false,
+                                                        )
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.add_link_from_input(cx)
+                                                        })),
+                                                    ),
                                             ),
                                     )
                                     .when(!self.notice.is_empty(), |d| {
-                                        d.child(div().text_size(u(12.5)).text_color(rgb(crate::theme().primary_text)).child(self.notice.clone()))
+                                        d.child(
+                                            div()
+                                                .text_size(u(12.5))
+                                                .text_color(rgb(crate::theme().primary_text))
+                                                .child(self.notice.clone()),
+                                        )
                                     }),
                             )
                             .child(crate::scrollbar::vertical(
@@ -718,17 +908,27 @@ impl Render for EditInfo {
                             .items_center()
                             .justify_between()
                             .gap(u(10.))
-                            .child(small_button("edit-info-reset", "Reset info", false).on_click(cx.listener(|this, _, _, cx| this.reset_all(cx))))
+                            .child(
+                                small_button("edit-info-reset", "Reset info", false)
+                                    .on_click(cx.listener(|this, _, _, cx| this.reset_all(cx))),
+                            )
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .gap(u(8.))
-                                    .child(small_button("edit-info-cancel", "Cancel", false).on_click(cx.listener(|_, _, _, cx| cx.emit(Close))))
+                                    .child(
+                                        small_button("edit-info-cancel", "Cancel", false)
+                                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Close))),
+                                    )
                                     .child(
                                         div()
                                             .id("edit-info-save")
-                                            .h(u(if crate::density().is_touch() { 36. } else { 30. }))
+                                            .h(u(if crate::density().is_touch() {
+                                                36.
+                                            } else {
+                                                30.
+                                            }))
                                             .px(u(16.))
                                             .rounded(u(18.))
                                             .bg(rgb(crate::theme().primary))

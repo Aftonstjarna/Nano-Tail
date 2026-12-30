@@ -1,9 +1,9 @@
 //! Series descriptions come as plain text, Markdown or HTML. This renders the common parts and drops the rest.
 
-use crate::{u};
+use crate::u;
 use gpui::{
-    FontStyle, FontWeight, HighlightStyle, InteractiveText, IntoElement, ParentElement, SharedString, Styled, StyledText,
-    UnderlineStyle, div, prelude::FluentBuilder, px, rgb,
+    FontStyle, FontWeight, HighlightStyle, InteractiveText, IntoElement, ParentElement,
+    SharedString, Styled, StyledText, UnderlineStyle, div, prelude::FluentBuilder, px, rgb,
 };
 use std::ops::Range;
 
@@ -33,7 +33,12 @@ fn html_to_markdown(src: &str) -> String {
             continue;
         };
         let tag = &after[..end];
-        let name = tag.trim_start_matches('/').split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or("").to_ascii_lowercase();
+        let name = tag
+            .trim_start_matches('/')
+            .split(|c: char| c.is_whitespace() || c == '/')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
         let closing = tag.starts_with('/');
         match (name.as_str(), closing) {
             ("br" | "p" | "div" | "ul" | "ol" | "h1" | "h2" | "h3" | "h4", _) => out.push('\n'),
@@ -67,7 +72,11 @@ fn html_to_markdown(src: &str) -> String {
 }
 
 fn looks_like_html(s: &str) -> bool {
-    ["<br", "<p", "<b>", "<i>", "<a ", "<div", "<li", "<strong", "<em", "</"].iter().any(|t| s.to_ascii_lowercase().contains(t))
+    [
+        "<br", "<p", "<b>", "<i>", "<a ", "<div", "<li", "<strong", "<em", "</",
+    ]
+    .iter()
+    .any(|t| s.to_ascii_lowercase().contains(t))
 }
 
 /// Bold, italic, links and bare URLs within one line.
@@ -127,7 +136,11 @@ fn link(s: &str) -> Option<(&str, &str, usize)> {
 }
 
 pub fn parse(src: &str) -> Vec<Block> {
-    let md = if looks_like_html(src) { html_to_markdown(src) } else { src.replace("\r\n", "\n") };
+    let md = if looks_like_html(src) {
+        html_to_markdown(src)
+    } else {
+        src.replace("\r\n", "\n")
+    };
     let mut blocks = vec![];
     let mut gap = false;
     for line in md.lines().map(str::trim) {
@@ -135,11 +148,19 @@ pub fn parse(src: &str) -> Vec<Block> {
             gap = !blocks.is_empty();
             continue;
         }
-        let (bullet, body) = match line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")).or_else(|| line.strip_prefix("• ")) {
+        let (bullet, body) = match line
+            .strip_prefix("- ")
+            .or_else(|| line.strip_prefix("* "))
+            .or_else(|| line.strip_prefix("• "))
+        {
             Some(b) => (true, b),
             None => (false, line.trim_start_matches('#').trim_start()),
         };
-        let mut b = Block { bullet, gap, ..Default::default() };
+        let mut b = Block {
+            bullet,
+            gap,
+            ..Default::default()
+        };
         inline(body, &mut b);
         if line.starts_with('#') {
             b.bold.push(0..b.text.len()); // a heading
@@ -154,7 +175,13 @@ pub fn parse(src: &str) -> Vec<Block> {
 
 /// GPUI wants highlight ranges in order and not overlapping, so split at every edge.
 fn highlights(b: &Block) -> Vec<(Range<usize>, HighlightStyle)> {
-    let mut edges: Vec<usize> = b.bold.iter().chain(b.italic.iter()).chain(b.links.iter().map(|l| &l.0)).flat_map(|r| [r.start, r.end]).collect();
+    let mut edges: Vec<usize> = b
+        .bold
+        .iter()
+        .chain(b.italic.iter())
+        .chain(b.links.iter().map(|l| &l.0))
+        .flat_map(|r| [r.start, r.end])
+        .collect();
     edges.sort();
     edges.dedup();
     let link_ranges: Vec<Range<usize>> = b.links.iter().map(|l| l.0.clone()).collect();
@@ -163,7 +190,11 @@ fn highlights(b: &Block) -> Vec<(Range<usize>, HighlightStyle)> {
         .windows(2)
         .filter_map(|w| {
             let (s, e) = (w[0], w[1]);
-            let (bold, italic, link) = (within(&b.bold, s), within(&b.italic, s), within(&link_ranges, s));
+            let (bold, italic, link) = (
+                within(&b.bold, s),
+                within(&b.italic, s),
+                within(&link_ranges, s),
+            );
             (bold || italic || link).then(|| {
                 let mut h = HighlightStyle::default();
                 if bold {
@@ -175,7 +206,11 @@ fn highlights(b: &Block) -> Vec<(Range<usize>, HighlightStyle)> {
                 }
                 if link {
                     h.color = Some(rgb(crate::theme().primary_text).into());
-                    h.underline = Some(UnderlineStyle { thickness: px(1.), color: Some(rgb(crate::theme().primary_text).into()), wavy: false });
+                    h.underline = Some(UnderlineStyle {
+                        thickness: px(1.),
+                        color: Some(rgb(crate::theme().primary_text).into()),
+                        wavy: false,
+                    });
                 }
                 (s..e, h)
             })
@@ -358,7 +393,8 @@ mod tests {
         assert_eq!(b.len(), 3);
         assert_eq!(b[0].text, "Intro soft text.");
         assert_eq!(b[0].italic, vec![6..10]);
-        assert!(b[1].gap && b[1].text == "Source:" && b[1].bold == vec![0..7]);
+        assert!(b[1].gap && b[1].text == "Source:");
+        assert_eq!(b[1].bold, vec![0..7]);
         assert!(b[2].bullet && b[2].text == "Webtoon and https://a.b/c.");
         assert_eq!(
             b[2].links,

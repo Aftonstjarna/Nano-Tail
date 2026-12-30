@@ -25,7 +25,11 @@ const MANGABAKA_CLIENT: &str = "ioEOMuVxzvSEXhXrjQLkVQnhXQsZymDd";
 const MANGABAKA_OAUTH: &str = "https://mangabaka.org/auth/oauth2";
 const MANGABAKA_API: &str = "https://api.mangabaka.org/v1";
 const MANGABAKA_SCOPES: &str = "library.read library.write offline_access openid";
-const USER_AGENT: &str = concat!("Nano-Tail/", env!("CARGO_PKG_VERSION"), " (https://github.com/Aftonstjarna/Nano-Tail)");
+const USER_AGENT: &str = concat!(
+    "Nano-Tail/",
+    env!("CARGO_PKG_VERSION"),
+    " (https://github.com/Aftonstjarna/Nano-Tail)"
+);
 // Kitsu's public app, the same one Mihon signs in with.
 const KITSU_CLIENT: &str = "dd031b32d2f56c990b1425efe6c42ad847e7fe3ab46bf1299f05ecd856bdb7dd";
 const KITSU_SECRET: &str = "54d7307928f63414defd96399fc31ba847961ceaecef3a5fd93144e960c0e151";
@@ -115,8 +119,18 @@ fn reread(tracker: i64) -> Option<i64> {
 }
 
 pub fn statuses(tracker: i64) -> Vec<(i64, &'static str)> {
-    let (on_hold, dropped) = if tracker == MANGAUPDATES { (4, 3) } else { (ON_HOLD, DROPPED) };
-    let mut list = vec![(reading(tracker), "Reading"), (plan(tracker), "Plan to read"), (COMPLETED, "Completed"), (on_hold, "On hold"), (dropped, "Dropped")];
+    let (on_hold, dropped) = if tracker == MANGAUPDATES {
+        (4, 3)
+    } else {
+        (ON_HOLD, DROPPED)
+    };
+    let mut list = vec![
+        (reading(tracker), "Reading"),
+        (plan(tracker), "Plan to read"),
+        (COMPLETED, "Completed"),
+        (on_hold, "On hold"),
+        (dropped, "Dropped"),
+    ];
     list.extend(reread(tracker).map(|s| (s, "Rereading")));
     if tracker == MANGABAKA {
         list.push((7, "Considering"));
@@ -143,41 +157,148 @@ pub enum ScoreScale {
 pub fn score_scale(tracker: i64, format: &str) -> ScoreScale {
     match tracker {
         MAL => ScoreScale::Chips(vec![
-            ("–", 0.), ("1", 1.), ("2", 2.), ("3", 3.), ("4", 4.), ("5", 5.),
-            ("6", 6.), ("7", 7.), ("8", 8.), ("9", 9.), ("10", 10.),
+            ("–", 0.),
+            ("1", 1.),
+            ("2", 2.),
+            ("3", 3.),
+            ("4", 4.),
+            ("5", 5.),
+            ("6", 6.),
+            ("7", 7.),
+            ("8", 8.),
+            ("9", 9.),
+            ("10", 10.),
         ]),
         ANILIST => match format {
-            "POINT_100" => ScoreScale::Range { min: 1., max: 100., step: 1., factor: 1., decimals: 0 },
-            "POINT_10_DECIMAL" => ScoreScale::Range { min: 0.1, max: 10., step: 0.1, factor: 10., decimals: 1 },
-            "POINT_5" => ScoreScale::Chips(vec![("–", 0.), ("1 ★", 10.), ("2 ★", 30.), ("3 ★", 50.), ("4 ★", 70.), ("5 ★", 90.)]),
+            "POINT_100" => ScoreScale::Range {
+                min: 1.,
+                max: 100.,
+                step: 1.,
+                factor: 1.,
+                decimals: 0,
+            },
+            "POINT_10_DECIMAL" => ScoreScale::Range {
+                min: 0.1,
+                max: 10.,
+                step: 0.1,
+                factor: 10.,
+                decimals: 1,
+            },
+            "POINT_5" => ScoreScale::Chips(vec![
+                ("–", 0.),
+                ("1 ★", 10.),
+                ("2 ★", 30.),
+                ("3 ★", 50.),
+                ("4 ★", 70.),
+                ("5 ★", 90.),
+            ]),
             "POINT_3" => ScoreScale::Chips(vec![("–", 0.), ("😦", 35.), ("😐", 60.), ("😊", 85.)]),
             _ => ScoreScale::Chips(vec![
-                ("–", 0.), ("1", 10.), ("2", 20.), ("3", 30.), ("4", 40.), ("5", 50.),
-                ("6", 60.), ("7", 70.), ("8", 80.), ("9", 90.), ("10", 100.),
+                ("–", 0.),
+                ("1", 10.),
+                ("2", 20.),
+                ("3", 30.),
+                ("4", 40.),
+                ("5", 50.),
+                ("6", 60.),
+                ("7", 70.),
+                ("8", 80.),
+                ("9", 90.),
+                ("10", 100.),
             ]),
         },
         KITSU => match format.to_ascii_lowercase().as_str() {
-            "simple" => ScoreScale::Chips(vec![("–", 0.), ("😡", 2.), ("😐", 8.), ("😊", 14.), ("😀", 20.)]),
-            "advanced" => ScoreScale::Range { min: 1., max: 10., step: 0.5, factor: 2., decimals: 1 },
+            "simple" => ScoreScale::Chips(vec![
+                ("–", 0.),
+                ("😡", 2.),
+                ("😐", 8.),
+                ("😊", 14.),
+                ("😀", 20.),
+            ]),
+            "advanced" => ScoreScale::Range {
+                min: 1.,
+                max: 10.,
+                step: 0.5,
+                factor: 2.,
+                decimals: 1,
+            },
             _ => ScoreScale::Chips(vec![
-                ("–", 0.), ("0.5 ★", 2.), ("1 ★", 4.), ("1.5 ★", 6.), ("2 ★", 8.), ("2.5 ★", 10.),
-                ("3 ★", 12.), ("3.5 ★", 14.), ("4 ★", 16.), ("4.5 ★", 18.), ("5 ★", 20.),
+                ("–", 0.),
+                ("0.5 ★", 2.),
+                ("1 ★", 4.),
+                ("1.5 ★", 6.),
+                ("2 ★", 8.),
+                ("2.5 ★", 10.),
+                ("3 ★", 12.),
+                ("3.5 ★", 14.),
+                ("4 ★", 16.),
+                ("4.5 ★", 18.),
+                ("5 ★", 20.),
             ]),
         },
-        MANGAUPDATES => ScoreScale::Range { min: 1., max: 10., step: 0.1, factor: 1., decimals: 1 },
+        MANGAUPDATES => ScoreScale::Range {
+            min: 1.,
+            max: 10.,
+            step: 0.1,
+            factor: 1.,
+            decimals: 1,
+        },
         MANGABAKA => match format {
-            "1" => ScoreScale::Range { min: 1., max: 100., step: 1., factor: 1., decimals: 0 },
-            "5" => ScoreScale::Range { min: 5., max: 100., step: 5., factor: 1., decimals: 0 },
-            "20" => ScoreScale::Chips(vec![("–", 0.), ("20", 20.), ("40", 40.), ("60", 60.), ("80", 80.), ("100", 100.)]),
-            "25" => ScoreScale::Chips(vec![("–", 0.), ("25", 25.), ("50", 50.), ("75", 75.), ("100", 100.)]),
+            "1" => ScoreScale::Range {
+                min: 1.,
+                max: 100.,
+                step: 1.,
+                factor: 1.,
+                decimals: 0,
+            },
+            "5" => ScoreScale::Range {
+                min: 5.,
+                max: 100.,
+                step: 5.,
+                factor: 1.,
+                decimals: 0,
+            },
+            "20" => ScoreScale::Chips(vec![
+                ("–", 0.),
+                ("20", 20.),
+                ("40", 40.),
+                ("60", 60.),
+                ("80", 80.),
+                ("100", 100.),
+            ]),
+            "25" => ScoreScale::Chips(vec![
+                ("–", 0.),
+                ("25", 25.),
+                ("50", 50.),
+                ("75", 75.),
+                ("100", 100.),
+            ]),
             _ => ScoreScale::Chips(vec![
-                ("–", 0.), ("10", 10.), ("20", 20.), ("30", 30.), ("40", 40.), ("50", 50.),
-                ("60", 60.), ("70", 70.), ("80", 80.), ("90", 90.), ("100", 100.),
+                ("–", 0.),
+                ("10", 10.),
+                ("20", 20.),
+                ("30", 30.),
+                ("40", 40.),
+                ("50", 50.),
+                ("60", 60.),
+                ("70", 70.),
+                ("80", 80.),
+                ("90", 90.),
+                ("100", 100.),
             ]),
         },
         _ => ScoreScale::Chips(vec![
-            ("–", 0.), ("1", 1.), ("2", 2.), ("3", 3.), ("4", 4.), ("5", 5.),
-            ("6", 6.), ("7", 7.), ("8", 8.), ("9", 9.), ("10", 10.),
+            ("–", 0.),
+            ("1", 1.),
+            ("2", 2.),
+            ("3", 3.),
+            ("4", 4.),
+            ("5", 5.),
+            ("6", 6.),
+            ("7", 7.),
+            ("8", 8.),
+            ("9", 9.),
+            ("10", 10.),
         ]),
     }
 }
@@ -185,14 +306,24 @@ pub fn score_scale(tracker: i64, format: &str) -> ScoreScale {
 impl ScoreScale {
     /// Index of the active chip for a stored `Track.score`, matching Mihon's bucket boundaries.
     pub fn selected_chip(&self, tracker: i64, stored: f32) -> usize {
-        let ScoreScale::Chips(opts) = self else { return 0 };
+        let ScoreScale::Chips(opts) = self else {
+            return 0;
+        };
         if stored <= 0. {
             return 0;
         }
         if tracker == ANILIST {
             let s = stored.round() as i64;
             return match opts.len() {
-                4 => if s <= 35 { 1 } else if s <= 60 { 2 } else { 3 },
+                4 => {
+                    if s <= 35 {
+                        1
+                    } else if s <= 60 {
+                        2
+                    } else {
+                        3
+                    }
+                }
                 6 => ((s + 10) / 20).clamp(1, 5) as usize,
                 _ => (stored / 10.).round().clamp(1., (opts.len() - 1) as f32) as usize,
             };
@@ -210,7 +341,12 @@ impl ScoreScale {
 
     /// Formats a stored score for the range input, or `""` when unrated.
     pub fn format_range(&self, stored: f32) -> String {
-        let ScoreScale::Range { factor, decimals, .. } = *self else { return String::new() };
+        let ScoreScale::Range {
+            factor, decimals, ..
+        } = *self
+        else {
+            return String::new();
+        };
         if stored <= 0. {
             return String::new();
         }
@@ -221,7 +357,16 @@ impl ScoreScale {
     /// Parses user input for a range scale, clamping and snapping to the nearest valid step.
     /// Empty, `"-"`, `"–"`, or `<= 0` clears the score to `0.`. Returns `None` on invalid text.
     pub fn parse_range(&self, text: &str) -> Option<f32> {
-        let ScoreScale::Range { min, max, step, factor, decimals } = *self else { return None };
+        let ScoreScale::Range {
+            min,
+            max,
+            step,
+            factor,
+            decimals,
+        } = *self
+        else {
+            return None;
+        };
         let s = text.trim();
         if s.is_empty() || s == "-" || s == "–" {
             return Some(0.);
@@ -241,10 +386,23 @@ impl ScoreScale {
 
     /// Moves a range score by one step (`dir = 1` or `-1`). Stepping up from unrated starts at `min`; stepping below `min` clears to `0.`.
     pub fn step_range(&self, stored: f32, dir: i32) -> f32 {
-        let ScoreScale::Range { min, max, step, factor, decimals } = *self else { return stored };
+        let ScoreScale::Range {
+            min,
+            max,
+            step,
+            factor,
+            decimals,
+        } = *self
+        else {
+            return stored;
+        };
         let (min, max, step, factor) = (min as f64, max as f64, step as f64, factor as f64);
         if stored <= 0. {
-            return if dir > 0 { round_stored(min * factor, factor, decimals) } else { 0. };
+            return if dir > 0 {
+                round_stored(min * factor, factor, decimals)
+            } else {
+                0.
+            };
         }
         let cur = (((stored as f64) / factor - min) / step).round();
         let next = cur + dir as f64;
@@ -297,7 +455,13 @@ fn random_hex(bytes: usize) -> Result<String, String> {
 
 fn encode(s: &str) -> String {
     s.bytes()
-        .map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
         .collect()
 }
 
@@ -311,25 +475,43 @@ pub fn search_url(tracker: i64, title: &str) -> String {
         _ => "https://www.mangaupdates.com/site/search/result?search=",
     };
     // MyAnimeList refuses queries over 64 characters
-    let title: String = title.chars().take(if tracker == MAL { 64 } else { usize::MAX }).collect();
+    let title: String = title
+        .chars()
+        .take(if tracker == MAL { 64 } else { usize::MAX })
+        .collect();
     format!("{page}{}", encode(&title))
 }
 
 /// The one-colour logo, and the site's own colours for hover
 pub fn icons(tracker: i64) -> (&'static str, &'static str) {
     match tracker {
-        MAL => ("icons/tracker-myanimelist.svg", "icons/tracker-myanimelist-color.svg"),
-        ANILIST => ("icons/tracker-anilist.svg", "icons/tracker-anilist-color.svg"),
+        MAL => (
+            "icons/tracker-myanimelist.svg",
+            "icons/tracker-myanimelist-color.svg",
+        ),
+        ANILIST => (
+            "icons/tracker-anilist.svg",
+            "icons/tracker-anilist-color.svg",
+        ),
         KITSU => ("icons/tracker-kitsu.svg", "icons/tracker-kitsu-color.svg"),
-        MANGABAKA => ("icons/tracker-mangabaka.png", "icons/tracker-mangabaka-color.png"),
-        _ => ("icons/tracker-mangaupdates.svg", "icons/tracker-mangaupdates-color.svg"),
+        MANGABAKA => (
+            "icons/tracker-mangabaka.png",
+            "icons/tracker-mangabaka-color.png",
+        ),
+        _ => (
+            "icons/tracker-mangaupdates.svg",
+            "icons/tracker-mangaupdates-color.svg",
+        ),
     }
 }
 
 #[cfg(test)]
 #[test]
 fn search_pages_take_an_encoded_title() {
-    assert_eq!(search_url(ANILIST, "A & B?"), "https://anilist.co/search/manga?search=A%20%26%20B%3F");
+    assert_eq!(
+        search_url(ANILIST, "A & B?"),
+        "https://anilist.co/search/manga?search=A%20%26%20B%3F"
+    );
     assert!(search_url(MAL, &"a".repeat(90)).ends_with(&format!("q={}", "a".repeat(64))));
 }
 
@@ -358,7 +540,9 @@ pub fn login_url(tracker: i64) -> Result<(String, String, String), String> {
             encode(&redirect(MANGABAKA))
         )
     } else {
-        format!("https://anilist.co/api/v2/oauth/authorize?client_id={ANILIST_CLIENT}&response_type=token")
+        format!(
+            "https://anilist.co/api/v2/oauth/authorize?client_id={ANILIST_CLIENT}&response_type=token"
+        )
     };
     Ok((url, state, verifier))
 }
@@ -366,21 +550,34 @@ pub fn login_url(tracker: i64) -> Result<(String, String, String), String> {
 /// Blocks until the browser comes back, then swaps what it brought for a login.
 pub fn finish_login(tracker: i64, state: &str, verifier: &str) -> Result<Login, String> {
     let params = wait_for_redirect(tracker)?;
-    let get = |k: &str| params.iter().find(|(a, _)| a == k).map(|(_, v)| v.clone()).unwrap_or_default();
+    let get = |k: &str| {
+        params
+            .iter()
+            .find(|(a, _)| a == k)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    };
     if !get("error").is_empty() {
-        return Err(if get("error") == "access_denied" { "Signing in was cancelled.".into() } else { format!("{} said: {}", name(tracker), get("error")) });
+        return Err(if get("error") == "access_denied" {
+            "Signing in was cancelled.".into()
+        } else {
+            format!("{} said: {}", name(tracker), get("error"))
+        });
     }
     if tracker == MAL {
         if get("state") != state {
             return Err("The sign-in reply didn't match. Try again.".into());
         }
-        let v = form("https://myanimelist.net/v1/oauth2/token", &[
-            ("client_id", MAL_CLIENT),
-            ("grant_type", "authorization_code"),
-            ("code", &get("code")),
-            ("code_verifier", verifier),
-            ("redirect_uri", &redirect(MAL)),
-        ])?;
+        let v = form(
+            "https://myanimelist.net/v1/oauth2/token",
+            &[
+                ("client_id", MAL_CLIENT),
+                ("grant_type", "authorization_code"),
+                ("code", &get("code")),
+                ("code_verifier", verifier),
+                ("redirect_uri", &redirect(MAL)),
+            ],
+        )?;
         let mut login = tokens(&v)?;
         let me = mal_get(&login, "https://api.myanimelist.net/v2/users/@me", &[])?;
         login.user = me["name"].as_str().unwrap_or_default().to_string();
@@ -390,15 +587,18 @@ pub fn finish_login(tracker: i64, state: &str, verifier: &str) -> Result<Login, 
         if get("state") != state {
             return Err("The sign-in reply didn't match. Try again.".into());
         }
-        let v = form(&format!("{MANGABAKA_OAUTH}/token"), &[
-            ("client_id", MANGABAKA_CLIENT),
-            ("grant_type", "authorization_code"),
-            ("code", &get("code")),
-            ("code_verifier", verifier),
-            ("code_challenge_method", "S256"),
-            ("redirect_uri", &redirect(MANGABAKA)),
-            ("scope", MANGABAKA_SCOPES),
-        ])?;
+        let v = form(
+            &format!("{MANGABAKA_OAUTH}/token"),
+            &[
+                ("client_id", MANGABAKA_CLIENT),
+                ("grant_type", "authorization_code"),
+                ("code", &get("code")),
+                ("code_verifier", verifier),
+                ("code_challenge_method", "S256"),
+                ("redirect_uri", &redirect(MANGABAKA)),
+                ("scope", MANGABAKA_SCOPES),
+            ],
+        )?;
         let mut login = tokens(&v)?;
         let me = mb_get(Some(&login), &format!("{MANGABAKA_API}/my/profile"), &[])?;
         let d = &me["data"];
@@ -408,26 +608,48 @@ pub fn finish_login(tracker: i64, state: &str, verifier: &str) -> Result<Login, 
             .or_else(|| d["id"].as_str())
             .unwrap_or_default()
             .to_string();
-        login.score_format = d["rating_steps"].as_i64().map(|n| n.to_string()).unwrap_or_default();
+        login.score_format = d["rating_steps"]
+            .as_i64()
+            .map(|n| n.to_string())
+            .unwrap_or_default();
         Ok(login)
     } else {
-        let mut login = Login { access: get("access_token"), ..Login::default() };
+        let mut login = Login {
+            access: get("access_token"),
+            ..Login::default()
+        };
         if login.access.is_empty() {
             return Err("AniList didn't finish signing you in. Try again.".into());
         }
-        let me = graphql(ANILIST_GRAPHQL, &login, "query { Viewer { id name mediaListOptions { scoreFormat } } }", json!({}))?;
-        login.user = me["Viewer"]["name"].as_str().unwrap_or_default().to_string();
+        let me = graphql(
+            ANILIST_GRAPHQL,
+            &login,
+            "query { Viewer { id name mediaListOptions { scoreFormat } } }",
+            json!({}),
+        )?;
+        login.user = me["Viewer"]["name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
         login.user_id = me["Viewer"]["id"].as_i64().unwrap_or(0);
-        login.score_format = me["Viewer"]["mediaListOptions"]["scoreFormat"].as_str().unwrap_or_default().to_string();
+        login.score_format = me["Viewer"]["mediaListOptions"]["scoreFormat"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
         Ok(login)
     }
 }
 
 /// Serves the redirect page for up to five minutes, on both loopback addresses since "localhost" can mean either.
 fn wait_for_redirect(tracker: i64) -> Result<Vec<(String, String)>, String> {
-    let listeners: Vec<TcpListener> = ["127.0.0.1", "[::1]"].iter().filter_map(|h| TcpListener::bind(format!("{h}:{PORT}")).ok()).collect();
+    let listeners: Vec<TcpListener> = ["127.0.0.1", "[::1]"]
+        .iter()
+        .filter_map(|h| TcpListener::bind(format!("{h}:{PORT}")).ok())
+        .collect();
     if listeners.is_empty() {
-        return Err(format!("Port {PORT} is busy, so the sign-in can't finish. Close whatever is using it and try again."));
+        return Err(format!(
+            "Port {PORT} is busy, so the sign-in can't finish. Close whatever is using it and try again."
+        ));
     }
     for l in &listeners {
         l.set_nonblocking(true).map_err(|e| e.to_string())?;
@@ -435,7 +657,9 @@ fn wait_for_redirect(tracker: i64) -> Result<Vec<(String, String)>, String> {
     let deadline = Instant::now() + Duration::from_secs(300);
     while Instant::now() < deadline {
         for l in &listeners {
-            let Ok((stream, _)) = l.accept() else { continue };
+            let Ok((stream, _)) = l.accept() else {
+                continue;
+            };
             if let Some(params) = answer(stream, tracker) {
                 return Ok(params);
             }
@@ -454,7 +678,12 @@ fn answer(mut stream: TcpStream, tracker: i64) -> Option<Vec<(String, String)>> 
     let head = String::from_utf8_lossy(&buf[..n]);
     let target = head.split_whitespace().nth(1).unwrap_or("/");
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    let page = |body: &str| format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    let page = |body: &str| {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    };
     let done = "<!doctype html><title>Nano-Tail</title><body style=\"font:16px system-ui;padding:40px\">Signed in. You can close this tab and go back to Nano-Tail.</body>";
     if tracker == ANILIST && path == "/anilist" {
         let hop = "<!doctype html><title>Nano-Tail</title><script>location.replace('/anilist/token?' + location.hash.slice(1))</script>";
@@ -467,44 +696,102 @@ fn answer(mut stream: TcpStream, tracker: i64) -> Option<Vec<(String, String)>> 
         _ => "/anilist/token",
     };
     if path != wanted {
-        let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let _ = stream
+            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         return None;
     }
     let cancelled = "<!doctype html><title>Nano-Tail</title><body style=\"font:16px system-ui;padding:40px\">Not signed in. You can close this tab and try again from Nano-Tail.</body>";
-    let _ = stream.write_all(page(if query.contains("error=") { cancelled } else { done }).as_bytes());
+    let _ = stream.write_all(
+        page(if query.contains("error=") {
+            cancelled
+        } else {
+            done
+        })
+        .as_bytes(),
+    );
     // Not percent-decoded. The tokens and codes these sites send don't need it.
-    Some(query.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect())
+    Some(
+        query
+            .split('&')
+            .filter_map(|kv| kv.split_once('='))
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+    )
 }
 
 /// Signs in to Kitsu or MangaUpdates with what was typed in Settings.
 pub fn password_login(tracker: i64, user: &str, password: &str) -> Result<Login, String> {
     let refused = |e: ureq::Error| match e {
-        ureq::Error::StatusCode(400 | 401) if tracker == KITSU => "Kitsu didn't accept that email and password.".to_string(),
-        ureq::Error::StatusCode(400 | 401) => format!("{} didn't accept that username and password.", name(tracker)),
+        ureq::Error::StatusCode(400 | 401) if tracker == KITSU => {
+            "Kitsu didn't accept that email and password.".to_string()
+        }
+        ureq::Error::StatusCode(400 | 401) => format!(
+            "{} didn't accept that username and password.",
+            name(tracker)
+        ),
         e => e.to_string(),
     };
     if tracker == KITSU {
-        let fields = [("grant_type", "password"), ("username", user), ("password", password), ("client_id", KITSU_CLIENT), ("client_secret", KITSU_SECRET)];
-        let res = agent().post(KITSU_TOKEN).send_form(fields).map_err(refused)?;
+        let fields = [
+            ("grant_type", "password"),
+            ("username", user),
+            ("password", password),
+            ("client_id", KITSU_CLIENT),
+            ("client_secret", KITSU_SECRET),
+        ];
+        let res = agent()
+            .post(KITSU_TOKEN)
+            .send_form(fields)
+            .map_err(refused)?;
         let mut login = tokens(&read(Ok(res))?)?;
-        let me = graphql(KITSU_GRAPHQL, &login, "query { currentAccount { id ratingSystem profile { name } } }", json!({}))?;
-        login.user = me["currentAccount"]["profile"]["name"].as_str().unwrap_or(user).to_string();
-        login.user_id = me["currentAccount"]["id"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0);
-        login.score_format = me["currentAccount"]["ratingSystem"].as_str().unwrap_or_default().to_lowercase();
+        let me = graphql(
+            KITSU_GRAPHQL,
+            &login,
+            "query { currentAccount { id ratingSystem profile { name } } }",
+            json!({}),
+        )?;
+        login.user = me["currentAccount"]["profile"]["name"]
+            .as_str()
+            .unwrap_or(user)
+            .to_string();
+        login.user_id = me["currentAccount"]["id"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        login.score_format = me["currentAccount"]["ratingSystem"]
+            .as_str()
+            .unwrap_or_default()
+            .to_lowercase();
         Ok(login)
     } else {
         let body = json!({ "username": user, "password": password }).to_string();
-        let res = agent().put(format!("{MU}/account/login")).header("Content-Type", "application/json").send(body).map_err(refused)?;
+        let res = agent()
+            .put(format!("{MU}/account/login"))
+            .header("Content-Type", "application/json")
+            .send(body)
+            .map_err(refused)?;
         let v = read(Ok(res))?;
-        let mut login = Login { access: v["context"]["session_token"].as_str().ok_or("MangaUpdates didn't finish signing you in. Try again.")?.to_string(), ..Login::default() };
+        let mut login = Login {
+            access: v["context"]["session_token"]
+                .as_str()
+                .ok_or("MangaUpdates didn't finish signing you in. Try again.")?
+                .to_string(),
+            ..Login::default()
+        };
         login.user_id = v["context"]["uid"].as_i64().unwrap_or(0);
-        login.user = call(&login, "GET", &format!("{MU}/account/profile"), None)?["username"].as_str().unwrap_or(user).to_string();
+        login.user = call(&login, "GET", &format!("{MU}/account/profile"), None)?["username"]
+            .as_str()
+            .unwrap_or(user)
+            .to_string();
         Ok(login)
     }
 }
 
 fn tokens(v: &Value) -> Result<Login, String> {
-    let access = v["access_token"].as_str().ok_or("No token in the reply")?.to_string();
+    let access = v["access_token"]
+        .as_str()
+        .ok_or("No token in the reply")?
+        .to_string();
     let expires = match v["expires_in"].as_i64() {
         Some(s) if s > 0 => now_ms() + s * 1000,
         _ => v["expires_at"].as_i64().unwrap_or(0) * 1000,
@@ -519,11 +806,17 @@ fn tokens(v: &Value) -> Result<Login, String> {
 
 /// Refreshes a token that's about to expire, serialized per tracker so rotating refresh tokens (MangaBaka) are never reused concurrently.
 pub fn refresh(tracker: i64, login: &mut Login) -> Result<bool, String> {
-    if !matches!(tracker, MAL | KITSU | MANGABAKA) || login.expires == 0 || login.expires > now_ms() + 60_000 {
+    if !matches!(tracker, MAL | KITSU | MANGABAKA)
+        || login.expires == 0
+        || login.expires > now_ms() + 60_000
+    {
         return Ok(false);
     }
     static CACHE: OnceLock<Mutex<HashMap<i64, (String, Login)>>> = OnceLock::new();
-    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = CACHE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if let Some((old, fresh)) = cache.get(&tracker)
         && !login.refresh.is_empty()
         && *old == login.refresh
@@ -535,16 +828,39 @@ pub fn refresh(tracker: i64, login: &mut Login) -> Result<bool, String> {
     }
     let old_refresh = login.refresh.clone();
     let v = match tracker {
-        MAL => form("https://myanimelist.net/v1/oauth2/token", &[("client_id", MAL_CLIENT), ("grant_type", "refresh_token"), ("refresh_token", &login.refresh)]),
-        MANGABAKA => form(&format!("{MANGABAKA_OAUTH}/token"), &[
-            ("client_id", MANGABAKA_CLIENT),
-            ("grant_type", "refresh_token"),
-            ("refresh_token", &login.refresh),
-            ("redirect_uri", &redirect(MANGABAKA)),
-        ]),
-        _ => form(KITSU_TOKEN, &[("client_id", KITSU_CLIENT), ("client_secret", KITSU_SECRET), ("grant_type", "refresh_token"), ("refresh_token", &login.refresh)]),
+        MAL => form(
+            "https://myanimelist.net/v1/oauth2/token",
+            &[
+                ("client_id", MAL_CLIENT),
+                ("grant_type", "refresh_token"),
+                ("refresh_token", &login.refresh),
+            ],
+        ),
+        MANGABAKA => form(
+            &format!("{MANGABAKA_OAUTH}/token"),
+            &[
+                ("client_id", MANGABAKA_CLIENT),
+                ("grant_type", "refresh_token"),
+                ("refresh_token", &login.refresh),
+                ("redirect_uri", &redirect(MANGABAKA)),
+            ],
+        ),
+        _ => form(
+            KITSU_TOKEN,
+            &[
+                ("client_id", KITSU_CLIENT),
+                ("client_secret", KITSU_SECRET),
+                ("grant_type", "refresh_token"),
+                ("refresh_token", &login.refresh),
+            ],
+        ),
     }
-    .map_err(|_| format!("{} signed you out. Sign in again in Settings.", name(tracker)))?;
+    .map_err(|_| {
+        format!(
+            "{} signed you out. Sign in again in Settings.",
+            name(tracker)
+        )
+    })?;
     let fresh = tokens(&v)?;
     login.access = fresh.access;
     if !fresh.refresh.is_empty() {
@@ -558,7 +874,11 @@ pub fn refresh(tracker: i64, login: &mut Login) -> Result<bool, String> {
 }
 
 /// Runs `f` with a fresh sign-in, and hands back any new tokens even when `f` fails
-pub fn signed_in<T>(tracker: i64, mut login: Login, f: impl FnOnce(&Login) -> Result<T, String>) -> (Option<Login>, Result<T, String>) {
+pub fn signed_in<T>(
+    tracker: i64,
+    mut login: Login,
+    f: impl FnOnce(&Login) -> Result<T, String>,
+) -> (Option<Login>, Result<T, String>) {
     match refresh(tracker, &mut login) {
         Err(e) => (None, Err(e)),
         Ok(refreshed) => {
@@ -571,11 +891,14 @@ pub fn signed_in<T>(tracker: i64, mut login: Login, f: impl FnOnce(&Login) -> Re
 /// Best-effort revocation when signing out.
 pub fn revoke(tracker: i64, login: &Login) {
     if tracker == MANGABAKA && !login.refresh.is_empty() && !MANGABAKA_CLIENT.is_empty() {
-        let _ = form(&format!("{MANGABAKA_OAUTH}/revoke"), &[
-            ("token", &login.refresh),
-            ("token_type_hint", "refresh_token"),
-            ("client_id", MANGABAKA_CLIENT),
-        ]);
+        let _ = form(
+            &format!("{MANGABAKA_OAUTH}/revoke"),
+            &[
+                ("token", &login.refresh),
+                ("token_type_hint", "refresh_token"),
+                ("client_id", MANGABAKA_CLIENT),
+            ],
+        );
     }
 }
 
@@ -583,16 +906,35 @@ pub fn revoke(tracker: i64, login: &Login) {
 pub fn fetch_score_format(tracker: i64, login: &Login) -> Result<String, String> {
     match tracker {
         ANILIST => {
-            let me = graphql(ANILIST_GRAPHQL, login, "query { Viewer { mediaListOptions { scoreFormat } } }", json!({}))?;
-            Ok(me["Viewer"]["mediaListOptions"]["scoreFormat"].as_str().unwrap_or_default().to_string())
+            let me = graphql(
+                ANILIST_GRAPHQL,
+                login,
+                "query { Viewer { mediaListOptions { scoreFormat } } }",
+                json!({}),
+            )?;
+            Ok(me["Viewer"]["mediaListOptions"]["scoreFormat"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string())
         }
         KITSU => {
-            let me = graphql(KITSU_GRAPHQL, login, "query { currentAccount { ratingSystem } }", json!({}))?;
-            Ok(me["currentAccount"]["ratingSystem"].as_str().unwrap_or_default().to_lowercase())
+            let me = graphql(
+                KITSU_GRAPHQL,
+                login,
+                "query { currentAccount { ratingSystem } }",
+                json!({}),
+            )?;
+            Ok(me["currentAccount"]["ratingSystem"]
+                .as_str()
+                .unwrap_or_default()
+                .to_lowercase())
         }
         MANGABAKA => {
             let me = mb_get(Some(login), &format!("{MANGABAKA_API}/my/profile"), &[])?;
-            Ok(me["data"]["rating_steps"].as_i64().map(|n| n.to_string()).unwrap_or_default())
+            Ok(me["data"]["rating_steps"]
+                .as_i64()
+                .map(|n| n.to_string())
+                .unwrap_or_default())
         }
         _ => Ok(String::new()),
     }
@@ -618,7 +960,11 @@ fn read(res: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Va
 }
 
 fn agent() -> ureq::Agent {
-    ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).build())
+    ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(30)))
+            .build(),
+    )
 }
 
 fn form(url: &str, fields: &[(&str, &str)]) -> Result<Value, String> {
@@ -626,7 +972,13 @@ fn form(url: &str, fields: &[(&str, &str)]) -> Result<Value, String> {
 }
 
 fn mal_get(login: &Login, url: &str, query: &[(&str, &str)]) -> Result<Value, String> {
-    read(agent().get(url).header("Authorization", format!("Bearer {}", login.access)).query_pairs(query.iter().copied()).call())
+    read(
+        agent()
+            .get(url)
+            .header("Authorization", format!("Bearer {}", login.access))
+            .query_pairs(query.iter().copied())
+            .call(),
+    )
 }
 
 /// A JSON request with the sign-in's token.
@@ -635,10 +987,14 @@ fn call(login: &Login, method: &str, url: &str, body: Option<Value>) -> Result<V
     read(match method {
         "GET" => agent().get(url).header("Authorization", &auth).call(),
         "DELETE" => agent().delete(url).header("Authorization", &auth).call(),
-        _ => if method == "PUT" { agent().put(url) } else { agent().post(url) }
-            .header("Authorization", &auth)
-            .header("Content-Type", "application/json")
-            .send(body.unwrap_or_default().to_string()),
+        _ => if method == "PUT" {
+            agent().put(url)
+        } else {
+            agent().post(url)
+        }
+        .header("Authorization", &auth)
+        .header("Content-Type", "application/json")
+        .send(body.unwrap_or_default().to_string()),
     })
 }
 
@@ -653,7 +1009,10 @@ fn graphql(endpoint: &str, login: &Login, query: &str, variables: Value) -> Resu
             .send(body),
     )?;
     if let Some(e) = v["errors"].as_array().and_then(|a| a.first()) {
-        return Err(e["message"].as_str().unwrap_or("The tracker refused that").to_string());
+        return Err(e["message"]
+            .as_str()
+            .unwrap_or("The tracker refused that")
+            .to_string());
     }
     Ok(v["data"].clone())
 }
@@ -670,12 +1029,19 @@ pub fn search(tracker: i64, login: &Login, query: &str) -> Result<Vec<Found>, St
     if tracker == MAL {
         // MyAnimeList refuses queries over 64 characters.
         let q: String = query.chars().take(64).collect();
-        let v = mal_get(login, "https://api.myanimelist.net/v2/manga", &[
-            ("q", &q),
-            ("limit", "30"),
-            ("nsfw", "true"),
-            ("fields", "id,title,num_chapters,media_type,start_date,main_picture"),
-        ])?;
+        let v = mal_get(
+            login,
+            "https://api.myanimelist.net/v2/manga",
+            &[
+                ("q", &q),
+                ("limit", "30"),
+                ("nsfw", "true"),
+                (
+                    "fields",
+                    "id,title,num_chapters,media_type,start_date,main_picture",
+                ),
+            ],
+        )?;
         Ok(v["data"]
             .as_array()
             .into_iter()
@@ -687,11 +1053,22 @@ pub fn search(tracker: i64, login: &Login, query: &str) -> Result<Vec<Found>, St
                 Found {
                     id,
                     title: n["title"].as_str().unwrap_or_default().to_string(),
-                    kind: n["media_type"].as_str().unwrap_or_default().replace('_', " "),
-                    year: n["start_date"].as_str().unwrap_or_default().chars().take(4).collect(),
+                    kind: n["media_type"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .replace('_', " "),
+                    year: n["start_date"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .chars()
+                        .take(4)
+                        .collect(),
                     chapters: n["num_chapters"].as_i64().unwrap_or(0),
                     url: format!("https://myanimelist.net/manga/{id}"),
-                    cover: n["main_picture"]["medium"].as_str().unwrap_or_default().to_string(),
+                    cover: n["main_picture"]["medium"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
                 }
             })
             .collect())
@@ -708,12 +1085,25 @@ pub fn search(tracker: i64, login: &Login, query: &str) -> Result<Vec<Found>, St
             .flatten()
             .map(|m| Found {
                 id: m["id"].as_i64().unwrap_or(0),
-                title: m["title"]["userPreferred"].as_str().unwrap_or_default().to_string(),
-                kind: m["format"].as_str().unwrap_or_default().to_lowercase().replace('_', " "),
-                year: m["startDate"]["year"].as_i64().map(|y| y.to_string()).unwrap_or_default(),
+                title: m["title"]["userPreferred"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                kind: m["format"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_lowercase()
+                    .replace('_', " "),
+                year: m["startDate"]["year"]
+                    .as_i64()
+                    .map(|y| y.to_string())
+                    .unwrap_or_default(),
                 chapters: m["chapters"].as_i64().unwrap_or(0),
                 url: m["siteUrl"].as_str().unwrap_or_default().to_string(),
-                cover: m["coverImage"]["medium"].as_str().unwrap_or_default().to_string(),
+                cover: m["coverImage"]["medium"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
             })
             .collect())
     }
@@ -722,7 +1112,10 @@ pub fn search(tracker: i64, login: &Login, query: &str) -> Result<Vec<Found>, St
 /// Picks the first search hit whose title matches `title` once case and spacing are normalized.
 pub fn best_exact_match<'a>(results: &'a [Found], title: &str) -> Option<&'a Found> {
     fn norm(s: &str) -> String {
-        s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
     }
     let want = norm(title);
     if want.is_empty() {
@@ -738,18 +1131,31 @@ pub fn fetch_entry(login: &Login, t: &mut Track) -> Result<bool, String> {
         MANGAUPDATES => Ok(mu_entry(login, t).is_some()),
         MANGABAKA => mb_entry(login, t).map(|o| o.is_some()),
         MAL => {
-            let v = mal_get(login, &format!("https://api.myanimelist.net/v2/manga/{}", t.media_id), &[("fields", "num_chapters,my_list_status{start_date,finish_date}")])?;
+            let v = mal_get(
+                login,
+                &format!("https://api.myanimelist.net/v2/manga/{}", t.media_id),
+                &[(
+                    "fields",
+                    "num_chapters,my_list_status{start_date,finish_date}",
+                )],
+            )?;
             if let Some(total) = v["num_chapters"].as_i64().filter(|&n| n > 0) {
                 t.total = total;
             }
             let s = &v["my_list_status"];
-            Ok(s.is_object().then(|| {
-                t.status = if s["is_rereading"].as_bool() == Some(true) { 7 } else { mal_status_from(s["status"].as_str().unwrap_or("")) };
-                t.last_read = s["num_chapters_read"].as_f64().unwrap_or(0.) as f32;
-                t.score = s["score"].as_f64().unwrap_or(0.) as f32;
-                t.started = s["start_date"].as_str().map_or(0, ms_of);
-                t.finished = s["finish_date"].as_str().map_or(0, ms_of);
-            }).is_some())
+            Ok(s.is_object()
+                .then(|| {
+                    t.status = if s["is_rereading"].as_bool() == Some(true) {
+                        7
+                    } else {
+                        mal_status_from(s["status"].as_str().unwrap_or(""))
+                    };
+                    t.last_read = s["num_chapters_read"].as_f64().unwrap_or(0.) as f32;
+                    t.score = s["score"].as_f64().unwrap_or(0.) as f32;
+                    t.started = s["start_date"].as_str().map_or(0, ms_of);
+                    t.finished = s["finish_date"].as_str().map_or(0, ms_of);
+                })
+                .is_some())
         }
         _ => {
             let v = graphql(
@@ -758,22 +1164,31 @@ pub fn fetch_entry(login: &Login, t: &mut Track) -> Result<bool, String> {
                 "query ($u: Int, $m: Int) { Page { mediaList(userId: $u, type: MANGA, mediaId: $m) { id status scoreRaw: score(format: POINT_100) progress private startedAt { year month day } completedAt { year month day } } } }",
                 json!({ "u": login.user_id, "m": t.media_id }),
             )?;
-            Ok(v["Page"]["mediaList"].as_array().and_then(|a| a.first()).map(|e| {
-                t.library_id = e["id"].as_i64().unwrap_or(0);
-                t.status = anilist_status_from(e["status"].as_str().unwrap_or(""));
-                t.last_read = e["progress"].as_f64().unwrap_or(0.) as f32;
-                t.score = e["scoreRaw"].as_f64().unwrap_or(0.) as f32;
-                t.private = e["private"].as_bool().unwrap_or(false);
-                t.started = fuzzy_ms(&e["startedAt"]);
-                t.finished = fuzzy_ms(&e["completedAt"]);
-            }).is_some())
+            Ok(v["Page"]["mediaList"]
+                .as_array()
+                .and_then(|a| a.first())
+                .map(|e| {
+                    t.library_id = e["id"].as_i64().unwrap_or(0);
+                    t.status = anilist_status_from(e["status"].as_str().unwrap_or(""));
+                    t.last_read = e["progress"].as_f64().unwrap_or(0.) as f32;
+                    t.score = e["scoreRaw"].as_f64().unwrap_or(0.) as f32;
+                    t.private = e["private"].as_bool().unwrap_or(false);
+                    t.started = fuzzy_ms(&e["startedAt"]);
+                    t.finished = fuzzy_ms(&e["completedAt"]);
+                })
+                .is_some())
         }
     }
 }
 
 /// Merges newer remote state (if listed) with local metadata and advances up to `read`.
 /// Returns `(merged, should_push)` — `should_push` is false when remote is already at or ahead of `read`.
-pub fn merge_remote_and_advance(local: &Track, remote: Option<&Track>, read: f32, now: i64) -> (Track, bool) {
+pub fn merge_remote_and_advance(
+    local: &Track,
+    remote: Option<&Track>,
+    read: f32,
+    now: i64,
+) -> (Track, bool) {
     let mut merged = remote.cloned().unwrap_or_else(|| local.clone());
     if merged.url.is_empty() {
         merged.url = local.url.clone();
@@ -789,11 +1204,18 @@ pub fn merge_remote_and_advance(local: &Track, remote: Option<&Track>, read: f32
 }
 
 /// Syncs `t` up to chapter `read`, optionally fetching remote progress first so fresher remote state isn't overwritten.
-pub fn sync_progress(login: &Login, t: &mut Track, read: f32, now: i64, smart: bool) -> Result<bool, String> {
+pub fn sync_progress(
+    login: &Login,
+    t: &mut Track,
+    read: f32,
+    now: i64,
+    smart: bool,
+) -> Result<bool, String> {
     if smart {
         let mut remote = t.clone();
         let listed = fetch_entry(login, &mut remote)?;
-        let (merged, should_push) = merge_remote_and_advance(t, listed.then_some(&remote), read, now);
+        let (merged, should_push) =
+            merge_remote_and_advance(t, listed.then_some(&remote), read, now);
         *t = merged;
         if should_push {
             push(login, t)?;
@@ -811,13 +1233,25 @@ pub fn sync_progress(login: &Login, t: &mut Track, read: f32, now: i64, smart: b
 
 /// Links a series to `found`, keeping your entry there or adding one, and catches it up to `read`.
 pub fn bind(tracker: i64, login: &Login, found: &Found, read: f32) -> Result<Track, String> {
-    let mut t = Track { tracker, media_id: found.id, url: found.url.clone(), title: found.title.clone(), total: found.chapters, ..Track::default() };
+    let mut t = Track {
+        tracker,
+        media_id: found.id,
+        url: found.url.clone(),
+        title: found.title.clone(),
+        total: found.chapters,
+        ..Track::default()
+    };
     let listed = fetch_entry(login, &mut t)?;
     if !listed {
         t.status = plan(tracker);
         if tracker == MANGAUPDATES {
             // MangaUpdates only updates series already on a list.
-            call(login, "POST", &format!("{MU}/lists/series"), Some(json!([{ "series": { "id": t.media_id }, "list_id": t.status }])))?;
+            call(
+                login,
+                "POST",
+                &format!("{MU}/lists/series"),
+                Some(json!([{ "series": { "id": t.media_id }, "list_id": t.status }])),
+            )?;
         }
     }
     let caught_up = advance(&mut t, read, now_ms());
@@ -839,21 +1273,41 @@ pub fn push(login: &Login, t: &mut Track) -> Result<(), String> {
         MANGABAKA => return mb_push(login, t),
         _ => {}
     }
-    let date = |ms: i64| if ms == 0 { String::new() } else { crate::manga::ymd(ms) };
+    let date = |ms: i64| {
+        if ms == 0 {
+            String::new()
+        } else {
+            crate::manga::ymd(ms)
+        }
+    };
     if t.tracker == MAL {
         let (started, finished) = (date(t.started), date(t.finished));
         let status = mal_status_to(t.status);
         let rereading = (t.status == 7).to_string();
-        let (score, chapters) = ((t.score.round() as i64).to_string(), (t.last_read as i64).to_string());
-        let mut fields = vec![("status", status), ("is_rereading", rereading.as_str()), ("score", score.as_str()), ("num_chapters_read", chapters.as_str())];
+        let (score, chapters) = (
+            (t.score.round() as i64).to_string(),
+            (t.last_read as i64).to_string(),
+        );
+        let mut fields = vec![
+            ("status", status),
+            ("is_rereading", rereading.as_str()),
+            ("score", score.as_str()),
+            ("num_chapters_read", chapters.as_str()),
+        ];
         if !started.is_empty() {
             fields.push(("start_date", &started));
         }
         if !finished.is_empty() {
             fields.push(("finish_date", &finished));
         }
-        let url = format!("https://api.myanimelist.net/v2/manga/{}/my_list_status", t.media_id);
-        let res = agent().put(&url).header("Authorization", format!("Bearer {}", login.access)).send_form(fields);
+        let url = format!(
+            "https://api.myanimelist.net/v2/manga/{}/my_list_status",
+            t.media_id
+        );
+        let res = agent()
+            .put(&url)
+            .header("Authorization", format!("Bearer {}", login.access))
+            .send_form(fields);
         read(res).map(|_| ())
     } else {
         let fuzzy = |ms: i64| {
@@ -873,14 +1327,22 @@ pub fn push(login: &Login, t: &mut Track) -> Result<(), String> {
                 "score": t.score.round() as i64, "start": fuzzy(t.started), "end": fuzzy(t.finished),
             }),
         )?;
-        t.library_id = v["SaveMediaListEntry"]["id"].as_i64().unwrap_or(t.library_id);
+        t.library_id = v["SaveMediaListEntry"]["id"]
+            .as_i64()
+            .unwrap_or(t.library_id);
         Ok(())
     }
 }
 
 // Kitsu
 
-const KITSU_STATUSES: [(i64, &str); 5] = [(READING, "CURRENT"), (5, "PLANNED"), (COMPLETED, "COMPLETED"), (ON_HOLD, "ON_HOLD"), (DROPPED, "DROPPED")];
+const KITSU_STATUSES: [(i64, &str); 5] = [
+    (READING, "CURRENT"),
+    (5, "PLANNED"),
+    (COMPLETED, "COMPLETED"),
+    (ON_HOLD, "ON_HOLD"),
+    (DROPPED, "DROPPED"),
+];
 
 fn kitsu_search(login: &Login, query: &str) -> Result<Vec<Found>, String> {
     let v = graphql(
@@ -896,12 +1358,27 @@ fn kitsu_search(login: &Login, query: &str) -> Result<Vec<Found>, String> {
         .filter(|m| m["subtype"] != "NOVEL")
         .map(|m| Found {
             id: m["id"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0),
-            title: m["titles"]["preferred"].as_str().unwrap_or_default().to_string(),
+            title: m["titles"]["preferred"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
             kind: m["subtype"].as_str().unwrap_or_default().to_lowercase(),
-            year: m["startDate"].as_str().unwrap_or_default().chars().take(4).collect(),
+            year: m["startDate"]
+                .as_str()
+                .unwrap_or_default()
+                .chars()
+                .take(4)
+                .collect(),
             chapters: m["chapterCount"].as_i64().unwrap_or(0),
-            url: format!("https://kitsu.app/manga/{}", m["slug"].as_str().unwrap_or_default()),
-            cover: m["posterImage"]["views"][0]["url"].as_str().or(m["posterImage"]["original"]["url"].as_str()).unwrap_or_default().to_string(),
+            url: format!(
+                "https://kitsu.app/manga/{}",
+                m["slug"].as_str().unwrap_or_default()
+            ),
+            cover: m["posterImage"]["views"][0]["url"]
+                .as_str()
+                .or(m["posterImage"]["original"]["url"].as_str())
+                .unwrap_or_default()
+                .to_string(),
         })
         .collect())
 }
@@ -918,7 +1395,10 @@ fn kitsu_entry(login: &Login, t: &mut Track) -> Result<Option<()>, String> {
     let iso = |v: &Value| v.as_str().map_or(0, |s| ms_of(&s[..s.len().min(10)]));
     Ok(e.is_object().then(|| {
         t.library_id = e["id"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0);
-        t.status = KITSU_STATUSES.iter().find(|(_, s)| e["status"] == *s).map_or(5, |(n, _)| *n);
+        t.status = KITSU_STATUSES
+            .iter()
+            .find(|(_, s)| e["status"] == *s)
+            .map_or(5, |(n, _)| *n);
         t.last_read = e["progress"].as_f64().unwrap_or(0.) as f32;
         t.score = e["rating"].as_f64().unwrap_or(0.) as f32;
         t.private = e["private"].as_bool().unwrap_or(false);
@@ -929,10 +1409,17 @@ fn kitsu_entry(login: &Login, t: &mut Track) -> Result<Option<()>, String> {
 
 /// Adds the entry first if Kitsu doesn't have it, since adding takes no dates.
 fn kitsu_push(login: &Login, t: &mut Track) -> Result<(), String> {
-    let status = KITSU_STATUSES.iter().find(|(n, _)| *n == t.status).map_or("CURRENT", |(_, s)| *s);
+    let status = KITSU_STATUSES
+        .iter()
+        .find(|(n, _)| *n == t.status)
+        .map_or("CURRENT", |(_, s)| *s);
     // Kitsu rates 2 to 20, and null clears it.
     let rating = (t.score >= 2.).then(|| t.score.round() as i64);
-    let fail = |v: &Value, op: &str| v["libraryEntry"][op]["errors"][0]["message"].as_str().map(|m| Err(m.to_string()));
+    let fail = |v: &Value, op: &str| {
+        v["libraryEntry"][op]["errors"][0]["message"]
+            .as_str()
+            .map(|m| Err(m.to_string()))
+    };
     if t.library_id == 0 {
         let v = graphql(
             KITSU_GRAPHQL,
@@ -941,9 +1428,18 @@ fn kitsu_push(login: &Login, t: &mut Track) -> Result<(), String> {
             json!({ "m": t.media_id.to_string(), "s": status, "p": t.last_read as i64, "private": t.private, "r": rating }),
         )?;
         fail(&v, "create").unwrap_or(Ok(()))?;
-        t.library_id = v["libraryEntry"]["create"]["libraryEntry"]["id"].as_str().and_then(|s| s.parse().ok()).ok_or("Kitsu didn't add it")?;
+        t.library_id = v["libraryEntry"]["create"]["libraryEntry"]["id"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .ok_or("Kitsu didn't add it")?;
     }
-    let iso = |ms: i64| if ms == 0 { Value::Null } else { json!(format!("{}T00:00:00Z", crate::manga::ymd(ms))) };
+    let iso = |ms: i64| {
+        if ms == 0 {
+            Value::Null
+        } else {
+            json!(format!("{}T00:00:00Z", crate::manga::ymd(ms)))
+        }
+    };
     let v = graphql(
         KITSU_GRAPHQL,
         login,
@@ -956,7 +1452,12 @@ fn kitsu_push(login: &Login, t: &mut Track) -> Result<(), String> {
 // MangaUpdates
 
 fn mu_search(login: &Login, query: &str) -> Result<Vec<Found>, String> {
-    let v = call(login, "POST", &format!("{MU}/series/search"), Some(json!({ "search": query, "filter_types": ["drama cd", "novel"] })))?;
+    let v = call(
+        login,
+        "POST",
+        &format!("{MU}/series/search"),
+        Some(json!({ "search": query, "filter_types": ["drama cd", "novel"] })),
+    )?;
     Ok(v["results"]
         .as_array()
         .into_iter()
@@ -970,24 +1471,44 @@ fn mu_search(login: &Login, query: &str) -> Result<Vec<Found>, String> {
             // MangaUpdates has no chapter total, like in Mihon.
             chapters: 0,
             url: r["url"].as_str().unwrap_or_default().to_string(),
-            cover: r["image"]["url"]["thumb"].as_str().unwrap_or_default().to_string(),
+            cover: r["image"]["url"]["thumb"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
         })
         .collect())
 }
 
 /// Fills `t` from your MangaUpdates lists. Any failure counts as not listed, as in Mihon.
 fn mu_entry(login: &Login, t: &mut Track) -> Option<()> {
-    let v = call(login, "GET", &format!("{MU}/lists/series/{}", t.media_id), None).ok()?;
+    let v = call(
+        login,
+        "GET",
+        &format!("{MU}/lists/series/{}", t.media_id),
+        None,
+    )
+    .ok()?;
     t.status = v["list_id"].as_i64().unwrap_or(0);
     t.last_read = v["status"]["chapter"].as_f64().unwrap_or(0.) as f32;
-    let rating = call(login, "GET", &format!("{MU}/series/{}/rating", t.media_id), None).ok();
+    let rating = call(
+        login,
+        "GET",
+        &format!("{MU}/series/{}/rating", t.media_id),
+        None,
+    )
+    .ok();
     t.score = rating.and_then(|r| r["rating"].as_f64()).unwrap_or(0.) as f32;
     Some(())
 }
 
 fn mu_push(login: &Login, t: &mut Track) -> Result<(), String> {
     let entry = json!([{ "series": { "id": t.media_id }, "list_id": t.status, "status": { "chapter": t.last_read as i64 } }]);
-    call(login, "POST", &format!("{MU}/lists/series/update"), Some(entry))?;
+    call(
+        login,
+        "POST",
+        &format!("{MU}/lists/series/update"),
+        Some(entry),
+    )?;
     let url = format!("{MU}/series/{}/rating", t.media_id);
     if t.score > 0. {
         let rating = ((t.score as f64) * 10.).round() / 10.;
@@ -1001,7 +1522,12 @@ fn mu_push(login: &Login, t: &mut Track) -> Result<(), String> {
 
 /// MangaUpdates titles come HTML-escaped.
 fn unescape(s: &str) -> String {
-    s.replace("&quot;", "\"").replace("&#039;", "'").replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+    s.replace("&quot;", "\"")
+        .replace("&#039;", "'")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
 }
 
 // MangaBaka
@@ -1017,15 +1543,24 @@ const MB_STATUSES: [(i64, &str); 7] = [
 ];
 
 fn mb_status_from(s: &str) -> i64 {
-    MB_STATUSES.iter().find(|(_, name)| *name == s).map_or(5, |(id, _)| *id)
+    MB_STATUSES
+        .iter()
+        .find(|(_, name)| *name == s)
+        .map_or(5, |(id, _)| *id)
 }
 
 fn mb_status_to(s: i64) -> &'static str {
-    MB_STATUSES.iter().find(|(id, _)| *id == s).map_or("reading", |(_, name)| *name)
+    MB_STATUSES
+        .iter()
+        .find(|(id, _)| *id == s)
+        .map_or("reading", |(_, name)| *name)
 }
 
 fn mb_get(login: Option<&Login>, url: &str, query: &[(&str, &str)]) -> Result<Value, String> {
-    let mut req = agent().get(url).header("User-Agent", USER_AGENT).query_pairs(query.iter().copied());
+    let mut req = agent()
+        .get(url)
+        .header("User-Agent", USER_AGENT)
+        .query_pairs(query.iter().copied());
     if let Some(l) = login {
         req = req.header("Authorization", format!("Bearer {}", l.access));
     }
@@ -1042,7 +1577,12 @@ fn mb_found(m: &Value) -> Found {
         id,
         title: m["title"].as_str().unwrap_or_default().to_string(),
         kind: m["type"].as_str().unwrap_or_default().replace('_', " "),
-        year: m["published"]["start_date"].as_str().unwrap_or_default().chars().take(4).collect(),
+        year: m["published"]["start_date"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .take(4)
+            .collect(),
         chapters,
         url: m["canonical_url"]
             .as_str()
@@ -1058,18 +1598,37 @@ fn mb_found(m: &Value) -> Found {
 }
 
 fn mb_search(query: &str) -> Result<Vec<Found>, String> {
-    if let Some(id) = query.strip_prefix("id:").and_then(|s| s.trim().parse::<i64>().ok()) {
-        let res = agent().get(&format!("{MANGABAKA_API}/series/{id}")).header("User-Agent", USER_AGENT).call();
+    if let Some(id) = query
+        .strip_prefix("id:")
+        .and_then(|s| s.trim().parse::<i64>().ok())
+    {
+        let res = agent()
+            .get(&format!("{MANGABAKA_API}/series/{id}"))
+            .header("User-Agent", USER_AGENT)
+            .call();
         return match res {
             Err(ureq::Error::StatusCode(404)) => Ok(vec![]),
             other => {
                 let v = read(other)?;
-                Ok(v["data"].is_object().then(|| mb_found(&v["data"])).into_iter().collect())
+                Ok(v["data"]
+                    .is_object()
+                    .then(|| mb_found(&v["data"]))
+                    .into_iter()
+                    .collect())
             }
         };
     }
-    let v = mb_get(None, &format!("{MANGABAKA_API}/series/search"), &[("q", query), ("type_not", "novel"), ("limit", "30")])?;
-    Ok(v["data"].as_array().into_iter().flatten().map(mb_found).collect())
+    let v = mb_get(
+        None,
+        &format!("{MANGABAKA_API}/series/search"),
+        &[("q", query), ("type_not", "novel"), ("limit", "30")],
+    )?;
+    Ok(v["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(mb_found)
+        .collect())
 }
 
 /// Fills `t` from your MangaBaka library, if there is an entry.
@@ -1107,7 +1666,10 @@ fn mb_body(t: &Track, include_nulls: bool) -> Value {
         map.insert("progress_chapter".into(), Value::Null);
     }
     if t.score > 0. {
-        map.insert("rating".into(), json!((t.score.round() as i64).clamp(0, 100)));
+        map.insert(
+            "rating".into(),
+            json!((t.score.round() as i64).clamp(0, 100)),
+        );
     } else if include_nulls {
         map.insert("rating".into(), Value::Null);
     }
@@ -1206,7 +1768,11 @@ fn days(y: i64, m: i64, d: i64) -> i64 {
 /// "2024-05-01", "2024-05" or "2024" to epoch ms.
 fn ms_of(s: &str) -> i64 {
     let mut parts = s.split('-').map(|p| p.parse::<i64>().ok());
-    match (parts.next().flatten(), parts.next().flatten().unwrap_or(1), parts.next().flatten().unwrap_or(1)) {
+    match (
+        parts.next().flatten(),
+        parts.next().flatten().unwrap_or(1),
+        parts.next().flatten().unwrap_or(1),
+    ) {
         (Some(y), m, d) => days(y, m, d) * 86_400_000,
         _ => 0,
     }
@@ -1214,7 +1780,13 @@ fn ms_of(s: &str) -> i64 {
 
 fn fuzzy_ms(v: &Value) -> i64 {
     match v["year"].as_i64() {
-        Some(y) => days(y, v["month"].as_i64().unwrap_or(1), v["day"].as_i64().unwrap_or(1)) * 86_400_000,
+        Some(y) => {
+            days(
+                y,
+                v["month"].as_i64().unwrap_or(1),
+                v["day"].as_i64().unwrap_or(1),
+            ) * 86_400_000
+        }
         None => 0,
     }
 }
@@ -1227,30 +1799,48 @@ mod tests {
     fn dates_round_trip() {
         assert_eq!(ms_of("2000-02-29"), 951_782_400_000);
         assert_eq!(crate::manga::ymd(ms_of("2025-11-17")), "2025-11-17");
-        assert_eq!(fuzzy_ms(&json!({ "year": 2025, "month": 11, "day": 17 })), ms_of("2025-11-17"));
+        assert_eq!(
+            fuzzy_ms(&json!({ "year": 2025, "month": 11, "day": 17 })),
+            ms_of("2025-11-17")
+        );
         assert_eq!(fuzzy_ms(&json!({ "year": null })), 0);
     }
 
     #[test]
     fn reading_moves_tracks_like_mihon() {
-        let mut t = Track { tracker: MAL, status: 6, total: 10, ..Track::default() };
+        let mut t = Track {
+            tracker: MAL,
+            status: 6,
+            total: 10,
+            ..Track::default()
+        };
         assert!(advance(&mut t, 3., 100));
         assert_eq!((t.status, t.last_read, t.started), (READING, 3., 100));
         assert!(!advance(&mut t, 2., 200), "never moves back");
         assert!(advance(&mut t, 10., 300));
         assert_eq!((t.status, t.finished), (COMPLETED, 300));
-        assert_eq!(score_scale(ANILIST, "POINT_10").selected_chip(ANILIST, 80.), 8);
+        assert_eq!(
+            score_scale(ANILIST, "POINT_10").selected_chip(ANILIST, 80.),
+            8
+        );
         assert_eq!(score_scale(KITSU, "regular").selected_chip(KITSU, 14.), 7);
     }
 
     #[test]
     fn mangaupdates_counts_lists_from_zero() {
         // Wish list is 1 and reading is 0 there.
-        let mut t = Track { tracker: MANGAUPDATES, status: 1, ..Track::default() };
+        let mut t = Track {
+            tracker: MANGAUPDATES,
+            status: 1,
+            ..Track::default()
+        };
         assert!(advance(&mut t, 2., 100));
         assert_eq!((t.status, t.started), (0, 100));
         assert_eq!(statuses(MANGAUPDATES).len(), 5, "no rereading");
-        assert_eq!(unescape("Kaguya-sama: Love Is War &amp; &quot;More&quot;"), "Kaguya-sama: Love Is War & \"More\"");
+        assert_eq!(
+            unescape("Kaguya-sama: Love Is War &amp; &quot;More&quot;"),
+            "Kaguya-sama: Love Is War & \"More\""
+        );
     }
 
     #[test]
@@ -1271,16 +1861,41 @@ mod tests {
             assert_eq!(mb_status_to(id), name);
         }
 
-        let mut t = Track { tracker: MANGABAKA, status: 7, total: 10, ..Track::default() };
+        let mut t = Track {
+            tracker: MANGABAKA,
+            status: 7,
+            total: 10,
+            ..Track::default()
+        };
         assert!(advance(&mut t, 2.5, 100));
         assert_eq!((t.status, t.last_read, t.started), (READING, 2.5, 100));
         t.score = 90.;
-        assert_eq!(score_scale(MANGABAKA, "10").selected_chip(MANGABAKA, t.score), 9);
+        assert_eq!(
+            score_scale(MANGABAKA, "10").selected_chip(MANGABAKA, t.score),
+            9
+        );
 
-        let create = mb_body(&Track { tracker: MANGABAKA, status: 5, ..Track::default() }, false);
-        assert_eq!(create, json!({ "state": "plan_to_read", "is_private": false }));
+        let create = mb_body(
+            &Track {
+                tracker: MANGABAKA,
+                status: 5,
+                ..Track::default()
+            },
+            false,
+        );
+        assert_eq!(
+            create,
+            json!({ "state": "plan_to_read", "is_private": false })
+        );
 
-        let update = mb_body(&Track { tracker: MANGABAKA, status: 5, ..Track::default() }, true);
+        let update = mb_body(
+            &Track {
+                tracker: MANGABAKA,
+                status: 5,
+                ..Track::default()
+            },
+            true,
+        );
         assert_eq!(update["rating"], Value::Null);
         assert_eq!(update["progress_chapter"], Value::Null);
         assert_eq!(update["start_date"], Value::Null);
@@ -1299,7 +1914,20 @@ mod tests {
             "published": { "start_date": "1997-07-22" },
             "canonical_url": "https://mangabaka.org/manga/377/ONE-PIECE"
         }));
-        assert_eq!((found.id, found.chapters, found.year.as_str(), found.url.as_str()), (377, 1200, "1997", "https://mangabaka.org/manga/377/ONE-PIECE"));
+        assert_eq!(
+            (
+                found.id,
+                found.chapters,
+                found.year.as_str(),
+                found.url.as_str()
+            ),
+            (
+                377,
+                1200,
+                "1997",
+                "https://mangabaka.org/manga/377/ONE-PIECE"
+            )
+        );
 
         let (url, state, verifier) = login_url(MANGABAKA).unwrap();
         assert!(url.starts_with("https://mangabaka.org/auth/oauth2/authorize?"));
@@ -1428,9 +2056,20 @@ mod tests {
             url: String::new(),
             cover: String::new(),
         };
-        let list = [hit(1, "Dara-san of  Reiwa"), hit(2, "dara-san   of\treiwa "), hit(3, "Dara-san")];
-        assert_eq!(best_exact_match(&list, "Dara-san of Reiwa").map(|f| f.id), Some(1));
-        assert_eq!(best_exact_match(&[hit(4, "Dara-san of Reiwa: Extra")], "Dara-san of Reiwa").map(|f| f.id), None);
+        let list = [
+            hit(1, "Dara-san of  Reiwa"),
+            hit(2, "dara-san   of\treiwa "),
+            hit(3, "Dara-san"),
+        ];
+        assert_eq!(
+            best_exact_match(&list, "Dara-san of Reiwa").map(|f| f.id),
+            Some(1)
+        );
+        assert_eq!(
+            best_exact_match(&[hit(4, "Dara-san of Reiwa: Extra")], "Dara-san of Reiwa")
+                .map(|f| f.id),
+            None
+        );
         assert_eq!(best_exact_match(&list, "   ").map(|f| f.id), None);
     }
 
@@ -1471,9 +2110,18 @@ mod tests {
             status: 6, // plan to read
             ..Track::default()
         };
-        let (merged, should_push) = merge_remote_and_advance(&local, Some(&behind_remote), 12., 500);
+        let (merged, should_push) =
+            merge_remote_and_advance(&local, Some(&behind_remote), 12., 500);
         assert!(should_push);
-        assert_eq!((merged.last_read, merged.score, merged.status, merged.finished), (12., 9., COMPLETED, 500));
+        assert_eq!(
+            (
+                merged.last_read,
+                merged.score,
+                merged.status,
+                merged.finished
+            ),
+            (12., 9., COMPLETED, 500)
+        );
 
         // Unlisted remotely: falls back to local track and pushes.
         let (merged, should_push) = merge_remote_and_advance(&local, None, 7., 700);

@@ -2,9 +2,9 @@
 
 use crate::u;
 use gpui::{
-    Bounds, Corners, DispatchPhase, HitboxBehavior, Hsla, IntoElement, ListState, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, ScrollHandle, Styled, TouchDragEvent, TouchPhase, UniformListScrollHandle,
-    canvas, fill, point, px, rgb, size,
+    Bounds, Corners, DispatchPhase, HitboxBehavior, Hsla, IntoElement, ListState, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollHandle, Styled, TouchDragEvent,
+    TouchPhase, UniformListScrollHandle, canvas, fill, point, px, rgb, size,
 };
 use std::cell::Cell;
 
@@ -28,10 +28,18 @@ pub enum ScrollTarget {
 impl ScrollTarget {
     fn metrics(&self) -> (Bounds<Pixels>, Pixels, Pixels) {
         match self {
-            Self::Handle(h) => (h.bounds(), (-h.offset().y).max(px(0.)), h.max_offset().y.max(px(0.))),
+            Self::Handle(h) => (
+                h.bounds(),
+                (-h.offset().y).max(px(0.)),
+                h.max_offset().y.max(px(0.)),
+            ),
             Self::Uniform(u_handle) => {
                 let h = u_handle.0.borrow().base_handle.clone();
-                (h.bounds(), (-h.offset().y).max(px(0.)), h.max_offset().y.max(px(0.)))
+                (
+                    h.bounds(),
+                    (-h.offset().y).max(px(0.)),
+                    h.max_offset().y.max(px(0.)),
+                )
             }
             Self::List(l) => (
                 l.viewport_bounds(),
@@ -99,7 +107,13 @@ pub fn thumb_geometry(
 }
 
 /// Maps a pointer drag coordinate to a `0..=1` scroll fraction given the grab offset inside the thumb.
-pub fn drag_fraction(pointer_y: f32, grab_offset: f32, track_top: f32, track_h: f32, thumb_h: f32) -> f32 {
+pub fn drag_fraction(
+    pointer_y: f32,
+    grab_offset: f32,
+    track_top: f32,
+    track_h: f32,
+    thumb_h: f32,
+) -> f32 {
     let travel = track_h - thumb_h;
     if travel <= 0.5 {
         return 0.;
@@ -120,7 +134,8 @@ pub fn vertical(id: &'static str, target: ScrollTarget, top_inset: Pixels) -> im
     canvas(
         move |bounds, window, _| {
             let (_, _, max_y) = t_prepaint.metrics();
-            (max_y > px(0.5)).then(|| window.insert_hitbox(bounds, HitboxBehavior::BlockMouseExceptScroll))
+            (max_y > px(0.5))
+                .then(|| window.insert_hitbox(bounds, HitboxBehavior::BlockMouseExceptScroll))
         },
         move |bounds, hitbox, window, _| {
             let Some(hitbox) = hitbox else {
@@ -149,15 +164,23 @@ pub fn vertical(id: &'static str, target: ScrollTarget, top_inset: Pixels) -> im
 
             let dragging = ACTIVE_DRAG.with(|a| a.get().is_some_and(|(cur, _)| cur == id));
             let hovered = hitbox.is_hovered(window);
-            let color = if dragging || hovered { active.opacity(0.9) } else { idle.opacity(0.68) };
+            let color = if dragging || hovered {
+                active.opacity(0.9)
+            } else {
+                idle.opacity(0.68)
+            };
             let mut quad = fill(
-                Bounds::new(point(bounds.right() - right_inset - thumb_w, px(thumb_top)), size(thumb_w, px(thumb_h))),
+                Bounds::new(
+                    point(bounds.right() - right_inset - thumb_w, px(thumb_top)),
+                    size(thumb_w, px(thumb_h)),
+                ),
                 color,
             );
             quad.corner_radii = Corners::all(thumb_w * 0.5);
             window.paint_quad(quad);
 
-            let in_track = move |py: f32| py >= track_top - pad_y && py <= track_top + track_h + pad_y;
+            let in_track =
+                move |py: f32| py >= track_top - pad_y && py <= track_top + track_h + pad_y;
 
             let t_down = target.clone();
             let hb_down = hitbox.clone();
@@ -193,7 +216,13 @@ pub fn vertical(id: &'static str, target: ScrollTarget, top_inset: Pixels) -> im
                     Some((cur, grab)) if cur == id => {
                         if ev.pressed_button == Some(MouseButton::Left) {
                             cx.stop_propagation();
-                            t_move.set_fraction(drag_fraction(f32::from(ev.position.y), grab, track_top, track_h, thumb_h));
+                            t_move.set_fraction(drag_fraction(
+                                f32::from(ev.position.y),
+                                grab,
+                                track_top,
+                                track_h,
+                                thumb_h,
+                            ));
                             window.refresh();
                         } else {
                             ACTIVE_DRAG.with(|a| a.set(None));
@@ -225,7 +254,10 @@ pub fn vertical(id: &'static str, target: ScrollTarget, top_inset: Pixels) -> im
                     return;
                 }
                 match ev.phase {
-                    TouchPhase::Started if hb_touch.is_hovered_at(ev.start_position, window) && in_track(f32::from(ev.start_position.y)) => {
+                    TouchPhase::Started
+                        if hb_touch.is_hovered_at(ev.start_position, window)
+                            && in_track(f32::from(ev.start_position.y)) =>
+                    {
                         window.prevent_default();
                         cx.stop_propagation();
                         let py = f32::from(ev.position.y);
@@ -233,7 +265,9 @@ pub fn vertical(id: &'static str, target: ScrollTarget, top_inset: Pixels) -> im
                             py - thumb_top
                         } else {
                             let center = thumb_h * 0.5;
-                            t_touch.set_fraction(drag_fraction(py, center, track_top, track_h, thumb_h));
+                            t_touch.set_fraction(drag_fraction(
+                                py, center, track_top, track_h, thumb_h,
+                            ));
                             center
                         };
                         ACTIVE_DRAG.with(|a| a.set(Some((id, grab))));
@@ -245,7 +279,13 @@ pub fn vertical(id: &'static str, target: ScrollTarget, top_inset: Pixels) -> im
                             && cur == id
                         {
                             cx.stop_propagation();
-                            t_touch.set_fraction(drag_fraction(f32::from(ev.position.y), grab, track_top, track_h, thumb_h));
+                            t_touch.set_fraction(drag_fraction(
+                                f32::from(ev.position.y),
+                                grab,
+                                track_top,
+                                track_h,
+                                thumb_h,
+                            ));
                             window.refresh();
                         }
                     }
@@ -281,14 +321,16 @@ mod tests {
         assert_eq!(thumb_geometry(0., 50., 45., 0., 400., 6., 32.), None);
 
         // Normal scroll: 600 viewport, 600 max -> half visible -> thumb_h ~ half of track (588 * 0.5 = 294).
-        let (track_top, track_h, thumb_top, thumb_h) = thumb_geometry(10., 600., 0., 0., 600., 6., 32.).unwrap();
+        let (track_top, track_h, thumb_top, thumb_h) =
+            thumb_geometry(10., 600., 0., 0., 600., 6., 32.).unwrap();
         assert_eq!(track_top, 16.);
         assert_eq!(track_h, 588.);
         assert_eq!(thumb_top, 16.);
         assert!((thumb_h - 294.).abs() < 0.01);
 
         // Minimum thumb height enforced on very long content.
-        let (_, _, thumb_top_end, thumb_h_min) = thumb_geometry(0., 600., 0., 50_000., 50_000., 6., 32.).unwrap();
+        let (_, _, thumb_top_end, thumb_h_min) =
+            thumb_geometry(0., 600., 0., 50_000., 50_000., 6., 32.).unwrap();
         assert_eq!(thumb_h_min, 32.);
         assert!((thumb_top_end - (6. + (588. - 32.))).abs() < 0.01);
 

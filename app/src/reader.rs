@@ -6,12 +6,13 @@ use crate::page_cache;
 use crate::store::{PageBookmark, Progress, Store, now_ms};
 use crate::{Source, drop_images, pill};
 use gpui::{
-    Animation, AnimationExt, AnyElement, Bounds, ClickEvent, Context, DispatchPhase, Entity, EventEmitter,
-    FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, LineCap, ListAlignment, ListOffset, ListState,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, PathBuilder, PathStyle, Pixels, Point, Render,
-    ScrollEvent, ScrollSource, ScrollStrategy, SharedString, Size, StatefulInteractiveElement, StrokeOptions, Styled, StyledImage,
-    TouchDragEvent, TouchPhase, UniformListScrollHandle, Window, canvas, div, img, list, point, prelude::FluentBuilder, px,
-    relative, rgb, uniform_list,
+    Animation, AnimationExt, AnyElement, Bounds, ClickEvent, Context, DispatchPhase, Entity,
+    EventEmitter, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, LineCap,
+    ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ObjectFit, ParentElement, PathBuilder, PathStyle, Pixels, Point, Render,
+    ScrollEvent, ScrollSource, ScrollStrategy, SharedString, Size, StatefulInteractiveElement,
+    StrokeOptions, Styled, StyledImage, TouchDragEvent, TouchPhase, UniformListScrollHandle,
+    Window, canvas, div, img, list, point, prelude::FluentBuilder, px, relative, rgb, uniform_list,
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -26,7 +27,13 @@ use std::time::{Duration, Instant};
 /// Webtoons read better as a column than stretched across a wide window.
 const COLUMN_MAX: f32 = 900.;
 const KEY_STEP: f32 = 120.;
-const WHEEL_STEP: f32 = 80.;
+/// Per line, and only Macs send one line a notch
+const WHEEL_STEP: f32 = if cfg!(target_os = "macos") {
+    80.
+} else {
+    100. / 3.
+};
+const WHEEL_ZOOM_STEP: f32 = 80.;
 const ZOOM_MIN: f32 = 0.5;
 const ZOOM_MAX: f32 = 3.;
 const ZOOM_STEP: f32 = 0.25;
@@ -34,6 +41,7 @@ const ZOOM_STEP: f32 = 0.25;
 const PAGE_RATIO: f32 = 1.42;
 /// The default zooms Settings offers, in percent
 pub const ZOOMS: [u32; 6] = [50, 75, 100, 125, 150, 200];
+pub const WHEEL_PERCENTS: [u32; 5] = [50, 100, 150, 200, 250];
 /// How long one page may take before it's given up on.
 const PAGE_TIMEOUT: Duration = Duration::from_secs(45);
 /// How many pages download at once.
@@ -144,7 +152,11 @@ impl Track {
         if moved == 0. {
             return;
         }
-        self.back = if (moved < 0.) == self.up { 0. } else { self.back + moved.abs() };
+        self.back = if (moved < 0.) == self.up {
+            0.
+        } else {
+            self.back + moved.abs()
+        };
         if self.back > slack {
             (self.up, self.back) = (!self.up, 0.);
         }
@@ -327,26 +339,43 @@ impl Reader {
             .map_or(crate::store::SeriesReadingMode::Default, |s| s.reading_mode);
         let (resolved_mode, rtl) = resolve_reading_mode(series_mode, prefs);
         let genres = extract_manga_genres(&manga);
-        let mut webtoon_verdict = if series_mode == crate::store::SeriesReadingMode::Default && prefs.detect_webtoons {
-            webtoon_verdict_from_metadata(&genres, &source.name)
+        let mut webtoon_verdict =
+            if series_mode == crate::store::SeriesReadingMode::Default && prefs.detect_webtoons {
+                webtoon_verdict_from_metadata(&genres, &source.name)
+            } else {
+                WebtoonVerdict::NotWebtoon
+            };
+        let detected_mode = if webtoon_verdict == WebtoonVerdict::Webtoon {
+            Mode::Vertical
         } else {
-            WebtoonVerdict::NotWebtoon
+            resolved_mode
         };
-        let detected_mode = if webtoon_verdict == WebtoonVerdict::Webtoon { Mode::Vertical } else { resolved_mode };
-        let mode = if crate::demo_mode() == "vertical" { Mode::Vertical } else { detected_mode };
+        let mode = if crate::demo_mode() == "vertical" {
+            Mode::Vertical
+        } else {
+            detected_mode
+        };
         if mode == Mode::Vertical && webtoon_verdict == WebtoonVerdict::Undecided {
             webtoon_verdict = WebtoonVerdict::Webtoon;
         }
         let viewport = crate::titlebar::viewport(window);
-        let double_page = effective_double_page(prefs.page_layout, f32::from(viewport.width), f32::from(viewport.height));
+        let double_page = effective_double_page(
+            prefs.page_layout,
+            f32::from(viewport.width),
+            f32::from(viewport.height),
+        );
         let page_gap = prefs.page_gap;
-        let own_zoom = store.read(cx).get(&source.id, manga["url"].as_str().unwrap_or_default()).and_then(|s| s.reader_zoom);
+        let own_zoom = store
+            .read(cx)
+            .get(&source.id, manga["url"].as_str().unwrap_or_default())
+            .and_then(|s| s.reader_zoom);
         let zoom = start_zoom(own_zoom, prefs.reader_zoom);
         let hint_preset = match mode {
             Mode::Paged => prefs.tap_zones,
             Mode::Vertical => prefs.vertical_tap_zones(),
         };
-        let tap_hint = hint_preset != crate::store::TapZonePreset::Disabled && (!prefs.tap_zones_seen || prefs.tap_zones_always_show);
+        let tap_hint = hint_preset != crate::store::TapZonePreset::Disabled
+            && (!prefs.tap_zones_seen || prefs.tap_zones_always_show);
         let mut this = Reader {
             source,
             cache,
@@ -485,13 +514,17 @@ impl Reader {
     fn dismiss_tap_hint(&mut self, cx: &mut Context<Self>) {
         if self.tap_hint {
             self.tap_hint = false;
-            self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.tap_zones_seen = true));
+            self.store
+                .update(cx, |s, cx| s.edit_prefs(cx, |p| p.tap_zones_seen = true));
             cx.notify();
         }
     }
 
     /// Tap zone preset and invert setting for the current reading mode.
-    fn tap_config(&self, prefs: &crate::store::Prefs) -> (crate::store::TapZonePreset, crate::store::TapInvert) {
+    fn tap_config(
+        &self,
+        prefs: &crate::store::Prefs,
+    ) -> (crate::store::TapZonePreset, crate::store::TapInvert) {
         match self.mode {
             Mode::Paged => (prefs.tap_zones, prefs.tap_invert),
             Mode::Vertical => (prefs.vertical_tap_zones(), prefs.vertical_tap_invert),
@@ -526,8 +559,13 @@ impl Reader {
         let clamped = zoom.clamp(self.min_zoom(cx), ZOOM_MAX);
         if clamped != self.zoom {
             self.own_zoom = Some(clamped);
-            let (source_id, url) = (self.source.id.clone(), self.manga["url"].as_str().unwrap_or_default().to_string());
-            self.store.update(cx, |s, cx| s.set_reader_zoom(&source_id, &url, Some(clamped), cx));
+            let (source_id, url) = (
+                self.source.id.clone(),
+                self.manga["url"].as_str().unwrap_or_default().to_string(),
+            );
+            self.store.update(cx, |s, cx| {
+                s.set_reader_zoom(&source_id, &url, Some(clamped), cx)
+            });
         }
         self.apply_zoom(zoom, point(0., 0.), cx);
     }
@@ -536,7 +574,14 @@ impl Reader {
         self.auto_scroll = enabled;
         self.auto_scroll_gen += 1;
         let scroll_gen = self.auto_scroll_gen;
-        self.show_toast(if enabled { "Auto-scroll on" } else { "Auto-scroll off" }, cx);
+        self.show_toast(
+            if enabled {
+                "Auto-scroll on"
+            } else {
+                "Auto-scroll off"
+            },
+            cx,
+        );
         cx.notify();
         if !enabled {
             return;
@@ -586,7 +631,8 @@ impl Reader {
                                     Mode::Paged => this.turn(1, window, cx),
                                 }
                             }
-                            let remaining = target.saturating_sub(waited).as_millis().clamp(16, 100) as u64;
+                            let remaining =
+                                target.saturating_sub(waited).as_millis().clamp(16, 100) as u64;
                             Some(remaining)
                         }
                     })
@@ -608,19 +654,36 @@ impl Reader {
         point(f32::from(focal.x) - center_x, f32::from(focal.y) - center_y)
     }
 
-    fn set_zoom_at(&mut self, zoom: f32, focal: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+    fn set_zoom_at(
+        &mut self,
+        zoom: f32,
+        focal: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         self.zoom_anim += 1;
         let focal = self.zoom_focal(focal, window);
         self.apply_zoom(zoom, focal, cx);
     }
 
     /// Eases the zoom to `target` around `focal` over the configured animation duration, as on double-tap.
-    fn animate_zoom_at(&mut self, target: f32, focal: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+    fn animate_zoom_at(
+        &mut self,
+        target: f32,
+        focal: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let focal = self.zoom_focal(focal, window);
         let start = self.zoom;
         let target = target.clamp(self.min_zoom(cx), ZOOM_MAX);
         self.zoom_anim += 1;
-        let dur = self.store.read(cx).prefs().double_tap_anim_speed.duration_secs();
+        let dur = self
+            .store
+            .read(cx)
+            .prefs()
+            .double_tap_anim_speed
+            .duration_secs();
         if dur <= 0.0 {
             self.apply_zoom(target, focal, cx);
             cx.notify();
@@ -630,7 +693,9 @@ impl Reader {
         cx.spawn(async move |this, cx| {
             let began = Instant::now();
             loop {
-                cx.background_executor().timer(Duration::from_millis(16)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
                 let t = began.elapsed().as_secs_f32() / dur;
                 let done = this
                     .update(cx, |this, cx| {
@@ -674,7 +739,9 @@ impl Reader {
             self.strip.remeasure();
         }
         self.chrome = true;
-        self.chrome_until = self.chrome_until.max(Instant::now() + Duration::from_secs(2));
+        self.chrome_until = self
+            .chrome_until
+            .max(Instant::now() + Duration::from_secs(2));
         self.schedule_hide(cx);
 
         // Sharpen once the zoom settles, keeping the old pictures up until the new ones arrive
@@ -683,9 +750,14 @@ impl Reader {
         let (store, source, own) = (self.store.clone(), self.source.id.clone(), self.own_zoom);
         let url = self.manga["url"].as_str().unwrap_or_default().to_string();
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(300)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
             // Saves even if the reader closed meanwhile
-            if this.read_with(cx, |this, _| this.zoom_gen == generation).unwrap_or(true) {
+            if this
+                .read_with(cx, |this, _| this.zoom_gen == generation)
+                .unwrap_or(true)
+            {
                 store.update(cx, |s, cx| s.set_reader_zoom(&source, &url, own, cx));
             }
             let _ = this.update(cx, |this, cx| {
@@ -712,7 +784,13 @@ impl Reader {
         self.jump = None;
         if ev.modifiers.secondary(cx) {
             cx.stop_propagation();
-            self.set_zoom_at(self.zoom * (f32::from(delta.y) / 600.).exp(), ev.position, window, cx);
+            let by = ev.delta.pixel_delta(px(WHEEL_ZOOM_STEP));
+            self.set_zoom_at(
+                self.zoom * (f32::from(by.y) / 600.).exp(),
+                ev.position,
+                window,
+                cx,
+            );
             return;
         }
         if self.mode == Mode::Paged && ev.source == ScrollSource::Touch {
@@ -735,7 +813,11 @@ impl Reader {
         }
         let (wheel_on, wheel_sens, wheel_invert) = {
             let p = self.store.read(cx).prefs();
-            (p.wheel_turn_pages, p.wheel_sensitivity(), p.wheel_turn_invert)
+            (
+                p.wheel_turn_pages,
+                p.wheel_sensitivity(),
+                p.wheel_turn_invert,
+            )
         };
         if self.mode == Mode::Paged && self.zoom <= 1.01 && wheel_on {
             cx.stop_propagation();
@@ -754,7 +836,9 @@ impl Reader {
                     self.turn(turn, window, cx);
                 }
             } else {
-                if ev.touch_phase == TouchPhase::Started || self.wheel_at.elapsed() > Duration::from_millis(250) {
+                if ev.touch_phase == TouchPhase::Started
+                    || self.wheel_at.elapsed() > Duration::from_millis(250)
+                {
                     self.wheel_accum = 0.;
                 }
                 self.wheel_at = Instant::now();
@@ -775,13 +859,16 @@ impl Reader {
                     self.wheel_gen += 1;
                 } else {
                     let preview_max = (f32::from(self.viewport.width) * 0.35).clamp(120., 400.);
-                    self.swipe_x = (-(self.wheel_accum / threshold) * preview_max * forward as f32).clamp(-preview_max, preview_max);
+                    self.swipe_x = (-(self.wheel_accum / threshold) * preview_max * forward as f32)
+                        .clamp(-preview_max, preview_max);
                     self.turn_slide = 0.;
                     self.turn_transition = None;
                     self.wheel_gen += 1;
                     let generation = self.wheel_gen;
                     cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(Duration::from_millis(180)).await;
+                        cx.background_executor()
+                            .timer(Duration::from_millis(180))
+                            .await;
                         let _ = this.update(cx, |this, cx| {
                             if this.wheel_gen == generation && !this.swiping {
                                 this.start_spring_back(cx);
@@ -797,15 +884,21 @@ impl Reader {
             cx.notify();
             return;
         }
+        let percent = self.store.read(cx).prefs().wheel_percent.unwrap_or(100);
+        let delta = ev.delta.pixel_delta(px(WHEEL_STEP * percent as f32 / 100.));
+        let mut dy = f32::from(delta.y);
+        if !cfg!(target_os = "macos") && !ev.delta.precise() {
+            dy = within_screen(dy, f32::from(self.viewport.height));
+        }
         self.pan.x += f32::from(delta.x);
         match self.mode {
-            Mode::Paged => self.pan.y += f32::from(delta.y),
-            // GPUI scrolls 20 px per wheel notch, so notches glide and trackpads stay native
+            Mode::Paged => self.pan.y += dy,
+            // Notches glide and trackpads stay native
             Mode::Vertical if !ev.delta.precise() => {
                 cx.stop_propagation();
-                self.glide_by(-f32::from(delta.y), cx);
+                self.glide_by(-dy, cx);
             }
-            Mode::Vertical => self.peek_scroll(-f32::from(delta.y), cx),
+            Mode::Vertical => self.peek_scroll(-dy, cx),
         }
         cx.notify();
     }
@@ -816,7 +909,11 @@ impl Reader {
         if self.glide == 0. {
             self.glide_at = Instant::now();
         }
-        self.glide = if self.glide * dy < 0. { dy } else { self.glide + dy };
+        self.glide = if self.glide * dy < 0. {
+            dy
+        } else {
+            self.glide + dy
+        };
         cx.notify();
     }
 
@@ -896,7 +993,9 @@ impl Reader {
         let (generation, until) = (self.chrome_gen, self.chrome_until);
         cx.notify();
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(until.saturating_duration_since(Instant::now())).await;
+            cx.background_executor()
+                .timer(until.saturating_duration_since(Instant::now()))
+                .await;
             let _ = this.update(cx, |this, cx| {
                 if this.chrome_gen == generation && !this.settings_open {
                     this.chrome = false;
@@ -908,11 +1007,20 @@ impl Reader {
     }
 
     fn key(&self, i: usize) -> String {
-        format!("page:{:?}:{}#{i}", self.mode, self.chapters[self.chapter]["url"].as_str().unwrap_or_default())
+        format!(
+            "page:{:?}:{}#{i}",
+            self.mode,
+            self.chapters[self.chapter]["url"]
+                .as_str()
+                .unwrap_or_default()
+        )
     }
 
     fn column_width(&self, cx: &Context<Self>) -> f32 {
-        vertical_column_width(f32::from(self.viewport.width), self.store.read(cx).prefs().webtoon_side_padding)
+        vertical_column_width(
+            f32::from(self.viewport.width),
+            self.store.read(cx).prefs().webtoon_side_padding,
+        )
     }
 
     /// `usize::MAX` opens the chapter at its last page.
@@ -951,22 +1059,39 @@ impl Reader {
         let title = self
             .store
             .read(cx)
-            .get(&self.source.id, self.manga["url"].as_str().unwrap_or_default())
+            .get(
+                &self.source.id,
+                self.manga["url"].as_str().unwrap_or_default(),
+            )
             .map(|s| s.download_title().to_string())
             .unwrap_or_else(|| self.manga["title"].as_str().unwrap_or_default().to_string());
         let url = chapter["url"].as_str().unwrap_or_default();
         let start = start_page(
-            self.store.read(cx).get(&self.source.id, self.manga["url"].as_str().unwrap_or_default()),
+            self.store.read(cx).get(
+                &self.source.id,
+                self.manga["url"].as_str().unwrap_or_default(),
+            ),
             url,
             start,
         );
         cx.spawn(async move |this, cx| {
             // A downloaded chapter reads from disk, with no network at all.
-            let local = { let (source, chapter) = (source.clone(), chapter.clone()); cx.background_executor().spawn(async move { crate::downloads::local_pages(&source, &title, &chapter) }).await };
+            let local = {
+                let (source, chapter) = (source.clone(), chapter.clone());
+                cx.background_executor()
+                    .spawn(async move { crate::downloads::local_pages(&source, &title, &chapter) })
+                    .await
+            };
             let was_local = local.is_some();
             let result = match local {
-                Some(files) => Ok(Value::Array(files.into_iter().map(|f| json!({ "local": f })).collect())),
-                None => source.call(cx, "pages", json!({ "chapter": chapter })).await,
+                Some(files) => Ok(Value::Array(
+                    files.into_iter().map(|f| json!({ "local": f })).collect(),
+                )),
+                None => {
+                    source
+                        .call(cx, "pages", json!({ "chapter": chapter }))
+                        .await
+                }
             };
             let _ = this.update(cx, |this, cx| {
                 if this.generation != generation {
@@ -985,11 +1110,17 @@ impl Reader {
                             }
                             this.strip.reset(this.pages.len() + 1);
                             if this.page > 0 {
-                                this.strip.scroll_to(ListOffset { item_ix: this.page, offset_in_item: px(0.) });
+                                this.strip.scroll_to(ListOffset {
+                                    item_ix: this.page,
+                                    offset_in_item: px(0.),
+                                });
                             }
                             this.status = "Loading page…".into();
                             this.sync(None, cx);
-                            if was_local && this.source.id != crate::local::ID && this.source.installed {
+                            if was_local
+                                && this.source.id != crate::local::ID
+                                && this.source.installed
+                            {
                                 let ahead = this.store.read(cx).prefs().download_ahead as usize;
                                 if ahead > 0 {
                                     this.queue_ahead(ahead, cx);
@@ -1006,7 +1137,11 @@ impl Reader {
     }
 
     fn segment(&self, _page: usize) -> Segment {
-        Segment { chapter: self.chapter, start: 0, len: self.pages.len() }
+        Segment {
+            chapter: self.chapter,
+            start: 0,
+            len: self.pages.len(),
+        }
     }
 
     pub fn jump_to(&mut self, page: usize, top: f32) {
@@ -1032,7 +1167,9 @@ impl Reader {
 
     /// Waits for the page's real height, or the list would cut the offset short
     fn apply_jump(&mut self, window: &mut Window, cx: &Context<Self>) {
-        let Some((page, top, since)) = self.jump else { return };
+        let Some((page, top, since)) = self.jump else {
+            return;
+        };
         if self.pages.is_empty() {
             return;
         }
@@ -1043,15 +1180,25 @@ impl Reader {
             return;
         }
         if self.strip.logical_scroll_top().item_ix != page {
-            self.strip.scroll_to(ListOffset { item_ix: page, offset_in_item: px(0.) });
+            self.strip.scroll_to(ListOffset {
+                item_ix: page,
+                offset_in_item: px(0.),
+            });
         }
         if !self.sizes.contains_key(&self.key(page)) {
             return;
         }
         let col = self.column_width(cx) * self.zoom;
         let tall = self.ratio(page) * col;
-        if self.strip.bounds_for_item(page).is_some_and(|b| f32::from(b.size.height) >= tall * 0.98) {
-            self.strip.scroll_to(ListOffset { item_ix: page, offset_in_item: px(top * col) });
+        if self
+            .strip
+            .bounds_for_item(page)
+            .is_some_and(|b| f32::from(b.size.height) >= tall * 0.98)
+        {
+            self.strip.scroll_to(ListOffset {
+                item_ix: page,
+                offset_in_item: px(top * col),
+            });
             self.jump = None;
         }
         window.request_animation_frame();
@@ -1082,7 +1229,11 @@ impl Reader {
         let chapter = &self.chapters[seg.chapter];
         let at = self.strip.logical_scroll_top();
         let width = self.column_width(cx) * self.zoom;
-        let divider = if seg.start > 0 && self.page == seg.start { f32::from(crate::u(96.) + crate::u(20.)) } else { 0. };
+        let divider = if seg.start > 0 && self.page == seg.start {
+            f32::from(crate::u(96.) + crate::u(20.))
+        } else {
+            0.
+        };
         let top = if self.mode == Mode::Vertical && at.item_ix == self.page && width > 0. {
             (f32::from(at.offset_in_item) - divider).max(0.) / width
         } else {
@@ -1102,7 +1253,11 @@ impl Reader {
         let thumb = crate::thumbs::path(&self.source.id, &mark.chapter_url, mark.page);
         let number = mark.page + 1;
         let (chapter_url, page, top) = (mark.chapter_url.clone(), mark.page, mark.top);
-        let (source, manga, chapters) = (self.source.clone(), self.manga.clone(), self.chapters.clone());
+        let (source, manga, chapters) = (
+            self.source.clone(),
+            self.manga.clone(),
+            self.chapters.clone(),
+        );
         let added = self.store.update(cx, |store, cx| {
             store.update(&source.id, &source.name, &manga, cx, |s| {
                 if s.chapters.is_empty() {
@@ -1117,14 +1272,30 @@ impl Reader {
                 drop_images(cx, None, old.to_vec());
             }
             if added {
-                self.save_or_wait_thumb(PendingThumb { key: self.key(self.page), path, chapter_url, page, top }, cx);
+                self.save_or_wait_thumb(
+                    PendingThumb {
+                        key: self.key(self.page),
+                        path,
+                        chapter_url,
+                        page,
+                        top,
+                    },
+                    cx,
+                );
             } else {
                 crate::thumbs::remove(&path);
                 // A save still waiting on this page is no longer wanted
-                self.pending_thumb = self.pending_thumb.take().filter(|p| p.chapter_url != chapter_url || p.page != page);
+                self.pending_thumb = self
+                    .pending_thumb
+                    .take()
+                    .filter(|p| p.chapter_url != chapter_url || p.page != page);
             }
         }
-        let text = if added { format!("付箋 Page {number} bookmarked") } else { format!("Removed bookmark from page {number}") };
+        let text = if added {
+            format!("付箋 Page {number} bookmarked")
+        } else {
+            format!("Removed bookmark from page {number}")
+        };
         self.flash(text.into(), cx);
     }
 
@@ -1139,10 +1310,20 @@ impl Reader {
 
     /// Saves a thumbnail that was waiting for its page to decode.
     fn flush_pending_thumb(&mut self, cx: &mut Context<Self>) {
-        let Some(pending) = self.pending_thumb.take() else { return };
-        let still = self.store.read(cx)
-            .get(&self.source.id, self.manga["url"].as_str().unwrap_or_default())
-            .is_some_and(|s| s.page_bookmark(&pending.chapter_url, pending.page).is_some());
+        let Some(pending) = self.pending_thumb.take() else {
+            return;
+        };
+        let still = self
+            .store
+            .read(cx)
+            .get(
+                &self.source.id,
+                self.manga["url"].as_str().unwrap_or_default(),
+            )
+            .is_some_and(|s| {
+                s.page_bookmark(&pending.chapter_url, pending.page)
+                    .is_some()
+            });
         if still {
             self.save_or_wait_thumb(pending, cx);
         }
@@ -1151,17 +1332,28 @@ impl Reader {
     /// Saves the page's thumbnail off the main thread, dropping the file if the bookmark went away while it saved.
     fn save_thumb(&mut self, pending: PendingThumb, picture: Picture, cx: &mut Context<Self>) {
         let (source, manga) = (self.source.id.clone(), self.manga.clone());
-        let PendingThumb { path, chapter_url, page, top, .. } = pending;
+        let PendingThumb {
+            path,
+            chapter_url,
+            page,
+            top,
+            ..
+        } = pending;
         let saving = path.clone();
         let store = self.store.clone();
         cx.spawn(async move |this, cx| {
-            let saved = cx.background_executor().spawn(async move { crate::thumbs::save(&saving, picture, top) }).await;
+            let saved = cx
+                .background_executor()
+                .spawn(async move { crate::thumbs::save(&saving, picture, top) })
+                .await;
             if let Err(e) = &saved {
                 eprintln!("bookmark thumbnail: {e}");
-                let _ = this.update(cx, |this, cx| this.flash("Couldn't save the thumbnail".into(), cx));
+                let _ = this.update(cx, |this, cx| {
+                    this.flash("Couldn't save the thumbnail".into(), cx)
+                });
             }
             // The store outlives the reader, so this runs even after it closes
-            let _ = store.update(cx, |store, cx| {
+            store.update(cx, |store, cx| {
                 let still = store
                     .get(&source, manga["url"].as_str().unwrap_or_default())
                     .is_some_and(|s| s.page_bookmark(&chapter_url, page).is_some());
@@ -1183,8 +1375,14 @@ impl Reader {
     /// Opens this chapter's page on the source's site, for its comments. The extension builds the link.
     fn open_in_browser(&mut self, cx: &mut Context<Self>) {
         // A removed extension can't build the link, and a downloaded-only chapter may have no url to build it from.
-        let chapter = self.chapters.get(self.chapter).filter(|c| c["url"].as_str().is_some_and(|u| !u.is_empty())).cloned();
-        let Some(chapter) = chapter.filter(|_| self.source.installed && self.source.id != crate::local::ID) else {
+        let chapter = self
+            .chapters
+            .get(self.chapter)
+            .filter(|c| c["url"].as_str().is_some_and(|u| !u.is_empty()))
+            .cloned();
+        let Some(chapter) =
+            chapter.filter(|_| self.source.installed && self.source.id != crate::local::ID)
+        else {
             self.notice = Some("No link for this chapter".into());
             self.show_chrome(Duration::from_secs(5), cx);
             cx.notify();
@@ -1192,7 +1390,9 @@ impl Reader {
         };
         let source = self.source.clone();
         cx.spawn(async move |this, cx| {
-            let result = source.call(cx, "chapterUrl", json!({ "chapter": chapter })).await;
+            let result = source
+                .call(cx, "chapterUrl", json!({ "chapter": chapter }))
+                .await;
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(v) if v.as_str().is_some_and(|u| u.starts_with("http")) => {
@@ -1214,10 +1414,18 @@ impl Reader {
         let read_flags = self
             .store
             .read(cx)
-            .get(&self.source.id, self.manga["url"].as_str().unwrap_or_default())
+            .get(
+                &self.source.id,
+                self.manga["url"].as_str().unwrap_or_default(),
+            )
             .map(|s| s.read_flags(&self.chapters))
             .unwrap_or_default();
-        let (source, manga, chapters, current) = (self.source.clone(), self.manga.clone(), self.chapters.clone(), self.chapter);
+        let (source, manga, chapters, current) = (
+            self.source.clone(),
+            self.manga.clone(),
+            self.chapters.clone(),
+            self.chapter,
+        );
         let title = self
             .store
             .read(cx)
@@ -1226,16 +1434,20 @@ impl Reader {
             .unwrap_or_else(|| manga["title"].as_str().unwrap_or_default().to_string());
         cx.spawn(async move |_, cx| {
             let (s, t) = (source.clone(), title.clone());
-            let have = cx.background_executor().spawn(async move { crate::downloads::downloaded(&s, &t) }).await;
-            let jobs: Vec<crate::downloads::Job> = ahead_chapters(&chapters, current, ahead, &read_flags, &have)
-                .into_iter()
-                .map(|chapter| crate::downloads::Job {
-                    source: source.clone(),
-                    title: title.clone(),
-                    manga: manga.clone(),
-                    chapter,
-                })
-                .collect();
+            let have = cx
+                .background_executor()
+                .spawn(async move { crate::downloads::downloaded(&s, &t) })
+                .await;
+            let jobs: Vec<crate::downloads::Job> =
+                ahead_chapters(&chapters, current, ahead, &read_flags, &have)
+                    .into_iter()
+                    .map(|chapter| crate::downloads::Job {
+                        source: source.clone(),
+                        title: title.clone(),
+                        manga: manga.clone(),
+                        chapter,
+                    })
+                    .collect();
             if !jobs.is_empty() {
                 cx.update(|cx| crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(jobs, cx)));
             }
@@ -1264,8 +1476,18 @@ impl Reader {
             return false;
         }
         if prefs.skip_read || prefs.skip_filtered {
-            let series = self.store.read(cx).get(&self.source.id, self.manga["url"].as_str().unwrap_or_default());
-            if prefs.skip_read && series.is_some_and(|s| s.read_flags(&self.chapters).get(i).copied().unwrap_or(false)) {
+            let series = self.store.read(cx).get(
+                &self.source.id,
+                self.manga["url"].as_str().unwrap_or_default(),
+            );
+            if prefs.skip_read
+                && series.is_some_and(|s| {
+                    s.read_flags(&self.chapters)
+                        .get(i)
+                        .copied()
+                        .unwrap_or(false)
+                })
+            {
                 return true;
             }
             if prefs.skip_filtered
@@ -1331,7 +1553,8 @@ impl Reader {
         if let Some(path) = page["local"].as_str() {
             return std::fs::read(path).map_err(|e| e.to_string());
         }
-        crate::page_cache::get(&page.to_string()).ok_or_else(|| "The page isn't loaded yet".to_string())
+        crate::page_cache::get(&page.to_string())
+            .ok_or_else(|| "The page isn't loaded yet".to_string())
     }
 
     fn action_payload(
@@ -1348,13 +1571,18 @@ impl Reader {
                 Ok((left, Some(right), self.page + 1, Some(self.page + 2)))
             }
             PageActionTarget::Page(ix) => Ok((self.page_bytes_at(ix)?, None, ix + 1, None)),
-            PageActionTarget::Spread => Ok((self.page_bytes_at(self.page)?, None, self.page + 1, None)),
+            PageActionTarget::Spread => {
+                Ok((self.page_bytes_at(self.page)?, None, self.page + 1, None))
+            }
         }
     }
 
     fn set_cover(&mut self, page_ix: usize, cx: &mut Context<Self>) {
         let url = crate::covers::cover_url_for(&self.source.id, &self.manga).unwrap_or_default();
-        let msg = match self.page_bytes_at(page_ix).and_then(|bytes| crate::covers::set_cover(&url, &bytes)) {
+        let msg = match self
+            .page_bytes_at(page_ix)
+            .and_then(|bytes| crate::covers::set_cover(&url, &bytes))
+        {
             Ok(()) => "Cover set".to_string(),
             Err(e) => e,
         };
@@ -1373,7 +1601,11 @@ impl Reader {
                 return;
             }
         };
-        let dir = export_target_dir(&crate::data_dir().join("saved"), &series_title, folder_per_manga);
+        let dir = export_target_dir(
+            &crate::data_dir().join("saved"),
+            &series_title,
+            folder_per_manga,
+        );
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -1406,18 +1638,24 @@ impl Reader {
     fn export_page(&mut self, target: PageActionTarget, cx: &mut Context<Self>) {
         self.page_menu = None;
         let series_title = self.manga["title"].as_str().unwrap_or("Series").to_string();
-        let chapter_name = self.chapters.get(self.chapter).and_then(|c| c["name"].as_str()).unwrap_or("Chapter").to_string();
+        let chapter_name = self
+            .chapters
+            .get(self.chapter)
+            .and_then(|c| c["name"].as_str())
+            .unwrap_or("Chapter")
+            .to_string();
         let (folder_per_manga, export_dir) = {
             let p = self.store.read(cx).prefs();
             (p.folder_per_manga, p.export_dir.clone())
         };
-        let (left_bytes, right_bytes, first_page, second_page) = match self.action_payload(target, cx) {
-            Ok(payload) => payload,
-            Err(e) => {
-                self.show_toast(e, cx);
-                return;
-            }
-        };
+        let (left_bytes, right_bytes, first_page, second_page) =
+            match self.action_payload(target, cx) {
+                Ok(payload) => payload,
+                Err(e) => {
+                    self.show_toast(e, cx);
+                    return;
+                }
+            };
         let base_dir = crate::store::resolve_export_dir(&export_dir);
         let dir = export_target_dir(&base_dir, &series_title, folder_per_manga);
         cx.spawn(async move |this, cx| {
@@ -1426,13 +1664,18 @@ impl Reader {
                 .spawn(async move {
                     std::fs::create_dir_all(&dir).map_err(|e| format!("Export failed: {e}"))?;
                     let (bytes, second_page, ext) = match right_bytes {
-                        Some(right) => (combine_spread_bytes(&left_bytes, &right)?, second_page, "png"),
+                        Some(right) => (
+                            combine_spread_bytes(&left_bytes, &right)?,
+                            second_page,
+                            "png",
+                        ),
                         None => {
                             let ext = image_ext(&left_bytes);
                             (left_bytes, None, ext)
                         }
                     };
-                    let filename = export_filename(&series_title, &chapter_name, first_page, second_page, ext);
+                    let filename =
+                        export_filename(&series_title, &chapter_name, first_page, second_page, ext);
                     let path = unique_export_path(&dir, &filename);
                     std::fs::write(&path, &bytes).map_err(|e| format!("Export failed: {e}"))?;
                     Ok::<String, String>(path.display().to_string())
@@ -1464,10 +1707,18 @@ impl Reader {
                 .text_size(crate::u(13.))
                 .cursor_pointer()
                 .text_color(rgb(crate::theme().body))
-                .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(crate::theme().on_surface)))
+                .hover(|s| {
+                    s.bg(rgb(crate::theme().surface_container_highest))
+                        .text_color(rgb(crate::theme().on_surface))
+                })
                 .child(label)
         };
-        let sep = || div().my(crate::u(4.)).h(gpui::px(1.)).bg(rgb(crate::theme().outline_variant));
+        let sep = || {
+            div()
+                .my(crate::u(4.))
+                .h(gpui::px(1.))
+                .bg(rgb(crate::theme().outline_variant))
+        };
         let mut menu = div()
             .id("page-actions-menu")
             .occlude()
@@ -1480,39 +1731,92 @@ impl Reader {
             .shadow_lg();
         if has_spread {
             menu = menu
-                .child(item("set-cover-left", "Set left page as cover").on_click(cx.listener(move |this, _, _, cx| this.set_cover(left_ix, cx))))
-                .child(item("set-cover-right", "Set right page as cover").on_click(cx.listener(move |this, _, _, cx| this.set_cover(right_ix, cx))))
+                .child(
+                    item("set-cover-left", "Set left page as cover")
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_cover(left_ix, cx))),
+                )
+                .child(
+                    item("set-cover-right", "Set right page as cover")
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_cover(right_ix, cx))),
+                )
                 .child(sep())
-                .child(item("save-page-left", "Save left page").on_click(cx.listener(move |this, _, _, cx| this.save_page(PageActionTarget::Page(left_ix), cx))))
-                .child(item("save-page-right", "Save right page").on_click(cx.listener(move |this, _, _, cx| this.save_page(PageActionTarget::Page(right_ix), cx))))
-                .child(item("save-spread", "Save spread").on_click(cx.listener(|this, _, _, cx| this.save_page(PageActionTarget::Spread, cx))))
+                .child(
+                    item("save-page-left", "Save left page").on_click(cx.listener(
+                        move |this, _, _, cx| this.save_page(PageActionTarget::Page(left_ix), cx),
+                    )),
+                )
+                .child(
+                    item("save-page-right", "Save right page").on_click(cx.listener(
+                        move |this, _, _, cx| this.save_page(PageActionTarget::Page(right_ix), cx),
+                    )),
+                )
+                .child(item("save-spread", "Save spread").on_click(
+                    cx.listener(|this, _, _, cx| this.save_page(PageActionTarget::Spread, cx)),
+                ))
                 .child(sep())
-                .child(item("export-page-left", "Export left page").on_click(cx.listener(move |this, _, _, cx| this.export_page(PageActionTarget::Page(left_ix), cx))))
-                .child(item("export-page-right", "Export right page").on_click(cx.listener(move |this, _, _, cx| this.export_page(PageActionTarget::Page(right_ix), cx))))
-                .child(item("export-spread", "Export spread").on_click(cx.listener(|this, _, _, cx| this.export_page(PageActionTarget::Spread, cx))));
+                .child(
+                    item("export-page-left", "Export left page").on_click(cx.listener(
+                        move |this, _, _, cx| this.export_page(PageActionTarget::Page(left_ix), cx),
+                    )),
+                )
+                .child(
+                    item("export-page-right", "Export right page").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.export_page(PageActionTarget::Page(right_ix), cx)
+                        },
+                    )),
+                )
+                .child(item("export-spread", "Export spread").on_click(
+                    cx.listener(|this, _, _, cx| this.export_page(PageActionTarget::Spread, cx)),
+                ));
         } else {
             menu = menu
-                .child(item("set-cover", "Set as cover").on_click(cx.listener(move |this, _, _, cx| this.set_cover(cur_ix, cx))))
-                .child(item("save-page", "Save page").on_click(cx.listener(move |this, _, _, cx| this.save_page(PageActionTarget::Page(cur_ix), cx))))
-                .child(item("export-page", "Export page").on_click(cx.listener(move |this, _, _, cx| this.export_page(PageActionTarget::Page(cur_ix), cx))));
+                .child(
+                    item("set-cover", "Set as cover")
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_cover(cur_ix, cx))),
+                )
+                .child(item("save-page", "Save page").on_click(cx.listener(
+                    move |this, _, _, cx| this.save_page(PageActionTarget::Page(cur_ix), cx),
+                )))
+                .child(item("export-page", "Export page").on_click(cx.listener(
+                    move |this, _, _, cx| this.export_page(PageActionTarget::Page(cur_ix), cx),
+                )));
         }
         menu = menu
-            .when(self.source.installed && self.source.id != crate::local::ID, |d| {
-                d.when(has_spread, |d| d.child(sep())).child(item("open-browser", "Open in browser").on_click(cx.listener(|this, _, _, cx| {
-                    this.page_menu = None;
-                    this.open_in_browser(cx);
-                })))
-            })
+            .when(
+                self.source.installed && self.source.id != crate::local::ID,
+                |d| {
+                    d.when(has_spread, |d| d.child(sep())).child(
+                        item("open-browser", "Open in browser").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.page_menu = None;
+                                this.open_in_browser(cx);
+                            },
+                        )),
+                    )
+                },
+            )
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.page_menu = None;
                 cx.notify();
             }));
-        gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(crate::u(8.)).child(menu)).with_priority(2).into_any_element()
+        gpui::deferred(
+            gpui::anchored()
+                .position(at)
+                .snap_to_window_with_margin(crate::u(8.))
+                .child(menu),
+        )
+        .with_priority(2)
+        .into_any_element()
     }
 
     fn long_press_layer(&self, cx: &mut Context<Self>) -> AnyElement {
         crate::long_press_target(cx.listener(|this, ev: &gpui::LongPressEvent, _, cx| {
-            if !this.settings_open && !this.chapter_menu && this.tap_editor.is_none() && this.store.read(cx).prefs().long_tap_menu {
+            if !this.settings_open
+                && !this.chapter_menu
+                && this.tap_editor.is_none()
+                && this.store.read(cx).prefs().long_tap_menu
+            {
                 this.page_menu = Some(ev.start_position);
                 cx.notify();
             }
@@ -1523,7 +1827,12 @@ impl Reader {
     fn maybe_trigger_flash(&mut self, cx: &mut Context<Self>) {
         let (enabled, duration_ms, interval, color) = {
             let p = self.store.read(cx).prefs();
-            (p.flash_on_page_change, p.flash_duration_ms, p.flash_interval, p.flash_color)
+            (
+                p.flash_on_page_change,
+                p.flash_duration_ms,
+                p.flash_interval,
+                p.flash_color,
+            )
         };
         if !enabled {
             return;
@@ -1533,13 +1842,17 @@ impl Reader {
             return;
         }
         let steps = flash_steps(color, duration_ms);
-        let Some(&(first_color, _)) = steps.first() else { return };
+        let Some(&(first_color, _)) = steps.first() else {
+            return;
+        };
         self.flash_gen = self.flash_gen.wrapping_add(1);
         let stamp = self.flash_gen;
         self.flash_overlay = Some(first_color);
         cx.spawn(async move |this, cx| {
             for (idx, &(_, ms)) in steps.iter().enumerate() {
-                cx.background_executor().timer(Duration::from_millis(ms)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(ms))
+                    .await;
                 let next_color = steps.get(idx + 1).map(|s| s.0);
                 let keep_going = this
                     .update(cx, |this, cx| {
@@ -1561,7 +1874,11 @@ impl Reader {
 
     fn window(&self, cx: &Context<Self>) -> (usize, usize) {
         let ahead = self.store.read(cx).prefs().preload_size_clamped() as usize;
-        let behind = if self.mode == Mode::Paged && !self.double_page { 1 } else { 2 };
+        let behind = if self.mode == Mode::Paged && !self.double_page {
+            1
+        } else {
+            2
+        };
         (behind, ahead)
     }
 
@@ -1575,19 +1892,29 @@ impl Reader {
     /// The first and last page worth holding.
     fn nearby(&self, cx: &Context<Self>) -> (usize, usize) {
         let (behind, ahead) = self.window(cx);
-        (self.page.saturating_sub(behind), (self.page + ahead).min(self.pages.len().saturating_sub(1)))
+        (
+            self.page.saturating_sub(behind),
+            (self.page + ahead).min(self.pages.len().saturating_sub(1)),
+        )
     }
 
     /// The page that comes on screen next.
     fn next_up(&self) -> usize {
-        if self.mode == Mode::Vertical && self.track.above && self.page > 0 { self.page - 1 } else { self.page + 1 }
+        if self.mode == Mode::Vertical && self.track.above && self.page > 0 {
+            self.page - 1
+        } else {
+            self.page + 1
+        }
     }
 
     /// The most pixels a page is decoded to.
     fn decode_size(&self, cx: &Context<Self>) -> (f32, f32) {
         let scale = self.scale * self.decoded_zoom;
         match self.mode {
-            Mode::Paged => (f32::from(self.viewport.width) * scale, f32::from(self.viewport.height) * scale),
+            Mode::Paged => (
+                f32::from(self.viewport.width) * scale,
+                f32::from(self.viewport.height) * scale,
+            ),
             Mode::Vertical => (self.column_width(cx) * scale, f32::INFINITY),
         }
     }
@@ -1608,7 +1935,11 @@ impl Reader {
             .filter(|n| *n != i)
             .filter_map(|n| {
                 let held = cache.bytes_of(&self.key(n));
-                if self.inflight.contains(&n) { Some(self.decoded_bytes(n, cx).max(held)) } else { held.map(Some) }
+                if self.inflight.contains(&n) {
+                    Some(self.decoded_bytes(n, cx).max(held))
+                } else {
+                    held.map(Some)
+                }
             })
             .collect();
         sizes.push(self.decoded_bytes(i, cx));
@@ -1617,7 +1948,9 @@ impl Reader {
 
     /// A page's height next to its width.
     fn ratio(&self, i: usize) -> f32 {
-        self.sizes.get(&self.key(i)).map_or(PAGE_RATIO, |&(w, h)| h as f32 / w.max(1) as f32)
+        self.sizes
+            .get(&self.key(i))
+            .map_or(PAGE_RATIO, |&(w, h)| h as f32 / w.max(1) as f32)
     }
 
     /// Where `part` of the way down a page is, in px
@@ -1625,7 +1958,11 @@ impl Reader {
         let seg = self.segment(i);
         let tall = self.ratio(i) * self.column_width(cx) * self.zoom;
         // The last page stops with its end in view
-        let most = if i + 1 == seg.start + seg.len { (tall - f32::from(self.viewport.height)).max(0.) } else { tall };
+        let most = if i + 1 == seg.start + seg.len {
+            (tall - f32::from(self.viewport.height)).max(0.)
+        } else {
+            tall
+        };
         (part * tall).clamp(0., most)
     }
 
@@ -1637,9 +1974,18 @@ impl Reader {
             return;
         }
         let at = self.strip.logical_scroll_top();
-        self.track.follow(at.item_ix, f32::from(at.offset_in_item) / col, f32::from(self.viewport.height) / 4. / col);
+        self.track.follow(
+            at.item_ix,
+            f32::from(at.offset_in_item) / col,
+            f32::from(self.viewport.height) / 4. / col,
+        );
         let ratio = self.ratio(at.item_ix);
-        if self.track.laid.get(&at.item_ix).is_none_or(|laid| *laid == ratio) {
+        if self
+            .track
+            .laid
+            .get(&at.item_ix)
+            .is_none_or(|laid| *laid == ratio)
+        {
             return;
         }
         let offset = match self.track.landed {
@@ -1648,7 +1994,10 @@ impl Reader {
         };
         if offset != self.track.offset {
             self.track.offset = offset;
-            self.strip.scroll_to(ListOffset { item_ix: at.item_ix, offset_in_item: px(offset * col) });
+            self.strip.scroll_to(ListOffset {
+                item_ix: at.item_ix,
+                offset_in_item: px(offset * col),
+            });
         }
     }
 
@@ -1673,16 +2022,33 @@ impl Reader {
     }
 
     fn last_visible(&self, cx: &Context<Self>) -> usize {
-        if self.showing_pair(cx) { self.page + 1 } else { self.page }
+        if self.showing_pair(cx) {
+            self.page + 1
+        } else {
+            self.page
+        }
     }
 
     /// Whether the page shown is one the series bookmarked.
     fn page_bookmarked(&self, cx: &Context<Self>) -> bool {
         let seg = self.segment(self.page);
-        let Some(url) = self.chapters.get(seg.chapter).and_then(|c| c["url"].as_str()) else { return false };
-        self.store.read(cx)
-            .get(&self.source.id, self.manga["url"].as_str().unwrap_or_default())
-            .is_some_and(|s| s.page_bookmark(url, self.page.saturating_sub(seg.start)).is_some())
+        let Some(url) = self
+            .chapters
+            .get(seg.chapter)
+            .and_then(|c| c["url"].as_str())
+        else {
+            return false;
+        };
+        self.store
+            .read(cx)
+            .get(
+                &self.source.id,
+                self.manga["url"].as_str().unwrap_or_default(),
+            )
+            .is_some_and(|s| {
+                s.page_bookmark(url, self.page.saturating_sub(seg.start))
+                    .is_some()
+            })
     }
 
     fn step_single(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1753,20 +2119,31 @@ impl Reader {
         match self.chapter_transition {
             Some(ChapterTransitionEdge::Prev) => PagedItem::PrevTransition,
             Some(ChapterTransitionEdge::Next) => PagedItem::NextTransition,
-            None => PagedItem::Page(PageSlot { page: self.page, split_second: self.split_second }),
+            None => PagedItem::Page(PageSlot {
+                page: self.page,
+                split_second: self.split_second,
+            }),
         }
     }
 
-    fn transition_target_and_gap(&self, edge: ChapterTransitionEdge, cx: &Context<Self>) -> (Option<usize>, usize) {
+    fn transition_target_and_gap(
+        &self,
+        edge: ChapterTransitionEdge,
+        cx: &Context<Self>,
+    ) -> (Option<usize>, usize) {
         match edge {
             ChapterTransitionEdge::Prev => {
                 let target = self.next_skippable(self.chapter, 1, cx);
-                let gap = target.map_or(0, |t| calculate_chapter_gap(self.chapter_number(self.chapter), self.chapter_number(t)));
+                let gap = target.map_or(0, |t| {
+                    calculate_chapter_gap(self.chapter_number(self.chapter), self.chapter_number(t))
+                });
                 (target, gap)
             }
             ChapterTransitionEdge::Next => {
                 let target = self.next_skippable(self.chapter, -1, cx);
-                let gap = target.map_or(0, |t| calculate_chapter_gap(self.chapter_number(t), self.chapter_number(self.chapter)));
+                let gap = target.map_or(0, |t| {
+                    calculate_chapter_gap(self.chapter_number(t), self.chapter_number(self.chapter))
+                });
                 (target, gap)
             }
         }
@@ -1782,10 +2159,17 @@ impl Reader {
         if self.mode != Mode::Paged || self.pages.is_empty() || delta == 0 {
             return None;
         }
-        let next_in_chapter = if self.chapter_transition.is_none() { self.adjacent_slot(delta, cx) } else { None };
+        let next_in_chapter = if self.chapter_transition.is_none() {
+            self.adjacent_slot(delta, cx)
+        } else {
+            None
+        };
         match step_paged_item(
             self.current_item(),
-            PageSlot { page: self.page, split_second: self.split_second },
+            PageSlot {
+                page: self.page,
+                split_second: self.split_second,
+            },
             delta,
             next_in_chapter,
             self.has_transition_card(ChapterTransitionEdge::Prev, cx),
@@ -1804,7 +2188,11 @@ impl Reader {
             let first = self.page_size(slot.page, cx)?;
             let second = self.page_size(slot.page + 1, cx)?;
             let ltr = spread_is_ltr(self.rtl, self.store.read(cx).prefs().invert_double_pages);
-            let (left, right) = if ltr { (first, second) } else { (second, first) };
+            let (left, right) = if ltr {
+                (first, second)
+            } else {
+                (second, first)
+            };
             let gap = self.page_gap as f32;
             let (lw, rw, _) = fit_pair(left, right, gap, self.viewport);
             return Some((lw + rw + gap) * zoom);
@@ -1822,7 +2210,9 @@ impl Reader {
     fn item_width(&self, item: PagedItem, zoom: f32, cx: &Context<Self>) -> Option<f32> {
         match item {
             PagedItem::Page(slot) => self.slot_width(slot, zoom, cx),
-            PagedItem::PrevTransition | PagedItem::NextTransition => Some(f32::from(self.viewport.width).min(460.)),
+            PagedItem::PrevTransition | PagedItem::NextTransition => {
+                Some(f32::from(self.viewport.width).min(460.))
+            }
         }
     }
 
@@ -1842,8 +2232,11 @@ impl Reader {
         }
         self.turn_slide = self.swipe_x;
         self.turn_slide_at = Instant::now();
-        self.turn_transition = swipe_companion(self.swipe_x, self.forward())
-            .and_then(|(side, delta)| self.adjacent_item(delta, cx).map(|companion| SlideTransition { companion, side }));
+        self.turn_transition =
+            swipe_companion(self.swipe_x, self.forward()).and_then(|(side, delta)| {
+                self.adjacent_item(delta, cx)
+                    .map(|companion| SlideTransition { companion, side })
+            });
     }
 
     /// Turns page `delta` and slides horizontally when `page_transitions` is enabled.
@@ -1852,9 +2245,17 @@ impl Reader {
             let p = self.store.read(cx).prefs();
             (p.page_transitions, p.navigate_to_pan)
         };
-        if self.mode == Mode::Paged && self.zoom > 1.01 && self.chapter_transition.is_none() && nav_to_pan
+        if self.mode == Mode::Paged
+            && self.zoom > 1.01
+            && self.chapter_transition.is_none()
+            && nav_to_pan
             && let Some(cur_w) = self.item_width(self.current_item(), self.zoom, cx)
-            && let Some(next_pan) = navigate_pan_step(self.pan.x, cur_w, f32::from(self.viewport.width), delta * self.forward())
+            && let Some(next_pan) = navigate_pan_step(
+                self.pan.x,
+                cur_w,
+                f32::from(self.viewport.width),
+                delta * self.forward(),
+            )
         {
             self.pan.x = next_pan;
             cx.notify();
@@ -1868,7 +2269,13 @@ impl Reader {
     }
 
     /// Turns page `delta` and smoothly slides from `drag_x` to center while keeping the outgoing item visible.
-    fn go_with_slide_from(&mut self, delta: isize, drag_x: f32, window: &mut Window, cx: &mut Context<Self>) {
+    fn go_with_slide_from(
+        &mut self,
+        delta: isize,
+        drag_x: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let before = self.current_item();
         let before_chapter = self.chapter;
         let before_w = self.item_width(before, self.zoom, cx);
@@ -1885,7 +2292,10 @@ impl Reader {
             if rem.abs() >= 0.5 {
                 self.turn_slide = rem;
                 self.turn_slide_at = Instant::now();
-                self.turn_transition = Some(SlideTransition { companion: before, side: turn_companion_side(delta, self.forward()) });
+                self.turn_transition = Some(SlideTransition {
+                    companion: before,
+                    side: turn_companion_side(delta, self.forward()),
+                });
             } else {
                 self.turn_slide = 0.;
                 self.turn_transition = None;
@@ -1902,8 +2312,15 @@ impl Reader {
             return;
         }
         if self.mode == Mode::Paged {
-            let cur_slot = PageSlot { page: self.page, split_second: self.split_second };
-            let next_in_chapter = if self.chapter_transition.is_none() { self.adjacent_slot(delta, cx) } else { None };
+            let cur_slot = PageSlot {
+                page: self.page,
+                split_second: self.split_second,
+            };
+            let next_in_chapter = if self.chapter_transition.is_none() {
+                self.adjacent_slot(delta, cx)
+            } else {
+                None
+            };
             match step_paged_item(
                 self.current_item(),
                 cur_slot,
@@ -1968,7 +2385,10 @@ impl Reader {
         }
         let (chapter, before) = (self.chapter, self.page);
         self.go_pages(delta, window, cx);
-        self.split_second = delta < 0 && self.chapter == chapter && self.page + 1 == before && self.splits(self.page, cx);
+        self.split_second = delta < 0
+            && self.chapter == chapter
+            && self.page + 1 == before
+            && self.splits(self.page, cx);
     }
 
     fn go_pages(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
@@ -2028,14 +2448,23 @@ impl Reader {
         }
     }
 
-    fn set_page_layout(&mut self, layout: crate::store::PageLayout, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_page_layout(
+        &mut self,
+        layout: crate::store::PageLayout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.store.update(cx, |s, cx| {
             s.edit_prefs(cx, |p| {
                 p.page_layout = layout;
                 p.double_page = matches!(layout, crate::store::PageLayout::Double);
             })
         });
-        let double = effective_double_page(layout, f32::from(self.viewport.width), f32::from(self.viewport.height));
+        let double = effective_double_page(
+            layout,
+            f32::from(self.viewport.width),
+            f32::from(self.viewport.height),
+        );
         if self.double_page == double {
             cx.notify();
             return;
@@ -2051,7 +2480,11 @@ impl Reader {
     }
 
     fn set_double_page(&mut self, double: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let layout = if double { crate::store::PageLayout::Double } else { crate::store::PageLayout::Single };
+        let layout = if double {
+            crate::store::PageLayout::Double
+        } else {
+            crate::store::PageLayout::Single
+        };
         self.set_page_layout(layout, window, cx);
     }
 
@@ -2060,12 +2493,15 @@ impl Reader {
             return;
         }
         self.page_gap = gap;
-        self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.page_gap = gap));
+        self.store
+            .update(cx, |s, cx| s.edit_prefs(cx, |p| p.page_gap = gap));
         if self.mode == Mode::Vertical {
             self.strip.remeasure();
         }
         self.chrome = true;
-        self.chrome_until = self.chrome_until.max(Instant::now() + Duration::from_secs(2));
+        self.chrome_until = self
+            .chrome_until
+            .max(Instant::now() + Duration::from_secs(2));
         self.schedule_hide(cx);
     }
 
@@ -2080,7 +2516,11 @@ impl Reader {
 
     /// Paged, left to right or right to left for this series.
     fn set_direction(&mut self, rtl: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let mode = if rtl { crate::store::SeriesReadingMode::Rtl } else { crate::store::SeriesReadingMode::Ltr };
+        let mode = if rtl {
+            crate::store::SeriesReadingMode::Rtl
+        } else {
+            crate::store::SeriesReadingMode::Ltr
+        };
         self.set_series_reading_mode(mode, window, cx);
     }
 
@@ -2095,7 +2535,12 @@ impl Reader {
         self.set_series_reading_mode(next, window, cx);
     }
 
-    fn apply_mode_switch(&mut self, new_mode: Mode, window: Option<&mut Window>, cx: &mut Context<Self>) {
+    fn apply_mode_switch(
+        &mut self,
+        new_mode: Mode,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
         self.release_all(window, cx);
         self.mode = new_mode;
         self.chapter_transition = None;
@@ -2117,13 +2562,21 @@ impl Reader {
         }
         if !self.pages.is_empty() {
             self.strip.reset(self.pages.len() + 1);
-            self.strip.scroll_to(ListOffset { item_ix: self.page, offset_in_item: px(0.) });
+            self.strip.scroll_to(ListOffset {
+                item_ix: self.page,
+                offset_in_item: px(0.),
+            });
         }
         self.sync(None, cx);
         cx.notify();
     }
 
-    fn set_series_reading_mode(&mut self, override_mode: crate::store::SeriesReadingMode, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_series_reading_mode(
+        &mut self,
+        override_mode: crate::store::SeriesReadingMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.series_mode = override_mode;
         let (source, manga) = (self.source.clone(), self.manga.clone());
         self.store.update(cx, |store, cx| {
@@ -2134,12 +2587,17 @@ impl Reader {
         let prefs = self.store.read(cx).prefs();
         let (resolved_mode, new_rtl) = resolve_reading_mode(override_mode, prefs);
         let genres = extract_manga_genres(&self.manga);
-        self.webtoon_verdict = if override_mode == crate::store::SeriesReadingMode::Default && prefs.detect_webtoons {
-            webtoon_verdict_from_metadata(&genres, &self.source.name)
+        self.webtoon_verdict =
+            if override_mode == crate::store::SeriesReadingMode::Default && prefs.detect_webtoons {
+                webtoon_verdict_from_metadata(&genres, &self.source.name)
+            } else {
+                WebtoonVerdict::NotWebtoon
+            };
+        let new_mode = if self.webtoon_verdict == WebtoonVerdict::Webtoon {
+            Mode::Vertical
         } else {
-            WebtoonVerdict::NotWebtoon
+            resolved_mode
         };
-        let new_mode = if self.webtoon_verdict == WebtoonVerdict::Webtoon { Mode::Vertical } else { resolved_mode };
         if new_mode == Mode::Vertical && self.webtoon_verdict == WebtoonVerdict::Undecided {
             self.webtoon_verdict = WebtoonVerdict::Webtoon;
         }
@@ -2158,9 +2616,17 @@ impl Reader {
         }
         self.save_progress(cx);
         let (lo, hi) = self.nearby(cx);
-        let outside: Vec<String> = (0..len).filter(|i| *i < lo || *i > hi).map(|i| self.key(i)).collect();
-        let released: Vec<_> =
-            self.cache.update(cx, |c, _| outside.iter().filter_map(|k| c.remove(k)).flat_map(|p| p.to_vec()).collect());
+        let outside: Vec<String> = (0..len)
+            .filter(|i| *i < lo || *i > hi)
+            .map(|i| self.key(i))
+            .collect();
+        let released: Vec<_> = self.cache.update(cx, |c, _| {
+            outside
+                .iter()
+                .filter_map(|k| c.remove(k))
+                .flat_map(|p| p.to_vec())
+                .collect()
+        });
         drop_images(cx, window, released);
 
         self.failed.clear();
@@ -2177,9 +2643,22 @@ impl Reader {
         let (lo, hi) = self.nearby(cx);
         while self.inflight.len() < PARALLEL {
             // Only the page on screen is fetched twice, so pages pushing each other out can't loop forever
-            let skip = |i: usize| self.failed.contains(&i) || self.inflight.contains(&i) || (i != self.page && self.fetched.contains(&i));
-            let missing = |i: usize| self.stale.contains(&i) || !self.cache.read(cx).contains(&self.key(i));
-            let Some(i) = next_fetch(self.page, self.next_up(), lo..=hi, |i| !skip(i) && missing(i), |i| self.fits(i, cx)) else { break };
+            let skip = |i: usize| {
+                self.failed.contains(&i)
+                    || self.inflight.contains(&i)
+                    || (i != self.page && self.fetched.contains(&i))
+            };
+            let missing =
+                |i: usize| self.stale.contains(&i) || !self.cache.read(cx).contains(&self.key(i));
+            let Some(i) = next_fetch(
+                self.page,
+                self.next_up(),
+                lo..=hi,
+                |i| !skip(i) && missing(i),
+                |i| self.fits(i, cx),
+            ) else {
+                break;
+            };
             self.inflight.insert(i);
             self.fetched.insert(i);
             self.fetch_page(i, cx);
@@ -2188,7 +2667,13 @@ impl Reader {
 
     /// Saving the position also puts the series in History.
     fn save_progress(&mut self, cx: &mut Context<Self>) {
-        if self.peek.is_some() || self.store.read(cx).prefs().is_incognito(Some(&self.source.pkg)) {
+        if self.peek.is_some()
+            || self
+                .store
+                .read(cx)
+                .prefs()
+                .is_incognito(Some(&self.source.pkg))
+        {
             return;
         }
         let ch = &self.chapters[self.chapter];
@@ -2200,7 +2685,11 @@ impl Reader {
             pages: self.pages.len(),
             at: now_ms(),
         };
-        let (source, manga, chapters) = (self.source.clone(), self.manga.clone(), self.chapters.clone());
+        let (source, manga, chapters) = (
+            self.source.clone(),
+            self.manga.clone(),
+            self.chapters.clone(),
+        );
         let own_zoom = self.own_zoom;
         self.store.update(cx, |store, cx| {
             store.update(&source.id, &source.name, &manga, cx, |s| {
@@ -2220,8 +2709,12 @@ impl Reader {
                 let store = self.store.read(cx);
                 crate::downloads::remove_after_read(&self.source, &self.manga, ch, &store);
             }
-            let (source_id, url) = (self.source.id.clone(), self.manga["url"].as_str().unwrap_or_default().to_string());
-            self.store.update(cx, move |s, cx| s.sync_tracks(&source_id, &url, cx));
+            let (source_id, url) = (
+                self.source.id.clone(),
+                self.manga["url"].as_str().unwrap_or_default().to_string(),
+            );
+            self.store
+                .update(cx, move |s, cx| s.sync_tracks(&source_id, &url, cx));
         }
     }
 
@@ -2231,7 +2724,10 @@ impl Reader {
         let key = self.key(i);
         let mode = self.mode;
         let (w, h) = match mode {
-            Mode::Paged => (f32::from(self.viewport.width) * self.scale * self.decoded_zoom, f32::from(self.viewport.height) * self.scale * self.decoded_zoom),
+            Mode::Paged => (
+                f32::from(self.viewport.width) * self.scale * self.decoded_zoom,
+                f32::from(self.viewport.height) * self.scale * self.decoded_zoom,
+            ),
             Mode::Vertical => (self.column_width(cx) * self.scale * self.decoded_zoom, 0.),
         };
         let generation = self.generation;
@@ -2243,115 +2739,188 @@ impl Reader {
                 Mode::Paged => p.crop_borders_paged,
                 Mode::Vertical => p.crop_borders_vertical,
             };
-            (crop, p.image_scale, p.reader_filter, p.is_incognito(Some(&self.source.pkg)))
+            (
+                crop,
+                p.image_scale,
+                p.reader_filter,
+                p.is_incognito(Some(&self.source.pkg)),
+            )
         };
         let session = page_cache::incognito_session();
         cx.spawn(async move |this, cx| {
-            let (result, sampled_bg, orig_dims): (Result<Option<Picture>, String>, u32, u64) = async {
-                let cache_key = page.to_string();
-                let k = cache_key.clone();
-                let local = page["local"].as_str().map(PathBuf::from);
-                let cached = cx.background_executor().spawn(async move { match local {
-                    Some(file) => std::fs::read(file).ok(),
-                    None => if incognito { page_cache::get_incognito(&k) } else { page_cache::get(&k) },
-                } }).await;
-                let bytes = match cached {
-                    Some(bytes) => bytes,
-                    None => {
-                        let timer = cx.background_executor().timer(PAGE_TIMEOUT);
-                        let token = source.host.watch(slot);
-                        let path = within(timer, source.call(cx, "download", json!({ "page": page, "progress": token }))).await;
-                        source.host.unwatch(token);
-                        match path {
-                            Ok(path) => {
-                                let Some(path_str) = path.as_str() else {
-                                    return (Err("no file from host".into()), u32::MAX, 0);
-                                };
-                                let path = PathBuf::from(path_str);
-                                let k = cache_key.clone();
-                                match cx
-                                    .background_executor()
-                                    .spawn(async move {
-                                        let kept = if incognito {
-                                            page_cache::put_incognito(&k, path.clone(), session)
-                                        } else {
-                                            page_cache::put(&k, path.clone())
-                                        };
-                                        let bytes = std::fs::read(&kept).map_err(|e| format!("{}: {e}", kept.display()));
-                                        if kept == path {
-                                            let _ = std::fs::remove_file(&path); // not cached, so don't leave it behind
-                                        }
-                                        bytes
-                                    })
-                                    .await
-                                {
-                                    Ok(bytes) => bytes,
-                                    Err(e) => return (Err(e), u32::MAX, 0),
+            let (result, sampled_bg, orig_dims): (Result<Option<Picture>, String>, u32, u64) =
+                async {
+                    let cache_key = page.to_string();
+                    let k = cache_key.clone();
+                    let local = page["local"].as_str().map(PathBuf::from);
+                    let cached = cx
+                        .background_executor()
+                        .spawn(async move {
+                            match local {
+                                Some(file) => std::fs::read(file).ok(),
+                                None => {
+                                    if incognito {
+                                        page_cache::get_incognito(&k)
+                                    } else {
+                                        page_cache::get(&k)
+                                    }
                                 }
                             }
-                            Err(e) => return (Err(e), u32::MAX, 0),
-                        }
-                    }
-                };
-                let (bytes, size) = cx.background_executor().spawn(async move { let size = images::size(&bytes); (bytes, size) }).await;
-                let _ = this.update(cx, |this, cx| {
-                    if let Some(size) = size.filter(|_| this.generation == generation) {
-                        this.set_size(i, size, cx);
-                    }
-                });
-                let _tall = images::tall_slot(size).await;
-                // Checked after the wait, so a page scrolled past is skipped
-                let wanted = this.update(cx, |this, cx| {
-                    let (behind, ahead) = this.window(cx);
-                    this.generation == generation && i + behind >= this.page && i <= this.page + ahead
-                });
-                if !wanted.unwrap_or(false) {
-                    return (Ok(None), u32::MAX, 0); // stays on disk until there's room
-                }
-                cx.background_executor()
-                    .spawn(async move {
-                        let sampled_bg = Arc::new(std::sync::atomic::AtomicU32::new(u32::MAX));
-                        let orig_dims = Arc::new(std::sync::atomic::AtomicU64::new(0));
-                        let bg_out = sampled_bg.clone();
-                        let dims_out = orig_dims.clone();
-                        let crop_or_not = move |img| {
-                            let cropped = if crop { images::crop_borders(img) } else { img };
-                            dims_out.store(
-                                ((cropped.width() as u64) << 32) | (cropped.height() as u64),
-                                std::sync::atomic::Ordering::Relaxed,
-                            );
-                            bg_out.store(images::choose_background_color(&cropped), std::sync::atomic::Ordering::Relaxed);
-                            cropped
-                        };
-                        let finish = move |tiles: Vec<image::DynamicImage>| -> Vec<image::DynamicImage> {
-                            if !filter.needs_pixel_pass() {
-                                return tiles;
+                        })
+                        .await;
+                    let bytes = match cached {
+                        Some(bytes) => bytes,
+                        None => {
+                            let timer = cx.background_executor().timer(PAGE_TIMEOUT);
+                            let token = source.host.watch(slot);
+                            let path = within(
+                                timer,
+                                source.call(
+                                    cx,
+                                    "download",
+                                    json!({ "page": page, "progress": token }),
+                                ),
+                            )
+                            .await;
+                            source.host.unwatch(token);
+                            match path {
+                                Ok(path) => {
+                                    let Some(path_str) = path.as_str() else {
+                                        return (Err("no file from host".into()), u32::MAX, 0);
+                                    };
+                                    let path = PathBuf::from(path_str);
+                                    let k = cache_key.clone();
+                                    match cx
+                                        .background_executor()
+                                        .spawn(async move {
+                                            let kept = if incognito {
+                                                page_cache::put_incognito(&k, path.clone(), session)
+                                            } else {
+                                                page_cache::put(&k, path.clone())
+                                            };
+                                            let bytes = std::fs::read(&kept)
+                                                .map_err(|e| format!("{}: {e}", kept.display()));
+                                            if kept == path {
+                                                let _ = std::fs::remove_file(&path); // not cached, so don't leave it behind
+                                            }
+                                            bytes
+                                        })
+                                        .await
+                                    {
+                                        Ok(bytes) => bytes,
+                                        Err(e) => return (Err(e), u32::MAX, 0),
+                                    }
+                                }
+                                Err(e) => return (Err(e), u32::MAX, 0),
                             }
-                            tiles.into_iter().map(|t| images::apply_page_filter(t, filter)).collect()
-                        };
-                        let result = match mode {
-                            Mode::Paged => match image_scale {
-                                crate::store::ImageScale::FitScreen => images::decode_bytes(bytes, move |img| finish(images::fit(w as u32, h as u32)(crop_or_not(img)))).await,
-                                crate::store::ImageScale::FitWidth => images::decode_bytes(bytes, move |img| finish(images::fit_width(w as u32)(crop_or_not(img)))).await,
-                                crate::store::ImageScale::FitHeight => images::decode_bytes(bytes, move |img| finish(images::fit(u32::MAX, h as u32)(crop_or_not(img)))).await,
-                                crate::store::ImageScale::Original => images::decode_bytes(bytes, move |img| finish(images::fit_width(u32::MAX)(crop_or_not(img)))).await,
-                            },
-                            Mode::Vertical => images::decode_bytes(bytes, move |img| finish(images::fit_width(w as u32)(crop_or_not(img)))).await,
-                        };
-                        if result.is_err() {
-                            page_cache::remove(&cache_key); // an error page, not an image
                         }
-                        (
-                            result.map(Some),
-                            sampled_bg.load(std::sync::atomic::Ordering::Relaxed),
-                            orig_dims.load(std::sync::atomic::Ordering::Relaxed),
-                        )
-                    })
-                    .await
-            }
-            .await;
+                    };
+                    let (bytes, size) = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let size = images::size(&bytes);
+                            (bytes, size)
+                        })
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(size) = size.filter(|_| this.generation == generation) {
+                            this.set_size(i, size, cx);
+                        }
+                    });
+                    let _tall = images::tall_slot(size).await;
+                    // Checked after the wait, so a page scrolled past is skipped
+                    let wanted = this.update(cx, |this, cx| {
+                        let (behind, ahead) = this.window(cx);
+                        this.generation == generation
+                            && i + behind >= this.page
+                            && i <= this.page + ahead
+                    });
+                    if !wanted.unwrap_or(false) {
+                        return (Ok(None), u32::MAX, 0); // stays on disk until there's room
+                    }
+                    cx.background_executor()
+                        .spawn(async move {
+                            let sampled_bg = Arc::new(std::sync::atomic::AtomicU32::new(u32::MAX));
+                            let orig_dims = Arc::new(std::sync::atomic::AtomicU64::new(0));
+                            let bg_out = sampled_bg.clone();
+                            let dims_out = orig_dims.clone();
+                            let crop_or_not = move |img| {
+                                let cropped = if crop { images::crop_borders(img) } else { img };
+                                dims_out.store(
+                                    ((cropped.width() as u64) << 32) | (cropped.height() as u64),
+                                    std::sync::atomic::Ordering::Relaxed,
+                                );
+                                bg_out.store(
+                                    images::choose_background_color(&cropped),
+                                    std::sync::atomic::Ordering::Relaxed,
+                                );
+                                cropped
+                            };
+                            let finish =
+                                move |tiles: Vec<image::DynamicImage>| -> Vec<image::DynamicImage> {
+                                    if !filter.needs_pixel_pass() {
+                                        return tiles;
+                                    }
+                                    tiles
+                                        .into_iter()
+                                        .map(|t| images::apply_page_filter(t, filter))
+                                        .collect()
+                                };
+                            let result = match mode {
+                                Mode::Paged => match image_scale {
+                                    crate::store::ImageScale::FitScreen => {
+                                        images::decode_bytes(bytes, move |img| {
+                                            finish(images::fit(w as u32, h as u32)(crop_or_not(
+                                                img,
+                                            )))
+                                        })
+                                        .await
+                                    }
+                                    crate::store::ImageScale::FitWidth => {
+                                        images::decode_bytes(bytes, move |img| {
+                                            finish(images::fit_width(w as u32)(crop_or_not(img)))
+                                        })
+                                        .await
+                                    }
+                                    crate::store::ImageScale::FitHeight => {
+                                        images::decode_bytes(bytes, move |img| {
+                                            finish(images::fit(u32::MAX, h as u32)(crop_or_not(
+                                                img,
+                                            )))
+                                        })
+                                        .await
+                                    }
+                                    crate::store::ImageScale::Original => {
+                                        images::decode_bytes(bytes, move |img| {
+                                            finish(images::fit_width(u32::MAX)(crop_or_not(img)))
+                                        })
+                                        .await
+                                    }
+                                },
+                                Mode::Vertical => {
+                                    images::decode_bytes(bytes, move |img| {
+                                        finish(images::fit_width(w as u32)(crop_or_not(img)))
+                                    })
+                                    .await
+                                }
+                            };
+                            if result.is_err() {
+                                page_cache::remove(&cache_key); // an error page, not an image
+                            }
+                            (
+                                result.map(Some),
+                                sampled_bg.load(std::sync::atomic::Ordering::Relaxed),
+                                orig_dims.load(std::sync::atomic::Ordering::Relaxed),
+                            )
+                        })
+                        .await
+                }
+                .await;
             if std::env::var_os("NANO_DEMO").is_some() {
-                eprintln!("loaded page {i}: {}", if result.is_ok() { "ok" } else { "failed" });
+                eprintln!(
+                    "loaded page {i}: {}",
+                    if result.is_ok() { "ok" } else { "failed" }
+                );
             }
             let _ = this.update(cx, |this, cx| {
                 if this.generation != generation {
@@ -2373,14 +2942,19 @@ impl Reader {
                             let ow = (orig_dims >> 32) as u32;
                             let oh = (orig_dims & 0xFFFF_FFFF) as u32;
                             this.webtoon_samples.insert(i, (ow, oh));
-                            let samples: Vec<(u32, u32)> = this.webtoon_samples.values().copied().collect();
+                            let samples: Vec<(u32, u32)> =
+                                this.webtoon_samples.values().copied().collect();
                             let verdict = webtoon_verdict_from_pages(&samples, this.pages.len());
                             if verdict != WebtoonVerdict::Undecided {
                                 this.webtoon_verdict = verdict;
-                                if verdict == WebtoonVerdict::Webtoon && this.mode != Mode::Vertical {
+                                if verdict == WebtoonVerdict::Webtoon && this.mode != Mode::Vertical
+                                {
                                     this.apply_mode_switch(Mode::Vertical, None, cx);
                                     if this.store.read(cx).prefs().show_reading_mode {
-                                        this.show_toast(reading_mode_toast_label(Mode::Vertical, this.rtl), cx);
+                                        this.show_toast(
+                                            reading_mode_toast_label(Mode::Vertical, this.rtl),
+                                            cx,
+                                        );
                                     }
                                     return;
                                 }
@@ -2394,7 +2968,10 @@ impl Reader {
                         this.flush_pending_thumb(cx);
                         if this.mode == Mode::Vertical {
                             this.strip.remeasure_items(i..i + 1);
-                        } else if this.double_page && i == this.page + 1 && this.last_visible(cx) + 1 >= this.pages.len() {
+                        } else if this.double_page
+                            && i == this.page + 1
+                            && this.last_visible(cx) + 1 >= this.pages.len()
+                        {
                             this.save_progress(cx);
                         }
                     }
@@ -2451,17 +3028,28 @@ impl Reader {
 
     pub fn release_all(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         let keys: Vec<String> = (0..self.pages.len()).map(|i| self.key(i)).collect();
-        let released: Vec<_> =
-            self.cache.update(cx, |c, _| keys.iter().filter_map(|k| c.remove(k)).flat_map(|p| p.to_vec()).collect());
+        let released: Vec<_> = self.cache.update(cx, |c, _| {
+            keys.iter()
+                .filter_map(|k| c.remove(k))
+                .flat_map(|p| p.to_vec())
+                .collect()
+        });
         drop_images(cx, window, released);
     }
 
-    fn scrub_to(&mut self, pos: Point<Pixels>, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn scrub_to(
+        &mut self,
+        pos: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let n = self.pages.len();
         if n < 2 {
             return;
         }
-        let (vertical, _) = scrubber_layout(self.store.read(cx).prefs().scrubber_position, self.mode);
+        let (vertical, _) =
+            scrubber_layout(self.store.read(cx).prefs().scrubber_position, self.mode);
         let t = if vertical {
             f32::from(pos.y - bounds.origin.y) / f32::from(bounds.size.height)
         } else if self.rtl && self.mode == Mode::Paged {
@@ -2494,8 +3082,17 @@ impl Reader {
                 let col = self.column_width(cx) * self.zoom;
                 let part = (t.clamp(0., 1.) * n as f32 - i as f32).clamp(0., 1.);
                 let (into, ratio) = (self.landing(i, part, cx), self.ratio(i));
-                self.track.land(i, into / col, f32::from(self.viewport.height) / 4. / col, part, ratio);
-                self.strip.scroll_to(ListOffset { item_ix: i, offset_in_item: px(into) });
+                self.track.land(
+                    i,
+                    into / col,
+                    f32::from(self.viewport.height) / 4. / col,
+                    part,
+                    ratio,
+                );
+                self.strip.scroll_to(ListOffset {
+                    item_ix: i,
+                    offset_in_item: px(into),
+                });
             }
         }
         cx.notify();
@@ -2506,7 +3103,10 @@ impl Reader {
         let prefs = self.store.read(cx).prefs();
         let (vertical, on_left) = scrubber_layout(prefs.scrubber_position, self.mode);
         let height_pct = prefs.scrubber_height();
-        let (vw, vh) = (f32::from(self.viewport.width), f32::from(self.viewport.height));
+        let (vw, vh) = (
+            f32::from(self.viewport.width),
+            f32::from(self.viewport.height),
+        );
         let avail = (vh - f32::from(crate::u(72. + 112.))).max(f32::from(crate::u(120.)));
         let length = if vertical {
             (avail * (height_pct as f32 / 100.)).max(f32::from(crate::u(120.)))
@@ -2515,111 +3115,185 @@ impl Reader {
         };
         let step = dot_step(length, n);
         let flip = self.rtl && !vertical && self.mode == Mode::Paged;
-        let at = |i: usize| relative(if flip { 1. - i as f32 / (n - 1) as f32 } else { i as f32 / (n - 1) as f32 });
+        let at = |i: usize| {
+            relative(if flip {
+                1. - i as f32 / (n - 1) as f32
+            } else {
+                i as f32 / (n - 1) as f32
+            })
+        };
         let dot = |i: usize, size: f32, color: u32| {
-            let d = div().absolute().size(crate::u(size)).rounded_full().bg(rgb(color));
+            let d = div()
+                .absolute()
+                .size(crate::u(size))
+                .rounded_full()
+                .bg(rgb(color));
             let half = crate::u(-size / 2.);
-            if vertical { d.top(at(i)).mt(half).left(relative(0.5)).ml(half) } else { d.left(at(i)).ml(half).top(relative(0.5)).mt(half) }
+            if vertical {
+                d.top(at(i)).mt(half).left(relative(0.5)).ml(half)
+            } else {
+                d.left(at(i)).ml(half).top(relative(0.5)).mt(half)
+            }
         };
         let rail = div().absolute().bg(rgb(crate::theme().outline));
-        let rail = if vertical { rail.top_0().bottom_0().left(relative(0.5)).w(px(2.)).ml(px(-1.)) } else { rail.left_0().right_0().top(relative(0.5)).h(px(2.)).mt(px(-1.)) };
+        let rail = if vertical {
+            rail.top_0()
+                .bottom_0()
+                .left(relative(0.5))
+                .w(px(2.))
+                .ml(px(-1.))
+        } else {
+            rail.left_0()
+                .right_0()
+                .top(relative(0.5))
+                .h(px(2.))
+                .mt(px(-1.))
+        };
         let last_shown = self.last_visible(cx);
-        let dots = (0..n).filter(|i| i % step == 0 || *i == n - 1).map(|i| dot(i, 5., if i <= last_shown { crate::theme().on_surface_variant } else { crate::theme().outline }));
+        let dots = (0..n).filter(|i| i % step == 0 || *i == n - 1).map(|i| {
+            dot(
+                i,
+                5.,
+                if i <= last_shown {
+                    crate::theme().on_surface_variant
+                } else {
+                    crate::theme().outline
+                },
+            )
+        });
         let label = self.scrubbing.then(|| {
             let w = n.to_string().len();
-            let text = if last_shown > self.page { format!("{:>w$}–{:>w$}", self.page + 1, last_shown + 1) } else { format!("{:>w$}", self.page + 1) };
-            let l = div().absolute().font_family(crate::fonts::mono()).text_size(crate::u(12.)).text_color(rgb(crate::theme().on_surface)).bg(rgb(crate::theme().surface_container_high)).px_1().rounded(crate::u(4.)).whitespace_nowrap().child(text);
-            if vertical {
-                if on_left { l.left(crate::u(30.)) } else { l.right(crate::u(30.)) }.top(at(self.page)).mt(crate::u(-9.))
+            let text = if last_shown > self.page {
+                format!("{:>w$}–{:>w$}", self.page + 1, last_shown + 1)
             } else {
-                l.bottom(crate::u(22.)).left(at(self.page)).ml(crate::u(-12.))
+                format!("{:>w$}", self.page + 1)
+            };
+            let l = div()
+                .absolute()
+                .font_family(crate::fonts::mono())
+                .text_size(crate::u(12.))
+                .text_color(rgb(crate::theme().on_surface))
+                .bg(rgb(crate::theme().surface_container_high))
+                .px_1()
+                .rounded(crate::u(4.))
+                .whitespace_nowrap()
+                .child(text);
+            if vertical {
+                if on_left {
+                    l.left(crate::u(30.))
+                } else {
+                    l.right(crate::u(30.))
+                }
+                .top(at(self.page))
+                .mt(crate::u(-9.))
+            } else {
+                l.bottom(crate::u(22.))
+                    .left(at(self.page))
+                    .ml(crate::u(-12.))
             }
         });
 
         // Listening on the whole window keeps a drag going when the pointer leaves the bar.
         let entity = cx.entity().downgrade();
-        let hit = canvas(|bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal), move |bounds, hitbox, window, _| {
-            let e = entity.clone();
-            let hb_down = hitbox.clone();
-            window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
-                if phase == DispatchPhase::Capture
-                    && ev.button == MouseButton::Left
-                    && hb_down.is_hovered_at(ev.position, window)
-                    && e.read_with(cx, |r, _| !r.settings_open && !r.chapter_menu && r.tap_editor.is_none() && r.page_menu.is_none())
+        let hit = canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+            move |bounds, hitbox, window, _| {
+                let e = entity.clone();
+                let hb_down = hitbox.clone();
+                window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture
+                        && ev.button == MouseButton::Left
+                        && hb_down.is_hovered_at(ev.position, window)
+                        && e.read_with(cx, |r, _| {
+                            !r.settings_open
+                                && !r.chapter_menu
+                                && r.tap_editor.is_none()
+                                && r.page_menu.is_none()
+                        })
                         .unwrap_or(false)
-                {
-                    cx.stop_propagation(); // not a tap on the page underneath
-                    let _ = e.update(cx, |r, cx| {
-                        r.scrubbing = true;
-                        r.scrub_to(ev.position, bounds, window, cx);
-                    });
-                }
-            });
-            let e = entity.clone();
-            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
-                if phase == DispatchPhase::Capture {
-                    let _ = e.update(cx, |r, cx| {
-                        if r.scrubbing && ev.pressed_button == Some(MouseButton::Left) {
+                    {
+                        cx.stop_propagation(); // not a tap on the page underneath
+                        let _ = e.update(cx, |r, cx| {
+                            r.scrubbing = true;
                             r.scrub_to(ev.position, bounds, window, cx);
-                        }
-                    });
-                }
-            });
-            let e = entity.clone();
-            window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
-                    let _ = e.update(cx, |r, cx| {
-                        if r.scrubbing {
-                            r.scrubbing = false;
-                            cx.stop_propagation();
-                            r.show_chrome(Duration::from_secs(3), cx);
-                        }
-                    });
-                }
-            });
-            let e = entity.clone();
-            let hb_touch = hitbox;
-            window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
-                if phase == DispatchPhase::Capture {
-                    match ev.phase {
-                        TouchPhase::Started
-                            if hb_touch.is_hovered_at(ev.start_position, window)
-                                && e.read_with(cx, |r, _| !r.settings_open && !r.chapter_menu && r.tap_editor.is_none() && r.page_menu.is_none())
-                                    .unwrap_or(false) =>
-                        {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                            let _ = e.update(cx, |r, cx| {
-                                r.scrubbing = true;
-                                r.scrub_to(ev.position, bounds, window, cx);
-                            });
-                        }
-                        TouchPhase::Moved => {
-                            let _ = e.update(cx, |r, cx| {
-                                if r.scrubbing {
-                                    cx.stop_propagation();
-                                    r.scrub_to(ev.position, bounds, window, cx);
-                                }
-                            });
-                        }
-                        TouchPhase::Ended | TouchPhase::Cancelled => {
-                            let _ = e.update(cx, |r, cx| {
-                                if r.scrubbing {
-                                    r.scrubbing = false;
-                                    cx.stop_propagation();
-                                    r.show_chrome(Duration::from_secs(3), cx);
-                                }
-                            });
-                        }
-                        _ => {}
+                        });
                     }
-                }
-            });
-        })
+                });
+                let e = entity.clone();
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = e.update(cx, |r, cx| {
+                            if r.scrubbing && ev.pressed_button == Some(MouseButton::Left) {
+                                r.scrub_to(ev.position, bounds, window, cx);
+                            }
+                        });
+                    }
+                });
+                let e = entity.clone();
+                window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
+                        let _ = e.update(cx, |r, cx| {
+                            if r.scrubbing {
+                                r.scrubbing = false;
+                                cx.stop_propagation();
+                                r.show_chrome(Duration::from_secs(3), cx);
+                            }
+                        });
+                    }
+                });
+                let e = entity.clone();
+                let hb_touch = hitbox;
+                window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        match ev.phase {
+                            TouchPhase::Started
+                                if hb_touch.is_hovered_at(ev.start_position, window)
+                                    && e.read_with(cx, |r, _| {
+                                        !r.settings_open
+                                            && !r.chapter_menu
+                                            && r.tap_editor.is_none()
+                                            && r.page_menu.is_none()
+                                    })
+                                    .unwrap_or(false) =>
+                            {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                                let _ = e.update(cx, |r, cx| {
+                                    r.scrubbing = true;
+                                    r.scrub_to(ev.position, bounds, window, cx);
+                                });
+                            }
+                            TouchPhase::Moved => {
+                                let _ = e.update(cx, |r, cx| {
+                                    if r.scrubbing {
+                                        cx.stop_propagation();
+                                        r.scrub_to(ev.position, bounds, window, cx);
+                                    }
+                                });
+                            }
+                            TouchPhase::Ended | TouchPhase::Cancelled => {
+                                let _ = e.update(cx, |r, cx| {
+                                    if r.scrubbing {
+                                        r.scrubbing = false;
+                                        cx.stop_propagation();
+                                        r.show_chrome(Duration::from_secs(3), cx);
+                                    }
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+            },
+        )
         .absolute()
         .size_full();
 
-        let thumb_color = if self.scrubbing { crate::theme().primary } else { crate::theme().on_surface };
+        let thumb_color = if self.scrubbing {
+            crate::theme().primary
+        } else {
+            crate::theme().on_surface
+        };
         let thumb_base = dot(self.page, 13., thumb_color);
         let thumb = if self.scrubbing {
             thumb_base
@@ -2636,15 +3310,35 @@ impl Reader {
         } else {
             thumb_base.into_any_element()
         };
-        let track = div().relative().child(rail).children(dots).child(thumb).children(label).child(hit);
-        let track = if vertical { track.w(crate::u(20.)).h(px(length)) } else { track.h(crate::u(20.)).w(px(length)) };
+        let track = div()
+            .relative()
+            .child(rail)
+            .children(dots)
+            .child(thumb)
+            .children(label)
+            .child(hit);
+        let track = if vertical {
+            track.w(crate::u(20.)).h(px(length))
+        } else {
+            track.h(crate::u(20.)).w(px(length))
+        };
         let pad = crate::u(10.);
         let hover = cx.listener(|this, hovered: &bool, _, cx| {
             if *hovered {
                 this.extend_chrome(cx)
             }
         });
-        let bar = div().id("scrubber").on_hover(hover).flex().p(pad).rounded(crate::u(20.)).bg(crate::with_alpha(crate::theme().surface_container_high, 0xD0)).child(track);
+        let bar = div()
+            .id("scrubber")
+            .on_hover(hover)
+            .flex()
+            .p(pad)
+            .rounded(crate::u(20.))
+            .bg(crate::with_alpha(
+                crate::theme().surface_container_high,
+                0xD0,
+            ))
+            .child(track);
         let outer = {
             let (bar_w_opt, bar_h_opt) = prefs.reader_bar_size_for_position();
             let (horiz_bottom, vert_side, _, _, _) = reader_bar_offsets(
@@ -2655,10 +3349,30 @@ impl Reader {
                 bar_h_opt,
             );
             if vertical {
-                let wrap = div().id("scrubber-wrap").absolute().top_0().bottom_0().py(crate::u(16.)).flex().items_center().child(bar);
-                if on_left { wrap.left(crate::u(vert_side)) } else { wrap.right(crate::u(vert_side)) }
+                let wrap = div()
+                    .id("scrubber-wrap")
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .py(crate::u(16.))
+                    .flex()
+                    .items_center()
+                    .child(bar);
+                if on_left {
+                    wrap.left(crate::u(vert_side))
+                } else {
+                    wrap.right(crate::u(vert_side))
+                }
             } else {
-                div().id("scrubber-wrap").absolute().bottom(crate::u(horiz_bottom)).left_0().right_0().flex().justify_center().child(bar)
+                div()
+                    .id("scrubber-wrap")
+                    .absolute()
+                    .bottom(crate::u(horiz_bottom))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(bar)
             }
         };
         outer
@@ -2673,43 +3387,64 @@ impl Reader {
     fn tap_zone_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
         let (preset, invert) = self.tap_config(self.store.read(cx).prefs());
         let rtl = self.rtl && self.mode == Mode::Paged;
-        let flip_x = matches!(invert, crate::store::TapInvert::Horizontal | crate::store::TapInvert::Both);
-        let flip_y = matches!(invert, crate::store::TapInvert::Vertical | crate::store::TapInvert::Both);
-        let rects = tap_zone_rects(preset, &self.store.read(cx).prefs().custom_tap_zones).into_iter().enumerate().map(|(i, r)| {
-            let (left, right) = if flip_x { (1. - r.right, 1. - r.left) } else { (r.left, r.right) };
-            let (top, bottom) = if flip_y { (1. - r.bottom, 1. - r.top) } else { (r.top, r.bottom) };
-            let is_next = match r.action {
-                TapAction::Next => !rtl,
-                TapAction::Prev => rtl,
-                TapAction::Menu => false,
-            };
-            let tint = if is_next { crate::theme().primary } else { crate::theme().secondary };
-            let label = if is_next { "NEXT" } else { "PREV" };
-            div()
-                .id(("tap-zone-rect", i))
-                .absolute()
-                .left(relative(left))
-                .top(relative(top))
-                .w(relative(right - left))
-                .h(relative(bottom - top))
-                .bg(crate::with_alpha(tint, 0x38))
-                .border_1()
-                .border_color(crate::with_alpha(tint, 0x90))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .px(crate::u(14.))
-                        .py(crate::u(6.))
-                        .rounded(crate::u(10.))
-                        .bg(crate::with_alpha(crate::theme().background, 0xCC))
-                        .text_size(crate::u(20.))
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(rgb(crate::theme().on_surface))
-                        .child(label),
-                )
-        });
+        let flip_x = matches!(
+            invert,
+            crate::store::TapInvert::Horizontal | crate::store::TapInvert::Both
+        );
+        let flip_y = matches!(
+            invert,
+            crate::store::TapInvert::Vertical | crate::store::TapInvert::Both
+        );
+        let rects = tap_zone_rects(preset, &self.store.read(cx).prefs().custom_tap_zones)
+            .into_iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let (left, right) = if flip_x {
+                    (1. - r.right, 1. - r.left)
+                } else {
+                    (r.left, r.right)
+                };
+                let (top, bottom) = if flip_y {
+                    (1. - r.bottom, 1. - r.top)
+                } else {
+                    (r.top, r.bottom)
+                };
+                let is_next = match r.action {
+                    TapAction::Next => !rtl,
+                    TapAction::Prev => rtl,
+                    TapAction::Menu => false,
+                };
+                let tint = if is_next {
+                    crate::theme().primary
+                } else {
+                    crate::theme().secondary
+                };
+                let label = if is_next { "NEXT" } else { "PREV" };
+                div()
+                    .id(("tap-zone-rect", i))
+                    .absolute()
+                    .left(relative(left))
+                    .top(relative(top))
+                    .w(relative(right - left))
+                    .h(relative(bottom - top))
+                    .bg(crate::with_alpha(tint, 0x38))
+                    .border_1()
+                    .border_color(crate::with_alpha(tint, 0x90))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .px(crate::u(14.))
+                            .py(crate::u(6.))
+                            .rounded(crate::u(10.))
+                            .bg(crate::with_alpha(crate::theme().background, 0xCC))
+                            .text_size(crate::u(20.))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(rgb(crate::theme().on_surface))
+                            .child(label),
+                    )
+            });
         div()
             .id("tap-zone-overlay")
             .absolute()
@@ -2743,8 +3478,19 @@ impl Reader {
                             .flex_col()
                             .items_center()
                             .gap_1()
-                            .child(div().text_size(crate::u(20.)).font_weight(gpui::FontWeight::BOLD).text_color(rgb(crate::theme().on_surface)).child("MENU"))
-                            .child(div().text_size(crate::u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child("Tap anywhere to dismiss")),
+                            .child(
+                                div()
+                                    .text_size(crate::u(20.))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(rgb(crate::theme().on_surface))
+                                    .child("MENU"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(crate::u(13.))
+                                    .text_color(rgb(crate::theme().on_surface_variant))
+                                    .child("Tap anywhere to dismiss"),
+                            ),
                     ),
             )
             .into_any_element()
@@ -2758,7 +3504,11 @@ impl Reader {
         let rtl = self.rtl && self.mode == Mode::Paged;
         let zone_box = |id_ix: usize, r: TapRect, selected: bool| {
             let next = is_screen_next(r.action, rtl);
-            let tint = if next { crate::theme().primary } else { crate::theme().secondary };
+            let tint = if next {
+                crate::theme().primary
+            } else {
+                crate::theme().secondary
+            };
             let label = if next { "NEXT" } else { "PREV" };
             let badge = div()
                 .px(crate::u(14.))
@@ -2777,7 +3527,11 @@ impl Reader {
                 .w(relative(r.right - r.left))
                 .h(relative(r.bottom - r.top))
                 .bg(crate::with_alpha(tint, if selected { 0x60 } else { 0x42 }))
-                .border_color(if selected { rgb(tint) } else { crate::with_alpha(tint, 0xA0) })
+                .border_color(if selected {
+                    rgb(tint)
+                } else {
+                    crate::with_alpha(tint, 0xA0)
+                })
                 .when(selected, |d| d.border_2())
                 .when(!selected, |d| d.border_1())
                 .flex()
@@ -2785,7 +3539,16 @@ impl Reader {
                 .justify_center()
                 .child(badge);
             if selected {
-                for &(hx, hy) in &[(0., 0.), (0.5, 0.), (1., 0.), (0., 0.5), (1., 0.5), (0., 1.), (0.5, 1.), (1., 1.)] {
+                for &(hx, hy) in &[
+                    (0., 0.),
+                    (0.5, 0.),
+                    (1., 0.),
+                    (0., 0.5),
+                    (1., 0.5),
+                    (0., 1.),
+                    (0.5, 1.),
+                    (1., 1.),
+                ] {
                     d = d.child(
                         div()
                             .absolute()
@@ -2804,13 +3567,23 @@ impl Reader {
             d
         };
         let preview = match ed.drag {
-            Some(TapDrag::Create { ax, ay, cx: cur_x, cy: cur_y, action }) => {
+            Some(TapDrag::Create {
+                ax,
+                ay,
+                cx: cur_x,
+                cy: cur_y,
+                action,
+            }) => {
                 let (l, r) = (ax.min(cur_x), ax.max(cur_x));
                 let (t, b) = (ay.min(cur_y), ay.max(cur_y));
                 let (w, h) = (r - l, b - t);
                 (w > 0.002 && h > 0.002).then(|| {
                     let next = is_screen_next(action, rtl);
-                    let tint = if next { crate::theme().primary } else { crate::theme().secondary };
+                    let tint = if next {
+                        crate::theme().primary
+                    } else {
+                        crate::theme().secondary
+                    };
                     let label = if next { "NEXT" } else { "PREV" };
                     div()
                         .absolute()
@@ -2843,70 +3616,95 @@ impl Reader {
         };
         let entity = cx.entity().downgrade();
         let bar_bounds_hit = ed.bar_bounds.clone();
-        let hit = canvas(|_, _, _| (), move |bounds, _, window, _| {
-            let e = entity.clone();
-            let bb = bar_bounds_hit.clone();
-            window.on_mouse_event(move |ev: &MouseDownEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture && bounds.contains(&ev.position) {
-                    if bb.get().contains(&ev.position) {
-                        return;
+        let hit = canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                let e = entity.clone();
+                let bb = bar_bounds_hit.clone();
+                window.on_mouse_event(move |ev: &MouseDownEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && bounds.contains(&ev.position) {
+                        if bb.get().contains(&ev.position) {
+                            return;
+                        }
+                        cx.stop_propagation();
+                        match ev.button {
+                            MouseButton::Left => {
+                                let _ = e
+                                    .update(cx, |r, cx| r.tap_editor_down(ev.position, bounds, cx));
+                            }
+                            MouseButton::Right => {
+                                let _ = e.update(cx, |r, cx| {
+                                    r.tap_editor_right_click(ev.position, bounds, cx)
+                                });
+                            }
+                            _ => {}
+                        }
                     }
-                    cx.stop_propagation();
-                    match ev.button {
-                        MouseButton::Left => {
-                            let _ = e.update(cx, |r, cx| r.tap_editor_down(ev.position, bounds, cx));
-                        }
-                        MouseButton::Right => {
-                            let _ = e.update(cx, |r, cx| r.tap_editor_right_click(ev.position, bounds, cx));
-                        }
-                        _ => {}
+                });
+                let e = entity.clone();
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture
+                        && ev.pressed_button == Some(MouseButton::Left)
+                        && e.read_with(cx, |r, _| {
+                            r.tap_editor.as_ref().is_some_and(|ed| ed.drag.is_some())
+                        })
+                        .unwrap_or(false)
+                    {
+                        let _ = e.update(cx, |r, cx| r.tap_editor_move(ev.position, bounds, cx));
                     }
-                }
-            });
-            let e = entity.clone();
-            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture
-                    && ev.pressed_button == Some(MouseButton::Left)
-                    && e.read_with(cx, |r, _| r.tap_editor.as_ref().is_some_and(|ed| ed.drag.is_some())).unwrap_or(false)
-                {
-                    let _ = e.update(cx, |r, cx| r.tap_editor_move(ev.position, bounds, cx));
-                }
-            });
-            let e = entity.clone();
-            window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture
-                    && ev.button == MouseButton::Left
-                    && e.read_with(cx, |r, _| r.tap_editor.as_ref().is_some_and(|ed| ed.drag.is_some())).unwrap_or(false)
-                {
-                    cx.stop_propagation();
-                    let _ = e.update(cx, |r, cx| r.tap_editor_up(cx));
-                }
-            });
-            let e = entity.clone();
-            let bb = bar_bounds_hit;
-            window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
-                if phase == DispatchPhase::Capture {
-                    match ev.phase {
-                        TouchPhase::Started if bounds.contains(&ev.start_position) && !bb.get().contains(&ev.start_position) => {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                            let _ = e.update(cx, |r, cx| r.tap_editor_down(ev.position, bounds, cx));
-                        }
-                        TouchPhase::Moved if e.read_with(cx, |r, _| r.tap_editor.as_ref().is_some_and(|ed| ed.drag.is_some())).unwrap_or(false) => {
-                            cx.stop_propagation();
-                            let _ = e.update(cx, |r, cx| r.tap_editor_move(ev.position, bounds, cx));
-                        }
-                        TouchPhase::Ended | TouchPhase::Cancelled
-                            if e.read_with(cx, |r, _| r.tap_editor.as_ref().is_some_and(|ed| ed.drag.is_some())).unwrap_or(false) =>
-                        {
-                            cx.stop_propagation();
-                            let _ = e.update(cx, |r, cx| r.tap_editor_up(cx));
-                        }
-                        _ => {}
+                });
+                let e = entity.clone();
+                window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture
+                        && ev.button == MouseButton::Left
+                        && e.read_with(cx, |r, _| {
+                            r.tap_editor.as_ref().is_some_and(|ed| ed.drag.is_some())
+                        })
+                        .unwrap_or(false)
+                    {
+                        cx.stop_propagation();
+                        let _ = e.update(cx, |r, cx| r.tap_editor_up(cx));
                     }
-                }
-            });
-        })
+                });
+                let e = entity.clone();
+                let bb = bar_bounds_hit;
+                window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        match ev.phase {
+                            TouchPhase::Started
+                                if bounds.contains(&ev.start_position)
+                                    && !bb.get().contains(&ev.start_position) =>
+                            {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                                let _ = e
+                                    .update(cx, |r, cx| r.tap_editor_down(ev.position, bounds, cx));
+                            }
+                            TouchPhase::Moved
+                                if e.read_with(cx, |r, _| {
+                                    r.tap_editor.as_ref().is_some_and(|ed| ed.drag.is_some())
+                                })
+                                .unwrap_or(false) =>
+                            {
+                                cx.stop_propagation();
+                                let _ = e
+                                    .update(cx, |r, cx| r.tap_editor_move(ev.position, bounds, cx));
+                            }
+                            TouchPhase::Ended | TouchPhase::Cancelled
+                                if e.read_with(cx, |r, _| {
+                                    r.tap_editor.as_ref().is_some_and(|ed| ed.drag.is_some())
+                                })
+                                .unwrap_or(false) =>
+                            {
+                                cx.stop_propagation();
+                                let _ = e.update(cx, |r, cx| r.tap_editor_up(cx));
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+            },
+        )
         .absolute()
         .top_0()
         .left_0()
@@ -2922,14 +3720,29 @@ impl Reader {
                 .cursor_pointer()
                 .text_size(crate::u(15.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .when(primary, |d| d.bg(rgb(crate::theme().secondary_container)).text_color(rgb(crate::theme().on_secondary_container)))
-                .when(!primary, |d| d.text_color(rgb(crate::theme().on_surface)).hover(|s| s.bg(rgb(crate::theme().surface_container_highest))))
+                .when(primary, |d| {
+                    d.bg(rgb(crate::theme().secondary_container))
+                        .text_color(rgb(crate::theme().on_secondary_container))
+                })
+                .when(!primary, |d| {
+                    d.text_color(rgb(crate::theme().on_surface))
+                        .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
+                })
                 .child(label)
         };
         let next_act = screen_next_action(rtl);
         let prev_act = screen_prev_action(rtl);
-        let active_action = ed.selected.and_then(|i| ed.rects.get(i)).map(|r| r.action).unwrap_or(ed.brush);
-        let brush_buttons = [("tap-brush-next", "Next", next_act), ("tap-brush-prev", "Prev", prev_act)].into_iter().map(|(id, label, act)| {
+        let active_action = ed
+            .selected
+            .and_then(|i| ed.rects.get(i))
+            .map(|r| r.action)
+            .unwrap_or(ed.brush);
+        let brush_buttons = [
+            ("tap-brush-next", "Next", next_act),
+            ("tap-brush-prev", "Prev", prev_act),
+        ]
+        .into_iter()
+        .map(|(id, label, act)| {
             button(id, label, active_action == act).on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 if let Some(ed) = this.tap_editor.as_mut() {
@@ -2944,9 +3757,12 @@ impl Reader {
             }))
         });
         let bar_bounds_track = ed.bar_bounds.clone();
-        let bar_tracker = canvas(|_, _, _| (), move |bounds, _, _, _| {
-            bar_bounds_track.set(bounds);
-        })
+        let bar_tracker = canvas(
+            |_, _, _| (),
+            move |bounds, _, _, _| {
+                bar_bounds_track.set(bounds);
+            },
+        )
         .absolute()
         .top_0()
         .left_0()
@@ -3062,7 +3878,12 @@ impl Reader {
             .into_any_element()
     }
 
-    fn tap_editor_down(&mut self, pos: Point<Pixels>, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+    fn tap_editor_down(
+        &mut self,
+        pos: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(ed) = self.tap_editor.as_mut() else {
             return;
         };
@@ -3074,26 +3895,55 @@ impl Reader {
             ed.rects.push(rect);
             let last = ed.rects.len() - 1;
             ed.selected = Some(last);
-            ed.drag = Some(TapDrag::Adjust { index: last, edge, ax: nx, ay: ny, orig: rect, moved: false });
+            ed.drag = Some(TapDrag::Adjust {
+                index: last,
+                edge,
+                ax: nx,
+                ay: ny,
+                orig: rect,
+                moved: false,
+            });
         } else {
             ed.selected = None;
-            ed.drag = Some(TapDrag::Create { ax: nx, ay: ny, cx: nx, cy: ny, action: ed.brush });
+            ed.drag = Some(TapDrag::Create {
+                ax: nx,
+                ay: ny,
+                cx: nx,
+                cy: ny,
+                action: ed.brush,
+            });
         }
         cx.notify();
     }
 
-    fn tap_editor_move(&mut self, pos: Point<Pixels>, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+    fn tap_editor_move(
+        &mut self,
+        pos: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(ed) = self.tap_editor.as_mut() else {
             return;
         };
         let (nx, ny) = tap_norm(pos, bounds);
         match ed.drag.as_mut() {
-            Some(TapDrag::Create { cx: cur_x, cy: cur_y, .. }) => {
+            Some(TapDrag::Create {
+                cx: cur_x,
+                cy: cur_y,
+                ..
+            }) => {
                 *cur_x = nx;
                 *cur_y = ny;
                 cx.notify();
             }
-            Some(TapDrag::Adjust { index, edge, ax, ay, orig, moved }) => {
+            Some(TapDrag::Adjust {
+                index,
+                edge,
+                ax,
+                ay,
+                orig,
+                moved,
+            }) => {
                 let (dx, dy) = (nx - *ax, ny - *ay);
                 if !*moved && dx.abs() <= 0.004 && dy.abs() <= 0.004 {
                     return;
@@ -3112,7 +3962,13 @@ impl Reader {
         let Some(ed) = self.tap_editor.as_mut() else {
             return;
         };
-        if let Some(TapDrag::Create { ax, ay, cx: cur_x, cy: cur_y, action }) = ed.drag.take()
+        if let Some(TapDrag::Create {
+            ax,
+            ay,
+            cx: cur_x,
+            cy: cur_y,
+            action,
+        }) = ed.drag.take()
             && let Some(rect) = rect_from_drag(ax, ay, cur_x, cur_y, action)
         {
             ed.rects.push(rect);
@@ -3121,7 +3977,12 @@ impl Reader {
         cx.notify();
     }
 
-    fn tap_editor_right_click(&mut self, pos: Point<Pixels>, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+    fn tap_editor_right_click(
+        &mut self,
+        pos: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(ed) = self.tap_editor.as_mut() else {
             return;
         };
@@ -3158,7 +4019,8 @@ impl Reader {
         self.chapter_menu = !self.chapter_menu;
         if self.chapter_menu {
             self.settings_open = false;
-            self.chapter_scroll.scroll_to_item(self.chapter, ScrollStrategy::Center);
+            self.chapter_scroll
+                .scroll_to_item(self.chapter, ScrollStrategy::Center);
         } else {
             self.show_chrome(Duration::from_secs(3), cx);
         }
@@ -3184,11 +4046,19 @@ impl Reader {
         let (cur_tap, cur_invert) = self.tap_config(prefs);
         let tap_always = prefs.tap_zones_always_show;
         let (wheel_turn, wheel_invert) = (prefs.wheel_turn_pages, prefs.wheel_turn_invert);
-        let (skip_read, skip_filtered, skip_dupe) = (prefs.skip_read, prefs.skip_filtered, prefs.skip_dupe);
+        let (skip_read, skip_filtered, skip_dupe) =
+            (prefs.skip_read, prefs.skip_filtered, prefs.skip_dupe);
         let reader_fullscreen = prefs.reader_fullscreen;
-        let (reader_background, show_page_number, page_number_pos) =
-            (prefs.reader_background, prefs.show_page_number, prefs.page_number_position);
-        let (image_scale, zoom_start, side_padding) = (prefs.image_scale, prefs.zoom_start, prefs.webtoon_side_padding);
+        let (reader_background, show_page_number, page_number_pos) = (
+            prefs.reader_background,
+            prefs.show_page_number,
+            prefs.page_number_position,
+        );
+        let (image_scale, zoom_start, side_padding) = (
+            prefs.image_scale,
+            prefs.zoom_start,
+            prefs.webtoon_side_padding,
+        );
         let long_tap_menu = prefs.long_tap_menu;
         let (flash_on, flash_duration, flash_interval, flash_color) = (
             prefs.flash_on_page_change,
@@ -3197,8 +4067,17 @@ impl Reader {
             prefs.flash_color,
         );
         let (split_wide, split_invert) = (prefs.split_wide_pages, prefs.split_wide_invert);
-        let (page_transitions, show_chapter_transition) = (prefs.page_transitions, prefs.show_chapter_transition);
-        let (page_layout_pref, invert_double, nav_to_pan, zoom_anim_speed, preload_size, folder_per_manga, show_reading_mode) = (
+        let (page_transitions, show_chapter_transition) =
+            (prefs.page_transitions, prefs.show_chapter_transition);
+        let (
+            page_layout_pref,
+            invert_double,
+            nav_to_pan,
+            zoom_anim_speed,
+            preload_size,
+            folder_per_manga,
+            show_reading_mode,
+        ) = (
             prefs.page_layout,
             prefs.invert_double_pages,
             prefs.navigate_to_pan,
@@ -3221,10 +4100,18 @@ impl Reader {
             prefs.split_wide_vertical,
             prefs.split_wide_vertical_invert,
             prefs.detect_webtoons,
-            if prefs.autoscroll_interval_tenths == 0 { 30 } else { prefs.autoscroll_interval_tenths.clamp(5, 150) },
+            if prefs.autoscroll_interval_tenths == 0 {
+                30
+            } else {
+                prefs.autoscroll_interval_tenths.clamp(5, 150)
+            },
             prefs.smooth_auto_scroll,
         );
-        let crop_on = if paged { prefs.crop_borders_paged } else { prefs.crop_borders_vertical };
+        let crop_on = if paged {
+            prefs.crop_borders_paged
+        } else {
+            prefs.crop_borders_vertical
+        };
         let keep_on = !prefs.allow_screen_sleep;
         let scrubber_pos = prefs.scrubber_position;
         let scrubber_height = prefs.scrubber_height();
@@ -3232,11 +4119,31 @@ impl Reader {
         let (bar_w, bar_h) = prefs.reader_bar_size();
         let filter = prefs.reader_filter;
         let bar_buttons = [
-            (crate::store::ReaderBarButton::Chapters, "Chapters", prefs.reader_bar_shows(crate::store::ReaderBarButton::Chapters)),
-            (crate::store::ReaderBarButton::ReadingMode, "Reading mode", prefs.reader_bar_shows(crate::store::ReaderBarButton::ReadingMode)),
-            (crate::store::ReaderBarButton::PageLayout, "Page layout", prefs.reader_bar_shows(crate::store::ReaderBarButton::PageLayout)),
-            (crate::store::ReaderBarButton::PageGap, "Page spacing", prefs.reader_bar_shows(crate::store::ReaderBarButton::PageGap)),
-            (crate::store::ReaderBarButton::Zoom, "Zoom", prefs.reader_bar_shows(crate::store::ReaderBarButton::Zoom)),
+            (
+                crate::store::ReaderBarButton::Chapters,
+                "Chapters",
+                prefs.reader_bar_shows(crate::store::ReaderBarButton::Chapters),
+            ),
+            (
+                crate::store::ReaderBarButton::ReadingMode,
+                "Reading mode",
+                prefs.reader_bar_shows(crate::store::ReaderBarButton::ReadingMode),
+            ),
+            (
+                crate::store::ReaderBarButton::PageLayout,
+                "Page layout",
+                prefs.reader_bar_shows(crate::store::ReaderBarButton::PageLayout),
+            ),
+            (
+                crate::store::ReaderBarButton::PageGap,
+                "Page spacing",
+                prefs.reader_bar_shows(crate::store::ReaderBarButton::PageGap),
+            ),
+            (
+                crate::store::ReaderBarButton::Zoom,
+                "Zoom",
+                prefs.reader_bar_shows(crate::store::ReaderBarButton::Zoom),
+            ),
         ];
         let tab_btn = |id: &'static str, label: &'static str, tab: SettingsTab| {
             let active = self.settings_tab == tab;
@@ -3246,10 +4153,22 @@ impl Reader {
                 .py(crate::u(8.))
                 .cursor_pointer()
                 .text_size(crate::u(14.))
-                .font_weight(if active { gpui::FontWeight::SEMIBOLD } else { gpui::FontWeight::MEDIUM })
-                .text_color(rgb(if active { crate::theme().primary } else { crate::theme().on_surface_variant }))
+                .font_weight(if active {
+                    gpui::FontWeight::SEMIBOLD
+                } else {
+                    gpui::FontWeight::MEDIUM
+                })
+                .text_color(rgb(if active {
+                    crate::theme().primary
+                } else {
+                    crate::theme().on_surface_variant
+                }))
                 .border_b_2()
-                .border_color(if active { rgb(crate::theme().primary) } else { crate::with_alpha(crate::theme().primary, 0x00) })
+                .border_color(if active {
+                    rgb(crate::theme().primary)
+                } else {
+                    crate::with_alpha(crate::theme().primary, 0x00)
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.settings_tab = tab;
@@ -3285,7 +4204,13 @@ impl Reader {
                 .flex()
                 .flex_col()
                 .gap(crate::u(8.))
-                .child(div().text_size(crate::u(14.)).font_weight(gpui::FontWeight::MEDIUM).text_color(rgb(crate::theme().on_surface_variant)).child(title))
+                .child(
+                    div()
+                        .text_size(crate::u(14.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(rgb(crate::theme().on_surface_variant))
+                        .child(title),
+                )
                 .child(div().flex().flex_wrap().gap(crate::u(8.)).children(chips))
         };
         let (compact_cols, card_w) = settings_dialog_layout(
@@ -3295,7 +4220,12 @@ impl Reader {
         );
         let compact_grid = |items: Vec<gpui::Div>| -> gpui::Div {
             if compact_cols <= 1 || items.len() <= 1 {
-                return div().w_full().flex().flex_col().gap(crate::u(16.)).children(items);
+                return div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(crate::u(16.))
+                    .children(items);
             }
             let cols = compact_cols.min(items.len());
             let mut rows: Vec<gpui::Div> = Vec::new();
@@ -3318,13 +4248,22 @@ impl Reader {
                     .flex()
                     .items_start()
                     .gap(crate::u(16.))
-                    .children(row_items.into_iter().map(|item| div().flex_1().min_w_0().child(item)));
+                    .children(
+                        row_items
+                            .into_iter()
+                            .map(|item| div().flex_1().min_w_0().child(item)),
+                    );
                 for _ in 0..missing {
                     row = row.child(div().flex_1().min_w_0());
                 }
                 rows.push(row);
             }
-            div().w_full().flex().flex_col().gap(crate::u(16.)).children(rows)
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(crate::u(16.))
+                .children(rows)
         };
         let body = match self.settings_tab {
             SettingsTab::ReadingMode => {
@@ -3339,10 +4278,12 @@ impl Reader {
                     .into_iter()
                     .enumerate()
                     .map(|(i, (mode, label))| {
-                        chip(("dlg-mode", i).into(), label, self.series_mode == mode).on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.set_series_reading_mode(mode, window, cx);
-                        }))
+                        chip(("dlg-mode", i).into(), label, self.series_mode == mode).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.set_series_reading_mode(mode, window, cx);
+                            }),
+                        )
                     })
                     .collect(),
                 ));
@@ -3351,32 +4292,69 @@ impl Reader {
                     toggles.push(group(
                         "Page layout",
                         vec![
-                            chip("dlg-single".into(), "Single", page_layout_pref == crate::store::PageLayout::Single).on_click(cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.set_page_layout(crate::store::PageLayout::Single, window, cx);
-                            })),
-                            chip("dlg-double".into(), "Double", page_layout_pref == crate::store::PageLayout::Double).on_click(cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.set_page_layout(crate::store::PageLayout::Double, window, cx);
-                            })),
-                            chip("dlg-auto-layout".into(), "Automatic", page_layout_pref == crate::store::PageLayout::Automatic).on_click(cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.set_page_layout(crate::store::PageLayout::Automatic, window, cx);
-                            })),
+                            chip(
+                                "dlg-single".into(),
+                                "Single",
+                                page_layout_pref == crate::store::PageLayout::Single,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.set_page_layout(
+                                        crate::store::PageLayout::Single,
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            )),
+                            chip(
+                                "dlg-double".into(),
+                                "Double",
+                                page_layout_pref == crate::store::PageLayout::Double,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.set_page_layout(
+                                        crate::store::PageLayout::Double,
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            )),
+                            chip(
+                                "dlg-auto-layout".into(),
+                                "Automatic",
+                                page_layout_pref == crate::store::PageLayout::Automatic,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.set_page_layout(
+                                        crate::store::PageLayout::Automatic,
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            )),
                         ],
                     ));
                     if self.double_page {
                         toggles.push(group(
                             "Spread alignment",
                             vec![
-                                chip("dlg-shift-prev".into(), "Shift −1", false).on_click(cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.step_single(-1, window, cx);
-                                })),
-                                chip("dlg-shift-next".into(), "Shift +1", false).on_click(cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.step_single(1, window, cx);
-                                })),
+                                chip("dlg-shift-prev".into(), "Shift −1", false).on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.step_single(-1, window, cx);
+                                    }),
+                                ),
+                                chip("dlg-shift-next".into(), "Shift +1", false).on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.step_single(1, window, cx);
+                                    }),
+                                ),
                             ],
                         ));
                     }
@@ -3385,11 +4363,14 @@ impl Reader {
                             .into_iter()
                             .enumerate()
                             .map(|(i, (on, label))| {
-                                chip(("dlg-inv-double", i).into(), label, invert_double == on).on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.invert_double_pages = on));
-                                    cx.notify();
-                                }))
+                                chip(("dlg-inv-double", i).into(), label, invert_double == on)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.store.update(cx, |s, cx| {
+                                            s.edit_prefs(cx, |p| p.invert_double_pages = on)
+                                        });
+                                        cx.notify();
+                                    }))
                             })
                             .collect();
                         toggles.push(group("Invert double pages", inv_chips));
@@ -3399,21 +4380,23 @@ impl Reader {
                     .into_iter()
                     .enumerate()
                     .map(|(i, (on, label))| {
-                        chip(("dlg-crop", i).into(), label, crop_on == on).on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            let paged = this.mode == Mode::Paged;
-                            this.store.update(cx, |s, cx| {
-                                s.edit_prefs(cx, |p| {
-                                    if paged {
-                                        p.crop_borders_paged = on;
-                                    } else {
-                                        p.crop_borders_vertical = on;
-                                    }
-                                })
-                            });
-                            this.reload_pages(window, cx);
-                            cx.notify();
-                        }))
+                        chip(("dlg-crop", i).into(), label, crop_on == on).on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                let paged = this.mode == Mode::Paged;
+                                this.store.update(cx, |s, cx| {
+                                    s.edit_prefs(cx, |p| {
+                                        if paged {
+                                            p.crop_borders_paged = on;
+                                        } else {
+                                            p.crop_borders_vertical = on;
+                                        }
+                                    })
+                                });
+                                this.reload_pages(window, cx);
+                                cx.notify();
+                            },
+                        ))
                     })
                     .collect();
                 toggles.push(group("Crop borders", crop_chips));
@@ -3422,12 +4405,16 @@ impl Reader {
                         .into_iter()
                         .enumerate()
                         .map(|(i, (on, label))| {
-                            chip(("dlg-split", i).into(), label, split_wide == on).on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.split_wide_pages = on));
-                                this.split_second = false;
-                                cx.notify();
-                            }))
+                            chip(("dlg-split", i).into(), label, split_wide == on).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.store.update(cx, |s, cx| {
+                                        s.edit_prefs(cx, |p| p.split_wide_pages = on)
+                                    });
+                                    this.split_second = false;
+                                    cx.notify();
+                                }),
+                            )
                         })
                         .collect();
                     toggles.push(group("Split wide pages", split_chips));
@@ -3436,11 +4423,14 @@ impl Reader {
                             .into_iter()
                             .enumerate()
                             .map(|(i, (inv, label))| {
-                                chip(("dlg-split-inv", i).into(), label, split_invert == inv).on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.split_wide_invert = inv));
-                                    cx.notify();
-                                }))
+                                chip(("dlg-split-inv", i).into(), label, split_invert == inv)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.store.update(cx, |s, cx| {
+                                            s.edit_prefs(cx, |p| p.split_wide_invert = inv)
+                                        });
+                                        cx.notify();
+                                    }))
                             })
                             .collect();
                         toggles.push(group("Split order", order_chips));
@@ -3449,11 +4439,14 @@ impl Reader {
                         .into_iter()
                         .enumerate()
                         .map(|(i, (on, label))| {
-                            chip(("dlg-page-trans", i).into(), label, page_transitions == on).on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.page_transitions = on));
-                                cx.notify();
-                            }))
+                            chip(("dlg-page-trans", i).into(), label, page_transitions == on)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.store.update(cx, |s, cx| {
+                                        s.edit_prefs(cx, |p| p.page_transitions = on)
+                                    });
+                                    cx.notify();
+                                }))
                         })
                         .collect();
                     toggles.push(group("Animate page transitions", transition_chips));
@@ -3462,12 +4455,15 @@ impl Reader {
                         .into_iter()
                         .enumerate()
                         .map(|(i, (on, label))| {
-                            chip(("dlg-wt-split", i).into(), label, split_wide_vertical == on).on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.split_wide_vertical = on));
-                                this.strip.remeasure();
-                                cx.notify();
-                            }))
+                            chip(("dlg-wt-split", i).into(), label, split_wide_vertical == on)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.store.update(cx, |s, cx| {
+                                        s.edit_prefs(cx, |p| p.split_wide_vertical = on)
+                                    });
+                                    this.strip.remeasure();
+                                    cx.notify();
+                                }))
                         })
                         .collect();
                     toggles.push(group("Split wide pages", wt_split_chips));
@@ -3476,12 +4472,21 @@ impl Reader {
                             .into_iter()
                             .enumerate()
                             .map(|(i, (inv, label))| {
-                                chip(("dlg-wt-split-inv", i).into(), label, split_wide_vertical_invert == inv).on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.split_wide_vertical_invert = inv));
-                                    this.strip.remeasure();
-                                    cx.notify();
-                                }))
+                                chip(
+                                    ("dlg-wt-split-inv", i).into(),
+                                    label,
+                                    split_wide_vertical_invert == inv,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.store.update(cx, |s, cx| {
+                                            s.edit_prefs(cx, |p| p.split_wide_vertical_invert = inv)
+                                        });
+                                        this.strip.remeasure();
+                                        cx.notify();
+                                    },
+                                ))
                             })
                             .collect();
                         toggles.push(group("Split order", wt_inv_chips));
@@ -3490,11 +4495,20 @@ impl Reader {
                         .into_iter()
                         .enumerate()
                         .map(|(i, (on, label))| {
-                            chip(("dlg-wt-dtap", i).into(), label, webtoon_double_tap_zoom == on).on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.webtoon_double_tap_zoom = on));
-                                cx.notify();
-                            }))
+                            chip(
+                                ("dlg-wt-dtap", i).into(),
+                                label,
+                                webtoon_double_tap_zoom == on,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.store.update(cx, |s, cx| {
+                                        s.edit_prefs(cx, |p| p.webtoon_double_tap_zoom = on)
+                                    });
+                                    cx.notify();
+                                },
+                            ))
                         })
                         .collect();
                     toggles.push(group("Double-tap zoom", wt_dtap_chips));
@@ -3502,14 +4516,23 @@ impl Reader {
                         .into_iter()
                         .enumerate()
                         .map(|(i, (on, label))| {
-                            chip(("dlg-wt-no-zoom-out", i).into(), label, webtoon_disable_zoom_out == on).on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.webtoon_disable_zoom_out = on));
-                                if on && this.mode == Mode::Vertical && this.zoom < 1.0 {
-                                    this.set_zoom(1.0, cx);
-                                }
-                                cx.notify();
-                            }))
+                            chip(
+                                ("dlg-wt-no-zoom-out", i).into(),
+                                label,
+                                webtoon_disable_zoom_out == on,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.store.update(cx, |s, cx| {
+                                        s.edit_prefs(cx, |p| p.webtoon_disable_zoom_out = on)
+                                    });
+                                    if on && this.mode == Mode::Vertical && this.zoom < 1.0 {
+                                        this.set_zoom(1.0, cx);
+                                    }
+                                    cx.notify();
+                                },
+                            ))
                         })
                         .collect();
                     toggles.push(group("Disable zoom out", wt_no_zoom_out_chips));
@@ -3518,11 +4541,15 @@ impl Reader {
                     .into_iter()
                     .enumerate()
                     .map(|(i, (on, label))| {
-                        chip(("dlg-detect-wt", i).into(), label, detect_webtoons == on).on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.detect_webtoons = on));
-                            cx.notify();
-                        }))
+                        chip(("dlg-detect-wt", i).into(), label, detect_webtoons == on).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.store.update(cx, |s, cx| {
+                                    s.edit_prefs(cx, |p| p.detect_webtoons = on)
+                                });
+                                cx.notify();
+                            }),
+                        )
                     })
                     .collect();
                 toggles.push(group("Detect webtoons", detect_wt_chips));
@@ -3531,10 +4558,17 @@ impl Reader {
                     let gap_chips = PAGE_GAPS
                         .into_iter()
                         .map(|(value, label)| {
-                            chip(("dlg-gap", value as usize).into(), label, self.page_gap == value).on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.set_page_gap(value, cx);
-                            }))
+                            chip(
+                                ("dlg-gap", value as usize).into(),
+                                label,
+                                self.page_gap == value,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.set_page_gap(value, cx);
+                                },
+                            ))
                         })
                         .collect();
                     col = col.child(group("Page spacing", gap_chips));
@@ -3549,13 +4583,17 @@ impl Reader {
                     .into_iter()
                     .enumerate()
                     .map(|(i, (scale, label))| {
-                        chip(("dlg-scale", i).into(), label, image_scale == scale).on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.image_scale = scale));
-                            this.pan = initial_pan(zoom_start, this.rtl);
-                            this.reload_pages(window, cx);
-                            cx.notify();
-                        }))
+                        chip(("dlg-scale", i).into(), label, image_scale == scale).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.store.update(cx, |s, cx| {
+                                    s.edit_prefs(cx, |p| p.image_scale = scale)
+                                });
+                                this.pan = initial_pan(zoom_start, this.rtl);
+                                this.reload_pages(window, cx);
+                                cx.notify();
+                            }),
+                        )
                     })
                     .collect();
                     col = col.child(group("Image scale", scale_chips));
@@ -3568,28 +4606,42 @@ impl Reader {
                     .into_iter()
                     .enumerate()
                     .map(|(i, (pos, label))| {
-                        chip(("dlg-zoom-start", i).into(), label, zoom_start == pos).on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.zoom_start = pos));
-                            this.pan = initial_pan(pos, this.rtl);
-                            cx.notify();
-                        }))
+                        chip(("dlg-zoom-start", i).into(), label, zoom_start == pos).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.store
+                                    .update(cx, |s, cx| s.edit_prefs(cx, |p| p.zoom_start = pos));
+                                this.pan = initial_pan(pos, this.rtl);
+                                cx.notify();
+                            }),
+                        )
                     })
                     .collect();
                     col = col.child(group("Zoom start", zoom_chips));
                 } else {
-                    let padding_chips = [(0u8, "0%"), (5, "5%"), (10, "10%"), (15, "15%"), (20, "20%"), (25, "25%")]
-                        .into_iter()
-                        .map(|(pct, label)| {
-                            chip(("dlg-pad", pct as usize).into(), label, side_padding == pct).on_click(cx.listener(move |this, _, window, cx| {
+                    let padding_chips = [
+                        (0u8, "0%"),
+                        (5, "5%"),
+                        (10, "10%"),
+                        (15, "15%"),
+                        (20, "20%"),
+                        (25, "25%"),
+                    ]
+                    .into_iter()
+                    .map(|(pct, label)| {
+                        chip(("dlg-pad", pct as usize).into(), label, side_padding == pct).on_click(
+                            cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.webtoon_side_padding = pct));
+                                this.store.update(cx, |s, cx| {
+                                    s.edit_prefs(cx, |p| p.webtoon_side_padding = pct)
+                                });
                                 this.strip.remeasure();
                                 this.reload_pages(window, cx);
                                 cx.notify();
-                            }))
-                        })
-                        .collect();
+                            }),
+                        )
+                    })
+                    .collect();
                     col = col.child(group("Side padding", padding_chips));
                 }
                 col
@@ -3606,22 +4658,25 @@ impl Reader {
                 .into_iter()
                 .enumerate()
                 .map(|(i, (preset, label))| {
-                    chip(("dlg-tap", i).into(), label, cur_tap == preset).on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        let paged = this.mode == Mode::Paged;
-                        this.store.update(cx, |s, cx| {
-                            s.edit_prefs(cx, |p| {
-                                if paged {
-                                    p.tap_zones = preset;
-                                } else {
-                                    p.vertical_tap_zones = Some(preset);
-                                }
-                                p.tap_zones_seen = preset == crate::store::TapZonePreset::Disabled;
-                            })
-                        });
-                        this.tap_hint = preset != crate::store::TapZonePreset::Disabled;
-                        cx.notify();
-                    }))
+                    chip(("dlg-tap", i).into(), label, cur_tap == preset).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let paged = this.mode == Mode::Paged;
+                            this.store.update(cx, |s, cx| {
+                                s.edit_prefs(cx, |p| {
+                                    if paged {
+                                        p.tap_zones = preset;
+                                    } else {
+                                        p.vertical_tap_zones = Some(preset);
+                                    }
+                                    p.tap_zones_seen =
+                                        preset == crate::store::TapZonePreset::Disabled;
+                                })
+                            });
+                            this.tap_hint = preset != crate::store::TapZonePreset::Disabled;
+                            cx.notify();
+                        },
+                    ))
                 })
                 .collect();
                 let invert_chips = [
@@ -3633,41 +4688,51 @@ impl Reader {
                 .into_iter()
                 .enumerate()
                 .map(|(i, (inv, label))| {
-                    chip(("dlg-tap-inv", i).into(), label, cur_invert == inv).on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        let paged = this.mode == Mode::Paged;
-                        this.store.update(cx, |s, cx| {
-                            s.edit_prefs(cx, |p| {
-                                if paged {
-                                    p.tap_invert = inv;
-                                } else {
-                                    p.vertical_tap_invert = inv;
-                                }
-                            })
-                        });
-                        this.tap_hint = cur_tap != crate::store::TapZonePreset::Disabled;
-                        cx.notify();
-                    }))
+                    chip(("dlg-tap-inv", i).into(), label, cur_invert == inv).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let paged = this.mode == Mode::Paged;
+                            this.store.update(cx, |s, cx| {
+                                s.edit_prefs(cx, |p| {
+                                    if paged {
+                                        p.tap_invert = inv;
+                                    } else {
+                                        p.vertical_tap_invert = inv;
+                                    }
+                                })
+                            });
+                            this.tap_hint = cur_tap != crate::store::TapZonePreset::Disabled;
+                            cx.notify();
+                        },
+                    ))
                 })
                 .collect();
                 let show_chips = [(false, "Off"), (true, "On")]
                     .into_iter()
                     .enumerate()
                     .map(|(i, (on, label))| {
-                        chip(("dlg-tap-show", i).into(), label, tap_always == on).on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.tap_zones_always_show = on));
-                            cx.notify();
-                        }))
+                        chip(("dlg-tap-show", i).into(), label, tap_always == on).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.store.update(cx, |s, cx| {
+                                    s.edit_prefs(cx, |p| p.tap_zones_always_show = on)
+                                });
+                                cx.notify();
+                            }),
+                        )
                     })
                     .collect();
                 let mut toggles = vec![
                     group(
                         "Custom tap zones",
-                        vec![chip("dlg-tap-edit".into(), "Edit zones on the page", false).on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.open_tap_editor(cx);
-                        }))],
+                        vec![
+                            chip("dlg-tap-edit".into(), "Edit zones on the page", false).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.open_tap_editor(cx);
+                                }),
+                            ),
+                        ],
                     ),
                     group("Show tap zones on open", show_chips),
                     group(
@@ -3676,11 +4741,14 @@ impl Reader {
                             .into_iter()
                             .enumerate()
                             .map(|(i, (on, label))| {
-                                chip(("dlg-long-tap", i).into(), label, long_tap_menu == on).on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.long_tap_menu = on));
-                                    cx.notify();
-                                }))
+                                chip(("dlg-long-tap", i).into(), label, long_tap_menu == on)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.store.update(cx, |s, cx| {
+                                            s.edit_prefs(cx, |p| p.long_tap_menu = on)
+                                        });
+                                        cx.notify();
+                                    }))
                             })
                             .collect(),
                     ),
@@ -3690,11 +4758,15 @@ impl Reader {
                         .into_iter()
                         .enumerate()
                         .map(|(i, (on, label))| {
-                            chip(("dlg-wheel-turn", i).into(), label, wheel_turn == on).on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.wheel_turn_pages = on));
-                                cx.notify();
-                            }))
+                            chip(("dlg-wheel-turn", i).into(), label, wheel_turn == on).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.store.update(cx, |s, cx| {
+                                        s.edit_prefs(cx, |p| p.wheel_turn_pages = on)
+                                    });
+                                    cx.notify();
+                                }),
+                            )
                         })
                         .collect();
                     toggles.push(group("Scroll wheel turns pages", wheel_chips));
@@ -3703,11 +4775,14 @@ impl Reader {
                             .into_iter()
                             .enumerate()
                             .map(|(i, (on, label))| {
-                                chip(("dlg-wheel-invert", i).into(), label, wheel_invert == on).on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.wheel_turn_invert = on));
-                                    cx.notify();
-                                }))
+                                chip(("dlg-wheel-invert", i).into(), label, wheel_invert == on)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.store.update(cx, |s, cx| {
+                                            s.edit_prefs(cx, |p| p.wheel_turn_invert = on)
+                                        });
+                                        cx.notify();
+                                    }))
                             })
                             .collect();
                         toggles.push(group("Invert scroll wheel", wheel_invert_chips));
@@ -3718,11 +4793,15 @@ impl Reader {
                         .into_iter()
                         .enumerate()
                         .map(|(i, (on, label))| {
-                            chip(("dlg-nav-pan", i).into(), label, nav_to_pan == on).on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.navigate_to_pan = on));
-                                cx.notify();
-                            }))
+                            chip(("dlg-nav-pan", i).into(), label, nav_to_pan == on).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.store.update(cx, |s, cx| {
+                                        s.edit_prefs(cx, |p| p.navigate_to_pan = on)
+                                    });
+                                    cx.notify();
+                                }),
+                            )
                         })
                         .collect();
                     toggles.push(group("Navigate to pan", nav_pan_chips));
@@ -3735,9 +4814,16 @@ impl Reader {
                 .into_iter()
                 .enumerate()
                 .map(|(i, (speed, label))| {
-                    chip(("dlg-zoom-speed", i).into(), label, zoom_anim_speed == speed).on_click(cx.listener(move |this, _, _, cx| {
+                    chip(
+                        ("dlg-zoom-speed", i).into(),
+                        label,
+                        zoom_anim_speed == speed,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.double_tap_anim_speed = speed));
+                        this.store.update(cx, |s, cx| {
+                            s.edit_prefs(cx, |p| p.double_tap_anim_speed = speed)
+                        });
                         cx.notify();
                     }))
                 })
@@ -3746,33 +4832,47 @@ impl Reader {
                 toggles.push(group(
                     "Skip chapters",
                     vec![
-                        chip("dlg-skip-read".into(), "Read", skip_read).on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.skip_read = !p.skip_read));
-                            cx.notify();
-                        })),
-                        chip("dlg-skip-filtered".into(), "Filtered", skip_filtered).on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.skip_filtered = !p.skip_filtered));
-                            cx.notify();
-                        })),
-                        chip("dlg-skip-dupe".into(), "Duplicates", skip_dupe).on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.skip_dupe = !p.skip_dupe));
-                            cx.notify();
-                        })),
+                        chip("dlg-skip-read".into(), "Read", skip_read).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.store.update(cx, |s, cx| {
+                                    s.edit_prefs(cx, |p| p.skip_read = !p.skip_read)
+                                });
+                                cx.notify();
+                            },
+                        )),
+                        chip("dlg-skip-filtered".into(), "Filtered", skip_filtered).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.store.update(cx, |s, cx| {
+                                    s.edit_prefs(cx, |p| p.skip_filtered = !p.skip_filtered)
+                                });
+                                cx.notify();
+                            }),
+                        ),
+                        chip("dlg-skip-dupe".into(), "Duplicates", skip_dupe).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.store.update(cx, |s, cx| {
+                                    s.edit_prefs(cx, |p| p.skip_dupe = !p.skip_dupe)
+                                });
+                                cx.notify();
+                            }),
+                        ),
                     ],
                 ));
                 let auto_scroll_chips = [(false, "Off"), (true, "On")]
                     .into_iter()
                     .enumerate()
                     .map(|(i, (on, label))| {
-                        chip(("dlg-autoscroll", i).into(), label, self.auto_scroll == on).on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            if this.auto_scroll != on {
-                                this.set_auto_scroll(on, window, cx);
-                            }
-                        }))
+                        chip(("dlg-autoscroll", i).into(), label, self.auto_scroll == on).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                if this.auto_scroll != on {
+                                    this.set_auto_scroll(on, window, cx);
+                                }
+                            }),
+                        )
                     })
                     .collect();
                 toggles.push(group("Auto-scroll", auto_scroll_chips));
@@ -3780,9 +4880,16 @@ impl Reader {
                     .into_iter()
                     .enumerate()
                     .map(|(i, (on, label))| {
-                        chip(("dlg-smooth-autoscroll", i).into(), label, smooth_auto_scroll == on).on_click(cx.listener(move |this, _, _, cx| {
+                        chip(
+                            ("dlg-smooth-autoscroll", i).into(),
+                            label,
+                            smooth_auto_scroll == on,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.smooth_auto_scroll = on));
+                            this.store.update(cx, |s, cx| {
+                                s.edit_prefs(cx, |p| p.smooth_auto_scroll = on)
+                            });
                             cx.notify();
                         }))
                     })
@@ -3803,7 +4910,9 @@ impl Reader {
                     Rc::new(move |v, _, cx| {
                         let tenths = v.clamp(5, 150) as u8;
                         let _ = e_auto.update(cx, |this, cx| {
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.autoscroll_interval_tenths = tenths));
+                            this.store.update(cx, |s, cx| {
+                                s.edit_prefs(cx, |p| p.autoscroll_interval_tenths = tenths)
+                            });
                             cx.notify();
                         });
                     }),
@@ -3813,7 +4922,14 @@ impl Reader {
                     .flex()
                     .flex_col()
                     .gap(crate::u(16.))
-                    .child(group(if paged { "Tap zones (paged)" } else { "Tap zones (long strip)" }, tap_chips))
+                    .child(group(
+                        if paged {
+                            "Tap zones (paged)"
+                        } else {
+                            "Tap zones (long strip)"
+                        },
+                        tap_chips,
+                    ))
                     .child(group("Invert tap zones", invert_chips))
                     .child(compact_grid(toggles))
                     .child(autoscroll_slider)
@@ -3832,7 +4948,9 @@ impl Reader {
                             Rc::new(move |v, _, cx| {
                                 let sens = v.clamp(25, 200) as u8;
                                 let _ = e.update(cx, |this, cx| {
-                                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.wheel_turn_sensitivity = sens));
+                                    this.store.update(cx, |s, cx| {
+                                        s.edit_prefs(cx, |p| p.wheel_turn_sensitivity = sens)
+                                    });
                                     cx.notify();
                                 });
                             }),
@@ -3850,11 +4968,15 @@ impl Reader {
                 .into_iter()
                 .enumerate()
                 .map(|(i, (pos, label))| {
-                    chip(("dlg-scrubber-pos", i).into(), label, scrubber_pos == pos).on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.scrubber_position = pos));
-                        cx.notify();
-                    }))
+                    chip(("dlg-scrubber-pos", i).into(), label, scrubber_pos == pos).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.store.update(cx, |s, cx| {
+                                s.edit_prefs(cx, |p| p.scrubber_position = pos)
+                            });
+                            cx.notify();
+                        }),
+                    )
                 })
                 .collect();
                 let mut col = div()
@@ -3863,35 +4985,52 @@ impl Reader {
                     .gap(crate::u(16.))
                     .child(group("Scrubber position", pos_chips));
                 if scrubber_pos != crate::store::ScrubberPosition::Bottom {
-                    let height_chips = [(50u8, "50%"), (65, "65%"), (75, "75%"), (90, "90%"), (100, "100%")]
-                        .into_iter()
-                        .map(|(pct, label)| {
-                            chip(("dlg-scrubber-h", pct as usize).into(), label, scrubber_height == pct).on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.scrubber_height_pct = pct));
-                                cx.notify();
-                            }))
-                        })
-                        .collect();
+                    let height_chips = [
+                        (50u8, "50%"),
+                        (65, "65%"),
+                        (75, "75%"),
+                        (90, "90%"),
+                        (100, "100%"),
+                    ]
+                    .into_iter()
+                    .map(|(pct, label)| {
+                        chip(
+                            ("dlg-scrubber-h", pct as usize).into(),
+                            label,
+                            scrubber_height == pct,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.store.update(cx, |s, cx| {
+                                s.edit_prefs(cx, |p| p.scrubber_height_pct = pct)
+                            });
+                            cx.notify();
+                        }))
+                    })
+                    .collect();
                     col = col.child(group("Scrubber height", height_chips));
                 }
                 let bar_chips = bar_buttons
                     .into_iter()
                     .enumerate()
                     .map(|(i, (btn, label, visible))| {
-                        chip(("dlg-bar", i).into(), label, visible).on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.store.update(cx, |s, cx| {
-                                s.edit_prefs(cx, |p| {
-                                    if let Some(pos) = p.reader_bar_hidden.iter().position(|b| *b == btn) {
-                                        p.reader_bar_hidden.remove(pos);
-                                    } else {
-                                        p.reader_bar_hidden.push(btn);
-                                    }
-                                })
-                            });
-                            cx.notify();
-                        }))
+                        chip(("dlg-bar", i).into(), label, visible).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.store.update(cx, |s, cx| {
+                                    s.edit_prefs(cx, |p| {
+                                        if let Some(pos) =
+                                            p.reader_bar_hidden.iter().position(|b| *b == btn)
+                                        {
+                                            p.reader_bar_hidden.remove(pos);
+                                        } else {
+                                            p.reader_bar_hidden.push(btn);
+                                        }
+                                    })
+                                });
+                                cx.notify();
+                            },
+                        ))
                     })
                     .collect();
                 let bar_pos_chips = [
@@ -3903,54 +5042,88 @@ impl Reader {
                 .into_iter()
                 .enumerate()
                 .map(|(i, (pos, label))| {
-                    chip(("dlg-bar-pos", i).into(), label, bar_pos == pos).on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.set_reader_bar_position(pos)));
-                        cx.notify();
-                    }))
+                    chip(("dlg-bar-pos", i).into(), label, bar_pos == pos).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.store.update(cx, |s, cx| {
+                                s.edit_prefs(cx, |p| p.set_reader_bar_position(pos))
+                            });
+                            cx.notify();
+                        },
+                    ))
                 })
                 .collect();
                 col = col.child(group("Bottom bar position", bar_pos_chips));
-                let (bar_w_min, bar_w_max, bar_h_min, bar_h_max) = crate::store::reader_bar_size_bounds(bar_pos);
+                let (bar_w_min, bar_w_max, bar_h_min, bar_h_max) =
+                    crate::store::reader_bar_size_bounds(bar_pos);
                 let bar_w_in_range = bar_w >= bar_w_min && bar_w <= bar_w_max;
                 let bar_h_in_range = bar_h >= bar_h_min && bar_h <= bar_h_max;
-                let (disp_w, disp_h) = (if bar_w_in_range { bar_w } else { 0 }, if bar_h_in_range { bar_h } else { 0 });
+                let (disp_w, disp_h) = (
+                    if bar_w_in_range { bar_w } else { 0 },
+                    if bar_h_in_range { bar_h } else { 0 },
+                );
                 let size_summary = crate::store::format_reader_bar_size(disp_w, disp_h);
                 let size_header = div()
                     .w_full()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_size(crate::u(12.)).text_color(rgb(crate::theme().on_surface_variant)).child("Bottom bar size"))
+                    .child(
+                        div()
+                            .text_size(crate::u(12.))
+                            .text_color(rgb(crate::theme().on_surface_variant))
+                            .child("Bottom bar size"),
+                    )
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(crate::u(8.))
-                            .child(div().font_family(crate::fonts::mono()).text_size(crate::u(12.)).text_color(rgb(crate::theme().on_surface_variant)).child(size_summary))
+                            .child(
+                                div()
+                                    .font_family(crate::fonts::mono())
+                                    .text_size(crate::u(12.))
+                                    .text_color(rgb(crate::theme().on_surface_variant))
+                                    .child(size_summary),
+                            )
                             .when(disp_w > 0 || disp_h > 0, |d| {
-                                d.child(chip("dlg-bar-size-reset".into(), "Auto", false).on_click(cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reset_reader_bar_size()));
-                                    cx.notify();
-                                })))
+                                d.child(chip("dlg-bar-size-reset".into(), "Auto", false).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.store.update(cx, |s, cx| {
+                                            s.edit_prefs(cx, |p| p.reset_reader_bar_size())
+                                        });
+                                        cx.notify();
+                                    }),
+                                ))
                             }),
                     );
                 let e_w = cx.entity().downgrade();
                 let w_slider = crate::slider::slider(
                     "dlg-bar-w",
                     "Width",
-                    if bar_w_in_range { bar_w as i32 } else { bar_w_min as i32 },
+                    if bar_w_in_range {
+                        bar_w as i32
+                    } else {
+                        bar_w_min as i32
+                    },
                     bar_w_min as i32,
                     bar_w_max as i32,
                     false,
                     crate::theme().primary,
-                    if bar_w_in_range { format!("{bar_w} px") } else { "Auto".into() },
+                    if bar_w_in_range {
+                        format!("{bar_w} px")
+                    } else {
+                        "Auto".into()
+                    },
                     self.slider_drag.clone(),
                     Rc::new(move |v, _, cx| {
-                        let snapped = crate::store::snap_reader_bar_width(v).clamp(bar_w_min, bar_w_max);
+                        let snapped =
+                            crate::store::snap_reader_bar_width(v).clamp(bar_w_min, bar_w_max);
                         let _ = e_w.update(cx, |this, cx| {
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.set_reader_bar_width(snapped)));
+                            this.store.update(cx, |s, cx| {
+                                s.edit_prefs(cx, |p| p.set_reader_bar_width(snapped))
+                            });
                             cx.notify();
                         });
                     }),
@@ -3960,23 +5133,42 @@ impl Reader {
                 let h_slider = crate::slider::slider(
                     "dlg-bar-h",
                     "Height",
-                    if bar_h_in_range { bar_h as i32 } else { bar_h_min as i32 },
+                    if bar_h_in_range {
+                        bar_h as i32
+                    } else {
+                        bar_h_min as i32
+                    },
                     bar_h_min as i32,
                     bar_h_max as i32,
                     false,
                     crate::theme().primary,
-                    if bar_h_in_range { format!("{bar_h} px") } else { "Auto".into() },
+                    if bar_h_in_range {
+                        format!("{bar_h} px")
+                    } else {
+                        "Auto".into()
+                    },
                     self.slider_drag.clone(),
                     Rc::new(move |v, _, cx| {
-                        let snapped = crate::store::snap_reader_bar_height(v).clamp(bar_h_min, bar_h_max);
+                        let snapped =
+                            crate::store::snap_reader_bar_height(v).clamp(bar_h_min, bar_h_max);
                         let _ = e_h.update(cx, |this, cx| {
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.set_reader_bar_height(snapped)));
+                            this.store.update(cx, |s, cx| {
+                                s.edit_prefs(cx, |p| p.set_reader_bar_height(snapped))
+                            });
                             cx.notify();
                         });
                     }),
                     None,
                 );
-                col = col.child(div().flex().flex_col().gap(crate::u(8.)).child(size_header).child(w_slider).child(h_slider));
+                col = col.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(crate::u(8.))
+                        .child(size_header)
+                        .child(w_slider)
+                        .child(h_slider),
+                );
                 col = col.child(group("Bottom bar", bar_chips));
                 let bg_chips = [
                     (crate::store::ReaderBackground::Theme, "Theme"),
@@ -3988,11 +5180,14 @@ impl Reader {
                 .into_iter()
                 .enumerate()
                 .map(|(i, (bg, label))| {
-                    chip(("dlg-bg", i).into(), label, reader_background == bg).on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_background = bg));
-                        cx.notify();
-                    }))
+                    chip(("dlg-bg", i).into(), label, reader_background == bg).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.store
+                                .update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_background = bg));
+                            cx.notify();
+                        }),
+                    )
                 })
                 .collect();
                 col = col.child(group("Background", bg_chips));
@@ -4000,57 +5195,80 @@ impl Reader {
                     .into_iter()
                     .enumerate()
                     .map(|(i, (on, label))| {
-                        chip(("dlg-awake", i).into(), label, keep_on == on).on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.allow_screen_sleep = !on));
-                            this.keep_awake(on, cx);
-                            cx.notify();
-                        }))
+                        chip(("dlg-awake", i).into(), label, keep_on == on).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.store.update(cx, |s, cx| {
+                                    s.edit_prefs(cx, |p| p.allow_screen_sleep = !on)
+                                });
+                                this.keep_awake(on, cx);
+                                cx.notify();
+                            },
+                        ))
                     })
                     .collect();
                 let fullscreen_chips = [(false, "Off"), (true, "On")]
                     .into_iter()
                     .enumerate()
                     .map(|(i, (on, label))| {
-                        chip(("dlg-fullscreen", i).into(), label, reader_fullscreen == on).on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_fullscreen = on));
-                            if window.is_fullscreen() != on {
-                                window.toggle_fullscreen();
-                            }
-                            cx.notify();
-                        }))
+                        chip(("dlg-fullscreen", i).into(), label, reader_fullscreen == on).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.store.update(cx, |s, cx| {
+                                    s.edit_prefs(cx, |p| p.reader_fullscreen = on)
+                                });
+                                if window.is_fullscreen() != on {
+                                    window.toggle_fullscreen();
+                                }
+                                cx.notify();
+                            }),
+                        )
                     })
                     .collect();
                 let page_num_chips = [(false, "Off"), (true, "On")]
                     .into_iter()
                     .enumerate()
                     .map(|(i, (on, label))| {
-                        chip(("dlg-page-num", i).into(), label, show_page_number == on).on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_page_number = on));
-                            cx.notify();
-                        }))
+                        chip(("dlg-page-num", i).into(), label, show_page_number == on).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.store.update(cx, |s, cx| {
+                                    s.edit_prefs(cx, |p| p.show_page_number = on)
+                                });
+                                cx.notify();
+                            }),
+                        )
                     })
                     .collect();
                 let flash_chips = [(false, "Off"), (true, "On")]
                     .into_iter()
                     .enumerate()
                     .map(|(i, (on, label))| {
-                        chip(("dlg-flash", i).into(), label, flash_on == on).on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.flash_on_page_change = on));
-                            cx.notify();
-                        }))
+                        chip(("dlg-flash", i).into(), label, flash_on == on).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.store.update(cx, |s, cx| {
+                                    s.edit_prefs(cx, |p| p.flash_on_page_change = on)
+                                });
+                                cx.notify();
+                            },
+                        ))
                     })
                     .collect();
                 let ch_transition_chips = [(false, "Off"), (true, "On")]
                     .into_iter()
                     .enumerate()
                     .map(|(i, (on, label))| {
-                        chip(("dlg-ch-trans", i).into(), label, show_chapter_transition == on).on_click(cx.listener(move |this, _, _, cx| {
+                        chip(
+                            ("dlg-ch-trans", i).into(),
+                            label,
+                            show_chapter_transition == on,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_chapter_transition = on));
+                            this.store.update(cx, |s, cx| {
+                                s.edit_prefs(cx, |p| p.show_chapter_transition = on)
+                            });
                             cx.notify();
                         }))
                     })
@@ -4059,20 +5277,30 @@ impl Reader {
                     .into_iter()
                     .enumerate()
                     .map(|(i, (on, label))| {
-                        chip(("dlg-show-mode", i).into(), label, show_reading_mode == on).on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_reading_mode = on));
-                            cx.notify();
-                        }))
+                        chip(("dlg-show-mode", i).into(), label, show_reading_mode == on).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.store.update(cx, |s, cx| {
+                                    s.edit_prefs(cx, |p| p.show_reading_mode = on)
+                                });
+                                cx.notify();
+                            }),
+                        )
                     })
                     .collect();
                 let folder_chips = [(false, "Off"), (true, "On")]
                     .into_iter()
                     .enumerate()
                     .map(|(i, (on, label))| {
-                        chip(("dlg-folder-manga", i).into(), label, folder_per_manga == on).on_click(cx.listener(move |this, _, _, cx| {
+                        chip(
+                            ("dlg-folder-manga", i).into(),
+                            label,
+                            folder_per_manga == on,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.folder_per_manga = on));
+                            this.store
+                                .update(cx, |s, cx| s.edit_prefs(cx, |p| p.folder_per_manga = on));
                             cx.notify();
                         }))
                     })
@@ -4101,7 +5329,9 @@ impl Reader {
                         Rc::new(move |v, _, cx| {
                             let count = v.clamp(4, 20) as u8;
                             let _ = e_pre.update(cx, |this, cx| {
-                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.preload_size = count));
+                                this.store.update(cx, |s, cx| {
+                                    s.edit_prefs(cx, |p| p.preload_size = count)
+                                });
                                 cx.notify();
                             });
                         }),
@@ -4111,8 +5341,14 @@ impl Reader {
                 if show_page_number {
                     let page_num_pos_chips = [
                         (crate::store::PageNumberPosition::BottomLeft, "Bottom left"),
-                        (crate::store::PageNumberPosition::BottomCenter, "Bottom center"),
-                        (crate::store::PageNumberPosition::BottomRight, "Bottom right"),
+                        (
+                            crate::store::PageNumberPosition::BottomCenter,
+                            "Bottom center",
+                        ),
+                        (
+                            crate::store::PageNumberPosition::BottomRight,
+                            "Bottom right",
+                        ),
                         (crate::store::PageNumberPosition::TopLeft, "Top left"),
                         (crate::store::PageNumberPosition::TopCenter, "Top center"),
                         (crate::store::PageNumberPosition::TopRight, "Top right"),
@@ -4120,9 +5356,16 @@ impl Reader {
                     .into_iter()
                     .enumerate()
                     .map(|(i, (pos, label))| {
-                        chip(("dlg-page-num-pos", i).into(), label, page_number_pos == pos).on_click(cx.listener(move |this, _, _, cx| {
+                        chip(
+                            ("dlg-page-num-pos", i).into(),
+                            label,
+                            page_number_pos == pos,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.page_number_position = pos));
+                            this.store.update(cx, |s, cx| {
+                                s.edit_prefs(cx, |p| p.page_number_position = pos)
+                            });
                             cx.notify();
                         }))
                     })
@@ -4130,26 +5373,50 @@ impl Reader {
                     col = col.child(group("Page number position", page_num_pos_chips));
                 }
                 if flash_on {
-                    let dur_chips = [(100u32, "100ms"), (250, "250ms"), (500, "500ms"), (750, "750ms"), (1000, "1000ms")]
-                        .into_iter()
-                        .map(|(ms, label)| {
-                            chip(("dlg-flash-dur", ms as usize).into(), label, flash_duration == ms).on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.flash_duration_ms = ms));
-                                cx.notify();
-                            }))
-                        })
-                        .collect();
-                    let int_chips = [(1u32, "Every 1"), (2, "Every 2"), (3, "Every 3"), (5, "Every 5"), (10, "Every 10")]
-                        .into_iter()
-                        .map(|(n, label)| {
-                            chip(("dlg-flash-int", n as usize).into(), label, flash_interval == n).on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.flash_interval = n));
-                                cx.notify();
-                            }))
-                        })
-                        .collect();
+                    let dur_chips = [
+                        (100u32, "100ms"),
+                        (250, "250ms"),
+                        (500, "500ms"),
+                        (750, "750ms"),
+                        (1000, "1000ms"),
+                    ]
+                    .into_iter()
+                    .map(|(ms, label)| {
+                        chip(
+                            ("dlg-flash-dur", ms as usize).into(),
+                            label,
+                            flash_duration == ms,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.store
+                                .update(cx, |s, cx| s.edit_prefs(cx, |p| p.flash_duration_ms = ms));
+                            cx.notify();
+                        }))
+                    })
+                    .collect();
+                    let int_chips = [
+                        (1u32, "Every 1"),
+                        (2, "Every 2"),
+                        (3, "Every 3"),
+                        (5, "Every 5"),
+                        (10, "Every 10"),
+                    ]
+                    .into_iter()
+                    .map(|(n, label)| {
+                        chip(
+                            ("dlg-flash-int", n as usize).into(),
+                            label,
+                            flash_interval == n,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.store
+                                .update(cx, |s, cx| s.edit_prefs(cx, |p| p.flash_interval = n));
+                            cx.notify();
+                        }))
+                    })
+                    .collect();
                     let col_chips = [
                         (crate::store::FlashColor::Black, "Black"),
                         (crate::store::FlashColor::White, "White"),
@@ -4158,11 +5425,14 @@ impl Reader {
                     .into_iter()
                     .enumerate()
                     .map(|(i, (c, label))| {
-                        chip(("dlg-flash-col", i).into(), label, flash_color == c).on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.flash_color = c));
-                            cx.notify();
-                        }))
+                        chip(("dlg-flash-col", i).into(), label, flash_color == c).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.store
+                                    .update(cx, |s, cx| s.edit_prefs(cx, |p| p.flash_color = c));
+                                cx.notify();
+                            }),
+                        )
                     })
                     .collect();
                     col = col
@@ -4173,32 +5443,64 @@ impl Reader {
                 col
             }
             SettingsTab::ColorFilter => {
-                let bool_group = |id: &'static str, title: &'static str, on: bool, f: fn(&mut crate::store::Prefs, bool)| {
-                    let chips = [(false, "Off"), (true, "On")]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, (val, label))| {
-                            chip((id, i).into(), label, on == val).on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| f(p, val)));
-                                this.sync_pixel_filter(window, cx);
-                                cx.notify();
-                            }))
-                        })
-                        .collect();
-                    group(title, chips)
-                };
-                let mut col = div().flex().flex_col().gap(crate::u(14.)).child(compact_grid(vec![
-                    bool_group("dlg-cb", "Custom brightness", filter.custom_brightness, |p, on| p.reader_filter.custom_brightness = on),
-                    bool_group("dlg-cf", "Color filter", filter.enabled, |p, on| {
-                        p.reader_filter.enabled = on;
-                        if on && (p.reader_filter.r, p.reader_filter.g, p.reader_filter.b, p.reader_filter.a) == (0, 0, 0, 0) {
-                            (p.reader_filter.r, p.reader_filter.g, p.reader_filter.b, p.reader_filter.a) = (255, 170, 68, 36);
-                        }
-                    }),
-                    bool_group("dlg-gs", "Grayscale", filter.grayscale, |p, on| p.reader_filter.grayscale = on),
-                    bool_group("dlg-inv", "Invert colors", filter.inverted, |p, on| p.reader_filter.inverted = on),
-                ]));
+                let bool_group =
+                    |id: &'static str,
+                     title: &'static str,
+                     on: bool,
+                     f: fn(&mut crate::store::Prefs, bool)| {
+                        let chips = [(false, "Off"), (true, "On")]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, (val, label))| {
+                                chip((id, i).into(), label, on == val).on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.store
+                                            .update(cx, |s, cx| s.edit_prefs(cx, |p| f(p, val)));
+                                        this.sync_pixel_filter(window, cx);
+                                        cx.notify();
+                                    },
+                                ))
+                            })
+                            .collect();
+                        group(title, chips)
+                    };
+                let mut col = div()
+                    .flex()
+                    .flex_col()
+                    .gap(crate::u(14.))
+                    .child(compact_grid(vec![
+                        bool_group(
+                            "dlg-cb",
+                            "Custom brightness",
+                            filter.custom_brightness,
+                            |p, on| p.reader_filter.custom_brightness = on,
+                        ),
+                        bool_group("dlg-cf", "Color filter", filter.enabled, |p, on| {
+                            p.reader_filter.enabled = on;
+                            if on
+                                && (
+                                    p.reader_filter.r,
+                                    p.reader_filter.g,
+                                    p.reader_filter.b,
+                                    p.reader_filter.a,
+                                ) == (0, 0, 0, 0)
+                            {
+                                (
+                                    p.reader_filter.r,
+                                    p.reader_filter.g,
+                                    p.reader_filter.b,
+                                    p.reader_filter.a,
+                                ) = (255, 170, 68, 36);
+                            }
+                        }),
+                        bool_group("dlg-gs", "Grayscale", filter.grayscale, |p, on| {
+                            p.reader_filter.grayscale = on
+                        }),
+                        bool_group("dlg-inv", "Invert colors", filter.inverted, |p, on| {
+                            p.reader_filter.inverted = on
+                        }),
+                    ]));
                 let entity = cx.entity().downgrade();
                 let commit: Rc<dyn Fn(&mut Window, &mut gpui::App)> = {
                     let e = entity.clone();
@@ -4208,7 +5510,11 @@ impl Reader {
                 };
                 if filter.custom_brightness {
                     let e = entity.clone();
-                    let label = if filter.brightness == 0 { "0%".to_string() } else { format!("{:+}%", filter.brightness) };
+                    let label = if filter.brightness == 0 {
+                        "0%".to_string()
+                    } else {
+                        format!("{:+}%", filter.brightness)
+                    };
                     col = col.child(crate::slider::slider(
                         "dlg-bright",
                         "Brightness",
@@ -4221,7 +5527,11 @@ impl Reader {
                         self.slider_drag.clone(),
                         Rc::new(move |v, _, cx| {
                             let _ = e.update(cx, |this, cx| {
-                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_filter.brightness = v.clamp(-75, 100) as i8));
+                                this.store.update(cx, |s, cx| {
+                                    s.edit_prefs(cx, |p| {
+                                        p.reader_filter.brightness = v.clamp(-75, 100) as i8
+                                    })
+                                });
                                 cx.notify();
                             });
                         }),
@@ -4239,19 +5549,34 @@ impl Reader {
                     .enumerate()
                     .map(|(i, (label, rgba))| {
                         let cur = (filter.r, filter.g, filter.b, filter.a);
-                        chip(("dlg-cf-preset", i).into(), label, cur == rgba && rgba != (0, 0, 0, 0)).on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.store.update(cx, |s, cx| {
-                                s.edit_prefs(cx, |p| {
-                                    (p.reader_filter.r, p.reader_filter.g, p.reader_filter.b, p.reader_filter.a) = rgba;
-                                })
-                            });
-                            this.sync_pixel_filter(window, cx);
-                            cx.notify();
-                        }))
+                        chip(
+                            ("dlg-cf-preset", i).into(),
+                            label,
+                            cur == rgba && rgba != (0, 0, 0, 0),
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.store.update(cx, |s, cx| {
+                                    s.edit_prefs(cx, |p| {
+                                        (
+                                            p.reader_filter.r,
+                                            p.reader_filter.g,
+                                            p.reader_filter.b,
+                                            p.reader_filter.a,
+                                        ) = rgba;
+                                    })
+                                });
+                                this.sync_pixel_filter(window, cx);
+                                cx.notify();
+                            },
+                        ))
                     })
                     .collect();
-                    let swatch_rgba = ((filter.r as u32) << 24) | ((filter.g as u32) << 16) | ((filter.b as u32) << 8) | (filter.a as u32);
+                    let swatch_rgba = ((filter.r as u32) << 24)
+                        | ((filter.g as u32) << 16)
+                        | ((filter.b as u32) << 8)
+                        | (filter.a as u32);
                     col = col.child(
                         div()
                             .flex()
@@ -4269,7 +5594,11 @@ impl Reader {
                                     .bg(gpui::rgba(swatch_rgba)),
                             ),
                     );
-                    let make_channel = |id: &'static str, label: &'static str, val: u8, accent: u32, idx: usize| {
+                    let make_channel = |id: &'static str,
+                                        label: &'static str,
+                                        val: u8,
+                                        accent: u32,
+                                        idx: usize| {
                         let e = entity.clone();
                         crate::slider::slider(
                             id,
@@ -4301,13 +5630,30 @@ impl Reader {
                     let r_slider = make_channel("dlg-cf-r", "Red", filter.r, 0xE05252, 0);
                     let g_slider = make_channel("dlg-cf-g", "Green", filter.g, 0x4CAF50, 1);
                     let b_slider = make_channel("dlg-cf-b", "Blue", filter.b, 0x4B8BF5, 2);
-                    let a_slider = make_channel("dlg-cf-a", "Alpha", filter.a, crate::theme().primary, 3);
+                    let a_slider =
+                        make_channel("dlg-cf-a", "Alpha", filter.a, crate::theme().primary, 3);
                     if compact_cols >= 2 {
                         col = col
-                            .child(div().flex().gap(crate::u(16.)).child(div().flex_1().min_w_0().child(r_slider)).child(div().flex_1().min_w_0().child(g_slider)))
-                            .child(div().flex().gap(crate::u(16.)).child(div().flex_1().min_w_0().child(b_slider)).child(div().flex_1().min_w_0().child(a_slider)));
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(crate::u(16.))
+                                    .child(div().flex_1().min_w_0().child(r_slider))
+                                    .child(div().flex_1().min_w_0().child(g_slider)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(crate::u(16.))
+                                    .child(div().flex_1().min_w_0().child(b_slider))
+                                    .child(div().flex_1().min_w_0().child(a_slider)),
+                            );
                     } else {
-                        col = col.child(r_slider).child(g_slider).child(b_slider).child(a_slider);
+                        col = col
+                            .child(r_slider)
+                            .child(g_slider)
+                            .child(b_slider)
+                            .child(a_slider);
                     }
                     let mode_chips = [
                         (crate::store::ColorBlendMode::Default, "Default"),
@@ -4320,12 +5666,16 @@ impl Reader {
                     .into_iter()
                     .enumerate()
                     .map(|(i, (mode, label))| {
-                        chip(("dlg-cf-blend", i).into(), label, filter.blend_mode == mode).on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_filter.blend_mode = mode));
-                            this.sync_pixel_filter(window, cx);
-                            cx.notify();
-                        }))
+                        chip(("dlg-cf-blend", i).into(), label, filter.blend_mode == mode).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.store.update(cx, |s, cx| {
+                                    s.edit_prefs(cx, |p| p.reader_filter.blend_mode = mode)
+                                });
+                                this.sync_pixel_filter(window, cx);
+                                cx.notify();
+                            }),
+                        )
                     })
                     .collect();
                     col = col.child(group("Blend mode", mode_chips));
@@ -4372,7 +5722,13 @@ impl Reader {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(div().text_size(crate::u(18.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(crate::theme().on_surface)).child("Reader settings"))
+                            .child(
+                                div()
+                                    .text_size(crate::u(18.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(crate::theme().on_surface))
+                                    .child("Reader settings"),
+                            )
                             .child(
                                 div()
                                     .id("reader-settings-done")
@@ -4400,10 +5756,22 @@ impl Reader {
                             .border_color(rgb(crate::theme().outline_variant))
                             .flex()
                             .gap(crate::u(6.))
-                            .child(tab_btn("dlg-tab-mode", "Reading mode", SettingsTab::ReadingMode))
-                            .child(tab_btn("dlg-tab-controls", "Controls", SettingsTab::Controls))
+                            .child(tab_btn(
+                                "dlg-tab-mode",
+                                "Reading mode",
+                                SettingsTab::ReadingMode,
+                            ))
+                            .child(tab_btn(
+                                "dlg-tab-controls",
+                                "Controls",
+                                SettingsTab::Controls,
+                            ))
                             .child(tab_btn("dlg-tab-display", "Display", SettingsTab::Display))
-                            .child(tab_btn("dlg-tab-filter", "Color filter", SettingsTab::ColorFilter)),
+                            .child(tab_btn(
+                                "dlg-tab-filter",
+                                "Color filter",
+                                SettingsTab::ColorFilter,
+                            )),
                     )
                     .child(
                         div()
@@ -4421,7 +5789,9 @@ impl Reader {
                             )
                             .child(crate::scrollbar::vertical(
                                 "reader-settings-sb",
-                                crate::scrollbar::ScrollTarget::Handle(self.settings_scroll.clone()),
+                                crate::scrollbar::ScrollTarget::Handle(
+                                    self.settings_scroll.clone(),
+                                ),
                                 px(0.),
                             )),
                     ),
@@ -4437,7 +5807,10 @@ impl Reader {
             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                 range
                     .map(|i| {
-                        let name = this.chapters[i]["name"].as_str().unwrap_or("Chapter").to_string();
+                        let name = this.chapters[i]["name"]
+                            .as_str()
+                            .unwrap_or("Chapter")
+                            .to_string();
                         let on = i == current;
                         div()
                             .id(("reader-ch", i))
@@ -4449,15 +5822,30 @@ impl Reader {
                             .rounded(crate::u(6.))
                             .cursor_pointer()
                             .text_size(crate::u(13.))
-                            .when(on, |d| d.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(crate::theme().on_surface)).font_weight(gpui::FontWeight::SEMIBOLD))
-                            .when(!on, |d| d.text_color(rgb(crate::theme().on_surface_variant)).hover(|s| s.bg(rgb(crate::theme().surface_container_highest)).text_color(rgb(crate::theme().on_surface))))
+                            .when(on, |d| {
+                                d.bg(rgb(crate::theme().surface_container_highest))
+                                    .text_color(rgb(crate::theme().on_surface))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                            })
+                            .when(!on, |d| {
+                                d.text_color(rgb(crate::theme().on_surface_variant))
+                                    .hover(|s| {
+                                        s.bg(rgb(crate::theme().surface_container_highest))
+                                            .text_color(rgb(crate::theme().on_surface))
+                                    })
+                            })
                             .child(div().truncate().child(name))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.chapter_menu = false;
                                 let url = this.chapters[i]["url"].as_str().unwrap_or_default();
-                                let page = this.store.read(cx)
-                                    .get(&this.source.id, this.manga["url"].as_str().unwrap_or_default())
+                                let page = this
+                                    .store
+                                    .read(cx)
+                                    .get(
+                                        &this.source.id,
+                                        this.manga["url"].as_str().unwrap_or_default(),
+                                    )
                                     .map_or(0, |s| s.resume_page(url));
                                 this.open_chapter(i, page, cx);
                                 this.show_chrome(Duration::from_secs(3), cx);
@@ -4493,7 +5881,9 @@ impl Reader {
                             .child(div().size_full().pr(crate::u(14.)).child(list))
                             .child(crate::scrollbar::vertical(
                                 "reader-chapters-sb",
-                                crate::scrollbar::ScrollTarget::Uniform(self.chapter_scroll.clone()),
+                                crate::scrollbar::ScrollTarget::Uniform(
+                                    self.chapter_scroll.clone(),
+                                ),
                                 px(0.),
                             )),
                     ),
@@ -4537,11 +5927,19 @@ impl Reader {
             (_, "g") if self.mode == Mode::Vertical || self.double_page => self.cycle_page_gap(cx),
             (_, "a") => self.set_auto_scroll(!self.auto_scroll, window, cx),
             (_, "f") => window.toggle_fullscreen(),
-            (_, "b") if !ev.is_held && !ev.keystroke.modifiers.modified() => self.toggle_page_bookmark(cx),
-            (_, "w") if !ev.is_held && !ev.keystroke.modifiers.modified() => self.open_in_browser(cx),
+            (_, "b") if !ev.is_held && !ev.keystroke.modifiers.modified() => {
+                self.toggle_page_bookmark(cx)
+            }
+            (_, "w") if !ev.is_held && !ev.keystroke.modifiers.modified() => {
+                self.open_in_browser(cx)
+            }
             (Mode::Paged, "d") => self.set_double_page(!self.double_page, window, cx),
-            (Mode::Paged, "right") if ev.keystroke.modifiers.shift => self.step_single(self.forward(), window, cx),
-            (Mode::Paged, "left") if ev.keystroke.modifiers.shift => self.step_single(-self.forward(), window, cx),
+            (Mode::Paged, "right") if ev.keystroke.modifiers.shift => {
+                self.step_single(self.forward(), window, cx)
+            }
+            (Mode::Paged, "left") if ev.keystroke.modifiers.shift => {
+                self.step_single(-self.forward(), window, cx)
+            }
             (Mode::Paged, "right") => self.turn(self.forward(), window, cx),
             (Mode::Paged, "left") => self.turn(-self.forward(), window, cx),
             (Mode::Paged, "space" | "pagedown" | "down") => self.turn(1, window, cx),
@@ -4563,7 +5961,11 @@ impl Reader {
         let col = self.column_width(cx) * self.zoom;
         if ix >= self.pages.len() {
             let has_next = self.next_skippable(self.chapter, -1, cx).is_some();
-            let label = if has_next { "Next chapter →" } else { "You're on the latest chapter" };
+            let label = if has_next {
+                "Next chapter →"
+            } else {
+                "You're on the latest chapter"
+            };
             let has_prev = self.next_skippable(self.chapter, 1, cx).is_some();
             return div()
                 .w_full()
@@ -4573,25 +5975,34 @@ impl Reader {
                 .justify_center()
                 .gap(crate::u(12.))
                 .when(has_prev, |d| {
-                    d.child(pill("prev-chapter", "← Previous chapter", false).on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation(); // a control, not a tap on the page
-                        this.prev_chapter(cx)
-                    })))
-                })
-                .child(
-                    pill("next-chapter", label, has_next)
-                        .on_click(cx.listener(|this, _, _, cx| {
+                    d.child(pill("prev-chapter", "← Previous chapter", false).on_click(
+                        cx.listener(|this, _, _, cx| {
                             cx.stop_propagation(); // a control, not a tap on the page
-                            this.next_chapter(cx)
-                        })),
-                )
+                            this.prev_chapter(cx)
+                        }),
+                    ))
+                })
+                .child(pill("next-chapter", label, has_next).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        cx.stop_propagation(); // a control, not a tap on the page
+                        this.next_chapter(cx)
+                    },
+                )))
                 .into_any_element();
         }
         let (grayscale, split_wide, split_invert) = {
             let p = self.store.read(cx).prefs();
-            (p.reader_filter.grayscale, p.split_wide_vertical, p.split_wide_vertical_invert)
+            (
+                p.reader_filter.grayscale,
+                p.split_wide_vertical,
+                p.split_wide_vertical_invert,
+            )
         };
-        let gap = if ix + 1 < self.pages.len() { self.page_gap as f32 * self.zoom } else { 0. };
+        let gap = if ix + 1 < self.pages.len() {
+            self.page_gap as f32 * self.zoom
+        } else {
+            0.
+        };
         self.track.laid.insert(ix, self.ratio(ix));
         let body = match self.cache.update(cx, |c, _| c.get(&self.key(ix))) {
             Some(picture) => {
@@ -4600,13 +6011,23 @@ impl Reader {
                     let half = (w / 2).max(1);
                     let half_h = col * h as f32 / half as f32;
                     let half_el = |second: bool| {
-                        let offset = if split_shows_left(second, self.rtl, split_invert) { 0. } else { -col };
+                        let offset = if split_shows_left(second, self.rtl, split_invert) {
+                            0.
+                        } else {
+                            -col
+                        };
                         div()
                             .relative()
                             .w(px(col))
                             .h(px(half_h))
                             .overflow_hidden()
-                            .child(div().absolute().top_0().left(px(offset)).child(picture_element(&picture, col * 2., grayscale)))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left(px(offset))
+                                    .child(picture_element(&picture, col * 2., grayscale)),
+                            )
                     };
                     div()
                         .flex()
@@ -4621,10 +6042,18 @@ impl Reader {
             }
             None => {
                 let failed = self.failed.contains(&ix);
-                let slot = self.inflight.contains(&ix).then(|| self.loading.get(&ix).cloned()).flatten();
+                let slot = self
+                    .inflight
+                    .contains(&ix)
+                    .then(|| self.loading.get(&ix).cloned())
+                    .flatten();
                 let tall = col * self.ratio(ix);
                 // A tall page repeats it so one is always in view
-                let notes = if self.ratio(ix) > 3. { (tall / f32::from(self.viewport.height).max(1.)).ceil() as usize } else { 1 };
+                let notes = if self.ratio(ix) > 3. {
+                    (tall / f32::from(self.viewport.height).max(1.)).ceil() as usize
+                } else {
+                    1
+                };
                 let note = |n: usize| {
                     div()
                         .id(("page-note", n))
@@ -4634,15 +6063,33 @@ impl Reader {
                         .gap(crate::u(12.))
                         .items_center()
                         .justify_center()
-                        .child(if failed { div().child(format!("Couldn't load page {}", ix + 1)).into_any_element() } else { spinner(ix, slot.clone()) })
+                        .child(if failed {
+                            div()
+                                .child(format!("Couldn't load page {}", ix + 1))
+                                .into_any_element()
+                        } else {
+                            spinner(ix, slot.clone())
+                        })
                         .when(failed, |d| {
-                            d.child(div().id(("retry-page", ix)).child(pill("retry", "Retry", false).on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.retry_page(ix, cx)
-                            }))))
+                            d.child(div().id(("retry-page", ix)).child(
+                                pill("retry", "Retry", false).on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.retry_page(ix, cx)
+                                    },
+                                )),
+                            ))
                         })
                 };
-                div().id(("page-wait", ix)).w(px(col)).h(px(tall)).flex().flex_col().text_color(rgb(crate::theme().on_surface_variant)).children((0..notes).map(note)).into_any_element()
+                div()
+                    .id(("page-wait", ix))
+                    .w(px(col))
+                    .h(px(tall))
+                    .flex()
+                    .flex_col()
+                    .text_color(rgb(crate::theme().on_surface_variant))
+                    .children((0..notes).map(note))
+                    .into_any_element()
             }
         };
         div()
@@ -4650,7 +6097,13 @@ impl Reader {
             .when(gap > 0., |d| d.pb(px(gap)))
             .flex()
             .justify_center()
-            .child(div().relative().flex_none().left(px(self.pan.x)).child(body))
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .left(px(self.pan.x))
+                    .child(body),
+            )
             .into_any_element()
     }
 
@@ -4658,7 +6111,9 @@ impl Reader {
     fn run_demo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
             for step in 0..60 {
-                cx.background_executor().timer(std::time::Duration::from_millis(700)).await;
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(700))
+                    .await;
                 let Ok(()) = this.update_in(cx, |this, window, cx| {
                     let mb = this.cache.read(cx).used_bytes() as f64 / 1_048_576.;
                     eprintln!(
@@ -4671,7 +6126,8 @@ impl Reader {
                     match this.mode {
                         Mode::Paged => this.go(1, window, cx),
                         Mode::Vertical => {
-                            this.strip.scroll_by(px(f32::from(this.viewport.height) * 0.85));
+                            this.strip
+                                .scroll_by(px(f32::from(this.viewport.height) * 0.85));
                             cx.notify();
                         }
                     }
@@ -4684,7 +6140,12 @@ impl Reader {
         .detach();
     }
 
-    fn render_chapter_transition_card(&self, edge: ChapterTransitionEdge, reader_bg: crate::store::ReaderBackground, cx: &Context<Self>) -> (AnyElement, f32, f32) {
+    fn render_chapter_transition_card(
+        &self,
+        edge: ChapterTransitionEdge,
+        reader_bg: crate::store::ReaderBackground,
+        cx: &Context<Self>,
+    ) -> (AnyElement, f32, f32) {
         let vw = f32::from(self.viewport.width);
         let card_w = (vw - 32.).clamp(200., 460.);
         let card_h = 260.;
@@ -4697,15 +6158,37 @@ impl Reader {
 
         let chapter_block = |header: &'static str, ch: &Value| {
             let name = ch["name"].as_str().unwrap_or("Chapter").to_string();
-            let scanlator = ch["scanlator"].as_str().unwrap_or_default().trim().to_string();
+            let scanlator = ch["scanlator"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_string();
             div()
                 .w_full()
                 .flex()
                 .flex_col()
                 .gap(crate::u(4.))
-                .child(div().text_size(crate::u(15.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(fg)).child(header))
-                .child(div().text_size(crate::u(14.)).text_color(rgb(fg)).child(name))
-                .when(!scanlator.is_empty(), |d| d.child(div().text_size(crate::u(12.)).text_color(rgb(muted)).child(scanlator)))
+                .child(
+                    div()
+                        .text_size(crate::u(15.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(fg))
+                        .child(header),
+                )
+                .child(
+                    div()
+                        .text_size(crate::u(14.))
+                        .text_color(rgb(fg))
+                        .child(name),
+                )
+                .when(!scanlator.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(crate::u(12.))
+                            .text_color(rgb(muted))
+                            .child(scanlator),
+                    )
+                })
                 .into_any_element()
         };
 
@@ -4740,24 +6223,41 @@ impl Reader {
                                 .text_color(rgb(accent))
                                 .child(badge),
                         )
-                        .child(div().text_size(crate::u(14.)).text_color(rgb(crate::theme().on_surface)).child(text)),
+                        .child(
+                            div()
+                                .text_size(crate::u(14.))
+                                .text_color(rgb(crate::theme().on_surface))
+                                .child(text),
+                        ),
                 )
                 .into_any_element()
         };
 
-        let gap_msg = if gap == 1 { "Missing 1 chapter".to_string() } else { format!("Missing {gap} chapters") };
+        let gap_msg = if gap == 1 {
+            "Missing 1 chapter".to_string()
+        } else {
+            format!("Missing {gap} chapters")
+        };
         let (top_el, bottom_el) = match edge {
             ChapterTransitionEdge::Next => (
                 chapter_block("Finished:", cur),
                 match target {
                     Some(t) => chapter_block("Next:", t),
-                    None => notice_card("i", crate::theme().primary, "There's no next chapter".to_string()),
+                    None => notice_card(
+                        "i",
+                        crate::theme().primary,
+                        "There's no next chapter".to_string(),
+                    ),
                 },
             ),
             ChapterTransitionEdge::Prev => (
                 match target {
                     Some(t) => chapter_block("Previous:", t),
-                    None => notice_card("i", crate::theme().primary, "There's no previous chapter".to_string()),
+                    None => notice_card(
+                        "i",
+                        crate::theme().primary,
+                        "There's no previous chapter".to_string(),
+                    ),
                 },
                 chapter_block("Current:", cur),
             ),
@@ -4771,7 +6271,9 @@ impl Reader {
             .flex_col()
             .gap(crate::u(20.))
             .child(top_el)
-            .when(target.is_some() && gap > 0, |d| d.child(notice_card("!", crate::theme().warning, gap_msg)))
+            .when(target.is_some() && gap > 0, |d| {
+                d.child(notice_card("!", crate::theme().warning, gap_msg))
+            })
             .child(bottom_el)
             .into_any_element();
         (el, card_w, card_h)
@@ -4786,18 +6288,32 @@ impl Reader {
     ) -> Option<(AnyElement, f32, f32)> {
         match item {
             PagedItem::Page(slot) => self.render_paged_slot(slot, grayscale, cx),
-            PagedItem::PrevTransition => Some(self.render_chapter_transition_card(ChapterTransitionEdge::Prev, reader_bg, cx)),
-            PagedItem::NextTransition => Some(self.render_chapter_transition_card(ChapterTransitionEdge::Next, reader_bg, cx)),
+            PagedItem::PrevTransition => Some(self.render_chapter_transition_card(
+                ChapterTransitionEdge::Prev,
+                reader_bg,
+                cx,
+            )),
+            PagedItem::NextTransition => Some(self.render_chapter_transition_card(
+                ChapterTransitionEdge::Next,
+                reader_bg,
+                cx,
+            )),
         }
     }
 
-    fn render_paged_slot(&self, slot: PageSlot, grayscale: bool, cx: &mut Context<Self>) -> Option<(AnyElement, f32, f32)> {
+    fn render_paged_slot(
+        &self,
+        slot: PageSlot,
+        grayscale: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<(AnyElement, f32, f32)> {
         if slot.page >= self.pages.len() {
             return None;
         }
         let first = self.cache.update(cx, |c, _| c.get(&self.key(slot.page)));
         let second = if first.is_some() && self.showing_pair_at(slot.page, cx) {
-            self.cache.update(cx, |c, _| c.get(&self.key(slot.page + 1)))
+            self.cache
+                .update(cx, |c, _| c.get(&self.key(slot.page + 1)))
         } else {
             None
         };
@@ -4806,8 +6322,18 @@ impl Reader {
                 let ltr = spread_is_ltr(self.rtl, self.store.read(cx).prefs().invert_double_pages);
                 let (left_pic, right_pic) = if ltr { (a, b) } else { (b, a) };
                 let base_gap = self.page_gap as f32;
-                let (lw, rw, h) = fit_pair(picture_size(&left_pic), picture_size(&right_pic), base_gap, self.viewport);
-                let (lw, rw, h, gap) = (lw * self.zoom, rw * self.zoom, h * self.zoom, base_gap * self.zoom);
+                let (lw, rw, h) = fit_pair(
+                    picture_size(&left_pic),
+                    picture_size(&right_pic),
+                    base_gap,
+                    self.viewport,
+                );
+                let (lw, rw, h, gap) = (
+                    lw * self.zoom,
+                    rw * self.zoom,
+                    h * self.zoom,
+                    base_gap * self.zoom,
+                );
                 let el = div()
                     .flex()
                     .items_center()
@@ -4821,23 +6347,35 @@ impl Reader {
                 let (w, h) = picture_size(&picture);
                 let half = (w / 2).max(1);
                 let image_scale = self.store.read(cx).prefs().image_scale;
-                let half_w = scaled_page_width((half, h), self.viewport, image_scale, self.scale) * self.zoom;
+                let half_w = scaled_page_width((half, h), self.viewport, image_scale, self.scale)
+                    * self.zoom;
                 let height = half_w * h as f32 / half as f32;
                 let invert = self.store.read(cx).prefs().split_wide_invert;
-                let offset = if split_shows_left(slot.split_second, self.rtl, invert) { 0. } else { -half_w };
+                let offset = if split_shows_left(slot.split_second, self.rtl, invert) {
+                    0.
+                } else {
+                    -half_w
+                };
                 let el = div()
                     .relative()
                     .w(px(half_w))
                     .h(px(height))
                     .overflow_hidden()
-                    .child(div().absolute().top_0().left(px(offset)).child(picture_element(&picture, half_w * 2., grayscale)))
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left(px(offset))
+                            .child(picture_element(&picture, half_w * 2., grayscale)),
+                    )
                     .into_any_element();
                 Some((el, half_w, height))
             }
             (Some(picture), None) => {
                 let (w, h) = picture_size(&picture);
                 let image_scale = self.store.read(cx).prefs().image_scale;
-                let width = scaled_page_width((w, h), self.viewport, image_scale, self.scale) * self.zoom;
+                let width =
+                    scaled_page_width((w, h), self.viewport, image_scale, self.scale) * self.zoom;
                 let height = width * h as f32 / w.max(1) as f32;
                 let el = picture_element(&picture, width, grayscale).into_any_element();
                 Some((el, width, height))
@@ -4858,13 +6396,18 @@ fn unique_screenshot_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
 }
 
 fn is_jxl(bytes: &[u8]) -> bool {
-    bytes.starts_with(&[0xFF, 0x0A])
-        || bytes.starts_with(b"\x00\x00\x00\x0CJXL \x0D\x0A\x87\x0A")
+    bytes.starts_with(&[0xFF, 0x0A]) || bytes.starts_with(b"\x00\x00\x00\x0CJXL \x0D\x0A\x87\x0A")
 }
 
 fn start_page(series: Option<&crate::store::Series>, url: &str, start: usize) -> usize {
-    let reset = series.is_some_and(|s| s.marks.get(url) == Some(&false) && !s.chapter_progress.contains_key(url));
+    let reset = series
+        .is_some_and(|s| s.marks.get(url) == Some(&false) && !s.chapter_progress.contains_key(url));
     if reset { 0 } else { start }
+}
+
+/// A notch can't pass part of a page unseen
+fn within_screen(dy: f32, view: f32) -> f32 {
+    dy.clamp(-view * 0.85, view * 0.85)
 }
 
 fn glide_step(remaining: f32, dt: f32) -> f32 {
@@ -4942,7 +6485,11 @@ fn step_paged_item(
             if let Some(slot) = next_in_chapter {
                 PagedStep::Item(PagedItem::Page(slot))
             } else if delta > 0 {
-                if show_next_card { PagedStep::Item(PagedItem::NextTransition) } else { PagedStep::OpenNextChapter }
+                if show_next_card {
+                    PagedStep::Item(PagedItem::NextTransition)
+                } else {
+                    PagedStep::OpenNextChapter
+                }
             } else if show_prev_card {
                 PagedStep::Item(PagedItem::PrevTransition)
             } else {
@@ -4950,10 +6497,18 @@ fn step_paged_item(
             }
         }
         PagedItem::NextTransition => {
-            if delta < 0 { PagedStep::Item(PagedItem::Page(current_slot)) } else { PagedStep::OpenNextChapter }
+            if delta < 0 {
+                PagedStep::Item(PagedItem::Page(current_slot))
+            } else {
+                PagedStep::OpenNextChapter
+            }
         }
         PagedItem::PrevTransition => {
-            if delta > 0 { PagedStep::Item(PagedItem::Page(current_slot)) } else { PagedStep::OpenPrevChapter }
+            if delta > 0 {
+                PagedStep::Item(PagedItem::Page(current_slot))
+            } else {
+                PagedStep::OpenPrevChapter
+            }
         }
     }
 }
@@ -4977,10 +6532,16 @@ fn step_slot(
     }
     if splits_cur {
         if delta > 0 && !split_second {
-            return Some(PageSlot { page, split_second: true });
+            return Some(PageSlot {
+                page,
+                split_second: true,
+            });
         }
         if delta < 0 && split_second {
-            return Some(PageSlot { page, split_second: false });
+            return Some(PageSlot {
+                page,
+                split_second: false,
+            });
         }
     }
     if !double_page {
@@ -4989,7 +6550,10 @@ fn step_slot(
             return None;
         }
         let p = next as usize;
-        return Some(PageSlot { page: p, split_second: delta < 0 && p + 1 == page && splits_prev });
+        return Some(PageSlot {
+            page: p,
+            split_second: delta < 0 && p + 1 == page && splits_prev,
+        });
     }
     if delta > 0 {
         let step = if showing_pair { 2 } else { 1 };
@@ -4997,13 +6561,19 @@ fn step_slot(
         if next >= len {
             None
         } else {
-            Some(PageSlot { page: next, split_second: false })
+            Some(PageSlot {
+                page: next,
+                split_second: false,
+            })
         }
     } else if page == 0 {
         None
     } else {
         let p = double_step_back(page, prev_size, prev2_size);
-        Some(PageSlot { page: p, split_second: p + 1 == page && splits_prev })
+        Some(PageSlot {
+            page: p,
+            split_second: p + 1 == page && splits_prev,
+        })
     }
 }
 
@@ -5020,7 +6590,11 @@ fn wheel_discrete_dir(dx: f32, dy: f32, forward: isize, invert: bool) -> Option<
 }
 
 fn wheel_precise_step(dx: f32, dy: f32, forward: isize, invert: bool) -> f32 {
-    let step = if dx.abs() > dy.abs() { -dx * forward as f32 } else { -dy };
+    let step = if dx.abs() > dy.abs() {
+        -dx * forward as f32
+    } else {
+        -dy
+    };
     if invert { -step } else { step }
 }
 
@@ -5049,7 +6623,10 @@ fn scrub_index(t: f32, n: usize) -> usize {
 
 fn dot_step(length: f32, n: usize) -> usize {
     let gap = length / (n.max(2) - 1) as f32;
-    [1, 2, 5, 10, 20, 50, 100].into_iter().find(|k| *k as f32 * gap >= 7.).unwrap_or(100)
+    [1, 2, 5, 10, 20, 50, 100]
+        .into_iter()
+        .find(|k| *k as f32 * gap >= 7.)
+        .unwrap_or(100)
 }
 
 /// Keeps a page that's bigger than the window from being dragged past its edges, and centres a smaller one
@@ -5073,7 +6650,10 @@ fn pan_delta(mode: Mode, pan: Point<f32>, dx: f32, dy: f32) -> (Point<f32>, f32)
 }
 
 fn zoom_pan(pan: Point<f32>, focal: Point<f32>, ratio: f32) -> Point<f32> {
-    point(pan.x * ratio + focal.x * (1. - ratio), pan.y * ratio + focal.y * (1. - ratio))
+    point(
+        pan.x * ratio + focal.x * (1. - ratio),
+        pan.y * ratio + focal.y * (1. - ratio),
+    )
 }
 
 fn swipe_delta(swipe_x: f32, viewport_width: f32, forward: isize) -> Option<isize> {
@@ -5088,7 +6668,13 @@ fn swipe_delta(swipe_x: f32, viewport_width: f32, forward: isize) -> Option<isiz
 }
 
 /// The page on screen, then the next one up, then the rest
-fn next_fetch(page: usize, next_up: usize, window: RangeInclusive<usize>, wanted: impl Fn(usize) -> bool, fits: impl Fn(usize) -> bool) -> Option<usize> {
+fn next_fetch(
+    page: usize,
+    next_up: usize,
+    window: RangeInclusive<usize>,
+    wanted: impl Fn(usize) -> bool,
+    fits: impl Fn(usize) -> bool,
+) -> Option<usize> {
     [page, next_up]
         .into_iter()
         .chain(page + 1..=*window.end())
@@ -5108,11 +6694,13 @@ fn all_fit(sizes: &[Option<usize>], budget: usize) -> bool {
 fn spinner(ix: usize, slot: Option<Arc<AtomicU8>>) -> AnyElement {
     let track = crate::theme().outline_variant;
     let fill = crate::theme().on_surface_variant;
-    let ring = div()
-        .flex_none()
-        .size(crate::u(40.))
-        .with_animation(("page-spinner", ix), Animation::new(Duration::from_millis(900)).repeat(), move |d, t| {
-            let pct = slot.as_ref().map_or(NO_PROGRESS, |s| s.load(Ordering::Relaxed));
+    let ring = div().flex_none().size(crate::u(40.)).with_animation(
+        ("page-spinner", ix),
+        Animation::new(Duration::from_millis(900)).repeat(),
+        move |d, t| {
+            let pct = slot
+                .as_ref()
+                .map_or(NO_PROGRESS, |s| s.load(Ordering::Relaxed));
             d.child(
                 canvas(
                     |_, _, _| (),
@@ -5120,9 +6708,19 @@ fn spinner(ix: usize, slot: Option<Arc<AtomicU8>>) -> AnyElement {
                         let width = f32::from(crate::u(3.));
                         let r = f32::from(bounds.size.width) / 2. - width / 2.;
                         let top = -std::f32::consts::FRAC_PI_2;
-                        arc(window, bounds.center(), r, width, top, std::f32::consts::TAU, track);
+                        arc(
+                            window,
+                            bounds.center(),
+                            r,
+                            width,
+                            top,
+                            std::f32::consts::TAU,
+                            track,
+                        );
                         let (from, sweep) = match pct {
-                            NO_PROGRESS => (top + std::f32::consts::TAU * t, std::f32::consts::FRAC_PI_2),
+                            NO_PROGRESS => {
+                                (top + std::f32::consts::TAU * t, std::f32::consts::FRAC_PI_2)
+                            }
                             p => (top, std::f32::consts::TAU * f32::from(p.max(3)) / 100.),
                         };
                         arc(window, bounds.center(), r, width, from, sweep, fill);
@@ -5130,19 +6728,45 @@ fn spinner(ix: usize, slot: Option<Arc<AtomicU8>>) -> AnyElement {
                 )
                 .size_full(),
             )
-        });
-    div().flex().flex_col().items_center().gap(crate::u(12.)).child(ring).child(format!("Page {}", ix + 1)).into_any_element()
+        },
+    );
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(crate::u(12.))
+        .child(ring)
+        .child(format!("Page {}", ix + 1))
+        .into_any_element()
 }
 
 /// Strokes `sweep` radians of a circle from angle `from`, clockwise.
-fn arc(window: &mut Window, center: Point<Pixels>, r: f32, width: f32, from: f32, sweep: f32, color: u32) {
+fn arc(
+    window: &mut Window,
+    center: Point<Pixels>,
+    r: f32,
+    width: f32,
+    from: f32,
+    sweep: f32,
+    color: u32,
+) {
     let at = |a: f32| point(center.x + px(r * a.cos()), center.y + px(r * a.sin()));
-    let mut path = PathBuilder::stroke(px(width)).with_style(PathStyle::Stroke(StrokeOptions { line_width: width, line_cap: LineCap::Round, ..Default::default() }));
+    let mut path = PathBuilder::stroke(px(width)).with_style(PathStyle::Stroke(StrokeOptions {
+        line_width: width,
+        line_cap: LineCap::Round,
+        ..Default::default()
+    }));
     path.move_to(at(from));
     // One arc command can't draw a full circle, so go in quarters.
     let steps = (sweep / std::f32::consts::FRAC_PI_2).ceil().max(1.) as usize;
     for k in 1..=steps {
-        path.arc_to(point(px(r), px(r)), px(0.), false, true, at(from + sweep * k as f32 / steps as f32));
+        path.arc_to(
+            point(px(r), px(r)),
+            px(0.),
+            false,
+            true,
+            at(from + sweep * k as f32 / steps as f32),
+        );
     }
     if let Ok(path) = path.build() {
         window.paint_path(path, rgb(color));
@@ -5150,7 +6774,10 @@ fn arc(window: &mut Window, center: Point<Pixels>, r: f32, width: f32, from: f32
 }
 
 /// Gives up on `work` once `limit` is up.
-async fn within<T>(limit: impl Future<Output = ()>, work: impl Future<Output = Result<T, String>>) -> Result<T, String> {
+async fn within<T>(
+    limit: impl Future<Output = ()>,
+    work: impl Future<Output = Result<T, String>>,
+) -> Result<T, String> {
     futures::pin_mut!(work, limit);
     match futures::future::select(work, limit).await {
         futures::future::Either::Left((result, _)) => result,
@@ -5223,7 +6850,11 @@ fn ease_out_cubic(t: f32) -> f32 {
 /// Whether a split wide spread shows its left half. The first half is the right one for RTL, flipped by `invert`.
 fn split_shows_left(second: bool, rtl: bool, invert: bool) -> bool {
     let first_is_right = rtl ^ invert;
-    if second { first_is_right } else { !first_is_right }
+    if second {
+        first_is_right
+    } else {
+        !first_is_right
+    }
 }
 
 /// Two pages pair side by side only when both are decoded and neither is a landscape spread.
@@ -5252,11 +6883,20 @@ fn start_zoom(own: Option<f32>, default: Option<f32>) -> f32 {
 }
 
 fn next_page_gap(current: u32) -> u32 {
-    PAGE_GAPS.iter().map(|(g, _)| *g).find(|&g| g > current).unwrap_or(0)
+    PAGE_GAPS
+        .iter()
+        .map(|(g, _)| *g)
+        .find(|&g| g > current)
+        .unwrap_or(0)
 }
 
 /// Fits two pages side by side with `gap` px between them at a shared height inside `viewport`. Returns `(left_w, right_w, height)`.
-fn fit_pair((lw, lh): (u32, u32), (rw, rh): (u32, u32), gap: f32, viewport: Size<Pixels>) -> (f32, f32, f32) {
+fn fit_pair(
+    (lw, lh): (u32, u32),
+    (rw, rh): (u32, u32),
+    gap: f32,
+    viewport: Size<Pixels>,
+) -> (f32, f32, f32) {
     let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
     let lr = lw as f32 / lh.max(1) as f32;
     let rr = rw as f32 / rh.max(1) as f32;
@@ -5267,11 +6907,18 @@ fn fit_pair((lw, lh): (u32, u32), (rw, rh): (u32, u32), gap: f32, viewport: Size
 
 /// Sizes every tile explicitly. GPUI's own aspect ratio let tall pages run past the window.
 fn picture_element(picture: &Picture, width: f32, grayscale: bool) -> impl IntoElement {
-    div().flex().flex_col().children(picture.iter().map(move |tile| {
-        let s = tile.size(0);
-        // Keeping proportions leaves thin lines between tiles
-        img(tile.clone()).grayscale(grayscale).object_fit(ObjectFit::Fill).w(px(width)).h(px(width * s.height.0 as f32 / s.width.0.max(1) as f32))
-    }))
+    div()
+        .flex()
+        .flex_col()
+        .children(picture.iter().map(move |tile| {
+            let s = tile.size(0);
+            // Keeping proportions leaves thin lines between tiles
+            img(tile.clone())
+                .grayscale(grayscale)
+                .object_fit(ObjectFit::Fill)
+                .w(px(width))
+                .h(px(width * s.height.0 as f32 / s.width.0.max(1) as f32))
+        }))
 }
 
 impl Render for Reader {
@@ -5294,7 +6941,10 @@ impl Render for Reader {
         }
         if self.turn_slide != 0. {
             let now = Instant::now();
-            let step = slide_step(self.turn_slide, now.duration_since(self.turn_slide_at).as_secs_f32());
+            let step = slide_step(
+                self.turn_slide,
+                now.duration_since(self.turn_slide_at).as_secs_f32(),
+            );
             self.turn_slide_at = now;
             self.turn_slide -= step;
             if self.turn_slide.abs() < 0.5 {
@@ -5326,7 +6976,11 @@ impl Render for Reader {
             (p.zoom_start, p.long_tap_menu, p.page_layout)
         };
         if self.mode == Mode::Paged && page_layout == crate::store::PageLayout::Automatic {
-            let want_double = effective_double_page(page_layout, f32::from(self.viewport.width), f32::from(self.viewport.height));
+            let want_double = effective_double_page(
+                page_layout,
+                f32::from(self.viewport.width),
+                f32::from(self.viewport.height),
+            );
             if self.double_page != want_double {
                 self.double_page = want_double;
                 self.chapter_transition = None;
@@ -5351,17 +7005,31 @@ impl Render for Reader {
             }
         }
         if self.mode == Mode::Vertical {
-            self.pan.x = clamp_pan(self.pan.x, self.column_width(cx) * self.zoom, f32::from(self.viewport.width));
+            self.pan.x = clamp_pan(
+                self.pan.x,
+                self.column_width(cx) * self.zoom,
+                f32::from(self.viewport.width),
+            );
         }
         self.apply_jump(window, cx);
 
         // In vertical mode the reading position is the page at the top.
         if self.mode == Mode::Vertical && len > 0 {
             self.track_strip(cx);
-            let at_end = self.strip.bounds_for_item(len).is_some_and(|b| b.bottom() <= self.strip.viewport_bounds().bottom() + px(1.));
-            let top = if at_end { len - 1 } else { self.strip.logical_scroll_top().item_ix.min(len - 1) };
+            let at_end = self
+                .strip
+                .bounds_for_item(len)
+                .is_some_and(|b| b.bottom() <= self.strip.viewport_bounds().bottom() + px(1.));
+            let top = if at_end {
+                len - 1
+            } else {
+                self.strip.logical_scroll_top().item_ix.min(len - 1)
+            };
             // Any sooner could push out a page still on screen
-            let fills = self.strip.bounds_for_item(top).map(|b| b.bottom() >= self.strip.viewport_bounds().bottom());
+            let fills = self
+                .strip
+                .bounds_for_item(top)
+                .map(|b| b.bottom() >= self.strip.viewport_bounds().bottom());
             let above = self.track.up && fills.unwrap_or(self.track.above);
             let turned = std::mem::replace(&mut self.track.above, above) != above;
             if top == self.page && turned {
@@ -5384,8 +7052,9 @@ impl Render for Reader {
                 let x_off = self.swipe_x + self.turn_slide;
                 let companion_info = if self.zoom <= 1.01 && len > 0 {
                     if self.swipe_x.abs() >= 0.5 {
-                        swipe_companion(self.swipe_x, self.forward())
-                            .and_then(|(side, delta)| self.adjacent_item(delta, cx).map(|comp| (side, comp)))
+                        swipe_companion(self.swipe_x, self.forward()).and_then(|(side, delta)| {
+                            self.adjacent_item(delta, cx).map(|comp| (side, comp))
+                        })
                     } else if self.turn_slide != 0. {
                         self.turn_transition.map(|t| (t.side, t.companion))
                     } else {
@@ -5396,8 +7065,14 @@ impl Render for Reader {
                 };
                 let vw = f32::from(self.viewport.width);
                 let vh = f32::from(self.viewport.height);
-                let current = if len == 0 { None } else { self.render_paged_item(current_item, grayscale, reader_bg, cx) };
-                let companion = companion_info.map(|(side, item)| (side, self.render_paged_item(item, grayscale, reader_bg, cx)));
+                let current = if len == 0 {
+                    None
+                } else {
+                    self.render_paged_item(current_item, grayscale, reader_bg, cx)
+                };
+                let companion = companion_info.map(|(side, item)| {
+                    (side, self.render_paged_item(item, grayscale, reader_bg, cx))
+                });
                 match (current, companion) {
                     (Some((cur_el, cur_w, cur_h)), comp) => {
                         self.pan.x = clamp_pan(self.pan.x, cur_w, vw);
@@ -5409,7 +7084,14 @@ impl Render for Reader {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(div().relative().flex_none().left(px(self.pan.x + x_off)).top(px(self.pan.y)).child(cur_el)),
+                                .child(
+                                    div()
+                                        .relative()
+                                        .flex_none()
+                                        .left(px(self.pan.x + x_off))
+                                        .top(px(self.pan.y))
+                                        .child(cur_el),
+                                ),
                         );
                         if let Some((side, rendered)) = comp {
                             let (comp_el, comp_w) = match rendered {
@@ -5427,7 +7109,8 @@ impl Render for Reader {
                                     cur_w,
                                 ),
                             };
-                            let stride = transition_stride(vw, cur_w, comp_w, self.swipe_gap()) + self.pan.x.abs();
+                            let stride = transition_stride(vw, cur_w, comp_w, self.swipe_gap())
+                                + self.pan.x.abs();
                             container = container.child(
                                 div()
                                     .absolute()
@@ -5454,30 +7137,46 @@ impl Render for Reader {
                             .relative()
                             .overflow_hidden()
                             .child(
-                                div().absolute().inset_0().flex().items_center().justify_center().child(
-                                    div()
-                                        .relative()
-                                        .flex_none()
-                                        .left(px(x_off))
-                                        .text_color(rgb(crate::theme().on_surface_variant))
-                                        .child(self.status.clone()),
-                                ),
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .flex_none()
+                                            .left(px(x_off))
+                                            .text_color(rgb(crate::theme().on_surface_variant))
+                                            .child(self.status.clone()),
+                                    ),
                             )
                             .child(
-                                div().absolute().inset_0().flex().items_center().justify_center().child(
-                                    div()
-                                        .relative()
-                                        .flex_none()
-                                        .left(px(x_off + (side as f32) * stride))
-                                        .child(comp_el),
-                                ),
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .flex_none()
+                                            .left(px(x_off + (side as f32) * stride))
+                                            .child(comp_el),
+                                    ),
                             )
                             .into_any_element()
                     }
                     _ => {
                         let page = self.page;
                         let failed = self.failed.contains(&page);
-                        let slot = self.inflight.contains(&page).then(|| self.loading.get(&page).cloned()).flatten();
+                        let slot = self
+                            .inflight
+                            .contains(&page)
+                            .then(|| self.loading.get(&page).cloned())
+                            .flatten();
                         div()
                             .size_full()
                             .flex()
@@ -5492,10 +7191,12 @@ impl Render for Reader {
                                 div().child(self.status.clone()).into_any_element()
                             })
                             .when(len > 0 && failed, |d| {
-                                d.child(pill("retry", "Retry", false).on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.retry_page(page, cx)
-                                })))
+                                d.child(pill("retry", "Retry", false).on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.retry_page(page, cx)
+                                    },
+                                )))
                             })
                             .into_any_element()
                     }
@@ -5526,11 +7227,21 @@ impl Render for Reader {
                             cx.notify();
                         } else {
                             let origin = crate::titlebar::origin(window);
-                            let nx = ((f32::from(ev.position().x) - origin.0) / f32::from(this.viewport.width).max(1.)).clamp(0., 1.);
-                            let ny = ((f32::from(ev.position().y) - origin.1) / f32::from(this.viewport.height).max(1.)).clamp(0., 1.);
+                            let nx = ((f32::from(ev.position().x) - origin.0)
+                                / f32::from(this.viewport.width).max(1.))
+                            .clamp(0., 1.);
+                            let ny = ((f32::from(ev.position().y) - origin.1)
+                                / f32::from(this.viewport.height).max(1.))
+                            .clamp(0., 1.);
                             let (preset, invert) = this.tap_config(this.store.read(cx).prefs());
                             let step = f32::from(this.viewport.height) * 0.85;
-                            let action = tap_action_for(preset, invert, &this.store.read(cx).prefs().custom_tap_zones, nx, ny);
+                            let action = tap_action_for(
+                                preset,
+                                invert,
+                                &this.store.read(cx).prefs().custom_tap_zones,
+                                nx,
+                                ny,
+                            );
                             match action {
                                 TapAction::Prev => {
                                     this.strip.scroll_by(px(-step));
@@ -5544,91 +7255,132 @@ impl Render for Reader {
                             }
                         }
                     }))
-                    .child(list(self.strip.clone(), move |ix, _window, cx| this.update(cx, |this, cx| this.strip_item(ix, cx))).size_full())
-                    .when(long_tap_menu && !self.settings_open && !self.chapter_menu && self.tap_editor.is_none(), |d| d.child(self.long_press_layer(cx)))
+                    .child(
+                        list(self.strip.clone(), move |ix, _window, cx| {
+                            this.update(cx, |this, cx| this.strip_item(ix, cx))
+                        })
+                        .size_full(),
+                    )
+                    .when(
+                        long_tap_menu
+                            && !self.settings_open
+                            && !self.chapter_menu
+                            && self.tap_editor.is_none(),
+                        |d| d.child(self.long_press_layer(cx)),
+                    )
                     .into_any_element()
             }
         };
 
-        let chapter: SharedString = self.chapters[self.chapter]["name"].as_str().unwrap_or("Chapter").to_string().into();
+        let chapter: SharedString = self.chapters[self.chapter]["name"]
+            .as_str()
+            .unwrap_or("Chapter")
+            .to_string()
+            .into();
         let last_shown = self.last_visible(cx);
         let position = format_page_position(self.page, last_shown, len);
         let keys = match self.mode {
-            Mode::Paged if self.double_page => "← → turn · + − zoom · D double · G gap · A auto · V mode · S settings · F fullscreen · B browser · esc close",
-            Mode::Paged => "← → turn · + − zoom · D double · A auto · V mode · S settings · F fullscreen · B browser · esc close",
-            Mode::Vertical => "↑ ↓ scroll · ← → chapter · + − zoom · G gap · A auto · V mode · S settings · F fullscreen · B browser · esc close",
+            Mode::Paged if self.double_page => {
+                "← → turn · + − zoom · D double · G gap · A auto · V mode · S settings · F fullscreen · B browser · esc close"
+            }
+            Mode::Paged => {
+                "← → turn · + − zoom · D double · A auto · V mode · S settings · F fullscreen · B browser · esc close"
+            }
+            Mode::Vertical => {
+                "↑ ↓ scroll · ← → chapter · + − zoom · G gap · A auto · V mode · S settings · F fullscreen · B browser · esc close"
+            }
         };
         let entity = cx.entity().downgrade();
-        let wheel = canvas(|_, _, _| (), move |bounds, _, window, _| {
-            let e = entity.clone();
-            window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
-                if phase == DispatchPhase::Capture
-                    && bounds.contains(&ev.position)
-                    && e.read_with(cx, |r, _| !r.chapter_menu && !r.settings_open && r.tap_editor.is_none()).unwrap_or(false)
-                {
-                    let _ = e.update(cx, |r, cx| r.on_wheel(ev, window, cx));
-                }
-            });
-            let e = entity.clone();
-            window.on_mouse_event(move |ev: &MouseDownEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture
-                    && ev.button == MouseButton::Middle
-                    && bounds.contains(&ev.position)
-                    && e.read_with(cx, |r, _| !r.chapter_menu && !r.settings_open && r.tap_editor.is_none() && r.page_menu.is_none() && !r.scrubbing)
+        let wheel = canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                let e = entity.clone();
+                window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture
+                        && bounds.contains(&ev.position)
+                        && e.read_with(cx, |r, _| {
+                            !r.chapter_menu && !r.settings_open && r.tap_editor.is_none()
+                        })
                         .unwrap_or(false)
-                {
-                    cx.stop_propagation();
-                    let _ = e.update(cx, |r, cx| {
-                        r.middle_pan_pos = Some(ev.position);
-                        r.glide = 0.;
-                        if drag_swipes_pages(r.mode, r.zoom) {
-                            r.begin_swipe(0.);
-                        }
-                        cx.notify();
-                    });
-                }
-            });
-            let e = entity.clone();
-            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture {
-                    let _ = e.update(cx, |r, cx| {
-                        let Some(prev) = r.middle_pan_pos else { return };
-                        if ev.pressed_button != Some(MouseButton::Middle) || r.chapter_menu || r.settings_open || r.tap_editor.is_some() || r.page_menu.is_some() {
-                            r.middle_pan_pos = None;
-                            r.cancel_swipe(cx);
-                            cx.notify();
-                            return;
-                        }
+                    {
+                        let _ = e.update(cx, |r, cx| r.on_wheel(ev, window, cx));
+                    }
+                });
+                let e = entity.clone();
+                window.on_mouse_event(move |ev: &MouseDownEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture
+                        && ev.button == MouseButton::Middle
+                        && bounds.contains(&ev.position)
+                        && e.read_with(cx, |r, _| {
+                            !r.chapter_menu
+                                && !r.settings_open
+                                && r.tap_editor.is_none()
+                                && r.page_menu.is_none()
+                                && !r.scrubbing
+                        })
+                        .unwrap_or(false)
+                    {
                         cx.stop_propagation();
-                        let (dx, dy) = (f32::from(ev.position.x - prev.x), f32::from(ev.position.y - prev.y));
-                        r.middle_pan_pos = Some(ev.position);
-                        if drag_swipes_pages(r.mode, r.zoom) {
-                            if !r.swiping {
+                        let _ = e.update(cx, |r, cx| {
+                            r.middle_pan_pos = Some(ev.position);
+                            r.glide = 0.;
+                            if drag_swipes_pages(r.mode, r.zoom) {
                                 r.begin_swipe(0.);
                             }
-                            r.move_swipe(dx, cx);
-                            r.pan.y += dy;
                             cx.notify();
-                        } else {
-                            r.cancel_swipe(cx);
-                            r.pan_by(dx, dy, cx);
-                        }
-                    });
-                }
-            });
-            let e = entity.clone();
-            window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
-                if phase == DispatchPhase::Capture && ev.button == MouseButton::Middle {
-                    let _ = e.update(cx, |r, cx| {
-                        if r.middle_pan_pos.take().is_some() {
+                        });
+                    }
+                });
+                let e = entity.clone();
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = e.update(cx, |r, cx| {
+                            let Some(prev) = r.middle_pan_pos else { return };
+                            if ev.pressed_button != Some(MouseButton::Middle)
+                                || r.chapter_menu
+                                || r.settings_open
+                                || r.tap_editor.is_some()
+                                || r.page_menu.is_some()
+                            {
+                                r.middle_pan_pos = None;
+                                r.cancel_swipe(cx);
+                                cx.notify();
+                                return;
+                            }
                             cx.stop_propagation();
-                            r.end_swipe(window, cx);
-                            cx.notify();
-                        }
-                    });
-                }
-            });
-        })
+                            let (dx, dy) = (
+                                f32::from(ev.position.x - prev.x),
+                                f32::from(ev.position.y - prev.y),
+                            );
+                            r.middle_pan_pos = Some(ev.position);
+                            if drag_swipes_pages(r.mode, r.zoom) {
+                                if !r.swiping {
+                                    r.begin_swipe(0.);
+                                }
+                                r.move_swipe(dx, cx);
+                                r.pan.y += dy;
+                                cx.notify();
+                            } else {
+                                r.cancel_swipe(cx);
+                                r.pan_by(dx, dy, cx);
+                            }
+                        });
+                    }
+                });
+                let e = entity.clone();
+                window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture && ev.button == MouseButton::Middle {
+                        let _ = e.update(cx, |r, cx| {
+                            if r.middle_pan_pos.take().is_some() {
+                                cx.stop_propagation();
+                                r.end_swipe(window, cx);
+                                cx.notify();
+                            }
+                        });
+                    }
+                });
+            },
+        )
         .absolute()
         .top_0()
         .left_0()
@@ -5637,44 +7389,86 @@ impl Render for Reader {
         let (dim_rgba, tint_rgba, reader_bg, show_page_number, page_number_pos) = {
             let p = self.store.read(cx).prefs();
             let (d, t) = filter_overlay_rgba(p.reader_filter);
-            (d, t, p.reader_background, p.show_page_number, p.page_number_position)
+            (
+                d,
+                t,
+                p.reader_background,
+                p.show_page_number,
+                p.page_number_position,
+            )
         };
         let auto_bg = self.page_bg.get(&self.page).copied();
         let mut root = div()
             .id("reader")
-            .when(self.middle_pan_pos.is_some(), |d| d.cursor(gpui::CursorStyle::ClosedHand))
+            .when(self.middle_pan_pos.is_some(), |d| {
+                d.cursor(gpui::CursorStyle::ClosedHand)
+            })
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             // The app's zoom shortcuts stop here while reading, so only the page changes size
-            .on_action(cx.listener(|this, _: &crate::ZoomIn, _, cx| this.set_zoom(this.zoom + ZOOM_STEP, cx)))
-            .on_action(cx.listener(|this, _: &crate::ZoomOut, _, cx| this.set_zoom(this.zoom - ZOOM_STEP, cx)))
-            .on_action(cx.listener(|this, _: &crate::ZoomReset, _, cx| this.reset_zoom(cx)))
-            .on_pinch(cx.listener(|this, ev: &gpui::PinchEvent, window, cx| match ev.phase {
-                TouchPhase::Started => {
-                    this.pinch_pos = Some(ev.position);
-                }
-                TouchPhase::Moved => {
-                    if let Some(prev) = this.pinch_pos {
-                        let dx = f32::from(ev.position.x - prev.x);
-                        let dy = f32::from(ev.position.y - prev.y);
-                        this.pan_by(dx, dy, cx);
-                    }
-                    this.pinch_pos = Some(ev.position);
-                    this.set_zoom_at(this.zoom * (1. + ev.delta), ev.position, window, cx);
-                    cx.notify();
-                }
-                TouchPhase::Ended | TouchPhase::Cancelled => {
-                    this.pinch_pos = None;
-                }
+            .on_action(cx.listener(|this, _: &crate::ZoomIn, _, cx| {
+                this.set_zoom(this.zoom + ZOOM_STEP, cx)
             }))
+            .on_action(cx.listener(|this, _: &crate::ZoomOut, _, cx| {
+                this.set_zoom(this.zoom - ZOOM_STEP, cx)
+            }))
+            .on_action(cx.listener(|this, _: &crate::ZoomReset, _, cx| this.reset_zoom(cx)))
+            .on_pinch(
+                cx.listener(|this, ev: &gpui::PinchEvent, window, cx| match ev.phase {
+                    TouchPhase::Started => {
+                        this.pinch_pos = Some(ev.position);
+                    }
+                    TouchPhase::Moved => {
+                        if let Some(prev) = this.pinch_pos {
+                            let dx = f32::from(ev.position.x - prev.x);
+                            let dy = f32::from(ev.position.y - prev.y);
+                            this.pan_by(dx, dy, cx);
+                        }
+                        this.pinch_pos = Some(ev.position);
+                        this.set_zoom_at(this.zoom * (1. + ev.delta), ev.position, window, cx);
+                        cx.notify();
+                    }
+                    TouchPhase::Ended | TouchPhase::Cancelled => {
+                        this.pinch_pos = None;
+                    }
+                }),
+            )
             .size_full()
             .relative()
-            .bg(rgb(reader_bg_color(reader_bg, crate::theme().background, auto_bg)))
-            .text_color(rgb(reader_fg_color(reader_bg, crate::theme().on_surface, auto_bg)))
+            .bg(rgb(reader_bg_color(
+                reader_bg,
+                crate::theme().background,
+                auto_bg,
+            )))
+            .text_color(rgb(reader_fg_color(
+                reader_bg,
+                crate::theme().on_surface,
+                auto_bg,
+            )))
             .child(body)
-            .when_some(dim_rgba, |d, c| d.child(div().absolute().top_0().left_0().size_full().bg(gpui::rgba(c))))
-            .when_some(tint_rgba, |d, c| d.child(div().absolute().top_0().left_0().size_full().bg(gpui::rgba(c))))
-            .when_some(self.flash_overlay, |d, color| d.child(div().absolute().top_0().left_0().size_full().bg(rgb(color))))
+            .when_some(dim_rgba, |d, c| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .bg(gpui::rgba(c)),
+                )
+            })
+            .when_some(tint_rgba, |d, c| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .bg(gpui::rgba(c)),
+                )
+            })
+            .when_some(self.flash_overlay, |d, color| {
+                d.child(div().absolute().top_0().left_0().size_full().bg(rgb(color)))
+            })
             .child(wheel);
         if self.mode == Mode::Paged {
             root = root.child(
@@ -5684,13 +7478,29 @@ impl Render for Reader {
                     .top_0()
                     .left_0()
                     .size_full()
-                    .when(long_tap_menu && !self.settings_open && !self.chapter_menu && self.tap_editor.is_none(), |d| d.child(self.long_press_layer(cx)))
+                    .when(
+                        long_tap_menu
+                            && !self.settings_open
+                            && !self.chapter_menu
+                            && self.tap_editor.is_none(),
+                        |d| d.child(self.long_press_layer(cx)),
+                    )
                     .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
                         let origin = crate::titlebar::origin(window);
-                        let nx = ((f32::from(ev.position().x) - origin.0) / f32::from(this.viewport.width).max(1.)).clamp(0., 1.);
-                        let ny = ((f32::from(ev.position().y) - origin.1) / f32::from(this.viewport.height).max(1.)).clamp(0., 1.);
+                        let nx = ((f32::from(ev.position().x) - origin.0)
+                            / f32::from(this.viewport.width).max(1.))
+                        .clamp(0., 1.);
+                        let ny = ((f32::from(ev.position().y) - origin.1)
+                            / f32::from(this.viewport.height).max(1.))
+                        .clamp(0., 1.);
                         let (preset, invert) = this.tap_config(this.store.read(cx).prefs());
-                        let action = tap_action_for(preset, invert, &this.store.read(cx).prefs().custom_tap_zones, nx, ny);
+                        let action = tap_action_for(
+                            preset,
+                            invert,
+                            &this.store.read(cx).prefs().custom_tap_zones,
+                            nx,
+                            ny,
+                        );
                         if ev.click_count() >= 2 {
                             match action {
                                 TapAction::Menu => {
@@ -5723,7 +7533,8 @@ impl Render for Reader {
         let bar_pos = prefs.reader_bar_position;
         let (bar_w_opt, bar_h_opt) = prefs.reader_bar_size_for_position();
         let vertical_bar = bar_pos.is_vertical();
-        let (_, _, info_left, keys_right, top_toast_offset) = reader_bar_offsets(bar_pos, false, false, bar_w_opt, bar_h_opt);
+        let (_, _, info_left, keys_right, top_toast_offset) =
+            reader_bar_offsets(bar_pos, false, false, bar_w_opt, bar_h_opt);
         if self.tap_editor.is_some() {
             return root.child(self.tap_zone_editor(cx));
         }
@@ -5755,7 +7566,12 @@ impl Render for Reader {
                     ),
             );
         }
-        if !self.chrome && !self.scrubbing && !self.chapter_menu && !self.settings_open && self.page_menu.is_none() {
+        if !self.chrome
+            && !self.scrubbing
+            && !self.chapter_menu
+            && !self.settings_open
+            && self.page_menu.is_none()
+        {
             let bookmarked = self.page_bookmarked(cx);
             if show_page_number && len > 0 {
                 let page_pill = div()
@@ -5769,19 +7585,43 @@ impl Render for Reader {
                     .font_family(crate::fonts::mono())
                     .text_size(crate::u(12.))
                     .text_color(rgb(0xF0F0F0))
-                    .when(bookmarked, |d| d.child(gpui::svg().path("icons/bookmark.svg").flex_none().size(crate::u(10.)).text_color(rgb(crate::theme().primary))))
+                    .when(bookmarked, |d| {
+                        d.child(
+                            gpui::svg()
+                                .path("icons/bookmark.svg")
+                                .flex_none()
+                                .size(crate::u(10.))
+                                .text_color(rgb(crate::theme().primary)),
+                        )
+                    })
                     .child(position);
                 let wrap = match page_number_pos {
-                    crate::store::PageNumberPosition::BottomLeft => div().absolute().bottom(crate::u(12.)).left(crate::u(8.)),
-                    crate::store::PageNumberPosition::BottomCenter => {
-                        div().absolute().bottom(crate::u(12.)).left_0().right_0().flex().justify_center()
+                    crate::store::PageNumberPosition::BottomLeft => {
+                        div().absolute().bottom(crate::u(12.)).left(crate::u(8.))
                     }
-                    crate::store::PageNumberPosition::BottomRight => div().absolute().bottom(crate::u(12.)).right(crate::u(8.)),
-                    crate::store::PageNumberPosition::TopLeft => div().absolute().top(crate::u(12.)).left(crate::u(8.)),
-                    crate::store::PageNumberPosition::TopCenter => {
-                        div().absolute().top(crate::u(12.)).left_0().right_0().flex().justify_center()
+                    crate::store::PageNumberPosition::BottomCenter => div()
+                        .absolute()
+                        .bottom(crate::u(12.))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center(),
+                    crate::store::PageNumberPosition::BottomRight => {
+                        div().absolute().bottom(crate::u(12.)).right(crate::u(8.))
                     }
-                    crate::store::PageNumberPosition::TopRight => div().absolute().top(crate::u(12.)).right(crate::u(8.)),
+                    crate::store::PageNumberPosition::TopLeft => {
+                        div().absolute().top(crate::u(12.)).left(crate::u(8.))
+                    }
+                    crate::store::PageNumberPosition::TopCenter => div()
+                        .absolute()
+                        .top(crate::u(12.))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center(),
+                    crate::store::PageNumberPosition::TopRight => {
+                        div().absolute().top(crate::u(12.)).right(crate::u(8.))
+                    }
                 };
                 root = root.child(wrap.child(page_pill));
             }
@@ -5792,10 +7632,17 @@ impl Render for Reader {
         } else {
             root
         };
-        let (has_prev, has_next) = (self.next_skippable(self.chapter, 1, cx).is_some(), self.next_skippable(self.chapter, -1, cx).is_some());
+        let (has_prev, has_next) = (
+            self.next_skippable(self.chapter, 1, cx).is_some(),
+            self.next_skippable(self.chapter, -1, cx).is_some(),
+        );
         let paged = self.mode == Mode::Paged;
         let show_gap = !paged || self.double_page;
-        let gap_label = if self.page_gap == 0 { "Gap".to_string() } else { format!("Gap {}", self.page_gap) };
+        let gap_label = if self.page_gap == 0 {
+            "Gap".to_string()
+        } else {
+            format!("Gap {}", self.page_gap)
+        };
         let corner_base = |id: &'static str| {
             div()
                 .id(id)
@@ -5820,8 +7667,10 @@ impl Render for Reader {
         let prefs = self.store.read(cx).prefs();
         let show_chapters = prefs.reader_bar_shows(crate::store::ReaderBarButton::Chapters);
         let show_mode = prefs.reader_bar_shows(crate::store::ReaderBarButton::ReadingMode);
-        let show_layout = paged && prefs.reader_bar_shows(crate::store::ReaderBarButton::PageLayout);
-        let show_gap_btn = show_gap && prefs.reader_bar_shows(crate::store::ReaderBarButton::PageGap);
+        let show_layout =
+            paged && prefs.reader_bar_shows(crate::store::ReaderBarButton::PageLayout);
+        let show_gap_btn =
+            show_gap && prefs.reader_bar_shows(crate::store::ReaderBarButton::PageGap);
         let show_zoom = prefs.reader_bar_shows(crate::store::ReaderBarButton::Zoom);
         let vert_w = bar_w_opt.unwrap_or(124.);
         let touch = crate::density().is_touch();
@@ -5848,13 +7697,18 @@ impl Render for Reader {
                     + (show_layout as usize)
                     + (show_mode as usize)
                     + (show_chapters as usize);
-                let avail = (h - 10. - (rows.saturating_sub(1) as f32) * 4. - (seps as f32) * 5.).max(22.);
+                let avail =
+                    (h - 10. - (rows.saturating_sub(1) as f32) * 4. - (seps as f32) * 5.).max(22.);
                 (avail / rows as f32).clamp(22., 44.)
             } else {
                 36.
             }
         } else if let Some(h) = bar_h_opt {
-            if bar_w_opt.is_some() && h > 56. { 36. } else { (h - 10.).clamp(24., 64.) }
+            if bar_w_opt.is_some() && h > 56. {
+                36.
+            } else {
+                (h - 10.).clamp(24., 64.)
+            }
         } else if touch {
             40.
         } else {
@@ -5862,11 +7716,21 @@ impl Render for Reader {
         };
         let btn_r = (btn_h * 0.5).min(20.);
         let btn_px = if vertical_bar {
-            if vert_w < 84. { 2. } else if vert_w < 110. { 4. } else { 10. }
+            if vert_w < 84. {
+                2.
+            } else if vert_w < 110. {
+                4.
+            } else {
+                10.
+            }
         } else {
             14.
         };
-        let btn_text = if vertical_bar && vert_w < 84. { 11.5 } else { 13. };
+        let btn_text = if vertical_bar && vert_w < 84. {
+            11.5
+        } else {
+            13.
+        };
         let mode_button = |id: &'static str, label: &'static str, on: bool| {
             div()
                 .id(id)
@@ -5880,325 +7744,450 @@ impl Render for Reader {
                 .when(vertical_bar, |d| d.justify_center())
                 .text_size(crate::u(btn_text))
                 .cursor_pointer()
-                .when(on, |d| d.bg(rgb(crate::theme().on_surface)).text_color(rgb(crate::theme().background)).font_weight(gpui::FontWeight::SEMIBOLD))
-                .when(!on, |d| d.text_color(rgb(crate::theme().on_surface_variant)).hover(|s| s.bg(rgb(crate::theme().surface_container_highest))))
+                .when(on, |d| {
+                    d.bg(rgb(crate::theme().on_surface))
+                        .text_color(rgb(crate::theme().background))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                })
+                .when(!on, |d| {
+                    d.text_color(rgb(crate::theme().on_surface_variant))
+                        .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
+                })
                 .child(label)
         };
-        let actions_btn = mode_button("page-actions", "Save", self.page_menu.is_some()).on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
-            cx.stop_propagation();
-            this.page_menu = Some(ev.position());
-            cx.notify();
-        }));
-        let settings_btn = mode_button("settings", "Settings", self.settings_open).on_click(cx.listener(|this, _, _, cx| {
-            cx.stop_propagation();
-            this.toggle_settings(cx)
-        }));
-        let close_btn = mode_button("close", "Close", false).on_click(cx.listener(|_, _, _, cx| cx.emit(ReaderEvent::Close)));
+        let actions_btn = mode_button("page-actions", "Save", self.page_menu.is_some()).on_click(
+            cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.page_menu = Some(ev.position());
+                cx.notify();
+            }),
+        );
+        let settings_btn = mode_button("settings", "Settings", self.settings_open).on_click(
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_settings(cx)
+            }),
+        );
+        let close_btn = mode_button("close", "Close", false)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(ReaderEvent::Close)));
 
-        let bar = if vertical_bar {
-            let hsep = || div().h(px(1.)).w_full().my(crate::u(2.)).bg(rgb(crate::theme().outline));
-            let mut bar = div()
-                .id("bar")
-                .on_hover(cx.listener(hover))
-                .w(crate::u(vert_w))
-                .when_some(bar_h_opt, |d, h| d.h(crate::u(h)).justify_between())
-                .overflow_hidden()
-                .flex()
-                .flex_col()
-                .items_stretch()
-                .gap_1()
-                .p_1()
-                .rounded(crate::u(22.))
-                .bg(rgb(crate::theme().surface_container_high))
-                .border_1()
-                .border_color(rgb(crate::theme().outline))
-                .child(close_btn)
-                .child(settings_btn)
-                .child(actions_btn);
-            let mut started_controls = false;
-            let push_sep = |bar: gpui::Stateful<gpui::Div>, started: &mut bool| {
-                if *started {
-                    bar.child(hsep())
-                } else {
-                    *started = true;
-                    bar.child(hsep())
-                }
-            };
-            if show_zoom {
-                bar = push_sep(bar, &mut started_controls);
-                bar = bar
-                    .child(
-                        div()
-                            .flex()
-                            .gap_1()
-                            .child(
-                                mode_button("zoom-out", "−", false)
-                                    .flex_1()
-                                    .px(crate::u(4.))
-                                    .when(self.zoom <= self.min_zoom(cx), |d| d.opacity(0.3))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.set_zoom(this.zoom - ZOOM_STEP, cx)
-                                    })),
-                            )
-                            .child(
-                                mode_button("zoom-in", "+", false)
-                                    .flex_1()
-                                    .px(crate::u(4.))
-                                    .when(self.zoom >= ZOOM_MAX, |d| d.opacity(0.3))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.set_zoom(this.zoom + ZOOM_STEP, cx)
-                                    })),
-                            ),
-                    )
-                    .child(
-                        mode_button("zoom-reset", "", false)
-                            .px(crate::u(4.))
-                            .child(format!("{:.0}%", self.zoom * 100.))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.set_zoom(1., cx)
-                            })),
-                    );
-            }
-            if show_gap_btn {
-                if !started_controls || !show_layout {
-                    bar = push_sep(bar, &mut started_controls);
-                }
-                bar = bar.child(mode_button("page-gap", "", self.page_gap > 0).child(gap_label).on_click(cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.cycle_page_gap(cx)
-                })));
-            }
-            if show_layout {
-                bar = push_sep(bar, &mut started_controls);
-                bar = bar
-                    .child(mode_button("single", "Single", !self.double_page).on_click(cx.listener(|this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.extend_chrome(cx);
-                        this.set_double_page(false, window, cx)
-                    })))
-                    .child(mode_button("double", "Double", self.double_page).on_click(cx.listener(|this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.extend_chrome(cx);
-                        this.set_double_page(true, window, cx)
-                    })))
-                    .when(self.double_page, |d| {
-                        d.child(mode_button("shift-page", "Shift", false).on_click(cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.extend_chrome(cx);
-                            this.step_single(1, window, cx)
-                        })))
-                    });
-            }
-            if show_mode {
-                bar = push_sep(bar, &mut started_controls);
-                bar = bar
-                    .child(mode_button("ltr", if vert_w < 104. { "LTR" } else { "Left to right" }, paged && !self.rtl).on_click(cx.listener(|this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.extend_chrome(cx);
-                        this.set_direction(false, window, cx);
-                    })))
-                    .child(mode_button("rtl", if vert_w < 104. { "RTL" } else { "Right to left" }, paged && self.rtl).on_click(cx.listener(|this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.extend_chrome(cx);
-                        this.set_direction(true, window, cx);
-                    })))
-                    .child(mode_button("vertical", "Vertical", !paged).on_click(cx.listener(
-                        |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.extend_chrome(cx);
-                            if this.mode != Mode::Vertical {
-                                this.toggle_mode(window, cx)
-                            }
-                        },
-                    )));
-            }
-            if show_chapters {
-                bar = push_sep(bar, &mut started_controls);
-                bar = bar
-                    .child(mode_button("chapters", "Chapters", self.chapter_menu).on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.toggle_chapter_menu(cx)
-                    })))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_1()
-                            .child(mode_button("prev-ch", "‹", false).flex_1().px(crate::u(4.)).when(!has_prev, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.extend_chrome(cx);
-                                this.prev_chapter(cx);
-                            })))
-                            .child(mode_button("next-ch", "›", false).flex_1().px(crate::u(4.)).when(!has_next, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.extend_chrome(cx);
-                                if this.chapter > 0 {
-                                    this.next_chapter(cx)
-                                }
-                            }))),
-                    );
-            }
-            bar
-        } else {
-            let sep = || div().w(px(1.)).h(crate::u(20.)).mx(crate::u(4.)).bg(rgb(crate::theme().outline));
-            let mut bar = div()
-                .id("bar")
-                .when(bar_pos == crate::store::ReaderBarPosition::Bottom, |d| {
-                    let bar_right = self.bar_right.clone();
-                    d.relative().child(
-                        canvas(
-                            move |b, window, _| {
-                                let right = f32::from(b.origin.x + b.size.width);
-                                if bar_right.replace(right) != right {
-                                    // The hints were laid out for the old width. A refresh while drawing is ignored, so ask for the next frame.
-                                    window.on_next_frame(|window, _| window.refresh());
-                                }
-                            },
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full(),
-                    )
-                })
-                .on_hover(cx.listener(hover))
-                .when_some(bar_w_opt, |d, w| d.w(crate::u(w)).justify_center().overflow_hidden())
-                .when_some(bar_h_opt, |d, h| d.h(crate::u(h)).overflow_hidden())
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .p_1()
-                .rounded(crate::u(24.))
-                .bg(rgb(crate::theme().surface_container_high))
-                .border_1()
-                .border_color(rgb(crate::theme().outline));
-            let mut any_left = false;
-            if show_chapters {
-                bar = bar
-                    .child(mode_button("prev-ch", "‹", false).when(!has_prev, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.extend_chrome(cx);
-                        this.prev_chapter(cx);
-                    })))
-                    .child(mode_button("chapters", "Chapters", self.chapter_menu).on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.toggle_chapter_menu(cx)
-                    })))
-                    .child(mode_button("next-ch", "›", false).when(!has_next, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.extend_chrome(cx);
-                        if this.chapter > 0 {
-                            this.next_chapter(cx)
-                        }
-                    })));
-                any_left = true;
-            }
-            if show_mode {
-                if any_left {
-                    bar = bar.child(sep());
-                }
-                bar = bar
-                    .child(mode_button("ltr", "Left to right", paged && !self.rtl).on_click(cx.listener(|this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.extend_chrome(cx);
-                        this.set_direction(false, window, cx);
-                    })))
-                    .child(mode_button("rtl", "Right to left", paged && self.rtl).on_click(cx.listener(|this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.extend_chrome(cx);
-                        this.set_direction(true, window, cx);
-                    })))
-                    .child(mode_button("vertical", "Vertical", !paged).on_click(cx.listener(
-                        |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.extend_chrome(cx);
-                            if this.mode != Mode::Vertical {
-                                this.toggle_mode(window, cx)
-                            }
-                        },
-                    )));
-                any_left = true;
-            }
-            if show_layout {
-                if any_left {
-                    bar = bar.child(sep());
-                }
-                bar = bar
-                    .child(mode_button("single", "Single", !self.double_page).on_click(cx.listener(|this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.extend_chrome(cx);
-                        this.set_double_page(false, window, cx)
-                    })))
-                    .child(mode_button("double", "Double", self.double_page).on_click(cx.listener(|this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.extend_chrome(cx);
-                        this.set_double_page(true, window, cx)
-                    })))
-                    .when(self.double_page, |d| {
-                        d.child(mode_button("shift-page", "Shift", false).on_click(cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.extend_chrome(cx);
-                            this.step_single(1, window, cx)
-                        })))
-                    });
-                any_left = true;
-            }
-            if show_gap_btn {
-                if any_left && (!paged || !show_layout) {
-                    bar = bar.child(sep());
-                }
-                bar = bar.child(mode_button("page-gap", "", self.page_gap > 0).child(gap_label).on_click(cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.cycle_page_gap(cx)
-                })));
-                any_left = true;
-            }
-            if show_zoom {
-                if any_left {
-                    bar = bar.child(sep());
-                }
-                let zoom_btn = |id: &'static str, glyph: &'static str| {
-                    if touch {
-                        div()
-                            .id(id)
-                            .size(crate::u(btn_h))
-                            .rounded_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(crate::u(15.))
-                            .cursor_pointer()
-                            .text_color(rgb(crate::theme().on_surface_variant))
-                            .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
-                            .child(glyph)
+        let bar =
+            if vertical_bar {
+                let hsep = || {
+                    div()
+                        .h(px(1.))
+                        .w_full()
+                        .my(crate::u(2.))
+                        .bg(rgb(crate::theme().outline))
+                };
+                let mut bar = div()
+                    .id("bar")
+                    .on_hover(cx.listener(hover))
+                    .w(crate::u(vert_w))
+                    .when_some(bar_h_opt, |d, h| d.h(crate::u(h)).justify_between())
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .items_stretch()
+                    .gap_1()
+                    .p_1()
+                    .rounded(crate::u(22.))
+                    .bg(rgb(crate::theme().surface_container_high))
+                    .border_1()
+                    .border_color(rgb(crate::theme().outline))
+                    .child(close_btn)
+                    .child(settings_btn)
+                    .child(actions_btn);
+                let mut started_controls = false;
+                let push_sep = |bar: gpui::Stateful<gpui::Div>, started: &mut bool| {
+                    if *started {
+                        bar.child(hsep())
                     } else {
-                        mode_button(id, glyph, false)
+                        *started = true;
+                        bar.child(hsep())
                     }
                 };
-                bar = bar
-                    .child(zoom_btn("zoom-out", "−").when(self.zoom <= self.min_zoom(cx), |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.set_zoom(this.zoom - ZOOM_STEP, cx)
-                    })))
-                    .child(mode_button("zoom-reset", "", false).child(format!("{:.0}%", self.zoom * 100.)).on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.set_zoom(1., cx)
-                    })))
-                    .child(zoom_btn("zoom-in", "+").when(self.zoom >= ZOOM_MAX, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.set_zoom(this.zoom + ZOOM_STEP, cx)
-                    })));
-                any_left = true;
-            }
-            if any_left {
-                bar = bar.child(sep());
-            }
-            bar.child(actions_btn).child(settings_btn).child(close_btn)
-        };
+                if show_zoom {
+                    bar = push_sep(bar, &mut started_controls);
+                    bar = bar
+                        .child(
+                            div()
+                                .flex()
+                                .gap_1()
+                                .child(
+                                    mode_button("zoom-out", "−", false)
+                                        .flex_1()
+                                        .px(crate::u(4.))
+                                        .when(self.zoom <= self.min_zoom(cx), |d| d.opacity(0.3))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.set_zoom(this.zoom - ZOOM_STEP, cx)
+                                        })),
+                                )
+                                .child(
+                                    mode_button("zoom-in", "+", false)
+                                        .flex_1()
+                                        .px(crate::u(4.))
+                                        .when(self.zoom >= ZOOM_MAX, |d| d.opacity(0.3))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.set_zoom(this.zoom + ZOOM_STEP, cx)
+                                        })),
+                                ),
+                        )
+                        .child(
+                            mode_button("zoom-reset", "", false)
+                                .px(crate::u(4.))
+                                .child(format!("{:.0}%", self.zoom * 100.))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.set_zoom(1., cx)
+                                })),
+                        );
+                }
+                if show_gap_btn {
+                    if !started_controls || !show_layout {
+                        bar = push_sep(bar, &mut started_controls);
+                    }
+                    bar = bar.child(
+                        mode_button("page-gap", "", self.page_gap > 0)
+                            .child(gap_label)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.cycle_page_gap(cx)
+                            })),
+                    );
+                }
+                if show_layout {
+                    bar = push_sep(bar, &mut started_controls);
+                    bar = bar
+                        .child(mode_button("single", "Single", !self.double_page).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.extend_chrome(cx);
+                                this.set_double_page(false, window, cx)
+                            }),
+                        ))
+                        .child(mode_button("double", "Double", self.double_page).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.extend_chrome(cx);
+                                this.set_double_page(true, window, cx)
+                            }),
+                        ))
+                        .when(self.double_page, |d| {
+                            d.child(mode_button("shift-page", "Shift", false).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.extend_chrome(cx);
+                                    this.step_single(1, window, cx)
+                                }),
+                            ))
+                        });
+                }
+                if show_mode {
+                    bar = push_sep(bar, &mut started_controls);
+                    bar = bar
+                        .child(
+                            mode_button(
+                                "ltr",
+                                if vert_w < 104. {
+                                    "LTR"
+                                } else {
+                                    "Left to right"
+                                },
+                                paged && !self.rtl,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.extend_chrome(cx);
+                                    this.set_direction(false, window, cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            mode_button(
+                                "rtl",
+                                if vert_w < 104. {
+                                    "RTL"
+                                } else {
+                                    "Right to left"
+                                },
+                                paged && self.rtl,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.extend_chrome(cx);
+                                    this.set_direction(true, window, cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            mode_button("vertical", "Vertical", !paged).on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.extend_chrome(cx);
+                                    if this.mode != Mode::Vertical {
+                                        this.toggle_mode(window, cx)
+                                    }
+                                },
+                            )),
+                        );
+                }
+                if show_chapters {
+                    bar = push_sep(bar, &mut started_controls);
+                    bar = bar
+                        .child(
+                            mode_button("chapters", "Chapters", self.chapter_menu).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_chapter_menu(cx)
+                                }),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap_1()
+                                .child(
+                                    mode_button("prev-ch", "‹", false)
+                                        .flex_1()
+                                        .px(crate::u(4.))
+                                        .when(!has_prev, |d| d.opacity(0.3))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.extend_chrome(cx);
+                                            this.prev_chapter(cx);
+                                        })),
+                                )
+                                .child(
+                                    mode_button("next-ch", "›", false)
+                                        .flex_1()
+                                        .px(crate::u(4.))
+                                        .when(!has_next, |d| d.opacity(0.3))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.extend_chrome(cx);
+                                            if this.chapter > 0 {
+                                                this.next_chapter(cx)
+                                            }
+                                        })),
+                                ),
+                        );
+                }
+                bar
+            } else {
+                let sep = || {
+                    div()
+                        .w(px(1.))
+                        .h(crate::u(20.))
+                        .mx(crate::u(4.))
+                        .bg(rgb(crate::theme().outline))
+                };
+                let mut bar = div()
+                    .id("bar")
+                    .when(bar_pos == crate::store::ReaderBarPosition::Bottom, |d| {
+                        let bar_right = self.bar_right.clone();
+                        d.relative().child(
+                            canvas(
+                                move |b, window, _| {
+                                    let right = f32::from(b.origin.x + b.size.width);
+                                    if bar_right.replace(right) != right {
+                                        // The hints were laid out for the old width. A refresh while drawing is ignored, so ask for the next frame.
+                                        window.on_next_frame(|window, _| window.refresh());
+                                    }
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full(),
+                        )
+                    })
+                    .on_hover(cx.listener(hover))
+                    .when_some(bar_w_opt, |d, w| {
+                        d.w(crate::u(w)).justify_center().overflow_hidden()
+                    })
+                    .when_some(bar_h_opt, |d, h| d.h(crate::u(h)).overflow_hidden())
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .p_1()
+                    .rounded(crate::u(24.))
+                    .bg(rgb(crate::theme().surface_container_high))
+                    .border_1()
+                    .border_color(rgb(crate::theme().outline));
+                let mut any_left = false;
+                if show_chapters {
+                    bar = bar
+                        .child(
+                            mode_button("prev-ch", "‹", false)
+                                .when(!has_prev, |d| d.opacity(0.3))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.extend_chrome(cx);
+                                    this.prev_chapter(cx);
+                                })),
+                        )
+                        .child(
+                            mode_button("chapters", "Chapters", self.chapter_menu).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_chapter_menu(cx)
+                                }),
+                            ),
+                        )
+                        .child(
+                            mode_button("next-ch", "›", false)
+                                .when(!has_next, |d| d.opacity(0.3))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.extend_chrome(cx);
+                                    if this.chapter > 0 {
+                                        this.next_chapter(cx)
+                                    }
+                                })),
+                        );
+                    any_left = true;
+                }
+                if show_mode {
+                    if any_left {
+                        bar = bar.child(sep());
+                    }
+                    bar = bar
+                        .child(
+                            mode_button("ltr", "Left to right", paged && !self.rtl).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.extend_chrome(cx);
+                                    this.set_direction(false, window, cx);
+                                }),
+                            ),
+                        )
+                        .child(
+                            mode_button("rtl", "Right to left", paged && self.rtl).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.extend_chrome(cx);
+                                    this.set_direction(true, window, cx);
+                                }),
+                            ),
+                        )
+                        .child(
+                            mode_button("vertical", "Vertical", !paged).on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.extend_chrome(cx);
+                                    if this.mode != Mode::Vertical {
+                                        this.toggle_mode(window, cx)
+                                    }
+                                },
+                            )),
+                        );
+                    any_left = true;
+                }
+                if show_layout {
+                    if any_left {
+                        bar = bar.child(sep());
+                    }
+                    bar = bar
+                        .child(mode_button("single", "Single", !self.double_page).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.extend_chrome(cx);
+                                this.set_double_page(false, window, cx)
+                            }),
+                        ))
+                        .child(mode_button("double", "Double", self.double_page).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.extend_chrome(cx);
+                                this.set_double_page(true, window, cx)
+                            }),
+                        ))
+                        .when(self.double_page, |d| {
+                            d.child(mode_button("shift-page", "Shift", false).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.extend_chrome(cx);
+                                    this.step_single(1, window, cx)
+                                }),
+                            ))
+                        });
+                    any_left = true;
+                }
+                if show_gap_btn {
+                    if any_left && (!paged || !show_layout) {
+                        bar = bar.child(sep());
+                    }
+                    bar = bar.child(
+                        mode_button("page-gap", "", self.page_gap > 0)
+                            .child(gap_label)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.cycle_page_gap(cx)
+                            })),
+                    );
+                    any_left = true;
+                }
+                if show_zoom {
+                    if any_left {
+                        bar = bar.child(sep());
+                    }
+                    let zoom_btn = |id: &'static str, glyph: &'static str| {
+                        if touch {
+                            div()
+                                .id(id)
+                                .size(crate::u(btn_h))
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(crate::u(15.))
+                                .cursor_pointer()
+                                .text_color(rgb(crate::theme().on_surface_variant))
+                                .hover(|s| s.bg(rgb(crate::theme().surface_container_highest)))
+                                .child(glyph)
+                        } else {
+                            mode_button(id, glyph, false)
+                        }
+                    };
+                    bar = bar
+                        .child(
+                            zoom_btn("zoom-out", "−")
+                                .when(self.zoom <= self.min_zoom(cx), |d| d.opacity(0.3))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.set_zoom(this.zoom - ZOOM_STEP, cx)
+                                })),
+                        )
+                        .child(
+                            mode_button("zoom-reset", "", false)
+                                .child(format!("{:.0}%", self.zoom * 100.))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.set_zoom(1., cx)
+                                })),
+                        )
+                        .child(
+                            zoom_btn("zoom-in", "+")
+                                .when(self.zoom >= ZOOM_MAX, |d| d.opacity(0.3))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.set_zoom(this.zoom + ZOOM_STEP, cx)
+                                })),
+                        );
+                    any_left = true;
+                }
+                if any_left {
+                    bar = bar.child(sep());
+                }
+                bar.child(actions_btn).child(settings_btn).child(close_btn)
+            };
         let bar_wrap = match bar_pos {
             crate::store::ReaderBarPosition::Bottom => div()
                 .absolute()
@@ -6260,15 +8249,23 @@ impl Render for Reader {
         }
         let keys_room = if bar_pos == crate::store::ReaderBarPosition::Bottom {
             let bar_right = self.bar_right.get();
-            let room = window.viewport_size().width - crate::u(keys_right) - crate::u(16.) - px(bar_right);
-            (bar_right == 0. || room >= crate::u(90.)).then_some(if bar_right == 0. { crate::u(480.) } else { room })
+            let room =
+                window.viewport_size().width - crate::u(keys_right) - crate::u(16.) - px(bar_right);
+            (bar_right == 0. || room >= crate::u(90.)).then_some(if bar_right == 0. {
+                crate::u(480.)
+            } else {
+                room
+            })
         } else {
             None
         };
         let series_title = self
             .store
             .read(cx)
-            .get(&self.source.id, self.manga["url"].as_str().unwrap_or_default())
+            .get(
+                &self.source.id,
+                self.manga["url"].as_str().unwrap_or_default(),
+            )
             .map(|s| s.title().to_string())
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| self.manga["title"].as_str().unwrap_or_default().to_string());
@@ -6281,7 +8278,13 @@ impl Render for Reader {
                         .max_w(crate::u(320.))
                         .overflow_hidden()
                         .on_hover(cx.listener(hover))
-                        .child(div().min_w_0().truncate().text_color(rgb(crate::theme().on_surface)).child(series_title)),
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(rgb(crate::theme().on_surface))
+                                .child(series_title),
+                        ),
                 )
             })
             .child(
@@ -6290,16 +8293,30 @@ impl Render for Reader {
                     .left(crate::u(info_left))
                     .max_w(crate::u(320.))
                     .overflow_hidden()
-                    .child(div().text_color(rgb(crate::theme().on_surface)).child(position))
+                    .child(
+                        div()
+                            .text_color(rgb(crate::theme().on_surface))
+                            .child(position),
+                    )
                     .child(div().truncate().child(chapter))
-                    .children(self.notice.clone().map(|n| div().text_color(rgb(crate::theme().primary_text)).child(n))),
+                    .children(
+                        self.notice
+                            .clone()
+                            .map(|n| div().text_color(rgb(crate::theme().primary_text)).child(n)),
+                    ),
             )
             .when(crate::density() == crate::store::Density::Classic, |r| {
                 if let Some(room) = keys_room {
                     // Each hint keeps its dot, so a wrapped line still reads as a list of separate keys.
                     let parts: Vec<&str> = keys.split(" · ").collect();
                     let last = parts.len().saturating_sub(1);
-                    let hints = parts.into_iter().enumerate().map(move |(i, k)| div().flex_none().child(if i < last { format!("{k} ·") } else { k.to_string() }));
+                    let hints = parts.into_iter().enumerate().map(move |(i, k)| {
+                        div().flex_none().child(if i < last {
+                            format!("{k} ·")
+                        } else {
+                            k.to_string()
+                        })
+                    });
                     r.child(
                         corner("keys")
                             .on_hover(cx.listener(hover))
@@ -6312,7 +8329,12 @@ impl Render for Reader {
                             .children(hints),
                     )
                 } else {
-                    r.child(corner("keys").on_hover(cx.listener(hover)).right(crate::u(keys_right)).child(keys))
+                    r.child(
+                        corner("keys")
+                            .on_hover(cx.listener(hover))
+                            .right(crate::u(keys_right))
+                            .child(keys),
+                    )
                 }
             })
             .child(bar_wrap);
@@ -6338,15 +8360,18 @@ mod tests {
     #[test]
     fn a_stuck_request_is_given_up_on() {
         use futures::future::{pending, ready};
-        let stuck = futures::executor::block_on(super::within(ready(()), pending::<Result<u8, String>>()));
+        let stuck =
+            futures::executor::block_on(super::within(ready(()), pending::<Result<u8, String>>()));
         assert_eq!(stuck, Err("Took too long to load".into()));
-        let done = futures::executor::block_on(super::within(pending::<()>(), ready(Ok::<u8, String>(7))));
+        let done =
+            futures::executor::block_on(super::within(pending::<()>(), ready(Ok::<u8, String>(7))));
         assert_eq!(done, Ok(7));
     }
 
     #[test]
     fn start_page_resets_unstarted_unread_mark_but_resumes_in_progress() {
-        let mut s = crate::store::Series::new("1".into(), "S".into(), serde_json::json!({ "url": "/m" }));
+        let mut s =
+            crate::store::Series::new("1".into(), "S".into(), serde_json::json!({ "url": "/m" }));
         s.set_progress(crate::store::Progress {
             chapter_url: "/c1".into(),
             chapter_name: "Ch.1".into(),
@@ -6368,6 +8393,14 @@ mod tests {
             at: 200,
         });
         assert_eq!(super::start_page(Some(&s), "/c1", 5), 5);
+    }
+
+    #[test]
+    fn a_wheel_notch_stays_within_the_screen() {
+        assert_eq!(super::within_screen(-100., 1000.), -100.);
+        assert_eq!(super::within_screen(-1200., 1000.), -850.);
+        // Windows sends this for one screen at a time
+        assert_eq!(super::within_screen(u32::MAX as f32 * 80., 1000.), 850.);
     }
 
     #[test]
@@ -6431,7 +8464,10 @@ mod tests {
 
     #[test]
     fn wheel_turn_direction_and_slide_match_reading_order() {
-        use super::{slide_step, turn_companion_side, turn_slide_from_drag, wheel_discrete_dir, wheel_precise_step};
+        use super::{
+            slide_step, turn_companion_side, turn_slide_from_drag, wheel_discrete_dir,
+            wheel_precise_step,
+        };
 
         // Vertical wheel: scroll down turns next, scroll up turns previous.
         assert_eq!(wheel_discrete_dir(0., -80., 1, false), Some(1));
@@ -6515,7 +8551,8 @@ mod tests {
     #[test]
     fn custom_tap_zones_round_trip_and_support_legacy_grids() {
         use super::{
-            TapAction, TapRect, default_custom_rects, parse_custom_tap_rects, serialize_custom_tap_rects, tap_zone_action,
+            TapAction, TapRect, default_custom_rects, parse_custom_tap_rects,
+            serialize_custom_tap_rects, tap_zone_action,
         };
         use crate::store::TapZonePreset::Custom;
 
@@ -6532,9 +8569,18 @@ mod tests {
         // Legacy 3x3 grid: top row next, middle row menu, bottom row previous
         let legacy = parse_custom_tap_rects("nnnmmmppp");
         assert_eq!(legacy.len(), 2);
-        assert_eq!(tap_zone_action(Custom, "nnnmmmppp", 0.5, 0.1), TapAction::Next);
-        assert_eq!(tap_zone_action(Custom, "nnnmmmppp", 0.9, 0.5), TapAction::Menu);
-        assert_eq!(tap_zone_action(Custom, "nnnmmmppp", 0.1, 0.9), TapAction::Prev);
+        assert_eq!(
+            tap_zone_action(Custom, "nnnmmmppp", 0.5, 0.1),
+            TapAction::Next
+        );
+        assert_eq!(
+            tap_zone_action(Custom, "nnnmmmppp", 0.9, 0.5),
+            TapAction::Menu
+        );
+        assert_eq!(
+            tap_zone_action(Custom, "nnnmmmppp", 0.1, 0.9),
+            TapAction::Prev
+        );
 
         // Merged vertical columns in legacy grid match defaults (`p` left, `m` middle, `n` right)
         assert_eq!(parse_custom_tap_rects("pmnpmnpmn"), default_custom_rects());
@@ -6542,41 +8588,107 @@ mod tests {
 
         // Freeform round-trip and overlapping rects resolve topmost-wins (last in list)
         let rects = vec![
-            TapRect { left: 0.0, top: 0.0, right: 0.6, bottom: 1.0, action: TapAction::Prev },
-            TapRect { left: 0.3, top: 0.2, right: 0.9, bottom: 0.8, action: TapAction::Next },
+            TapRect {
+                left: 0.0,
+                top: 0.0,
+                right: 0.6,
+                bottom: 1.0,
+                action: TapAction::Prev,
+            },
+            TapRect {
+                left: 0.3,
+                top: 0.2,
+                right: 0.9,
+                bottom: 0.8,
+                action: TapAction::Next,
+            },
         ];
         let encoded = serialize_custom_tap_rects(&rects);
         assert!(encoded.starts_with("r:"));
         let decoded = parse_custom_tap_rects(&encoded);
         assert_eq!(decoded, rects);
         assert_eq!(tap_zone_action(Custom, &encoded, 0.1, 0.5), TapAction::Prev);
-        assert_eq!(tap_zone_action(Custom, &encoded, 0.45, 0.5), TapAction::Next);
-        assert_eq!(tap_zone_action(Custom, &encoded, 0.95, 0.5), TapAction::Menu);
+        assert_eq!(
+            tap_zone_action(Custom, &encoded, 0.45, 0.5),
+            TapAction::Next
+        );
+        assert_eq!(
+            tap_zone_action(Custom, &encoded, 0.95, 0.5),
+            TapAction::Menu
+        );
     }
 
     #[test]
     fn tap_rect_hit_testing_and_drag_editing() {
-        use super::{ResizeEdge, TapAction, TapRect, apply_tap_adjust, hit_test_tap_rect, pick_tap_rect, rect_from_drag};
+        use super::{
+            ResizeEdge, TapAction, TapRect, apply_tap_adjust, hit_test_tap_rect, pick_tap_rect,
+            rect_from_drag,
+        };
 
-        let r = TapRect { left: 0.2, top: 0.2, right: 0.6, bottom: 0.6, action: TapAction::Next };
+        let r = TapRect {
+            left: 0.2,
+            top: 0.2,
+            right: 0.6,
+            bottom: 0.6,
+            action: TapAction::Next,
+        };
         let tol = 0.03;
 
         // 4 corners, 4 edges, interior, outside
-        assert_eq!(hit_test_tap_rect(r, 0.2, 0.2, tol, tol), Some(ResizeEdge::NW));
-        assert_eq!(hit_test_tap_rect(r, 0.6, 0.2, tol, tol), Some(ResizeEdge::NE));
-        assert_eq!(hit_test_tap_rect(r, 0.2, 0.6, tol, tol), Some(ResizeEdge::SW));
-        assert_eq!(hit_test_tap_rect(r, 0.6, 0.6, tol, tol), Some(ResizeEdge::SE));
-        assert_eq!(hit_test_tap_rect(r, 0.4, 0.2, tol, tol), Some(ResizeEdge::N));
-        assert_eq!(hit_test_tap_rect(r, 0.4, 0.6, tol, tol), Some(ResizeEdge::S));
-        assert_eq!(hit_test_tap_rect(r, 0.2, 0.4, tol, tol), Some(ResizeEdge::W));
-        assert_eq!(hit_test_tap_rect(r, 0.6, 0.4, tol, tol), Some(ResizeEdge::E));
-        assert_eq!(hit_test_tap_rect(r, 0.4, 0.4, tol, tol), Some(ResizeEdge::Move));
+        assert_eq!(
+            hit_test_tap_rect(r, 0.2, 0.2, tol, tol),
+            Some(ResizeEdge::NW)
+        );
+        assert_eq!(
+            hit_test_tap_rect(r, 0.6, 0.2, tol, tol),
+            Some(ResizeEdge::NE)
+        );
+        assert_eq!(
+            hit_test_tap_rect(r, 0.2, 0.6, tol, tol),
+            Some(ResizeEdge::SW)
+        );
+        assert_eq!(
+            hit_test_tap_rect(r, 0.6, 0.6, tol, tol),
+            Some(ResizeEdge::SE)
+        );
+        assert_eq!(
+            hit_test_tap_rect(r, 0.4, 0.2, tol, tol),
+            Some(ResizeEdge::N)
+        );
+        assert_eq!(
+            hit_test_tap_rect(r, 0.4, 0.6, tol, tol),
+            Some(ResizeEdge::S)
+        );
+        assert_eq!(
+            hit_test_tap_rect(r, 0.2, 0.4, tol, tol),
+            Some(ResizeEdge::W)
+        );
+        assert_eq!(
+            hit_test_tap_rect(r, 0.6, 0.4, tol, tol),
+            Some(ResizeEdge::E)
+        );
+        assert_eq!(
+            hit_test_tap_rect(r, 0.4, 0.4, tol, tol),
+            Some(ResizeEdge::Move)
+        );
         assert_eq!(hit_test_tap_rect(r, 0.1, 0.4, tol, tol), None);
 
         // Selection priority & topmost z-order
-        let top = TapRect { left: 0.3, top: 0.3, right: 0.7, bottom: 0.7, action: TapAction::Prev };
-        assert_eq!(pick_tap_rect(&[r, top], None, 0.4, 0.4, tol, tol), Some((1, ResizeEdge::Move)));
-        assert_eq!(pick_tap_rect(&[r, top], Some(0), 0.4, 0.4, tol, tol), Some((0, ResizeEdge::Move)));
+        let top = TapRect {
+            left: 0.3,
+            top: 0.3,
+            right: 0.7,
+            bottom: 0.7,
+            action: TapAction::Prev,
+        };
+        assert_eq!(
+            pick_tap_rect(&[r, top], None, 0.4, 0.4, tol, tol),
+            Some((1, ResizeEdge::Move))
+        );
+        assert_eq!(
+            pick_tap_rect(&[r, top], Some(0), 0.4, 0.4, tol, tol),
+            Some((0, ResizeEdge::Move))
+        );
 
         // Move clamps cleanly without shrinking
         let moved = apply_tap_adjust(r, ResizeEdge::Move, 0.8, -0.5);
@@ -6585,7 +8697,10 @@ mod tests {
 
         // Resize clamps against opposite edge ± MIN_TAP_RECT and [0, 1]
         let resized = apply_tap_adjust(r, ResizeEdge::W, 0.9, 0.0);
-        assert!((resized.right - 0.6).abs() < 1e-5 && (resized.right - resized.left - 0.04).abs() < 1e-5);
+        assert!(
+            (resized.right - 0.6).abs() < 1e-5
+                && (resized.right - resized.left - 0.04).abs() < 1e-5
+        );
         let se = apply_tap_adjust(r, ResizeEdge::SE, 1.0, 1.0);
         assert_eq!(se.right, 1.0);
         assert_eq!(se.bottom, 1.0);
@@ -6593,7 +8708,16 @@ mod tests {
         // Drag creation handles reversed coordinates and rejects tiny clicks
         assert_eq!(rect_from_drag(0.1, 0.1, 0.12, 0.12, TapAction::Prev), None);
         let drawn = rect_from_drag(0.8, 0.7, 0.3, 0.2, TapAction::Prev).unwrap();
-        assert_eq!(drawn, TapRect { left: 0.3, top: 0.2, right: 0.8, bottom: 0.7, action: TapAction::Prev });
+        assert_eq!(
+            drawn,
+            TapRect {
+                left: 0.3,
+                top: 0.2,
+                right: 0.8,
+                bottom: 0.7,
+                action: TapAction::Prev
+            }
+        );
     }
 
     #[test]
@@ -6601,32 +8725,89 @@ mod tests {
         use super::{TapAction, tap_action_for};
         use crate::store::{TapInvert, TapZonePreset};
 
-        assert_eq!(tap_action_for(TapZonePreset::RightAndLeft, TapInvert::None, "", 0.1, 0.5), TapAction::Prev);
-        assert_eq!(tap_action_for(TapZonePreset::RightAndLeft, TapInvert::Horizontal, "", 0.1, 0.5), TapAction::Next);
-        assert_eq!(tap_action_for(TapZonePreset::LShaped, TapInvert::Vertical, "", 0.5, 0.15), TapAction::Next);
-        assert_eq!(tap_action_for(TapZonePreset::Kindle, TapInvert::Both, "", 0.8, 0.2), TapAction::Prev);
-        assert_eq!(crate::store::Prefs::default().vertical_tap_zones(), TapZonePreset::Disabled);
+        assert_eq!(
+            tap_action_for(TapZonePreset::RightAndLeft, TapInvert::None, "", 0.1, 0.5),
+            TapAction::Prev
+        );
+        assert_eq!(
+            tap_action_for(
+                TapZonePreset::RightAndLeft,
+                TapInvert::Horizontal,
+                "",
+                0.1,
+                0.5
+            ),
+            TapAction::Next
+        );
+        assert_eq!(
+            tap_action_for(TapZonePreset::LShaped, TapInvert::Vertical, "", 0.5, 0.15),
+            TapAction::Next
+        );
+        assert_eq!(
+            tap_action_for(TapZonePreset::Kindle, TapInvert::Both, "", 0.8, 0.2),
+            TapAction::Prev
+        );
+        assert_eq!(
+            crate::store::Prefs::default().vertical_tap_zones(),
+            TapZonePreset::Disabled
+        );
     }
 
     #[test]
     fn reader_color_filter_computes_dim_and_tint_layers() {
         use crate::store::{ColorBlendMode, ReaderFilter};
 
-        assert_eq!(super::filter_overlay_rgba(ReaderFilter::default()), (None, None));
         assert_eq!(
-            super::filter_overlay_rgba(ReaderFilter { custom_brightness: true, brightness: 45, enabled: false, ..Default::default() }),
+            super::filter_overlay_rgba(ReaderFilter::default()),
             (None, None)
         );
         assert_eq!(
-            super::filter_overlay_rgba(ReaderFilter { custom_brightness: true, brightness: -30, enabled: true, r: 255, g: 170, b: 68, a: 36, blend_mode: ColorBlendMode::Default, ..Default::default() }),
+            super::filter_overlay_rgba(ReaderFilter {
+                custom_brightness: true,
+                brightness: 45,
+                enabled: false,
+                ..Default::default()
+            }),
+            (None, None)
+        );
+        assert_eq!(
+            super::filter_overlay_rgba(ReaderFilter {
+                custom_brightness: true,
+                brightness: -30,
+                enabled: true,
+                r: 255,
+                g: 170,
+                b: 68,
+                a: 36,
+                blend_mode: ColorBlendMode::Default,
+                ..Default::default()
+            }),
             (Some(76), Some(0xFFAA4424))
         );
         assert_eq!(
-            super::filter_overlay_rgba(ReaderFilter { custom_brightness: true, brightness: -99, enabled: true, r: 200, g: 150, b: 80, a: 48, blend_mode: ColorBlendMode::Multiply, ..Default::default() }),
+            super::filter_overlay_rgba(ReaderFilter {
+                custom_brightness: true,
+                brightness: -99,
+                enabled: true,
+                r: 200,
+                g: 150,
+                b: 80,
+                a: 48,
+                blend_mode: ColorBlendMode::Multiply,
+                ..Default::default()
+            }),
             (Some((75 * 255) / 100), None)
         );
         assert_eq!(
-            super::filter_overlay_rgba(ReaderFilter { enabled: true, r: 85, g: 136, b: 255, a: 30, blend_mode: ColorBlendMode::Default, ..Default::default() }),
+            super::filter_overlay_rgba(ReaderFilter {
+                enabled: true,
+                r: 85,
+                g: 136,
+                b: 255,
+                a: 30,
+                blend_mode: ColorBlendMode::Default,
+                ..Default::default()
+            }),
             (None, Some(0x5588FF1E))
         );
     }
@@ -6643,7 +8824,13 @@ mod tests {
     /// Fetches until nothing more fits, holding `room` pages.
     fn preload(page: usize, next_up: usize, room: usize) -> Vec<usize> {
         let mut held: Vec<usize> = vec![];
-        while let Some(i) = super::next_fetch(page, next_up, 0..=7, |i| !held.contains(&i), |_| super::all_fit(&vec![Some(400); held.len() + 1], room * 400)) {
+        while let Some(i) = super::next_fetch(
+            page,
+            next_up,
+            0..=7,
+            |i| !held.contains(&i),
+            |_| super::all_fit(&vec![Some(400); held.len() + 1], room * 400),
+        ) {
             held.push(i);
         }
         held
@@ -6658,7 +8845,11 @@ mod tests {
     fn the_page_above_comes_first_when_reading_up() {
         assert_eq!(preload(3, 2, 2), [3, 2]);
         assert_eq!(preload(3, 4, 2), [3, 4]);
-        assert_eq!(preload(0, 1, 1), [0, 1], "the next page loads even when it won't fit");
+        assert_eq!(
+            preload(0, 1, 1),
+            [0, 1],
+            "the next page loads even when it won't fit"
+        );
     }
 
     #[test]
@@ -6667,7 +8858,10 @@ mod tests {
         let tall = Some(46 * mb);
         assert!(super::all_fit(&[tall, tall], budget));
         assert!(!super::all_fit(&[tall, tall, tall], budget));
-        assert!(!super::all_fit(&[tall, None, None], budget), "an unknown size is taken to be as big");
+        assert!(
+            !super::all_fit(&[tall, None, None], budget),
+            "an unknown size is taken to be as big"
+        );
         assert!(super::all_fit(&[None, None, None], budget));
     }
 
@@ -6734,15 +8928,18 @@ mod tests {
         assert_eq!(super::double_step_back(4, portrait, None), 3);
 
         // Height-constrained pair on a wide window: both share full height.
-        let (lw, rw, h) = super::fit_pair((1000, 1500), (1000, 1500), 0., size(px(1440.), px(900.)));
+        let (lw, rw, h) =
+            super::fit_pair((1000, 1500), (1000, 1500), 0., size(px(1440.), px(900.)));
         assert!((h - 900.).abs() < 0.01 && (lw - 600.).abs() < 0.01 && (rw - 600.).abs() < 0.01);
 
         // Width-constrained pair on a narrow window: combined width equals viewport width.
-        let (lw, rw, h) = super::fit_pair((1000, 1500), (1000, 1500), 0., size(px(1000.), px(900.)));
+        let (lw, rw, h) =
+            super::fit_pair((1000, 1500), (1000, 1500), 0., size(px(1000.), px(900.)));
         assert!((lw + rw - 1000.).abs() < 0.01 && (h - 750.).abs() < 0.01);
 
         // Width-constrained pair with a 20px gap: pages + gap fit inside the viewport width.
-        let (lw, rw, h) = super::fit_pair((1000, 1500), (1000, 1500), 20., size(px(1000.), px(900.)));
+        let (lw, rw, h) =
+            super::fit_pair((1000, 1500), (1000, 1500), 20., size(px(1000.), px(900.)));
         assert!((lw + rw + 20. - 1000.).abs() < 0.01 && (h - 735.).abs() < 0.01);
 
         // Page gap cycles through presets and wraps back to 0.
@@ -6838,49 +9035,87 @@ mod tests {
         let wide = Some((2000, 1400));
 
         // Single-page stepping and chapter boundaries.
-        assert_eq!(step_slot(0, false, -1, 5, false, false, false, None, None, false), None);
-        assert_eq!(step_slot(4, false, 1, 5, false, false, false, None, None, false), None);
+        assert_eq!(
+            step_slot(0, false, -1, 5, false, false, false, None, None, false),
+            None
+        );
+        assert_eq!(
+            step_slot(4, false, 1, 5, false, false, false, None, None, false),
+            None
+        );
         assert_eq!(
             step_slot(1, false, 1, 5, false, false, false, None, None, false),
-            Some(PageSlot { page: 2, split_second: false })
+            Some(PageSlot {
+                page: 2,
+                split_second: false
+            })
         );
         assert_eq!(
             step_slot(2, false, -1, 5, false, false, false, portrait, None, true),
-            Some(PageSlot { page: 1, split_second: true })
+            Some(PageSlot {
+                page: 1,
+                split_second: true
+            })
         );
 
         // Split wide spread: first half -> second half -> next page, and back.
         assert_eq!(
             step_slot(2, false, 1, 5, false, true, false, None, None, false),
-            Some(PageSlot { page: 2, split_second: true })
+            Some(PageSlot {
+                page: 2,
+                split_second: true
+            })
         );
         assert_eq!(
             step_slot(2, true, 1, 5, false, true, false, None, None, false),
-            Some(PageSlot { page: 3, split_second: false })
+            Some(PageSlot {
+                page: 3,
+                split_second: false
+            })
         );
         assert_eq!(
             step_slot(2, true, -1, 5, false, true, false, None, None, false),
-            Some(PageSlot { page: 2, split_second: false })
+            Some(PageSlot {
+                page: 2,
+                split_second: false
+            })
         );
 
         // Double-page spreads: paired steps by 2, solo wide steps by 1, backward respects wide pages.
         assert_eq!(
             step_slot(0, false, 1, 6, true, false, true, None, None, false),
-            Some(PageSlot { page: 2, split_second: false })
+            Some(PageSlot {
+                page: 2,
+                split_second: false
+            })
         );
         assert_eq!(
             step_slot(2, false, 1, 6, true, false, false, None, None, false),
-            Some(PageSlot { page: 3, split_second: false })
+            Some(PageSlot {
+                page: 3,
+                split_second: false
+            })
         );
         assert_eq!(
-            step_slot(4, false, -1, 6, true, false, false, portrait, portrait, false),
-            Some(PageSlot { page: 2, split_second: false })
+            step_slot(
+                4, false, -1, 6, true, false, false, portrait, portrait, false
+            ),
+            Some(PageSlot {
+                page: 2,
+                split_second: false
+            })
         );
         assert_eq!(
             step_slot(3, false, -1, 6, true, false, false, wide, portrait, true),
-            Some(PageSlot { page: 2, split_second: true })
+            Some(PageSlot {
+                page: 2,
+                split_second: true
+            })
         );
-        assert_eq!(step_slot(4, false, 1, 6, true, false, true, None, None, false), None);
+        assert_eq!(
+            step_slot(4, false, 1, 6, true, false, true, None, None, false),
+            None
+        );
     }
 
     #[test]
@@ -6903,8 +9138,14 @@ mod tests {
     fn step_paged_item_handles_chapter_transition_cards_and_return() {
         use super::{PageSlot, PagedItem, PagedStep, step_paged_item};
 
-        let last = PageSlot { page: 4, split_second: false };
-        let first = PageSlot { page: 0, split_second: false };
+        let last = PageSlot {
+            page: 4,
+            split_second: false,
+        };
+        let first = PageSlot {
+            page: 0,
+            split_second: false,
+        };
 
         // Past last page stops on NextTransition when transition cards are shown, then steps back or opens next chapter.
         assert_eq!(
@@ -6950,14 +9191,38 @@ mod tests {
         use super::{Mode, scrubber_layout};
         use crate::store::{Prefs, ScrubberPosition};
 
-        assert_eq!(scrubber_layout(ScrubberPosition::Auto, Mode::Paged), (false, false));
-        assert_eq!(scrubber_layout(ScrubberPosition::Auto, Mode::Vertical), (true, false));
-        assert_eq!(scrubber_layout(ScrubberPosition::Bottom, Mode::Paged), (false, false));
-        assert_eq!(scrubber_layout(ScrubberPosition::Bottom, Mode::Vertical), (false, false));
-        assert_eq!(scrubber_layout(ScrubberPosition::Left, Mode::Paged), (true, true));
-        assert_eq!(scrubber_layout(ScrubberPosition::Left, Mode::Vertical), (true, true));
-        assert_eq!(scrubber_layout(ScrubberPosition::Right, Mode::Paged), (true, false));
-        assert_eq!(scrubber_layout(ScrubberPosition::Right, Mode::Vertical), (true, false));
+        assert_eq!(
+            scrubber_layout(ScrubberPosition::Auto, Mode::Paged),
+            (false, false)
+        );
+        assert_eq!(
+            scrubber_layout(ScrubberPosition::Auto, Mode::Vertical),
+            (true, false)
+        );
+        assert_eq!(
+            scrubber_layout(ScrubberPosition::Bottom, Mode::Paged),
+            (false, false)
+        );
+        assert_eq!(
+            scrubber_layout(ScrubberPosition::Bottom, Mode::Vertical),
+            (false, false)
+        );
+        assert_eq!(
+            scrubber_layout(ScrubberPosition::Left, Mode::Paged),
+            (true, true)
+        );
+        assert_eq!(
+            scrubber_layout(ScrubberPosition::Left, Mode::Vertical),
+            (true, true)
+        );
+        assert_eq!(
+            scrubber_layout(ScrubberPosition::Right, Mode::Paged),
+            (true, false)
+        );
+        assert_eq!(
+            scrubber_layout(ScrubberPosition::Right, Mode::Vertical),
+            (true, false)
+        );
 
         let mut p = Prefs::default();
         assert_eq!(p.scrubber_height(), 75);
@@ -6970,16 +9235,46 @@ mod tests {
 
         use super::reader_bar_offsets;
         use crate::store::ReaderBarPosition;
-        assert_eq!(reader_bar_offsets(ReaderBarPosition::Bottom, false, false, None, None), (84., 16., 10., 28., 24.));
-        assert_eq!(reader_bar_offsets(ReaderBarPosition::Bottom, false, false, None, Some(80.)), (118., 16., 10., 28., 24.));
-        assert_eq!(reader_bar_offsets(ReaderBarPosition::Top, false, false, None, None), (24., 16., 10., 28., 80.));
-        assert_eq!(reader_bar_offsets(ReaderBarPosition::Top, false, false, None, Some(70.)), (24., 16., 10., 28., 104.));
-        assert_eq!(reader_bar_offsets(ReaderBarPosition::Left, true, true, None, None), (24., 152., 10., 28., 24.));
-        assert_eq!(reader_bar_offsets(ReaderBarPosition::Left, true, true, Some(200.), None), (24., 228., 10., 28., 24.));
-        assert_eq!(reader_bar_offsets(ReaderBarPosition::Left, true, false, None, None), (24., 16., 10., 28., 24.));
-        assert_eq!(reader_bar_offsets(ReaderBarPosition::Right, true, false, None, None), (24., 152., 10., 152., 24.));
-        assert_eq!(reader_bar_offsets(ReaderBarPosition::Right, true, false, Some(180.), None), (24., 208., 10., 208., 24.));
-        assert_eq!(reader_bar_offsets(ReaderBarPosition::Right, true, true, None, None), (24., 16., 10., 152., 24.));
+        assert_eq!(
+            reader_bar_offsets(ReaderBarPosition::Bottom, false, false, None, None),
+            (84., 16., 10., 28., 24.)
+        );
+        assert_eq!(
+            reader_bar_offsets(ReaderBarPosition::Bottom, false, false, None, Some(80.)),
+            (118., 16., 10., 28., 24.)
+        );
+        assert_eq!(
+            reader_bar_offsets(ReaderBarPosition::Top, false, false, None, None),
+            (24., 16., 10., 28., 80.)
+        );
+        assert_eq!(
+            reader_bar_offsets(ReaderBarPosition::Top, false, false, None, Some(70.)),
+            (24., 16., 10., 28., 104.)
+        );
+        assert_eq!(
+            reader_bar_offsets(ReaderBarPosition::Left, true, true, None, None),
+            (24., 152., 10., 28., 24.)
+        );
+        assert_eq!(
+            reader_bar_offsets(ReaderBarPosition::Left, true, true, Some(200.), None),
+            (24., 228., 10., 28., 24.)
+        );
+        assert_eq!(
+            reader_bar_offsets(ReaderBarPosition::Left, true, false, None, None),
+            (24., 16., 10., 28., 24.)
+        );
+        assert_eq!(
+            reader_bar_offsets(ReaderBarPosition::Right, true, false, None, None),
+            (24., 152., 10., 152., 24.)
+        );
+        assert_eq!(
+            reader_bar_offsets(ReaderBarPosition::Right, true, false, Some(180.), None),
+            (24., 208., 10., 208., 24.)
+        );
+        assert_eq!(
+            reader_bar_offsets(ReaderBarPosition::Right, true, true, None, None),
+            (24., 16., 10., 152., 24.)
+        );
     }
 
     #[test]
@@ -6988,31 +9283,82 @@ mod tests {
         use crate::store::TapZonePreset;
 
         // Right & left: 25% edges, 50% center menu
-        assert_eq!(tap_zone_action(TapZonePreset::RightAndLeft, "", 0.10, 0.50), TapAction::Prev);
-        assert_eq!(tap_zone_action(TapZonePreset::RightAndLeft, "", 0.50, 0.50), TapAction::Menu);
-        assert_eq!(tap_zone_action(TapZonePreset::RightAndLeft, "", 0.90, 0.50), TapAction::Next);
+        assert_eq!(
+            tap_zone_action(TapZonePreset::RightAndLeft, "", 0.10, 0.50),
+            TapAction::Prev
+        );
+        assert_eq!(
+            tap_zone_action(TapZonePreset::RightAndLeft, "", 0.50, 0.50),
+            TapAction::Menu
+        );
+        assert_eq!(
+            tap_zone_action(TapZonePreset::RightAndLeft, "", 0.90, 0.50),
+            TapAction::Next
+        );
 
         // Edge: left & right edges are Next, bottom center is Prev, top center is Menu
-        assert_eq!(tap_zone_action(TapZonePreset::Edge, "", 0.10, 0.20), TapAction::Next);
-        assert_eq!(tap_zone_action(TapZonePreset::Edge, "", 0.90, 0.20), TapAction::Next);
-        assert_eq!(tap_zone_action(TapZonePreset::Edge, "", 0.50, 0.80), TapAction::Prev);
-        assert_eq!(tap_zone_action(TapZonePreset::Edge, "", 0.50, 0.30), TapAction::Menu);
+        assert_eq!(
+            tap_zone_action(TapZonePreset::Edge, "", 0.10, 0.20),
+            TapAction::Next
+        );
+        assert_eq!(
+            tap_zone_action(TapZonePreset::Edge, "", 0.90, 0.20),
+            TapAction::Next
+        );
+        assert_eq!(
+            tap_zone_action(TapZonePreset::Edge, "", 0.50, 0.80),
+            TapAction::Prev
+        );
+        assert_eq!(
+            tap_zone_action(TapZonePreset::Edge, "", 0.50, 0.30),
+            TapAction::Menu
+        );
 
         // L-shaped: top band & left band are Prev, bottom band & right band are Next, center is Menu
-        assert_eq!(tap_zone_action(TapZonePreset::LShaped, "", 0.50, 0.15), TapAction::Prev);
-        assert_eq!(tap_zone_action(TapZonePreset::LShaped, "", 0.10, 0.50), TapAction::Prev);
-        assert_eq!(tap_zone_action(TapZonePreset::LShaped, "", 0.50, 0.50), TapAction::Menu);
-        assert_eq!(tap_zone_action(TapZonePreset::LShaped, "", 0.90, 0.50), TapAction::Next);
-        assert_eq!(tap_zone_action(TapZonePreset::LShaped, "", 0.50, 0.85), TapAction::Next);
+        assert_eq!(
+            tap_zone_action(TapZonePreset::LShaped, "", 0.50, 0.15),
+            TapAction::Prev
+        );
+        assert_eq!(
+            tap_zone_action(TapZonePreset::LShaped, "", 0.10, 0.50),
+            TapAction::Prev
+        );
+        assert_eq!(
+            tap_zone_action(TapZonePreset::LShaped, "", 0.50, 0.50),
+            TapAction::Menu
+        );
+        assert_eq!(
+            tap_zone_action(TapZonePreset::LShaped, "", 0.90, 0.50),
+            TapAction::Next
+        );
+        assert_eq!(
+            tap_zone_action(TapZonePreset::LShaped, "", 0.50, 0.85),
+            TapAction::Next
+        );
 
         // Kindle: top strip is Menu, lower left is Prev, lower right is Next
-        assert_eq!(tap_zone_action(TapZonePreset::Kindle, "", 0.50, 0.15), TapAction::Menu);
-        assert_eq!(tap_zone_action(TapZonePreset::Kindle, "", 0.20, 0.60), TapAction::Prev);
-        assert_eq!(tap_zone_action(TapZonePreset::Kindle, "", 0.60, 0.60), TapAction::Next);
+        assert_eq!(
+            tap_zone_action(TapZonePreset::Kindle, "", 0.50, 0.15),
+            TapAction::Menu
+        );
+        assert_eq!(
+            tap_zone_action(TapZonePreset::Kindle, "", 0.20, 0.60),
+            TapAction::Prev
+        );
+        assert_eq!(
+            tap_zone_action(TapZonePreset::Kindle, "", 0.60, 0.60),
+            TapAction::Next
+        );
 
         // Disabled: whole page toggles menu
-        assert_eq!(tap_zone_action(TapZonePreset::Disabled, "", 0.10, 0.50), TapAction::Menu);
-        assert_eq!(tap_zone_action(TapZonePreset::Disabled, "", 0.90, 0.50), TapAction::Menu);
+        assert_eq!(
+            tap_zone_action(TapZonePreset::Disabled, "", 0.10, 0.50),
+            TapAction::Menu
+        );
+        assert_eq!(
+            tap_zone_action(TapZonePreset::Disabled, "", 0.90, 0.50),
+            TapAction::Menu
+        );
     }
 
     #[test]
@@ -7045,7 +9391,10 @@ mod tests {
         assert_eq!(format_page_position(0, 0, 0), "");
         assert_eq!(format_page_position(0, 0, 23), "p. 1 / 23");
         assert_eq!(format_page_position(22, 22, 23), "p.23 / 23");
-        assert_eq!(format_page_position(0, 0, 23).len(), format_page_position(22, 22, 23).len());
+        assert_eq!(
+            format_page_position(0, 0, 23).len(),
+            format_page_position(22, 22, 23).len()
+        );
         assert_eq!(format_page_position(1, 2, 120), "p.  2–  3 / 120");
     }
 
@@ -7066,25 +9415,70 @@ mod tests {
         use super::{reader_bg_color, reader_fg_color};
         use crate::store::ReaderBackground;
 
-        assert_eq!(reader_bg_color(ReaderBackground::Theme, 0x112233, None), 0x112233);
-        assert_eq!(reader_fg_color(ReaderBackground::Theme, 0xAABBCC, None), 0xAABBCC);
-        assert_eq!(reader_bg_color(ReaderBackground::Black, 0x112233, None), 0x000000);
-        assert_eq!(reader_fg_color(ReaderBackground::Black, 0xAABBCC, None), 0xE6E7EB);
-        assert_eq!(reader_bg_color(ReaderBackground::Gray, 0x112233, None), 0x202125);
-        assert_eq!(reader_fg_color(ReaderBackground::Gray, 0xAABBCC, None), 0xE6E7EB);
-        assert_eq!(reader_bg_color(ReaderBackground::White, 0x112233, None), 0xFFFFFF);
-        assert_eq!(reader_fg_color(ReaderBackground::White, 0xAABBCC, None), 0x1A1B1E);
-        assert_eq!(reader_bg_color(ReaderBackground::Automatic, 0x112233, None), 0x112233);
-        assert_eq!(reader_fg_color(ReaderBackground::Automatic, 0xAABBCC, None), 0xAABBCC);
-        assert_eq!(reader_bg_color(ReaderBackground::Automatic, 0x112233, Some(0xF5F5F5)), 0xF5F5F5);
-        assert_eq!(reader_fg_color(ReaderBackground::Automatic, 0xAABBCC, Some(0xF5F5F5)), 0x1A1B1E);
-        assert_eq!(reader_bg_color(ReaderBackground::Automatic, 0x112233, Some(0x101010)), 0x101010);
-        assert_eq!(reader_fg_color(ReaderBackground::Automatic, 0xAABBCC, Some(0x101010)), 0xE6E7EB);
+        assert_eq!(
+            reader_bg_color(ReaderBackground::Theme, 0x112233, None),
+            0x112233
+        );
+        assert_eq!(
+            reader_fg_color(ReaderBackground::Theme, 0xAABBCC, None),
+            0xAABBCC
+        );
+        assert_eq!(
+            reader_bg_color(ReaderBackground::Black, 0x112233, None),
+            0x000000
+        );
+        assert_eq!(
+            reader_fg_color(ReaderBackground::Black, 0xAABBCC, None),
+            0xE6E7EB
+        );
+        assert_eq!(
+            reader_bg_color(ReaderBackground::Gray, 0x112233, None),
+            0x202125
+        );
+        assert_eq!(
+            reader_fg_color(ReaderBackground::Gray, 0xAABBCC, None),
+            0xE6E7EB
+        );
+        assert_eq!(
+            reader_bg_color(ReaderBackground::White, 0x112233, None),
+            0xFFFFFF
+        );
+        assert_eq!(
+            reader_fg_color(ReaderBackground::White, 0xAABBCC, None),
+            0x1A1B1E
+        );
+        assert_eq!(
+            reader_bg_color(ReaderBackground::Automatic, 0x112233, None),
+            0x112233
+        );
+        assert_eq!(
+            reader_fg_color(ReaderBackground::Automatic, 0xAABBCC, None),
+            0xAABBCC
+        );
+        assert_eq!(
+            reader_bg_color(ReaderBackground::Automatic, 0x112233, Some(0xF5F5F5)),
+            0xF5F5F5
+        );
+        assert_eq!(
+            reader_fg_color(ReaderBackground::Automatic, 0xAABBCC, Some(0xF5F5F5)),
+            0x1A1B1E
+        );
+        assert_eq!(
+            reader_bg_color(ReaderBackground::Automatic, 0x112233, Some(0x101010)),
+            0x101010
+        );
+        assert_eq!(
+            reader_fg_color(ReaderBackground::Automatic, 0xAABBCC, Some(0x101010)),
+            0xE6E7EB
+        );
     }
 
     #[test]
     fn webtoon_detection_matches_animetail_heuristics() {
-        use super::{WebtoonVerdict, extract_manga_genres, webtoon_verdict_from_metadata, webtoon_verdict_from_pages};
+        use super::{
+            WebtoonVerdict, extract_manga_genres, webtoon_verdict_from_metadata,
+            webtoon_verdict_from_pages,
+        };
 
         // Metadata detection via tags and source name
         assert_eq!(
@@ -7126,7 +9520,10 @@ mod tests {
             webtoon_verdict_from_pages(&[(800, 2400), (800, 2400), (800, 1200)], 3),
             WebtoonVerdict::Webtoon
         );
-        assert_eq!(webtoon_verdict_from_pages(&[(800, 2400)], 1), WebtoonVerdict::Webtoon);
+        assert_eq!(
+            webtoon_verdict_from_pages(&[(800, 2400)], 1),
+            WebtoonVerdict::Webtoon
+        );
     }
 
     #[test]
@@ -7136,13 +9533,33 @@ mod tests {
 
         let vp = size(px(1280.), px(800.));
         // Portrait page 1000x1500
-        assert!((scaled_page_width((1000, 1500), vp, ImageScale::FitScreen, 2.0) - (800. * 1000. / 1500.)).abs() < 0.01);
-        assert_eq!(scaled_page_width((1000, 1500), vp, ImageScale::FitWidth, 2.0), 1280.);
-        assert!((scaled_page_width((1000, 1500), vp, ImageScale::FitHeight, 2.0) - (800. * 1000. / 1500.)).abs() < 0.01);
-        assert_eq!(scaled_page_width((1000, 1500), vp, ImageScale::Original, 2.0), 500.);
+        assert!(
+            (scaled_page_width((1000, 1500), vp, ImageScale::FitScreen, 2.0)
+                - (800. * 1000. / 1500.))
+                .abs()
+                < 0.01
+        );
+        assert_eq!(
+            scaled_page_width((1000, 1500), vp, ImageScale::FitWidth, 2.0),
+            1280.
+        );
+        assert!(
+            (scaled_page_width((1000, 1500), vp, ImageScale::FitHeight, 2.0)
+                - (800. * 1000. / 1500.))
+                .abs()
+                < 0.01
+        );
+        assert_eq!(
+            scaled_page_width((1000, 1500), vp, ImageScale::Original, 2.0),
+            500.
+        );
         // Wide page 2400x1000: FitHeight expands beyond 1280px width while FitScreen stays 1280px
-        assert!((scaled_page_width((2400, 1000), vp, ImageScale::FitScreen, 1.0) - 1280.).abs() < 0.01);
-        assert!((scaled_page_width((2400, 1000), vp, ImageScale::FitHeight, 1.0) - 1920.).abs() < 0.01);
+        assert!(
+            (scaled_page_width((2400, 1000), vp, ImageScale::FitScreen, 1.0) - 1280.).abs() < 0.01
+        );
+        assert!(
+            (scaled_page_width((2400, 1000), vp, ImageScale::FitHeight, 1.0) - 1920.).abs() < 0.01
+        );
 
         // Webtoon column width respects side padding up to 25% per side
         assert_eq!(vertical_column_width(1280., 0), 900.);
@@ -7157,15 +9574,33 @@ mod tests {
         use crate::store::{Prefs, SeriesReadingMode};
 
         let mut prefs = Prefs::default();
-        assert_eq!(resolve_reading_mode(SeriesReadingMode::Default, &prefs), (Mode::Paged, true));
-        assert_eq!(resolve_reading_mode(SeriesReadingMode::Ltr, &prefs), (Mode::Paged, false));
-        assert_eq!(resolve_reading_mode(SeriesReadingMode::Vertical, &prefs), (Mode::Vertical, true));
+        assert_eq!(
+            resolve_reading_mode(SeriesReadingMode::Default, &prefs),
+            (Mode::Paged, true)
+        );
+        assert_eq!(
+            resolve_reading_mode(SeriesReadingMode::Ltr, &prefs),
+            (Mode::Paged, false)
+        );
+        assert_eq!(
+            resolve_reading_mode(SeriesReadingMode::Vertical, &prefs),
+            (Mode::Vertical, true)
+        );
 
         prefs.right_to_left = false;
         prefs.vertical_reader = true;
-        assert_eq!(resolve_reading_mode(SeriesReadingMode::Default, &prefs), (Mode::Vertical, false));
-        assert_eq!(resolve_reading_mode(SeriesReadingMode::Ltr, &prefs), (Mode::Paged, false));
-        assert_eq!(resolve_reading_mode(SeriesReadingMode::Rtl, &prefs), (Mode::Paged, true));
+        assert_eq!(
+            resolve_reading_mode(SeriesReadingMode::Default, &prefs),
+            (Mode::Vertical, false)
+        );
+        assert_eq!(
+            resolve_reading_mode(SeriesReadingMode::Ltr, &prefs),
+            (Mode::Paged, false)
+        );
+        assert_eq!(
+            resolve_reading_mode(SeriesReadingMode::Rtl, &prefs),
+            (Mode::Paged, true)
+        );
     }
 
     #[test]
@@ -7194,11 +9629,16 @@ mod tests {
         use crate::store::FlashColor;
 
         assert!(should_flash(1, 1) && should_flash(2, 1));
-        assert!(!should_flash(1, 3) && !should_flash(2, 3) && should_flash(3, 3) && should_flash(6, 3));
+        assert!(
+            !should_flash(1, 3) && !should_flash(2, 3) && should_flash(3, 3) && should_flash(6, 3)
+        );
 
         assert_eq!(flash_steps(FlashColor::Black, 250), vec![(0x000000, 250)]);
         assert_eq!(flash_steps(FlashColor::White, 50), vec![(0xFFFFFF, 100)]);
-        assert_eq!(flash_steps(FlashColor::WhiteAndBlack, 251), vec![(0xFFFFFF, 125), (0x000000, 126)]);
+        assert_eq!(
+            flash_steps(FlashColor::WhiteAndBlack, 251),
+            vec![(0xFFFFFF, 125), (0x000000, 126)]
+        );
     }
 
     #[test]
@@ -7209,7 +9649,10 @@ mod tests {
         assert_eq!(image_ext(b"RIFF\x00\x00\x00\x00WEBPVP8 "), "webp");
         assert_eq!(image_ext(b"GIF89a"), "gif");
         assert_eq!(image_ext(&[0xFF, 0x0A, 0x00]), "jxl");
-        assert_eq!(image_ext(&[0x00, 0x00, 0x00, 0x0C, b'J', b'X', b'L', b' ']), "jxl");
+        assert_eq!(
+            image_ext(&[0x00, 0x00, 0x00, 0x0C, b'J', b'X', b'L', b' ']),
+            "jxl"
+        );
         assert_eq!(image_ext(&[0xFF, 0xD8, 0xFF]), "jpg");
 
         assert_eq!(
@@ -7230,17 +9673,28 @@ mod tests {
         let p1 = unique_export_path(&dir, "shot.png");
         assert_eq!(p1, dir.join("shot (1).png"));
         std::fs::write(&p1, b"2").unwrap();
-        assert_eq!(unique_export_path(&dir, "shot.png"), dir.join("shot (2).png"));
+        assert_eq!(
+            unique_export_path(&dir, "shot.png"),
+            dir.join("shot (2).png")
+        );
         let _ = std::fs::remove_dir_all(&dir);
 
         let mut left_buf = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(2, 4, image::Rgba([255, 0, 0, 255])))
-            .write_to(&mut left_buf, image::ImageFormat::Png)
-            .unwrap();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            2,
+            4,
+            image::Rgba([255, 0, 0, 255]),
+        ))
+        .write_to(&mut left_buf, image::ImageFormat::Png)
+        .unwrap();
         let mut right_buf = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(3, 2, image::Rgba([0, 0, 255, 255])))
-            .write_to(&mut right_buf, image::ImageFormat::Png)
-            .unwrap();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            3,
+            2,
+            image::Rgba([0, 0, 255, 255]),
+        ))
+        .write_to(&mut right_buf, image::ImageFormat::Png)
+        .unwrap();
 
         let combined = combine_spread_bytes(left_buf.get_ref(), right_buf.get_ref()).unwrap();
         let decoded = image::load_from_memory(&combined).unwrap().into_rgba8();
@@ -7253,7 +9707,8 @@ mod tests {
     #[test]
     fn paged_layout_nav_to_pan_export_folder_and_reading_mode_toast() {
         use super::{
-            Mode, effective_double_page, export_target_dir, navigate_pan_step, reading_mode_toast_label, spread_is_ltr,
+            Mode, effective_double_page, export_target_dir, navigate_pan_step,
+            reading_mode_toast_label, spread_is_ltr,
         };
         use crate::store::{DoubleTapAnimSpeed, PageLayout, Prefs};
 
@@ -7276,9 +9731,15 @@ mod tests {
 
         let base = std::path::Path::new("/exports");
         assert_eq!(export_target_dir(base, "Series: One?", false), base);
-        assert_eq!(export_target_dir(base, "Series: One?", true), base.join("Series_ One_"));
+        assert_eq!(
+            export_target_dir(base, "Series: One?", true),
+            base.join("Series_ One_")
+        );
 
-        assert_eq!(reading_mode_toast_label(Mode::Paged, false), "Left to right");
+        assert_eq!(
+            reading_mode_toast_label(Mode::Paged, false),
+            "Left to right"
+        );
         assert_eq!(reading_mode_toast_label(Mode::Paged, true), "Right to left");
         assert_eq!(reading_mode_toast_label(Mode::Vertical, true), "Long strip");
 
@@ -7332,7 +9793,10 @@ mod tests {
         assert_eq!(image_ext(b"\x00\x00\x00\x1cftypavif"), "avif");
         assert_eq!(image_ext(b"\xff\xd8\xff\xe0"), "jpg");
 
-        assert_eq!(cover_export_filename("Witch Hat Atelier", "webp"), "Witch Hat Atelier - cover.webp");
+        assert_eq!(
+            cover_export_filename("Witch Hat Atelier", "webp"),
+            "Witch Hat Atelier - cover.webp"
+        );
         assert_eq!(cover_export_filename("A:B/C?", "png"), "A_B_C_ - cover.png");
 
         let root = std::env::temp_dir().join(format!("nano-cover-export-{}", std::process::id()));
@@ -7363,8 +9827,14 @@ mod tests {
         assert_eq!(spread_side_indices(4, true, true), (4, 5));
 
         let (left, right) = spread_side_indices(4, true, false);
-        assert_eq!(export_filename("Witch Hat", "Ch.1", left + 1, None, "jpg"), "Witch Hat - Ch.1 - p006.jpg");
-        assert_eq!(export_filename("Witch Hat", "Ch.1", right + 1, None, "jpg"), "Witch Hat - Ch.1 - p005.jpg");
+        assert_eq!(
+            export_filename("Witch Hat", "Ch.1", left + 1, None, "jpg"),
+            "Witch Hat - Ch.1 - p006.jpg"
+        );
+        assert_eq!(
+            export_filename("Witch Hat", "Ch.1", right + 1, None, "jpg"),
+            "Witch Hat - Ch.1 - p005.jpg"
+        );
     }
 }
 
@@ -7373,8 +9843,17 @@ pub(crate) fn image_ext(bytes: &[u8]) -> &'static str {
         b if b.starts_with(&[0x89, b'P', b'N', b'G']) => "png",
         b if b.starts_with(b"RIFF") && b.len() >= 12 && &b[8..12] == b"WEBP" => "webp",
         b if b.starts_with(b"GIF8") => "gif",
-        b if b.starts_with(&[0xFF, 0x0A]) || b.starts_with(&[0x00, 0x00, 0x00, 0x0C, b'J', b'X', b'L', b' ']) => "jxl",
-        b if b.len() >= 12 && &b[4..8] == b"ftyp" && (&b[8..12] == b"avif" || &b[8..12] == b"avis") => "avif",
+        b if b.starts_with(&[0xFF, 0x0A])
+            || b.starts_with(&[0x00, 0x00, 0x00, 0x0C, b'J', b'X', b'L', b' ']) =>
+        {
+            "jxl"
+        }
+        b if b.len() >= 12
+            && &b[4..8] == b"ftyp"
+            && (&b[8..12] == b"avif" || &b[8..12] == b"avis") =>
+        {
+            "avif"
+        }
         _ => "jpg",
     }
 }
@@ -7382,16 +9861,30 @@ pub(crate) fn image_ext(bytes: &[u8]) -> &'static str {
 pub(crate) fn sanitize_filename_part(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
-        .map(|c| if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
+            }
+        })
         .collect();
     let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     let trimmed = collapsed.trim_matches(|c: char| c == ' ' || c == '.');
     let truncated: String = trimmed.chars().take(60).collect();
     let final_part = truncated.trim_matches(|c: char| c == ' ' || c == '.');
-    if final_part.is_empty() { "page".into() } else { final_part.to_string() }
+    if final_part.is_empty() {
+        "page".into()
+    } else {
+        final_part.to_string()
+    }
 }
 
-pub(crate) fn export_target_dir(base: &std::path::Path, series: &str, folder_per_manga: bool) -> PathBuf {
+pub(crate) fn export_target_dir(
+    base: &std::path::Path,
+    series: &str,
+    folder_per_manga: bool,
+) -> PathBuf {
     if folder_per_manga {
         base.join(sanitize_filename_part(series))
     } else {
@@ -7403,7 +9896,13 @@ pub(crate) fn cover_export_filename(series: &str, ext: &str) -> String {
     format!("{} - cover.{ext}", sanitize_filename_part(series))
 }
 
-fn export_filename(series: &str, chapter: &str, first_page: usize, second_page: Option<usize>, ext: &str) -> String {
+fn export_filename(
+    series: &str,
+    chapter: &str,
+    first_page: usize,
+    second_page: Option<usize>,
+    ext: &str,
+) -> String {
     let series = sanitize_filename_part(series);
     let chapter = sanitize_filename_part(chapter);
     match second_page {
@@ -7421,7 +9920,11 @@ pub(crate) fn unique_export_path(dir: &std::path::Path, filename: &str) -> std::
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("page");
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
     for i in 1usize.. {
-        let next = if ext.is_empty() { format!("{stem} ({i})") } else { format!("{stem} ({i}).{ext}") };
+        let next = if ext.is_empty() {
+            format!("{stem} ({i})")
+        } else {
+            format!("{stem} ({i}).{ext}")
+        };
         let trial = dir.join(next);
         if !trial.exists() {
             return trial;
@@ -7436,8 +9939,18 @@ fn combine_spread_bytes(left_bytes: &[u8], right_bytes: &[u8]) -> Result<Vec<u8>
     let width = left.width() + right.width();
     let height = left.height().max(right.height());
     let mut canvas = image::RgbaImage::from_pixel(width, height, image::Rgba([0, 0, 0, 255]));
-    image::imageops::overlay(&mut canvas, &left, 0, i64::from((height - left.height()) / 2));
-    image::imageops::overlay(&mut canvas, &right, i64::from(left.width()), i64::from((height - right.height()) / 2));
+    image::imageops::overlay(
+        &mut canvas,
+        &left,
+        0,
+        i64::from((height - left.height()) / 2),
+    );
+    image::imageops::overlay(
+        &mut canvas,
+        &right,
+        i64::from(left.width()),
+        i64::from((height - right.height()) / 2),
+    );
     let mut out = std::io::Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(canvas)
         .write_to(&mut out, image::ImageFormat::Png)
@@ -7473,9 +9986,19 @@ fn flash_steps(color: crate::store::FlashColor, duration_ms: u32) -> Vec<(u32, u
     }
 }
 
-fn resolve_reading_mode(series_mode: crate::store::SeriesReadingMode, prefs: &crate::store::Prefs) -> (Mode, bool) {
+fn resolve_reading_mode(
+    series_mode: crate::store::SeriesReadingMode,
+    prefs: &crate::store::Prefs,
+) -> (Mode, bool) {
     match series_mode {
-        crate::store::SeriesReadingMode::Default => (if prefs.vertical_reader { Mode::Vertical } else { Mode::Paged }, prefs.right_to_left),
+        crate::store::SeriesReadingMode::Default => (
+            if prefs.vertical_reader {
+                Mode::Vertical
+            } else {
+                Mode::Paged
+            },
+            prefs.right_to_left,
+        ),
         crate::store::SeriesReadingMode::Ltr => (Mode::Paged, false),
         crate::store::SeriesReadingMode::Rtl => (Mode::Paged, true),
         crate::store::SeriesReadingMode::Vertical => (Mode::Vertical, prefs.right_to_left),
@@ -7487,11 +10010,18 @@ fn vertical_column_width(vw: f32, side_padding_pct: u8) -> f32 {
     (vw.min(COLUMN_MAX) * (1. - 2. * pct)).max(120.)
 }
 
-fn scaled_page_width((w, h): (u32, u32), viewport: Size<Pixels>, scale: crate::store::ImageScale, display_scale: f32) -> f32 {
+fn scaled_page_width(
+    (w, h): (u32, u32),
+    viewport: Size<Pixels>,
+    scale: crate::store::ImageScale,
+    display_scale: f32,
+) -> f32 {
     match scale {
         crate::store::ImageScale::FitScreen => fit_width((w, h), viewport),
         crate::store::ImageScale::FitWidth => f32::from(viewport.width),
-        crate::store::ImageScale::FitHeight => w as f32 * (f32::from(viewport.height) / h.max(1) as f32),
+        crate::store::ImageScale::FitHeight => {
+            w as f32 * (f32::from(viewport.height) / h.max(1) as f32)
+        }
         crate::store::ImageScale::Original => (w as f32 / display_scale.max(1.)).max(1.),
     }
 }
@@ -7552,7 +10082,11 @@ fn webtoon_verdict_from_metadata(genres: &[String], source_name: &str) -> Webtoo
 }
 
 fn webtoon_verdict_from_pages(sizes: &[(u32, u32)], chapter_page_count: usize) -> WebtoonVerdict {
-    let measured: Vec<(u32, u32)> = sizes.iter().copied().filter(|&(w, h)| w > 0 && h > 0).collect();
+    let measured: Vec<(u32, u32)> = sizes
+        .iter()
+        .copied()
+        .filter(|&(w, h)| w > 0 && h > 0)
+        .collect();
     let needed = WEBTOON_SAMPLE_SIZE.min(chapter_page_count).max(1);
     if measured.len() < needed {
         return WebtoonVerdict::Undecided;
@@ -7647,8 +10181,21 @@ enum ResizeEdge {
 
 #[derive(Clone, Copy)]
 enum TapDrag {
-    Create { ax: f32, ay: f32, cx: f32, cy: f32, action: TapAction },
-    Adjust { index: usize, edge: ResizeEdge, ax: f32, ay: f32, orig: TapRect, moved: bool },
+    Create {
+        ax: f32,
+        ay: f32,
+        cx: f32,
+        cy: f32,
+        action: TapAction,
+    },
+    Adjust {
+        index: usize,
+        edge: ResizeEdge,
+        ax: f32,
+        ay: f32,
+        orig: TapRect,
+        moved: bool,
+    },
 }
 
 struct TapEditor {
@@ -7662,32 +10209,110 @@ struct TapEditor {
 const MIN_TAP_RECT: f32 = 0.04;
 
 const RIGHT_AND_LEFT_RECTS: &[TapRect] = &[
-    TapRect { left: 0.0, top: 0.0, right: 0.25, bottom: 1.0, action: TapAction::Prev },
-    TapRect { left: 0.75, top: 0.0, right: 1.0, bottom: 1.0, action: TapAction::Next },
+    TapRect {
+        left: 0.0,
+        top: 0.0,
+        right: 0.25,
+        bottom: 1.0,
+        action: TapAction::Prev,
+    },
+    TapRect {
+        left: 0.75,
+        top: 0.0,
+        right: 1.0,
+        bottom: 1.0,
+        action: TapAction::Next,
+    },
 ];
 
 const EDGE_RECTS: &[TapRect] = &[
-    TapRect { left: 0.0, top: 0.0, right: 0.25, bottom: 1.0, action: TapAction::Next },
-    TapRect { left: 0.75, top: 0.0, right: 1.0, bottom: 1.0, action: TapAction::Next },
-    TapRect { left: 0.25, top: 0.66, right: 0.75, bottom: 1.0, action: TapAction::Prev },
+    TapRect {
+        left: 0.0,
+        top: 0.0,
+        right: 0.25,
+        bottom: 1.0,
+        action: TapAction::Next,
+    },
+    TapRect {
+        left: 0.75,
+        top: 0.0,
+        right: 1.0,
+        bottom: 1.0,
+        action: TapAction::Next,
+    },
+    TapRect {
+        left: 0.25,
+        top: 0.66,
+        right: 0.75,
+        bottom: 1.0,
+        action: TapAction::Prev,
+    },
 ];
 
 const L_SHAPED_RECTS: &[TapRect] = &[
-    TapRect { left: 0.0, top: 0.0, right: 1.0, bottom: 0.33, action: TapAction::Prev },
-    TapRect { left: 0.0, top: 0.33, right: 0.25, bottom: 0.66, action: TapAction::Prev },
-    TapRect { left: 0.75, top: 0.33, right: 1.0, bottom: 0.66, action: TapAction::Next },
-    TapRect { left: 0.0, top: 0.66, right: 1.0, bottom: 1.0, action: TapAction::Next },
+    TapRect {
+        left: 0.0,
+        top: 0.0,
+        right: 1.0,
+        bottom: 0.33,
+        action: TapAction::Prev,
+    },
+    TapRect {
+        left: 0.0,
+        top: 0.33,
+        right: 0.25,
+        bottom: 0.66,
+        action: TapAction::Prev,
+    },
+    TapRect {
+        left: 0.75,
+        top: 0.33,
+        right: 1.0,
+        bottom: 0.66,
+        action: TapAction::Next,
+    },
+    TapRect {
+        left: 0.0,
+        top: 0.66,
+        right: 1.0,
+        bottom: 1.0,
+        action: TapAction::Next,
+    },
 ];
 
 const KINDLE_RECTS: &[TapRect] = &[
-    TapRect { left: 0.0, top: 0.33, right: 0.33, bottom: 1.0, action: TapAction::Prev },
-    TapRect { left: 0.33, top: 0.33, right: 1.0, bottom: 1.0, action: TapAction::Next },
+    TapRect {
+        left: 0.0,
+        top: 0.33,
+        right: 0.33,
+        bottom: 1.0,
+        action: TapAction::Prev,
+    },
+    TapRect {
+        left: 0.33,
+        top: 0.33,
+        right: 1.0,
+        bottom: 1.0,
+        action: TapAction::Next,
+    },
 ];
 
 fn default_custom_rects() -> Vec<TapRect> {
     vec![
-        TapRect { left: 0.0, top: 0.0, right: 1. / 3., bottom: 1.0, action: TapAction::Prev },
-        TapRect { left: 2. / 3., top: 0.0, right: 1.0, bottom: 1.0, action: TapAction::Next },
+        TapRect {
+            left: 0.0,
+            top: 0.0,
+            right: 1. / 3.,
+            bottom: 1.0,
+            action: TapAction::Prev,
+        },
+        TapRect {
+            left: 2. / 3.,
+            top: 0.0,
+            right: 1.0,
+            bottom: 1.0,
+            action: TapAction::Next,
+        },
     ]
 }
 
@@ -7761,17 +10386,32 @@ fn parse_custom_tap_rects(s: &str) -> Vec<TapRect> {
                     "m" => TapAction::Menu,
                     _ => return None,
                 };
-                let mut nums = coords.split(',').filter_map(|v| v.parse::<f32>().ok().filter(|n| n.is_finite()).map(|n| n.clamp(0., 1.)));
+                let mut nums = coords.split(',').filter_map(|v| {
+                    v.parse::<f32>()
+                        .ok()
+                        .filter(|n| n.is_finite())
+                        .map(|n| n.clamp(0., 1.))
+                });
                 let (a, b, c, d) = (nums.next()?, nums.next()?, nums.next()?, nums.next()?);
                 if nums.next().is_some() {
                     return None;
                 }
                 let (left, right) = if a <= c { (a, c) } else { (c, a) };
                 let (top, bottom) = if b <= d { (b, d) } else { (d, b) };
-                (right - left >= 0.01 && bottom - top >= 0.01).then_some(TapRect { left, top, right, bottom, action })
+                (right - left >= 0.01 && bottom - top >= 0.01).then_some(TapRect {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                    action,
+                })
             })
             .collect();
-        return if parsed.is_empty() { default_custom_rects() } else { parsed };
+        return if parsed.is_empty() {
+            default_custom_rects()
+        } else {
+            parsed
+        };
     }
     if s.len() == 9 {
         let cells: Vec<TapAction> = s
@@ -7802,7 +10442,11 @@ fn tap_norm(pos: Point<Pixels>, bounds: Bounds<Pixels>) -> (f32, f32) {
 fn hit_test_tap_rect(r: TapRect, nx: f32, ny: f32, tol_x: f32, tol_y: f32) -> Option<ResizeEdge> {
     let outer_x = tol_x * 0.6;
     let outer_y = tol_y * 0.6;
-    if nx < r.left - outer_x || nx > r.right + outer_x || ny < r.top - outer_y || ny > r.bottom + outer_y {
+    if nx < r.left - outer_x
+        || nx > r.right + outer_x
+        || ny < r.top - outer_y
+        || ny > r.bottom + outer_y
+    {
         return None;
     }
     let in_x = tol_x.min((r.right - r.left) * 0.3);
@@ -7824,7 +10468,14 @@ fn hit_test_tap_rect(r: TapRect, nx: f32, ny: f32, tol_x: f32, tol_y: f32) -> Op
     })
 }
 
-fn pick_tap_rect(rects: &[TapRect], selected: Option<usize>, nx: f32, ny: f32, tol_x: f32, tol_y: f32) -> Option<(usize, ResizeEdge)> {
+fn pick_tap_rect(
+    rects: &[TapRect],
+    selected: Option<usize>,
+    nx: f32,
+    ny: f32,
+    tol_x: f32,
+    tol_y: f32,
+) -> Option<(usize, ResizeEdge)> {
     if let Some(sel) = selected
         && let Some(r) = rects.get(sel)
         && let Some(edge) = hit_test_tap_rect(*r, nx, ny, tol_x, tol_y)
@@ -7873,15 +10524,29 @@ fn rect_from_drag(ax: f32, ay: f32, cx: f32, cy: f32, action: TapAction) -> Opti
     let (ay, cy) = (ay.clamp(0., 1.), cy.clamp(0., 1.));
     let (left, right) = if ax <= cx { (ax, cx) } else { (cx, ax) };
     let (top, bottom) = if ay <= cy { (ay, cy) } else { (cy, ay) };
-    (right - left >= MIN_TAP_RECT && bottom - top >= MIN_TAP_RECT).then_some(TapRect { left, top, right, bottom, action })
+    (right - left >= MIN_TAP_RECT && bottom - top >= MIN_TAP_RECT).then_some(TapRect {
+        left,
+        top,
+        right,
+        bottom,
+        action,
+    })
 }
 
 fn screen_next_action(rtl: bool) -> TapAction {
-    if rtl { TapAction::Prev } else { TapAction::Next }
+    if rtl {
+        TapAction::Prev
+    } else {
+        TapAction::Next
+    }
 }
 
 fn screen_prev_action(rtl: bool) -> TapAction {
-    if rtl { TapAction::Next } else { TapAction::Prev }
+    if rtl {
+        TapAction::Next
+    } else {
+        TapAction::Prev
+    }
 }
 
 fn is_screen_next(action: TapAction, rtl: bool) -> bool {
@@ -7914,10 +10579,24 @@ fn tap_zone_action(preset: crate::store::TapZonePreset, grid: &str, nx: f32, ny:
 }
 
 /// Mirrors the normalized tap position per `invert`, then resolves the preset's action.
-fn tap_action_for(preset: crate::store::TapZonePreset, invert: crate::store::TapInvert, grid: &str, nx: f32, ny: f32) -> TapAction {
+fn tap_action_for(
+    preset: crate::store::TapZonePreset,
+    invert: crate::store::TapInvert,
+    grid: &str,
+    nx: f32,
+    ny: f32,
+) -> TapAction {
     use crate::store::TapInvert;
-    let nx = if matches!(invert, TapInvert::Horizontal | TapInvert::Both) { 1. - nx } else { nx };
-    let ny = if matches!(invert, TapInvert::Vertical | TapInvert::Both) { 1. - ny } else { ny };
+    let nx = if matches!(invert, TapInvert::Horizontal | TapInvert::Both) {
+        1. - nx
+    } else {
+        nx
+    };
+    let ny = if matches!(invert, TapInvert::Vertical | TapInvert::Both) {
+        1. - ny
+    } else {
+        ny
+    };
     tap_zone_action(preset, grid, nx, ny)
 }
 
@@ -7932,8 +10611,15 @@ fn scrubber_layout(pos: crate::store::ScrubberPosition, mode: Mode) -> (bool, bo
 }
 
 /// Effective `(width, height)` footprint in logical pixels used to keep HUD overlays clear of the toolbar.
-fn effective_reader_bar_size(bar_pos: crate::store::ReaderBarPosition, bar_w: Option<f32>, bar_h: Option<f32>) -> (f32, f32) {
-    let vertical = matches!(bar_pos, crate::store::ReaderBarPosition::Left | crate::store::ReaderBarPosition::Right);
+fn effective_reader_bar_size(
+    bar_pos: crate::store::ReaderBarPosition,
+    bar_w: Option<f32>,
+    bar_h: Option<f32>,
+) -> (f32, f32) {
+    let vertical = matches!(
+        bar_pos,
+        crate::store::ReaderBarPosition::Left | crate::store::ReaderBarPosition::Right
+    );
     if vertical {
         (bar_w.unwrap_or(124.), bar_h.unwrap_or(0.))
     } else {
@@ -7951,32 +10637,65 @@ fn reader_bar_offsets(
 ) -> (f32, f32, f32, f32, f32) {
     use crate::store::ReaderBarPosition;
     let (eff_w, eff_h) = effective_reader_bar_size(bar_pos, bar_w, bar_h);
-    let horiz_bottom = if bar_pos == ReaderBarPosition::Bottom { 24. + eff_h + 14. } else { 24. };
+    let horiz_bottom = if bar_pos == ReaderBarPosition::Bottom {
+        24. + eff_h + 14.
+    } else {
+        24.
+    };
     let side_clearance = 16. + eff_w + 12.;
     let vert_side = if scrubber_vertical
-        && ((bar_pos == ReaderBarPosition::Left && scrubber_on_left) || (bar_pos == ReaderBarPosition::Right && !scrubber_on_left))
+        && ((bar_pos == ReaderBarPosition::Left && scrubber_on_left)
+            || (bar_pos == ReaderBarPosition::Right && !scrubber_on_left))
     {
         side_clearance
     } else {
         16.
     };
     let info_left = 10.;
-    let keys_right = if bar_pos == ReaderBarPosition::Right { side_clearance } else { 28. };
-    let toast_top = if bar_pos == ReaderBarPosition::Top { 24. + eff_h + 10. } else { 24. };
+    let keys_right = if bar_pos == ReaderBarPosition::Right {
+        side_clearance
+    } else {
+        28.
+    };
+    let toast_top = if bar_pos == ReaderBarPosition::Top {
+        24. + eff_h + 10.
+    } else {
+        24.
+    };
     (horiz_bottom, vert_side, info_left, keys_right, toast_top)
 }
 
 /// Pixel-affecting fields of `ReaderFilter`, used to avoid reloading decoded pages when only overlay layers change.
-fn pixel_filter_key(f: crate::store::ReaderFilter) -> (bool, i8, bool, u8, u8, u8, u8, crate::store::ColorBlendMode) {
-    let bright = if f.custom_brightness && f.brightness > 0 { f.brightness } else { 0 };
+fn pixel_filter_key(
+    f: crate::store::ReaderFilter,
+) -> (bool, i8, bool, u8, u8, u8, u8, crate::store::ColorBlendMode) {
+    let bright = if f.custom_brightness && f.brightness > 0 {
+        f.brightness
+    } else {
+        0
+    };
     let tint_active = f.enabled && f.a > 0 && f.blend_mode != crate::store::ColorBlendMode::Default;
-    let rgba = if tint_active { (f.r, f.g, f.b, f.a, f.blend_mode) } else { (0, 0, 0, 0, crate::store::ColorBlendMode::Default) };
-    (f.inverted, bright, tint_active, rgba.0, rgba.1, rgba.2, rgba.3, rgba.4)
+    let rgba = if tint_active {
+        (f.r, f.g, f.b, f.a, f.blend_mode)
+    } else {
+        (0, 0, 0, 0, crate::store::ColorBlendMode::Default)
+    };
+    (
+        f.inverted,
+        bright,
+        tint_active,
+        rgba.0,
+        rgba.1,
+        rgba.2,
+        rgba.3,
+        rgba.4,
+    )
 }
 
 /// Returns `(dim_rgba, tint_rgba)` as `0xRRGGBBAA` overlays for negative brightness and `Default` blend mode.
 fn filter_overlay_rgba(f: crate::store::ReaderFilter) -> (Option<u32>, Option<u32>) {
-    let dim = (f.custom_brightness && f.brightness < 0).then(|| ((-f.brightness).min(75) as u32 * 255) / 100);
+    let dim = (f.custom_brightness && f.brightness < 0)
+        .then(|| ((-f.brightness).min(75) as u32 * 255) / 100);
     let tint = (f.enabled && f.a > 0 && f.blend_mode == crate::store::ColorBlendMode::Default)
         .then(|| ((f.r as u32) << 24) | ((f.g as u32) << 16) | ((f.b as u32) << 8) | (f.a as u32));
     (dim, tint)
@@ -7984,7 +10703,13 @@ fn filter_overlay_rgba(f: crate::store::ReaderFilter) -> (Option<u32>, Option<u3
 
 /// Upcoming unread chapters (chapters are newest-first, so indices `< current` going down)
 /// within the next `count` unread entries that aren't already on disk.
-fn ahead_chapters(chapters: &[Value], current: usize, count: usize, read_flags: &[bool], downloaded: &crate::downloads::Downloaded) -> Vec<Value> {
+fn ahead_chapters(
+    chapters: &[Value],
+    current: usize,
+    count: usize,
+    read_flags: &[bool],
+    downloaded: &crate::downloads::Downloaded,
+) -> Vec<Value> {
     (0..current)
         .rev()
         .filter(|&i| !read_flags.get(i).copied().unwrap_or(false))

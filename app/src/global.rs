@@ -8,12 +8,12 @@ use crate::registry::Registry;
 use crate::store::Store;
 use crate::{Source, heading, u};
 use gpui::{
-    ScrollHandle,
-    AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder, rgb,
+    AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Task, Window, div, prelude::FluentBuilder, rgb,
 };
-use std::collections::HashMap;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 const CARD: f32 = 120.;
 
@@ -52,7 +52,12 @@ impl EventEmitter<OpenManga> for GlobalSearch {}
 impl EventEmitter<SeeAll> for GlobalSearch {}
 
 impl GlobalSearch {
-    pub fn new(registry: Entity<Registry>, store: Entity<Store>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        registry: Entity<Registry>,
+        store: Entity<Store>,
+        cache: Entity<ImageCache>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let input = cx.new(|cx| TextInput::new("Search every source…", cx));
         let subs = vec![
             cx.subscribe(&input, |this, input, _: &InputEvent, cx| {
@@ -61,7 +66,21 @@ impl GlobalSearch {
             }),
             cx.observe(&store, |_, _, cx| cx.notify()),
         ];
-        GlobalSearch { registry, store, cache, input, query: String::new(), rows: vec![], scroll: ScrollHandle::new(), shelves: vec![], slides: Default::default(), covers: Covers::default(), near: Near::default(), generation: 0, _subs: subs }
+        GlobalSearch {
+            registry,
+            store,
+            cache,
+            input,
+            query: String::new(),
+            rows: vec![],
+            scroll: ScrollHandle::new(),
+            shelves: vec![],
+            slides: Default::default(),
+            covers: Covers::default(),
+            near: Near::default(),
+            generation: 0,
+            _subs: subs,
+        }
     }
 
     pub fn search(&mut self, query: String, cx: &mut Context<Self>) {
@@ -73,8 +92,15 @@ impl GlobalSearch {
         self.generation += 1;
         let generation = self.generation;
         let registry = self.registry.read(cx);
-        let sources: Vec<Source> = registry.browsable(self.store.read(cx)).iter().filter_map(|s| registry.source(&s.id)).collect();
-        self.rows = sources.iter().map(|s| (s.clone(), Results::Loading)).collect();
+        let sources: Vec<Source> = registry
+            .browsable(self.store.read(cx))
+            .iter()
+            .filter_map(|s| registry.source(&s.id))
+            .collect();
+        self.rows = sources
+            .iter()
+            .map(|s| (s.clone(), Results::Loading))
+            .collect();
         self.scroll = ScrollHandle::new();
         self.shelves = sources.iter().map(|_| ScrollHandle::new()).collect();
         self.slides.clear();
@@ -82,13 +108,17 @@ impl GlobalSearch {
         for (i, source) in sources.into_iter().enumerate() {
             let query = query.clone();
             cx.spawn(async move |this, cx| {
-                let result = source.call(cx, "search", json!({ "page": 1, "query": query })).await;
+                let result = source
+                    .call(cx, "search", json!({ "page": 1, "query": query }))
+                    .await;
                 let _ = this.update(cx, |this, cx| {
                     if this.generation != generation {
                         return;
                     }
                     this.rows[i].1 = match result {
-                        Ok(v) => Results::Found(v["mangas"].as_array().cloned().unwrap_or_default()),
+                        Ok(v) => {
+                            Results::Found(v["mangas"].as_array().cloned().unwrap_or_default())
+                        }
                         Err(e) => Results::Failed(e),
                     };
                     cx.notify();
@@ -110,10 +140,28 @@ impl GlobalSearch {
         let hide_komga = self.store.read(cx).prefs().hide_komga_source_name;
         let label = crate::sources::format_name_lang(&source.name, &source.lang, hide_komga);
         let body: AnyElement = match &self.rows[i].1 {
-            Results::Loading => div().h(u(CARD * CARD_H / CARD_W)).flex().items_center().text_color(rgb(crate::theme().on_surface_faint)).child("Searching…").into_any_element(),
-            Results::Failed(e) => div().text_size(u(13.)).text_color(rgb(crate::theme().primary_text)).child(e.clone()).into_any_element(),
-            Results::Found(list) if list.is_empty() => div().text_size(u(13.)).text_color(rgb(crate::theme().on_surface_faint)).child("Nothing found").into_any_element(),
-            Results::Found(_) if let Some(h) = self.near.away(i) => div().relative().h(u(h)).child(self.near.mark_row(i)).into_any_element(),
+            Results::Loading => div()
+                .h(u(CARD * CARD_H / CARD_W))
+                .flex()
+                .items_center()
+                .text_color(rgb(crate::theme().on_surface_faint))
+                .child("Searching…")
+                .into_any_element(),
+            Results::Failed(e) => div()
+                .text_size(u(13.))
+                .text_color(rgb(crate::theme().primary_text))
+                .child(e.clone())
+                .into_any_element(),
+            Results::Found(list) if list.is_empty() => div()
+                .text_size(u(13.))
+                .text_color(rgb(crate::theme().on_surface_faint))
+                .child("Nothing found")
+                .into_any_element(),
+            Results::Found(_) if let Some(h) = self.near.away(i) => div()
+                .relative()
+                .h(u(h))
+                .child(self.near.mark_row(i))
+                .into_any_element(),
             Results::Found(list) => {
                 let list = list.clone();
                 let cards: Vec<AnyElement> = list
@@ -152,12 +200,39 @@ impl GlobalSearch {
                             .flex_col()
                             .gap_2()
                             .cursor_pointer()
-                            .on_mouse_down(gpui::MouseButton::Right, move |ev, _, cx| crate::menu::show(menu_source.clone(), menu_manga.clone(), None, ev.position, cx))
-                            .child(crate::long_press_target(move |ev, _, cx| crate::menu::show(lp_source.clone(), lp_manga.clone(), None, ev.start_position, cx)))
+                            .on_mouse_down(gpui::MouseButton::Right, move |ev, _, cx| {
+                                crate::menu::show(
+                                    menu_source.clone(),
+                                    menu_manga.clone(),
+                                    None,
+                                    ev.position,
+                                    cx,
+                                )
+                            })
+                            .child(crate::long_press_target(move |ev, _, cx| {
+                                crate::menu::show(
+                                    lp_source.clone(),
+                                    lp_manga.clone(),
+                                    None,
+                                    ev.start_position,
+                                    cx,
+                                )
+                            }))
                             .child(cover(image, &title, CARD, CARD * CARD_H / CARD_W, 0))
-                            .child(div().text_size(u(12.5)).font_weight(FontWeight::MEDIUM).line_clamp(2).child(title))
+                            .child(
+                                div()
+                                    .text_size(u(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .line_clamp(2)
+                                    .child(title),
+                            )
                             .child(self.near.mark((i, j)))
-                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenManga { source: source.clone(), manga: manga.clone() })))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(OpenManga {
+                                    source: source.clone(),
+                                    manga: manga.clone(),
+                                })
+                            }))
                             .into_any_element()
                     })
                     .collect();
@@ -165,10 +240,16 @@ impl GlobalSearch {
                 let arrow = |dir: i32| {
                     let left = dir < 0;
                     let id = SharedString::from(format!("g-arrow-{i}-{dir}"));
-                    crate::library::shelf_arrow(id, if left { "‹" } else { "›" }, left, group.clone(), cx.listener(move |this, _, _, cx| {
-                        this.page(i, dir, cx);
-                        cx.stop_propagation();
-                    }))
+                    crate::library::shelf_arrow(
+                        id,
+                        if left { "‹" } else { "›" },
+                        left,
+                        group.clone(),
+                        cx.listener(move |this, _, _, cx| {
+                            this.page(i, dir, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
                     // Centred on the cover, leaving the title below it out
                     .h(u(CARD * CARD_H / CARD_W))
                 };
@@ -177,7 +258,19 @@ impl GlobalSearch {
                     .relative()
                     .flex()
                     .group(group.clone())
-                    .child(div().id(SharedString::from(format!("g-row-{i}"))).flex_1().min_w_0().flex().gap(u(14.)).overflow_x_scroll().restrict_scroll_to_axis().track_scroll(&self.shelves[i]).pb(u(6.)).children(cards))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("g-row-{i}")))
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .gap(u(14.))
+                            .overflow_x_scroll()
+                            .restrict_scroll_to_axis()
+                            .track_scroll(&self.shelves[i])
+                            .pb(u(6.))
+                            .children(cards),
+                    )
                     .child(back)
                     .child(on)
                     .child(self.near.mark_row(i))
@@ -192,14 +285,28 @@ impl GlobalSearch {
                 .text_color(rgb(crate::theme().primary_text))
                 .hover(|s| s.text_color(rgb(crate::theme().on_surface)))
                 .child("See all ›")
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(SeeAll { source_id: source_id.clone(), query: query.clone() })))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(SeeAll {
+                        source_id: source_id.clone(),
+                        query: query.clone(),
+                    })
+                }))
         });
         div()
             .pt(u(24.))
             .flex()
             .flex_col()
             .gap(u(10.))
-            .child(div().flex().gap(u(14.)).font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(crate::theme().on_surface_variant)).child(label.to_uppercase()).children(see_all))
+            .child(
+                div()
+                    .flex()
+                    .gap(u(14.))
+                    .font_family(crate::fonts::mono())
+                    .text_size(u(12.))
+                    .text_color(rgb(crate::theme().on_surface_variant))
+                    .child(label.to_uppercase())
+                    .children(see_all),
+            )
             .child(body)
             .into_any_element()
     }
@@ -207,7 +314,11 @@ impl GlobalSearch {
 
 impl Render for GlobalSearch {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let done = self.rows.iter().filter(|(_, r)| !matches!(r, Results::Loading)).count();
+        let done = self
+            .rows
+            .iter()
+            .filter(|(_, r)| !matches!(r, Results::Loading))
+            .count();
         let note = if self.query.is_empty() {
             String::new()
         } else if done < self.rows.len() {

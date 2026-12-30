@@ -1,9 +1,9 @@
 //! Horizontal slider control supporting mouse and touchscreen drag.
 
 use gpui::{
-    App, Bounds, DispatchPhase, HitboxBehavior, InteractiveElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, StatefulInteractiveElement, Styled, TouchDragEvent, TouchPhase, Window, canvas,
-    div, prelude::FluentBuilder, relative, rgb,
+    App, Bounds, DispatchPhase, HitboxBehavior, InteractiveElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, StatefulInteractiveElement, Styled,
+    TouchDragEvent, TouchPhase, Window, canvas, div, prelude::FluentBuilder, relative, rgb,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -25,7 +25,11 @@ pub fn slider_value(x: Pixels, bounds: Bounds<Pixels>, min: i32, max: i32, snap_
     let w = f32::from(bounds.size.width).max(1.);
     let t = (f32::from(x - bounds.origin.x) / w).clamp(0., 1.);
     let v = (min as f32 + t * (max - min) as f32).round() as i32;
-    if snap_zero && min <= 0 && max >= 0 && v.abs() <= 2 { 0 } else { v.clamp(min, max) }
+    if snap_zero && min <= 0 && max >= 0 && v.abs() <= 2 {
+        0
+    } else {
+        v.clamp(min, max)
+    }
 }
 
 /// Interactive slider bar with live drag updates and optional release commit callback.
@@ -45,74 +49,105 @@ pub fn slider(
 ) -> gpui::Div {
     let span = (max - min).max(1) as f32;
     let frac = ((value - min) as f32 / span).clamp(0., 1.);
-    let zero_frac = if min < 0 && max > 0 { (-min as f32 / span).clamp(0., 1.) } else { 0. };
+    let zero_frac = if min < 0 && max > 0 {
+        (-min as f32 / span).clamp(0., 1.)
+    } else {
+        0.
+    };
     let fill_left = frac.min(zero_frac);
     let fill_width = (frac - zero_frac).abs();
     let knob_r = crate::u(KNOB_RADIUS);
 
-    let hit = canvas(|bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal), move |bounds, hitbox, window, _| {
-        let track = track_bounds(bounds, knob_r);
-        let act = active.clone();
-        let ch = on_change.clone();
-        let hb_down = hitbox.clone();
-        window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
-            if phase == DispatchPhase::Capture && ev.button == MouseButton::Left && hb_down.is_hovered_at(ev.position, window) {
-                cx.stop_propagation();
-                act.set(Some(id));
-                ch(slider_value(ev.position.x, track, min, max, snap_zero), window, cx);
-            }
-        });
-        let act = active.clone();
-        let ch = on_change.clone();
-        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
-            if phase == DispatchPhase::Capture && act.get() == Some(id) {
-                if ev.pressed_button == Some(MouseButton::Left) {
-                    ch(slider_value(ev.position.x, track, min, max, snap_zero), window, cx);
-                } else {
-                    act.set(None);
+    let hit = canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |bounds, hitbox, window, _| {
+            let track = track_bounds(bounds, knob_r);
+            let act = active.clone();
+            let ch = on_change.clone();
+            let hb_down = hitbox.clone();
+            window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture
+                    && ev.button == MouseButton::Left
+                    && hb_down.is_hovered_at(ev.position, window)
+                {
+                    cx.stop_propagation();
+                    act.set(Some(id));
+                    ch(
+                        slider_value(ev.position.x, track, min, max, snap_zero),
+                        window,
+                        cx,
+                    );
                 }
-            }
-        });
-        let act = active.clone();
-        let commit_up = on_commit.clone();
-        window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
-            if phase == DispatchPhase::Capture && ev.button == MouseButton::Left && act.get() == Some(id) {
-                act.set(None);
-                cx.stop_propagation();
-                if let Some(cb) = &commit_up {
-                    cb(window, cx);
-                }
-            }
-        });
-        let act = active;
-        let ch = on_change;
-        let commit_touch = on_commit;
-        let hb_touch = hitbox;
-        window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
-            if phase == DispatchPhase::Capture {
-                match ev.phase {
-                    TouchPhase::Started if hb_touch.is_hovered_at(ev.start_position, window) => {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        act.set(Some(id));
-                        ch(slider_value(ev.position.x, track, min, max, snap_zero), window, cx);
-                    }
-                    TouchPhase::Moved if act.get() == Some(id) => {
-                        cx.stop_propagation();
-                        ch(slider_value(ev.position.x, track, min, max, snap_zero), window, cx);
-                    }
-                    TouchPhase::Ended | TouchPhase::Cancelled if act.get() == Some(id) => {
+            });
+            let act = active.clone();
+            let ch = on_change.clone();
+            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture && act.get() == Some(id) {
+                    if ev.pressed_button == Some(MouseButton::Left) {
+                        ch(
+                            slider_value(ev.position.x, track, min, max, snap_zero),
+                            window,
+                            cx,
+                        );
+                    } else {
                         act.set(None);
-                        cx.stop_propagation();
-                        if let Some(cb) = &commit_touch {
-                            cb(window, cx);
-                        }
                     }
-                    _ => {}
                 }
-            }
-        });
-    })
+            });
+            let act = active.clone();
+            let commit_up = on_commit.clone();
+            window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture
+                    && ev.button == MouseButton::Left
+                    && act.get() == Some(id)
+                {
+                    act.set(None);
+                    cx.stop_propagation();
+                    if let Some(cb) = &commit_up {
+                        cb(window, cx);
+                    }
+                }
+            });
+            let act = active;
+            let ch = on_change;
+            let commit_touch = on_commit;
+            let hb_touch = hitbox;
+            window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    match ev.phase {
+                        TouchPhase::Started
+                            if hb_touch.is_hovered_at(ev.start_position, window) =>
+                        {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            act.set(Some(id));
+                            ch(
+                                slider_value(ev.position.x, track, min, max, snap_zero),
+                                window,
+                                cx,
+                            );
+                        }
+                        TouchPhase::Moved if act.get() == Some(id) => {
+                            cx.stop_propagation();
+                            ch(
+                                slider_value(ev.position.x, track, min, max, snap_zero),
+                                window,
+                                cx,
+                            );
+                        }
+                        TouchPhase::Ended | TouchPhase::Cancelled if act.get() == Some(id) => {
+                            act.set(None);
+                            cx.stop_propagation();
+                            if let Some(cb) = &commit_touch {
+                                cb(window, cx);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            });
+        },
+    )
     .absolute()
     .top_0()
     .left_0()
@@ -129,8 +164,19 @@ pub fn slider(
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(div().text_size(crate::u(13.)).text_color(rgb(crate::theme().on_surface_variant)).child(label))
-                .child(div().font_family(crate::fonts::mono()).text_size(crate::u(12.)).text_color(rgb(crate::theme().on_surface)).child(display)),
+                .child(
+                    div()
+                        .text_size(crate::u(13.))
+                        .text_color(rgb(crate::theme().on_surface_variant))
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .font_family(crate::fonts::mono())
+                        .text_size(crate::u(12.))
+                        .text_color(rgb(crate::theme().on_surface))
+                        .child(display),
+                ),
         )
         .child(
             div()
@@ -150,9 +196,23 @@ pub fn slider(
                         .h_full()
                         .flex()
                         .items_center()
-                        .child(div().w_full().h(crate::u(4.)).rounded_full().bg(rgb(crate::theme().outline_variant)))
+                        .child(
+                            div()
+                                .w_full()
+                                .h(crate::u(4.))
+                                .rounded_full()
+                                .bg(rgb(crate::theme().outline_variant)),
+                        )
                         .when(fill_width > 0., |d| {
-                            d.child(div().absolute().left(relative(fill_left)).w(relative(fill_width)).h(crate::u(4.)).rounded_full().bg(rgb(accent)))
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .left(relative(fill_left))
+                                    .w(relative(fill_width))
+                                    .h(crate::u(4.))
+                                    .rounded_full()
+                                    .bg(rgb(accent)),
+                            )
                         })
                         .child(
                             div()

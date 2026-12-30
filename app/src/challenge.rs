@@ -6,8 +6,9 @@ use crate::store::Store;
 use crate::u;
 use futures::channel::oneshot;
 use gpui::{
-    App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Render, Size,
-    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, WindowHandle, div, px, rgb,
+    App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Render, Size, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
+    WindowHandle, div, px, rgb,
 };
 use std::rc::Rc;
 use std::sync::Arc;
@@ -111,13 +112,27 @@ pub fn browser_user_agent(_extension_agent: String) -> String {
 }
 
 fn main_window(cx: &App) -> Option<WindowHandle<crate::Root>> {
-    cx.windows().into_iter().find_map(|w| w.downcast::<crate::Root>())
+    cx.windows()
+        .into_iter()
+        .find_map(|w| w.downcast::<crate::Root>())
 }
 
 /// Resolves true once the clearance cookie reaches the host. Errors if the user closes the panel.
-pub fn solve(cx: &mut App, host: Arc<Host>, url: String, user_agent: String) -> oneshot::Receiver<bool> {
+pub fn solve(
+    cx: &mut App,
+    host: Arc<Host>,
+    url: String,
+    user_agent: String,
+) -> oneshot::Receiver<bool> {
     let (tx, rx) = oneshot::channel();
-    open(cx, host, url, user_agent, "Verify to continue", Mode::Check(tx));
+    open(
+        cx,
+        host,
+        url,
+        user_agent,
+        "Verify to continue",
+        Mode::Check(tx),
+    );
     rx
 }
 
@@ -125,16 +140,42 @@ pub fn solve(cx: &mut App, host: Arc<Host>, url: String, user_agent: String) -> 
 pub fn browse(cx: &mut App, source: &crate::Source) -> oneshot::Receiver<()> {
     let (tx, rx) = oneshot::channel();
     let (host, url) = (source.host.clone(), source.base_url.clone());
-    // Callers are click handlers, and the window can't be updated again until theirs returns.
-    cx.defer(move |cx| open(cx, host, url, browser_user_agent(String::new()), "Sign in, then close this", Mode::SignIn(tx)));
+    open(
+        cx,
+        host,
+        url,
+        browser_user_agent(String::new()),
+        "Sign in, then close this",
+        Mode::SignIn(tx),
+    );
     rx
 }
 
-fn open(cx: &mut App, host: Arc<Host>, url: String, user_agent: String, title: &'static str, mode: Mode) {
-    let Some(main) = main_window(cx) else { return };
-    let _ = main.update(cx, |root, window, cx| {
+fn open(
+    cx: &mut App,
+    host: Arc<Host>,
+    url: String,
+    user_agent: String,
+    title: &'static str,
+    mode: Mode,
+) {
+    cx.spawn(async move |cx| {
+        let Some(main) = cx.update(|cx| main_window(cx)) else {
+            return;
+        };
+        let Ok((area, _parent)) = main.update(cx, |_, window, _| {
+            #[cfg(target_os = "linux")]
+            let parent = ();
+            #[cfg(not(target_os = "linux"))]
+            let parent = crate::webviews::raw_handle(window);
+            (rect(crate::titlebar::viewport(window)), parent)
+        }) else {
+            return;
+        };
         let built = crate::webviews::with_context(|context| {
-            let mut builder = crate::webviews::builder(context).with_url(&url).with_bounds(rect(crate::titlebar::viewport(window)));
+            let mut builder = crate::webviews::builder(context)
+                .with_url(&url)
+                .with_bounds(area);
             if !user_agent.is_empty() {
                 builder = builder.with_user_agent(&user_agent);
             }
@@ -142,7 +183,7 @@ fn open(cx: &mut App, host: Arc<Host>, url: String, user_agent: String, title: &
             #[cfg(target_os = "linux")]
             let built = crate::webviews::native::build(builder, 600., 724.);
             #[cfg(not(target_os = "linux"))]
-            let built = builder.build_as_child(window);
+            let built = crate::webviews::build_child(builder, _parent);
             built
         });
         let webview = match built {
@@ -152,13 +193,29 @@ fn open(cx: &mut App, host: Arc<Host>, url: String, user_agent: String, title: &
                 return;
             }
         };
-        let root_weak = cx.weak_entity();
-        let store = root.store.clone();
-        let check = cx.new(|cx| Check::new(Rc::new(webview), host, url, user_agent, title, mode, root_weak, store, window, cx));
-        root.check_sub = Some(cx.observe(&check, |_, _, cx| cx.notify()));
-        root.check = Some(check);
-        cx.notify();
-    });
+        let _ = main.update(cx, |root, window, cx| {
+            let root_weak = cx.weak_entity();
+            let store = root.store.clone();
+            let check = cx.new(|cx| {
+                Check::new(
+                    Rc::new(webview),
+                    host,
+                    url,
+                    user_agent,
+                    title,
+                    mode,
+                    root_weak,
+                    store,
+                    window,
+                    cx,
+                )
+            });
+            root.check_sub = Some(cx.observe(&check, |_, _, cx| cx.notify()));
+            root.check = Some(check);
+            cx.notify();
+        });
+    })
+    .detach();
 }
 
 /// Shows the extension view that wants a tap, or takes it down.
@@ -171,7 +228,20 @@ pub fn sync_extension(cx: &mut App, shown: Option<(i64, Rc<wry::WebView>, Arc<Ho
         }
         root.ext_check = shown.map(|(id, webview, host)| {
             let (root_weak, store) = (cx.weak_entity(), root.store.clone());
-            let check = cx.new(|cx| Check::new(webview, host, String::new(), String::new(), "Verify to continue", Mode::Extension, root_weak, store, window, cx));
+            let check = cx.new(|cx| {
+                Check::new(
+                    webview,
+                    host,
+                    String::new(),
+                    String::new(),
+                    "Verify to continue",
+                    Mode::Extension,
+                    root_weak,
+                    store,
+                    window,
+                    cx,
+                )
+            });
             let sub = cx.observe(&check, |_, _, cx| cx.notify());
             (id, check, sub)
         });
@@ -185,7 +255,18 @@ impl Check {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn new(webview: Rc<wry::WebView>, host: Arc<Host>, url: String, user_agent: String, title: &'static str, mode: Mode, root: WeakEntity<crate::Root>, store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        webview: Rc<wry::WebView>,
+        host: Arc<Host>,
+        url: String,
+        user_agent: String,
+        title: &'static str,
+        mode: Mode,
+        root: WeakEntity<crate::Root>,
+        store: Entity<Store>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         // Kept drawn off to the side so the page runs at full speed.
         crate::webviews::native::keep_running_hidden(&webview);
         #[cfg(not(target_os = "linux"))]
@@ -199,7 +280,12 @@ impl Check {
         if !sign_in && can_crop {
             let _ = webview.zoom(ZOOM.into());
         }
-        let site = url.split("//").nth(1).and_then(|r| r.split('/').next()).unwrap_or(&url).to_string();
+        let site = url
+            .split("//")
+            .nth(1)
+            .and_then(|r| r.split('/').next())
+            .unwrap_or(&url)
+            .to_string();
         let close_root = root.clone();
         #[cfg(target_os = "linux")]
         let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -369,18 +455,26 @@ impl Check {
     /// Copies the checkbox into the app's window whenever it changes.
     #[cfg(target_os = "linux")]
     fn draw_widget(drawn: Rc<std::cell::Cell<bool>>, window: &mut Window, cx: &mut Context<Self>) {
-        cx.on_release(|this, cx| crate::drop_images(cx, None, this.picture.take().into_iter().collect())).detach();
+        cx.on_release(|this, cx| {
+            crate::drop_images(cx, None, this.picture.take().into_iter().collect())
+        })
+        .detach();
         cx.spawn_in(window, async move |this, cx| {
             let mut last = None;
             loop {
-                cx.background_executor().timer(Duration::from_millis(33)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(33))
+                    .await;
                 let open = this.update_in(cx, |this: &mut Check, window, cx| {
-                    let Some(widget) = this.widget.filter(|_| this.shown && !this.solved) else { return };
+                    let Some(widget) = this.widget.filter(|_| this.shown && !this.solved) else {
+                        return;
+                    };
                     if !drawn.replace(false) && last == Some(widget) {
                         return;
                     }
                     // None while the page has its own window.
-                    let Some(picture) = crate::webviews::native::picture(&this.webview, widget) else {
+                    let Some(picture) = crate::webviews::native::picture(&this.webview, widget)
+                    else {
                         drawn.set(true);
                         return;
                     };
@@ -399,7 +493,13 @@ impl Check {
 
     /// The checkbox's picture, which passes the mouse on to the page.
     #[cfg(target_os = "linux")]
-    fn drawn_widget(&self, at: (f32, f32), origin: (f32, f32), [ax, ay, aw, ah]: [f32; 4], cx: &mut Context<Self>) -> impl IntoElement {
+    fn drawn_widget(
+        &self,
+        at: (f32, f32),
+        origin: (f32, f32),
+        [ax, ay, aw, ah]: [f32; 4],
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let send = move |this: &Self, action: i64, p: gpui::Point<Pixels>| {
             let (x, y) = (f32::from(p.x) - at.0 + ax, f32::from(p.y) - at.1 + ay);
             crate::webviews::native::touch(&this.webview, action, x.into(), y.into());
@@ -413,13 +513,24 @@ impl Check {
             .w(px(aw))
             .h(px(ah))
             .cursor_pointer()
-            .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
-                cx.stop_propagation();
-                send(this, 0, e.position);
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    send(this, 0, e.position);
+                }),
+            )
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, e: &gpui::MouseUpEvent, _, _| send(this, 1, e.position)),
+            )
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, e: &gpui::MouseUpEvent, _, _| send(this, 1, e.position)),
+            )
+            .on_mouse_move(cx.listener(move |this, e: &gpui::MouseMoveEvent, _, _| {
+                send(this, if e.dragging() { 2 } else { 3 }, e.position)
             }))
-            .on_mouse_up(gpui::MouseButton::Left, cx.listener(move |this, e: &gpui::MouseUpEvent, _, _| send(this, 1, e.position)))
-            .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(move |this, e: &gpui::MouseUpEvent, _, _| send(this, 1, e.position)))
-            .on_mouse_move(cx.listener(move |this, e: &gpui::MouseMoveEvent, _, _| send(this, if e.dragging() { 2 } else { 3 }, e.position)))
             .children(self.picture.clone().map(|p| gpui::img(p).size_full()))
     }
 
@@ -428,13 +539,18 @@ impl Check {
             let answer = Arc::new(std::sync::Mutex::new(None::<Option<Vec<f32>>>));
             let started = std::time::Instant::now();
             loop {
-                cx.background_executor().timer(Duration::from_millis(250)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(250))
+                    .await;
                 let open = this.update(cx, |this: &mut Check, cx| {
                     if let Some(found) = answer.lock().unwrap().take() {
                         this.found(found, cx);
                     }
                     // Waits a moment for the checkbox before falling back to the whole page.
-                    if this.extension && !this.shown && (this.widget.is_some() || started.elapsed() > Duration::from_secs(2)) {
+                    if this.extension
+                        && !this.shown
+                        && (this.widget.is_some() || started.elapsed() > Duration::from_secs(2))
+                    {
                         this.shown = true;
                         cx.notify();
                     }
@@ -453,7 +569,10 @@ impl Check {
 
     fn found(&mut self, found: Option<Vec<f32>>, cx: &mut Context<Self>) {
         // The page answers in its own pixels, before the zoom.
-        let widget = found.as_deref().and_then(|f| <[f32; 4]>::try_from(f).ok()).map(|r| r.map(|v| v * ZOOM));
+        let widget = found
+            .as_deref()
+            .and_then(|f| <[f32; 4]>::try_from(f).ok())
+            .map(|r| r.map(|v| v * ZOOM));
         // It drops out of the page while Cloudflare verifies, so the crop stays where it was.
         let widget = widget.or(self.widget);
         // No widget at all means the page is reloading, so a solved one stays solved.
@@ -462,10 +581,11 @@ impl Check {
             return;
         }
         #[cfg(not(target_os = "linux"))]
-        if solved && !self.solved {
-            if let Some(crop) = &self.crop {
-                crop.give_keys_back();
-            }
+        if solved
+            && !self.solved
+            && let Some(crop) = &self.crop
+        {
+            crop.give_keys_back();
         }
         (self.widget, self.solved) = (widget, solved);
         cx.notify();
@@ -474,9 +594,7 @@ impl Check {
     /// The checkbox to show on its own, if cropping works here.
     fn cropped(&self) -> Option<[f32; 4]> {
         #[cfg(not(target_os = "linux"))]
-        if self.crop.is_none() {
-            return None;
-        }
+        self.crop.as_ref()?;
         self.widget
     }
 
@@ -525,7 +643,9 @@ impl Render for Check {
             crate::webviews::native::hide_window(&self.webview);
         } else {
             let closed = self.closed.clone();
-            crate::webviews::native::present(&self.webview, self.title, move || closed.store(true, Ordering::Relaxed));
+            crate::webviews::native::present(&self.webview, self.title, move || {
+                closed.store(true, Ordering::Relaxed)
+            });
         }
         let page = (w, h - head);
         let cropped = self.cropped();
@@ -545,7 +665,12 @@ impl Render for Check {
                         .bg(gpui::rgba(0x000000CC))
                         .on_click(cx.listener(|this, _, _, cx| this.close(cx)));
                     #[cfg(target_os = "linux")]
-                    let outside = outside.child(self.drawn_widget((box_x.round(), box_y.round()), (left, top), [ax, ay, aw, ah], cx));
+                    let outside = outside.child(self.drawn_widget(
+                        (box_x.round(), box_y.round()),
+                        (left, top),
+                        [ax, ay, aw, ah],
+                        cx,
+                    ));
                     return outside.into_any_element();
                 }
                 None => self.place([left + x, top + y + head, w, h - head], (0., 0.), page),
@@ -560,7 +685,15 @@ impl Render for Check {
                 .id("check-pill")
                 .occlude()
                 .absolute()
-                .bottom(u(if crate::update::pending(self.store.read(cx)).is_some() || crate::ext_banner_visible() { 24. + 52. } else { 24. }))
+                .bottom(u(
+                    if crate::update::pending(self.store.read(cx)).is_some()
+                        || crate::ext_banner_visible()
+                    {
+                        24. + 52.
+                    } else {
+                        24.
+                    },
+                ))
                 .right(u(24.))
                 .h(u(40.))
                 .pl(u(16.))
@@ -575,10 +708,14 @@ impl Render for Check {
                 .text_size(u(13.))
                 .text_color(rgb(crate::theme().on_surface_variant))
                 .child(format!("Checking {}…", self.site))
-                .child(small_button("check-show", "Show now", false).on_click(cx.listener(|this, _, _, cx| {
-                    this.shown = true;
-                    cx.notify();
-                })))
+                .child(
+                    small_button("check-show", "Show now", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.shown = true;
+                            cx.notify();
+                        },
+                    )),
+                )
                 .into_any_element();
         }
         div()
@@ -610,8 +747,20 @@ impl Render for Check {
                             .items_center()
                             .border_b_1()
                             .border_color(rgb(crate::theme().outline_variant))
-                            .child(div().flex_1().min_w_0().truncate().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(crate::theme().on_surface)).child(self.title))
-                            .child(small_button("check-close", "Close", false).on_click(cx.listener(|this, _, _, cx| this.close(cx)))),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(u(16.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(crate::theme().on_surface))
+                                    .child(self.title),
+                            )
+                            .child(
+                                small_button("check-close", "Close", false)
+                                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                            ),
                     ),
             )
             .into_any_element()

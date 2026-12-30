@@ -104,7 +104,11 @@ pub fn find_binary(base_dir: &Path) -> Option<PathBuf> {
     }
 
     if let Some(path_var) = std::env::var_os("PATH") {
-        let exe_name = if cfg!(windows) { "torrserver.exe" } else { "torrserver" };
+        let exe_name = if cfg!(windows) {
+            "torrserver.exe"
+        } else {
+            "torrserver"
+        };
         for dir in std::env::split_paths(&path_var) {
             let candidate = dir.join(exe_name);
             if candidate.is_file() {
@@ -123,7 +127,8 @@ pub fn find_binary(base_dir: &Path) -> Option<PathBuf> {
 }
 
 fn parse_release_asset(release_json: &str, asset_name: &str) -> Result<(String, String), String> {
-    let v: Value = serde_json::from_str(release_json).map_err(|e| format!("Invalid TorrServer release metadata: {e}"))?;
+    let v: Value = serde_json::from_str(release_json)
+        .map_err(|e| format!("Invalid TorrServer release metadata: {e}"))?;
     let tag = v["tag_name"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -167,8 +172,14 @@ pub fn download_latest() -> Result<String, String> {
 }
 
 fn download_latest_locked(base_dir: &Path) -> Result<String, String> {
-    let asset_name = asset_name_for(std::env::consts::OS, std::env::consts::ARCH)
-        .ok_or_else(|| format!("Unsupported platform for built-in TorrServer: {}/{}", std::env::consts::OS, std::env::consts::ARCH))?;
+    let asset_name =
+        asset_name_for(std::env::consts::OS, std::env::consts::ARCH).ok_or_else(|| {
+            format!(
+                "Unsupported platform for built-in TorrServer: {}/{}",
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            )
+        })?;
 
     {
         let mut st = STATE.lock().unwrap();
@@ -195,11 +206,16 @@ fn download_latest_locked(base_dir: &Path) -> Result<String, String> {
         let (tag, url) = parse_release_asset(&meta_text, asset_name)?;
 
         let bin_dir = base_dir.join("bin");
-        std::fs::create_dir_all(&bin_dir).map_err(|e| format!("Failed to create TorrServer bin folder: {e}"))?;
+        std::fs::create_dir_all(&bin_dir)
+            .map_err(|e| format!("Failed to create TorrServer bin folder: {e}"))?;
         let final_path = bin_dir.join(asset_name);
         let part_path = bin_dir.join(format!("{asset_name}.part"));
 
-        crate::logs::push(crate::logs::LogLevel::Info, "torrserver", format!("Downloading {asset_name} ({tag})"));
+        crate::logs::push(
+            crate::logs::LogLevel::Info,
+            "torrserver",
+            format!("Downloading {asset_name} ({tag})"),
+        );
 
         let dl_agent = ureq::Agent::new_with_config(
             ureq::Agent::config_builder()
@@ -218,7 +234,8 @@ fn download_latest_locked(base_dir: &Path) -> Result<String, String> {
             let mut reader = dl_res.body_mut().as_reader();
             std::io::copy(&mut reader, &mut file)
                 .map_err(|e| format!("Failed to save TorrServer binary: {e}"))?;
-            file.flush().map_err(|e| format!("Failed to flush TorrServer binary: {e}"))?;
+            file.flush()
+                .map_err(|e| format!("Failed to flush TorrServer binary: {e}"))?;
             Ok(())
         })();
         if let Err(e) = copy_res {
@@ -229,7 +246,9 @@ fn download_latest_locked(base_dir: &Path) -> Result<String, String> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            if let Err(e) = std::fs::set_permissions(&part_path, std::fs::Permissions::from_mode(0o755)) {
+            if let Err(e) =
+                std::fs::set_permissions(&part_path, std::fs::Permissions::from_mode(0o755))
+            {
                 let _ = std::fs::remove_file(&part_path);
                 return Err(format!("Failed to mark TorrServer binary executable: {e}"));
             }
@@ -241,7 +260,11 @@ fn download_latest_locked(base_dir: &Path) -> Result<String, String> {
             return Err(format!("Failed to install TorrServer binary: {e}"));
         }
 
-        crate::logs::push(crate::logs::LogLevel::Info, "torrserver", format!("Installed TorrServer {tag}"));
+        crate::logs::push(
+            crate::logs::LogLevel::Info,
+            "torrserver",
+            format!("Installed TorrServer {tag}"),
+        );
         Ok(format!("Downloaded TorrServer {tag}"))
     })();
 
@@ -280,11 +303,13 @@ fn ensure_running_inner(require_enabled: bool) -> Result<String, String> {
         Some(path) => path,
         None => {
             download_latest_locked(&dir)?;
-            find_binary(&dir).ok_or_else(|| "TorrServer binary was not found after download".to_string())?
+            find_binary(&dir)
+                .ok_or_else(|| "TorrServer binary was not found after download".to_string())?
         }
     };
     let db_dir = dir.join("data");
-    std::fs::create_dir_all(&db_dir).map_err(|e| format!("Failed to create TorrServer data folder: {e}"))?;
+    std::fs::create_dir_all(&db_dir)
+        .map_err(|e| format!("Failed to create TorrServer data folder: {e}"))?;
 
     match spawn_and_wait(&bin, &db_dir, port, Duration::from_secs(10)) {
         Ok(ver) => {
@@ -303,7 +328,12 @@ fn ensure_running_inner(require_enabled: bool) -> Result<String, String> {
     }
 }
 
-fn spawn_and_wait(bin: &Path, db_dir: &Path, port: u16, timeout: Duration) -> Result<String, String> {
+fn spawn_and_wait(
+    bin: &Path,
+    db_dir: &Path,
+    port: u16,
+    timeout: Duration,
+) -> Result<String, String> {
     let mut cmd = Command::new(bin);
     cmd.args(["-p", &port.to_string(), "-i", "127.0.0.1", "-d"])
         .arg(db_dir)
@@ -349,7 +379,9 @@ fn spawn_and_wait(bin: &Path, db_dir: &Path, port: u16, timeout: Duration) -> Re
         std::thread::sleep(step);
     }
 
-    Err(format!("Timed out waiting for TorrServer on 127.0.0.1:{port}"))
+    Err(format!(
+        "Timed out waiting for TorrServer on 127.0.0.1:{port}"
+    ))
 }
 
 fn spawn_log_reader(stream: impl std::io::Read + Send + 'static) {
@@ -400,7 +432,11 @@ fn stop_locked() -> bool {
     if let Some(mut child) = child {
         let _ = child.kill();
         let _ = child.wait();
-        crate::logs::push(crate::logs::LogLevel::Info, "torrserver", "Stopped built-in TorrServer");
+        crate::logs::push(
+            crate::logs::LogLevel::Info,
+            "torrserver",
+            "Stopped built-in TorrServer",
+        );
         true
     } else {
         false
@@ -411,7 +447,11 @@ pub fn handle_service_action(action: &str) {
     if action == "stop" {
         stop();
     } else if let Err(e) = ensure_running() {
-        crate::logs::push(crate::logs::LogLevel::Error, "torrserver", format!("auto-start failed: {e}"));
+        crate::logs::push(
+            crate::logs::LogLevel::Error,
+            "torrserver",
+            format!("auto-start failed: {e}"),
+        );
     }
 }
 
@@ -453,12 +493,30 @@ mod tests {
 
     #[test]
     fn asset_name_mapping() {
-        assert_eq!(asset_name_for("linux", "x86_64"), Some("TorrServer-linux-amd64"));
-        assert_eq!(asset_name_for("linux", "aarch64"), Some("TorrServer-linux-arm64"));
-        assert_eq!(asset_name_for("macos", "x86_64"), Some("TorrServer-darwin-amd64"));
-        assert_eq!(asset_name_for("macos", "aarch64"), Some("TorrServer-darwin-arm64"));
-        assert_eq!(asset_name_for("windows", "x86_64"), Some("TorrServer-windows-amd64.exe"));
-        assert_eq!(asset_name_for("windows", "aarch64"), Some("TorrServer-windows-amd64.exe"));
+        assert_eq!(
+            asset_name_for("linux", "x86_64"),
+            Some("TorrServer-linux-amd64")
+        );
+        assert_eq!(
+            asset_name_for("linux", "aarch64"),
+            Some("TorrServer-linux-arm64")
+        );
+        assert_eq!(
+            asset_name_for("macos", "x86_64"),
+            Some("TorrServer-darwin-amd64")
+        );
+        assert_eq!(
+            asset_name_for("macos", "aarch64"),
+            Some("TorrServer-darwin-arm64")
+        );
+        assert_eq!(
+            asset_name_for("windows", "x86_64"),
+            Some("TorrServer-windows-amd64.exe")
+        );
+        assert_eq!(
+            asset_name_for("windows", "aarch64"),
+            Some("TorrServer-windows-amd64.exe")
+        );
         assert_eq!(asset_name_for("freebsd", "x86_64"), None);
     }
 

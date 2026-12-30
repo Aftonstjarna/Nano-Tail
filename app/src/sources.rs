@@ -9,9 +9,10 @@ use crate::registry::{Registry, SourceInfo};
 use crate::store::Store;
 use crate::{Tip, u};
 use gpui::{
-    AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ObjectFit,
-    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription,
-    Window, div, img, prelude::FluentBuilder, rgb,
+    AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement,
+    IntoElement, ObjectFit, ParentElement, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, div, img,
+    prelude::FluentBuilder, rgb,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -57,8 +58,12 @@ pub(crate) fn visible_name(raw: &str, hide_komga: bool) -> &str {
     if !hide_komga {
         return raw;
     }
-    let Some(rest) = raw.strip_prefix("Komga (") else { return raw };
-    let Some(inner) = rest.strip_suffix(')') else { return raw };
+    let Some(rest) = raw.strip_prefix("Komga (") else {
+        return raw;
+    };
+    let Some(inner) = rest.strip_suffix(')') else {
+        return raw;
+    };
     let inner = inner.trim();
     if inner.is_empty() || inner.chars().all(|c| c.is_ascii_digit()) {
         return raw;
@@ -92,7 +97,10 @@ pub(crate) fn matches_filter(s: &SourceInfo, query: &str) -> bool {
 /// Moves `from_id` to `to_id`'s position within `order`.
 pub(crate) fn reorder_source(order: &[String], from_id: &str, to_id: &str) -> Vec<String> {
     let mut ids = order.to_vec();
-    let (Some(a), Some(b)) = (ids.iter().position(|i| i == from_id), ids.iter().position(|i| i == to_id)) else {
+    let (Some(a), Some(b)) = (
+        ids.iter().position(|i| i == from_id),
+        ids.iter().position(|i| i == to_id),
+    ) else {
         return ids;
     };
     if a == b {
@@ -105,7 +113,12 @@ pub(crate) fn reorder_source(order: &[String], from_id: &str, to_id: &str) -> Ve
 
 /// Moves `id` one slot earlier (`delta < 0`) or later (`delta > 0`) within `group`,
 /// then applies that slot change against `order`.
-pub(crate) fn nudge_source(order: &[String], group: &[String], id: &str, delta: isize) -> Vec<String> {
+pub(crate) fn nudge_source(
+    order: &[String],
+    group: &[String],
+    id: &str,
+    delta: isize,
+) -> Vec<String> {
     let Some(pos) = group.iter().position(|i| i == id) else {
         return order.to_vec();
     };
@@ -128,7 +141,12 @@ pub struct Sources {
 }
 
 impl Sources {
-    pub fn new(registry: Entity<Registry>, store: Entity<Store>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        registry: Entity<Registry>,
+        store: Entity<Store>,
+        cache: Entity<ImageCache>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search = cx.new(|cx| TextInput::new("Filter sources…", cx));
         let subs = vec![
             cx.observe(&registry, |_, _, cx| cx.notify()),
@@ -149,7 +167,14 @@ impl Sources {
     }
 
     fn open_settings(&mut self, pkg: &str, source_id: &str, cx: &mut Context<Self>) {
-        let Some(view) = crate::ext_settings::ExtSettings::open(&self.registry, &self.store, pkg, None, Some(source_id), cx) else {
+        let Some(view) = crate::ext_settings::ExtSettings::open(
+            &self.registry,
+            &self.store,
+            pkg,
+            None,
+            Some(source_id),
+            cx,
+        ) else {
             return;
         };
         let sub = cx.subscribe(&view, |this, _, _: &crate::ext_settings::Close, cx| {
@@ -160,8 +185,18 @@ impl Sources {
         cx.notify();
     }
 
-    fn source_icon(&self, name: &str, image: Option<Arc<gpui::RenderImage>>, size: f32) -> AnyElement {
-        let initial = name.chars().next().unwrap_or('?').to_uppercase().to_string();
+    fn source_icon(
+        &self,
+        name: &str,
+        image: Option<Arc<gpui::RenderImage>>,
+        size: f32,
+    ) -> AnyElement {
+        let initial = name
+            .chars()
+            .next()
+            .unwrap_or('?')
+            .to_uppercase()
+            .to_string();
         div()
             .flex_none()
             .size(u(size))
@@ -199,7 +234,13 @@ impl Sources {
         let hide_komga = self.store.read(cx).prefs().hide_komga_source_name;
         let visible_title = visible_name(&s.name, hide_komga).to_string();
         let icon_dir = self.registry.read(cx).data_dir().to_path_buf();
-        let image = self.icons.get(&self.cache, Some(Fetch::Icon(icon_dir)), icon_url, |this: &mut Sources| &mut this.icons, cx);
+        let image = self.icons.get(
+            &self.cache,
+            Some(Fetch::Icon(icon_dir)),
+            icon_url,
+            |this: &mut Sources| &mut this.icons,
+            cx,
+        );
         let icon = self.source_icon(&visible_title, image, 36.);
         let id = s.id.clone();
         let pkg = s.pkg.clone();
@@ -232,10 +273,18 @@ impl Sources {
             .items_center()
             .gap(u(12.))
             .cursor_pointer()
-            .hover(|st| st.bg(rgb(crate::theme().surface_container_high)).border_color(rgb(crate::theme().outline)))
+            .hover(|st| {
+                st.bg(rgb(crate::theme().surface_container_high))
+                    .border_color(rgb(crate::theme().outline))
+            })
             .on_click(cx.listener({
                 let id = id.clone();
-                move |_, _, _, cx| cx.emit(OpenSource { id: id.clone(), latest: false })
+                move |_, _, _, cx| {
+                    cx.emit(OpenSource {
+                        id: id.clone(),
+                        latest: false,
+                    })
+                }
             }))
             .child(icon)
             .child(
@@ -245,7 +294,13 @@ impl Sources {
                     .flex()
                     .items_center()
                     .gap(u(8.))
-                    .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(visible_title))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(visible_title),
+                    )
                     .when(!lang_tag.is_empty(), |d| {
                         d.child(
                             div()
@@ -279,10 +334,18 @@ impl Sources {
             );
 
         if can_reorder {
-            let (grab, target, here, line, ids) = (id.clone(), id.clone(), id.clone(), group_ids.to_vec(), all_order.to_vec());
+            let (grab, target, here, line, ids) = (
+                id.clone(),
+                id.clone(),
+                id.clone(),
+                group_ids.to_vec(),
+                all_order.to_vec(),
+            );
             let drag_label: SharedString = s.name.clone().into();
             row = row
-                .on_drag(Dragged(grab, pinned), move |_, _, _, cx| cx.new(|_| Tip(drag_label.clone())))
+                .on_drag(Dragged(grab, pinned), move |_, _, _, cx| {
+                    cx.new(|_| Tip(drag_label.clone()))
+                })
                 .drag_over::<Dragged>(move |d, from, _, _| {
                     let at = |x: &str| line.iter().position(|i| i == x);
                     if from.0 == here || from.1 != pinned {
@@ -298,34 +361,54 @@ impl Sources {
                         return;
                     }
                     let next = reorder_source(&ids, &from.0, &target);
-                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.source_order = next));
+                    this.store
+                        .update(cx, |s, cx| s.edit_prefs(cx, |p| p.source_order = next));
                 }));
         }
 
         let mut actions = div().flex_none().flex().items_center().gap(u(6.));
         if s.supports_latest {
             let id_latest = id.clone();
-            actions = actions.child(small_button(SharedString::from(format!("src-latest-{id}")), "Latest", false).on_click(cx.listener(move |_, _, _, cx| {
-                cx.stop_propagation();
-                cx.emit(OpenSource { id: id_latest.clone(), latest: true });
-            })));
+            actions = actions.child(
+                small_button(
+                    SharedString::from(format!("src-latest-{id}")),
+                    "Latest",
+                    false,
+                )
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(OpenSource {
+                        id: id_latest.clone(),
+                        latest: true,
+                    });
+                })),
+            );
         }
         if can_reorder && (can_up || can_down) {
             if can_up {
                 let (id_up, group, order) = (id.clone(), group_ids.to_vec(), all_order.to_vec());
-                actions = actions.child(small_button(SharedString::from(format!("src-up-{id}")), "↑", false).on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    let next = nudge_source(&order, &group, &id_up, -1);
-                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.source_order = next));
-                })));
+                actions = actions.child(
+                    small_button(SharedString::from(format!("src-up-{id}")), "↑", false).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let next = nudge_source(&order, &group, &id_up, -1);
+                            this.store
+                                .update(cx, |s, cx| s.edit_prefs(cx, |p| p.source_order = next));
+                        }),
+                    ),
+                );
             }
             if can_down {
                 let (id_down, group, order) = (id.clone(), group_ids.to_vec(), all_order.to_vec());
-                actions = actions.child(small_button(SharedString::from(format!("src-down-{id}")), "↓", false).on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    let next = nudge_source(&order, &group, &id_down, 1);
-                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.source_order = next));
-                })));
+                actions = actions.child(
+                    small_button(SharedString::from(format!("src-down-{id}")), "↓", false)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let next = nudge_source(&order, &group, &id_down, 1);
+                            this.store
+                                .update(cx, |s, cx| s.edit_prefs(cx, |p| p.source_order = next));
+                        })),
+                );
             }
         }
         if !is_local {
@@ -338,7 +421,11 @@ impl Sources {
                     .size(u(pin_btn_h))
                     .rounded_full()
                     .border_1()
-                    .border_color(rgb(if pinned { crate::theme().primary } else { crate::theme().outline }))
+                    .border_color(rgb(if pinned {
+                        crate::theme().primary
+                    } else {
+                        crate::theme().outline
+                    }))
                     .when(pinned, |d| d.bg(rgb(crate::theme().secondary_container)))
                     .flex()
                     .items_center()
@@ -346,37 +433,74 @@ impl Sources {
                     .cursor_pointer()
                     .hover(|st| st.bg(rgb(crate::theme().surface_container_highest)))
                     .tooltip(move |_, cx| cx.new(|_| Tip(pin_tip.into())).into())
-                    .child(gpui::svg().path("icons/pin.svg").size(u(15.)).text_color(rgb(if pinned {
-                        crate::theme().on_secondary_container
-                    } else {
-                        crate::theme().on_surface_variant
-                    })))
+                    .child(
+                        gpui::svg()
+                            .path("icons/pin.svg")
+                            .size(u(15.))
+                            .text_color(rgb(if pinned {
+                                crate::theme().on_secondary_container
+                            } else {
+                                crate::theme().on_surface_variant
+                            })),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.toggle_pin(&pkg_pin)));
+                        this.store
+                            .update(cx, |s, cx| s.edit_prefs(cx, |p| p.toggle_pin(&pkg_pin)));
                     })),
             );
             let (pkg_set, id_set) = (pkg.clone(), id.clone());
-            actions = actions.child(small_button(SharedString::from(format!("src-settings-{id}")), "Settings", false).on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.open_settings(&pkg_set, &id_set, cx);
-            })));
+            actions = actions.child(
+                small_button(
+                    SharedString::from(format!("src-settings-{id}")),
+                    "Settings",
+                    false,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.open_settings(&pkg_set, &id_set, cx);
+                })),
+            );
             let id_disable = id.clone();
-            actions = actions.child(small_button(SharedString::from(format!("src-disable-{id}")), "Disable", false).on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.set_source_disabled(&id_disable, true)));
-            })));
+            actions = actions.child(
+                small_button(
+                    SharedString::from(format!("src-disable-{id}")),
+                    "Disable",
+                    false,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.store.update(cx, |s, cx| {
+                        s.edit_prefs(cx, |p| p.set_source_disabled(&id_disable, true))
+                    });
+                })),
+            );
         }
 
         row.child(actions).into_any_element()
     }
 
-    fn disabled_row(&mut self, s: &SourceInfo, icon_url: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
+    fn disabled_row(
+        &mut self,
+        s: &SourceInfo,
+        icon_url: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let icon_dir = self.registry.read(cx).data_dir().to_path_buf();
-        let image = self.icons.get(&self.cache, Some(Fetch::Icon(icon_dir)), icon_url, |this: &mut Sources| &mut this.icons, cx);
+        let image = self.icons.get(
+            &self.cache,
+            Some(Fetch::Icon(icon_dir)),
+            icon_url,
+            |this: &mut Sources| &mut this.icons,
+            cx,
+        );
         let icon = self.source_icon(&s.name, image, 32.);
         let (id, pkg) = (s.id.clone(), s.pkg.clone());
-        let lang_tag = if s.lang.is_empty() { String::new() } else { s.lang.to_uppercase() };
+        let lang_tag = if s.lang.is_empty() {
+            String::new()
+        } else {
+            s.lang.to_uppercase()
+        };
         let rating_tag = match self.store.read(cx).prefs().effective_source_rating(&id) {
             crate::store::SourceRating::Normal => "",
             crate::store::SourceRating::Mixed => "MIXED",
@@ -404,7 +528,13 @@ impl Sources {
                     .flex()
                     .items_center()
                     .gap(u(8.))
-                    .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(s.name.clone()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(s.name.clone()),
+                    )
                     .when(!lang_tag.is_empty(), |d| {
                         d.child(
                             div()
@@ -438,13 +568,27 @@ impl Sources {
             )
             .child({
                 let id_set = id.clone();
-                small_button(SharedString::from(format!("src-disabled-settings-{id}")), "Settings", false).on_click(cx.listener(move |this, _, _, cx| {
+                small_button(
+                    SharedString::from(format!("src-disabled-settings-{id}")),
+                    "Settings",
+                    false,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
                     this.open_settings(&pkg, &id_set, cx);
                 }))
             })
-            .child(small_button(SharedString::from(format!("src-enable-{id}")), "Enable", true).on_click(cx.listener(move |this, _, _, cx| {
-                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.set_source_disabled(&id, false)));
-            })))
+            .child(
+                small_button(
+                    SharedString::from(format!("src-enable-{id}")),
+                    "Enable",
+                    true,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.store.update(cx, |s, cx| {
+                        s.edit_prefs(cx, |p| p.set_source_disabled(&id, false))
+                    });
+                })),
+            )
             .into_any_element()
     }
 }
@@ -462,22 +606,33 @@ impl Render for Sources {
             let mut disabled: Vec<SourceInfo> = registry
                 .sources
                 .iter()
-                .filter(|s| prefs.disabled_sources.contains(&s.id) && !registry.untrusted.contains(&s.pkg))
+                .filter(|s| {
+                    prefs.disabled_sources.contains(&s.id) && !registry.untrusted.contains(&s.pkg)
+                })
                 .cloned()
                 .collect();
             disabled.sort_by_cached_key(|s| s.name.to_lowercase());
-            (browsable, disabled, prefs.pinned.clone(), icon_urls(registry))
+            (
+                browsable,
+                disabled,
+                prefs.pinned.clone(),
+                icon_urls(registry),
+            )
         };
 
         let all_order: Vec<String> = all_browsable.iter().map(|s| s.id.clone()).collect();
         let pinned: Vec<SourceInfo> = all_browsable
             .iter()
-            .filter(|s| s.id != crate::local::ID && pins.contains(&s.pkg) && matches_filter(s, &query))
+            .filter(|s| {
+                s.id != crate::local::ID && pins.contains(&s.pkg) && matches_filter(s, &query)
+            })
             .cloned()
             .collect();
         let regular: Vec<SourceInfo> = all_browsable
             .iter()
-            .filter(|s| (s.id == crate::local::ID || !pins.contains(&s.pkg)) && matches_filter(s, &query))
+            .filter(|s| {
+                (s.id == crate::local::ID || !pins.contains(&s.pkg)) && matches_filter(s, &query)
+            })
             .cloned()
             .collect();
         let disabled_shown: Vec<SourceInfo> = disabled
@@ -497,29 +652,58 @@ impl Render for Sources {
             .iter()
             .enumerate()
             .map(|(i, s)| {
-                let url = icon_map.get(&s.pkg).filter(|u| !u.is_empty()).map(String::as_str);
+                let url = icon_map
+                    .get(&s.pkg)
+                    .filter(|u| !u.is_empty())
+                    .map(String::as_str);
                 let can_reorder = !filtering && pinned.len() > 1;
-                self.enabled_row(s, url, true, can_reorder, i > 0, i + 1 < pinned.len(), &pinned_ids, &all_order, cx)
+                self.enabled_row(
+                    s,
+                    url,
+                    true,
+                    can_reorder,
+                    i > 0,
+                    i + 1 < pinned.len(),
+                    &pinned_ids,
+                    &all_order,
+                    cx,
+                )
             })
             .collect();
 
         let regular_rows: Vec<AnyElement> = regular
             .iter()
             .map(|s| {
-                let url = icon_map.get(&s.pkg).filter(|u| !u.is_empty()).map(String::as_str);
+                let url = icon_map
+                    .get(&s.pkg)
+                    .filter(|u| !u.is_empty())
+                    .map(String::as_str);
                 let pos = regular_reorder_ids.iter().position(|id| id == &s.id);
                 let is_local = s.id == crate::local::ID;
                 let can_reorder = !filtering && !is_local && regular_reorder_ids.len() > 1;
                 let can_up = pos.is_some_and(|p| p > 0);
                 let can_down = pos.is_some_and(|p| p + 1 < regular_reorder_ids.len());
-                self.enabled_row(s, url, false, can_reorder, can_up, can_down, &regular_reorder_ids, &all_order, cx)
+                self.enabled_row(
+                    s,
+                    url,
+                    false,
+                    can_reorder,
+                    can_up,
+                    can_down,
+                    &regular_reorder_ids,
+                    &all_order,
+                    cx,
+                )
             })
             .collect();
 
         let disabled_rows: Vec<AnyElement> = disabled_shown
             .iter()
             .map(|s| {
-                let url = icon_map.get(&s.pkg).filter(|u| !u.is_empty()).map(String::as_str);
+                let url = icon_map
+                    .get(&s.pkg)
+                    .filter(|u| !u.is_empty())
+                    .map(String::as_str);
                 self.disabled_row(s, url, cx)
             })
             .collect();
@@ -605,21 +789,22 @@ impl Render for Sources {
                     .gap_4()
                     .child(div().flex_1().min_w_0().child(heading("Sources", note)))
                     .child(div().w(u(240.)).max_w_full().child(self.search.clone()))
-                    .child(small_button("src-global-search", "Global search", false).on_click(cx.listener(|_, _, _, cx| cx.emit(OpenGlobalSearch))))
-                    .child(small_button("src-open-ext", "Extensions", false).on_click(cx.listener(|_, _, _, cx| cx.emit(OpenExtensions)))),
+                    .child(
+                        small_button("src-global-search", "Global search", false)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenGlobalSearch))),
+                    )
+                    .child(
+                        small_button("src-open-ext", "Extensions", false)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenExtensions))),
+                    ),
             )
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(body)
-                    .child(crate::scrollbar::vertical(
-                        "sources-sb",
-                        crate::scrollbar::ScrollTarget::Handle(self.scroll.clone()),
-                        gpui::px(0.),
-                    )),
-            )
+            .child(div().relative().flex_1().min_h_0().child(body).child(
+                crate::scrollbar::vertical(
+                    "sources-sb",
+                    crate::scrollbar::ScrollTarget::Handle(self.scroll.clone()),
+                    gpui::px(0.),
+                ),
+            ))
             .children(self.settings.as_ref().map(|(v, _)| v.clone()))
     }
 }
@@ -654,7 +839,10 @@ mod tests {
     fn display_name_omits_default_or_english_language() {
         assert_eq!(display_name(&src("1", "MangaDex", "en"), false), "MangaDex");
         assert_eq!(display_name(&src("2", "Comick", "all"), false), "Comick");
-        assert_eq!(display_name(&src("3", "Rawkuma", "ja"), false), "Rawkuma · ja");
+        assert_eq!(
+            display_name(&src("3", "Rawkuma", "ja"), false),
+            "Rawkuma · ja"
+        );
     }
 
     #[test]
@@ -671,14 +859,29 @@ mod tests {
         assert_eq!(visible_name("Komga (2)", true), "Komga (2)");
         assert_eq!(visible_name("Komga", true), "Komga");
         assert_eq!(visible_name("Komga (   )", true), "Komga (   )");
-        assert_eq!(visible_name("Comick (Unoriginal)", true), "Comick (Unoriginal)");
-        assert_eq!(display_name(&src("k1", "Komga (Comics)", "all"), true), "Comics");
-        assert_eq!(display_name(&src("k2", "Komga (Comics)", "ja"), true), "Comics · ja");
+        assert_eq!(
+            visible_name("Comick (Unoriginal)", true),
+            "Comick (Unoriginal)"
+        );
+        assert_eq!(
+            display_name(&src("k1", "Komga (Comics)", "all"), true),
+            "Comics"
+        );
+        assert_eq!(
+            display_name(&src("k2", "Komga (Comics)", "ja"), true),
+            "Comics · ja"
+        );
     }
 
     #[test]
     fn reorder_and_nudge_update_source_positions() {
-        let order = vec!["local".into(), "p1".into(), "p2".into(), "s1".into(), "s2".into()];
+        let order = vec![
+            "local".into(),
+            "p1".into(),
+            "p2".into(),
+            "s1".into(),
+            "s2".into(),
+        ];
         assert_eq!(
             reorder_source(&order, "p1", "p2"),
             vec!["local", "p2", "p1", "s1", "s2"]

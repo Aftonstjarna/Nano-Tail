@@ -40,8 +40,18 @@ pub fn url() -> Option<String> {
 
 /// Checks that something is listening. Byparr's /health runs a whole solve, so it's too slow for this.
 pub fn running(base: &str) -> bool {
-    let hostport = base.split("://").nth(1).unwrap_or(base).split('/').next().unwrap_or_default();
-    let hostport = if hostport.contains(':') { hostport.to_string() } else { format!("{hostport}:80") };
+    let hostport = base
+        .split("://")
+        .nth(1)
+        .unwrap_or(base)
+        .split('/')
+        .next()
+        .unwrap_or_default();
+    let hostport = if hostport.contains(':') {
+        hostport.to_string()
+    } else {
+        format!("{hostport}:80")
+    };
     hostport
         .to_socket_addrs()
         .ok()
@@ -106,28 +116,50 @@ pub fn solve(base: &str, url: &str) -> Result<Solved, String> {
         .timeout_global(Some(Duration::from_secs(u64::from(secs) + 30)))
         .http_status_as_error(false)
         .build();
-    let mut res = ureq::Agent::new_with_config(config).post(&format!("{base}/v1"))
+    let mut res = ureq::Agent::new_with_config(config)
+        .post(&format!("{base}/v1"))
         .header("Content-Type", "application/json")
         .send(body.to_string())
         .map_err(|e| format!("Solver: {e}"))?;
     let status = res.status().as_u16();
-    let text = res.body_mut().read_to_string().map_err(|e| format!("Solver: {e}"))?;
+    let text = res
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| format!("Solver: {e}"))?;
     let v: Value = serde_json::from_str(&text).map_err(|e| format!("Solver: {e}"))?;
     parse(status, &v)
 }
 
 fn parse(status: u16, v: &Value) -> Result<Solved, String> {
     if status != 200 || v["status"] != "ok" {
-        return Err(format!("Solver: {}", v["message"].as_str().or(v["detail"].as_str()).unwrap_or("failed")));
+        return Err(format!(
+            "Solver: {}",
+            v["message"]
+                .as_str()
+                .or(v["detail"].as_str())
+                .unwrap_or("failed")
+        ));
     }
     let s = &v["solution"];
-    let user_agent = s["userAgent"].as_str().filter(|u| !u.is_empty()).ok_or("Solver: no user agent")?.to_string();
+    let user_agent = s["userAgent"]
+        .as_str()
+        .filter(|u| !u.is_empty())
+        .ok_or("Solver: no user agent")?
+        .to_string();
     let now = crate::store::now_ms() / 1000;
-    let cookies = s["cookies"].as_array().into_iter().flatten().filter_map(|c| Some(set_cookie(c, now)?)).collect::<Vec<_>>();
+    let cookies = s["cookies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| set_cookie(c, now))
+        .collect::<Vec<_>>();
     if !cookies.iter().any(|c| c.starts_with("cf_clearance=")) {
         return Err("Solver: no cf_clearance cookie".into());
     }
-    Ok(Solved { cookies, user_agent })
+    Ok(Solved {
+        cookies,
+        user_agent,
+    })
 }
 
 fn set_cookie(c: &Value, now: i64) -> Option<String> {
@@ -163,10 +195,29 @@ mod tests {
         }});
         let solved = parse(200, &v).unwrap();
         assert_eq!(solved.user_agent, "Mozilla/5.0 Firefox/140.0");
-        assert_eq!(solved.cookies[0], "cf_clearance=abc; Domain=example.com; Path=/; Max-Age=999000; Secure; HttpOnly".replace("999000", &(1_000_100 - crate::store::now_ms() / 1000).max(0).to_string()));
+        assert_eq!(
+            solved.cookies[0],
+            "cf_clearance=abc; Domain=example.com; Path=/; Max-Age=999000; Secure; HttpOnly"
+                .replace(
+                    "999000",
+                    &(1_000_100 - crate::store::now_ms() / 1000)
+                        .max(0)
+                        .to_string()
+                )
+        );
         assert_eq!(solved.cookies[1], "sid=1; Domain=example.com; Path=/");
-        assert!(parse(408, &json!({ "detail": "Timed out" })).unwrap_err().contains("Timed out"));
-        assert!(parse(200, &json!({ "status": "ok", "solution": { "userAgent": "x", "cookies": [] } })).is_err());
+        assert!(
+            parse(408, &json!({ "detail": "Timed out" }))
+                .unwrap_err()
+                .contains("Timed out")
+        );
+        assert!(
+            parse(
+                200,
+                &json!({ "status": "ok", "solution": { "userAgent": "x", "cookies": [] } })
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -189,14 +240,24 @@ mod tests {
     #[test]
     fn status_response_formats_ok_and_error() {
         assert_eq!(
-            parse_status_response(200, r#"{"msg":"FlareSolverr is ready!","version":"3.3.21"}"#).unwrap(),
+            parse_status_response(
+                200,
+                r#"{"msg":"FlareSolverr is ready!","version":"3.3.21"}"#
+            )
+            .unwrap(),
             "Reachable (HTTP 200 · FlareSolverr is ready!)"
         );
         assert_eq!(
             parse_status_response(200, r#"{"version":"2.0.0"}"#).unwrap(),
             "Reachable (HTTP 200 · 2.0.0)"
         );
-        assert_eq!(parse_status_response(404, "not found").unwrap(), "Reachable (HTTP 404)");
-        assert_eq!(parse_status_response(502, "bad gateway").unwrap_err(), "Solver returned HTTP 502");
+        assert_eq!(
+            parse_status_response(404, "not found").unwrap(),
+            "Reachable (HTTP 404)"
+        );
+        assert_eq!(
+            parse_status_response(502, "bad gateway").unwrap_err(),
+            "Solver returned HTTP 502"
+        );
     }
 }
