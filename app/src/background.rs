@@ -460,126 +460,151 @@ pub fn run_update(data_dir: PathBuf, force: bool) -> i32 {
 
     let untrusted: std::collections::HashSet<String> =
         prefs.untrusted_extensions.iter().cloned().collect();
-    let (checked, updated_chapters, jobs, failed_checks, interrupted) = futures::executor::block_on(
-        async {
-            let (doh_url, doh_bootstrap) = prefs
-                .doh_provider
-                .preset_config(&prefs.doh_custom_url, &prefs.doh_bootstrap);
-            let _ = host
-                .set_network_config(
-                    prefs.custom_user_agent.trim(),
-                    &doh_url,
-                    &doh_bootstrap,
-                    prefs.verbose_logging,
-                )
-                .await;
+    let (
+        checked,
+        updated_chapters,
+        jobs,
+        failed_checks,
+        interrupted,
+        new_chapters_total,
+        updated_titles,
+    ) = futures::executor::block_on(async {
+        let (doh_url, doh_bootstrap) = prefs
+            .doh_provider
+            .preset_config(&prefs.doh_custom_url, &prefs.doh_bootstrap);
+        let _ = host
+            .set_network_config(
+                prefs.custom_user_agent.trim(),
+                &doh_url,
+                &doh_bootstrap,
+                prefs.verbose_logging,
+            )
+            .await;
 
-            let mut sources: HashMap<String, Source> = HashMap::new();
-            let local_info = local::info();
-            sources.insert(
-                local_info.id.clone(),
-                Source {
-                    host: host.clone(),
-                    id: local_info.id,
-                    name: local_info.name,
-                    lang: local_info.lang,
-                    base_url: local_info.base_url,
-                    pkg: local_info.pkg,
-                    installed: true,
-                },
-            );
-            for (pkg, jar) in extensions::installed(&data_dir) {
-                if untrusted.contains(&pkg) {
-                    continue;
-                }
-                let key = extensions::key_for(&jar);
-                if let Ok(list) = host
-                    .call("load", json!({ "jar": jar, "signingKey": key }))
-                    .await
-                {
-                    for s in list.as_array().into_iter().flatten() {
-                        let Some(id) = s["id"].as_str() else { continue };
-                        let Some(name) = s["name"].as_str() else {
-                            continue;
-                        };
-                        sources.insert(
-                            id.to_string(),
-                            Source {
-                                host: host.clone(),
-                                id: id.to_string(),
-                                name: name.to_string(),
-                                lang: s["lang"].as_str().unwrap_or("").to_string(),
-                                base_url: s["baseUrl"].as_str().unwrap_or("").to_string(),
-                                pkg: pkg.clone(),
-                                installed: true,
-                            },
-                        );
-                    }
+        let mut sources: HashMap<String, Source> = HashMap::new();
+        let local_info = local::info();
+        sources.insert(
+            local_info.id.clone(),
+            Source {
+                host: host.clone(),
+                id: local_info.id,
+                name: local_info.name,
+                lang: local_info.lang,
+                base_url: local_info.base_url,
+                pkg: local_info.pkg,
+                installed: true,
+            },
+        );
+        for (pkg, jar) in extensions::installed(&data_dir) {
+            if untrusted.contains(&pkg) {
+                continue;
+            }
+            let key = extensions::key_for(&jar);
+            if let Ok(list) = host
+                .call("load", json!({ "jar": jar, "signingKey": key }))
+                .await
+            {
+                for s in list.as_array().into_iter().flatten() {
+                    let Some(id) = s["id"].as_str() else { continue };
+                    let Some(name) = s["name"].as_str() else {
+                        continue;
+                    };
+                    sources.insert(
+                        id.to_string(),
+                        Source {
+                            host: host.clone(),
+                            id: id.to_string(),
+                            name: name.to_string(),
+                            lang: s["lang"].as_str().unwrap_or("").to_string(),
+                            base_url: s["baseUrl"].as_str().unwrap_or("").to_string(),
+                            pkg: pkg.clone(),
+                            installed: true,
+                        },
+                    );
                 }
             }
+        }
 
-            let mut checked = 0usize;
-            let mut failed_checks = 0usize;
-            let mut updated_chapters: Vec<(String, String, Vec<Value>)> = Vec::new();
-            let mut jobs: Vec<downloads::Job> = Vec::new();
-            let mut interrupted = false;
+        let mut checked = 0usize;
+        let mut failed_checks = 0usize;
+        let mut updated_chapters: Vec<(String, String, Vec<Value>)> = Vec::new();
+        let mut jobs: Vec<downloads::Job> = Vec::new();
+        let mut interrupted = false;
+        let mut new_chapters_total = 0usize;
+        let mut updated_titles: Vec<String> = Vec::new();
 
-            for s in targets {
-                if is_gui_running(&data_dir) {
-                    interrupted = true;
-                    break;
-                }
-                let Some(source) = sources.get(&s.source).cloned() else {
-                    continue;
-                };
-                checked += 1;
-                let res = headless_call(
+        for s in targets {
+            if is_gui_running(&data_dir) {
+                interrupted = true;
+                break;
+            }
+            let Some(source) = sources.get(&s.source).cloned() else {
+                continue;
+            };
+            checked += 1;
+            let res = headless_call(
                 &host,
                 &source,
                 "update",
                 json!({ "manga": s.manga, "chapters": s.chapters.as_slice(), "needsDetails": false }),
             )
             .await;
-                let Ok(v) = res else {
-                    failed_checks += 1;
-                    continue;
-                };
-                let chapters = v["chapters"].as_array().cloned().unwrap_or_default();
-                let old_urls: Vec<&str> = s
-                    .chapters
-                    .iter()
-                    .filter_map(|c| c["url"].as_str())
-                    .collect();
-                let new_urls: Vec<&str> =
-                    chapters.iter().filter_map(|c| c["url"].as_str()).collect();
-                let list_changed = old_urls != new_urls || s.chapters.len() != chapters.len();
-                let fresh = library::new_chapters_for_download(
-                    &s,
-                    &chapters,
-                    prefs.auto_download,
-                    prefs.auto_download_unread_only,
-                    &prefs.auto_download_include,
-                    &prefs.auto_download_exclude,
-                );
-                if list_changed {
-                    updated_chapters.push((source.id.clone(), s.url().to_string(), chapters));
-                }
-                let title = s.title().to_string();
-                for chapter in fresh {
-                    jobs.push(downloads::Job {
-                        source: source.clone(),
-                        title: title.clone(),
-                        manga: s.manga.clone(),
-                        chapter,
-                    });
+            let Ok(v) = res else {
+                failed_checks += 1;
+                continue;
+            };
+            let chapters = v["chapters"].as_array().cloned().unwrap_or_default();
+            let old_urls: Vec<&str> = s
+                .chapters
+                .iter()
+                .filter_map(|c| c["url"].as_str())
+                .collect();
+            let new_urls: Vec<&str> = chapters.iter().filter_map(|c| c["url"].as_str()).collect();
+            let list_changed = old_urls != new_urls || s.chapters.len() != chapters.len();
+            let added_unread = library::count_new_unread_chapters(&s, &chapters);
+            let fresh = library::new_chapters_for_download(
+                &s,
+                &chapters,
+                prefs.auto_download,
+                prefs.auto_download_unread_only,
+                &prefs.auto_download_include,
+                &prefs.auto_download_exclude,
+            );
+            if list_changed {
+                updated_chapters.push((source.id.clone(), s.url().to_string(), chapters));
+            }
+            let title = s.title().to_string();
+            if added_unread > 0 {
+                new_chapters_total += added_unread;
+                if !title.is_empty() && !updated_titles.contains(&title) {
+                    updated_titles.push(title.clone());
                 }
             }
-            (checked, updated_chapters, jobs, failed_checks, interrupted)
-        },
-    );
+            for chapter in fresh {
+                jobs.push(downloads::Job {
+                    source: source.clone(),
+                    title: title.clone(),
+                    manga: s.manga.clone(),
+                    chapter,
+                });
+            }
+        }
+        (
+            checked,
+            updated_chapters,
+            jobs,
+            failed_checks,
+            interrupted,
+            new_chapters_total,
+            updated_titles,
+        )
+    });
 
     if !interrupted && !is_gui_running(&data_dir) {
         let _ = Store::save_background_update(&data_dir, now_ms(), &updated_chapters);
+        if prefs.update_notifications && new_chapters_total > 0 {
+            crate::notify::send_updates_blocking(new_chapters_total, &updated_titles);
+        }
     }
 
     let mut downloaded = 0usize;

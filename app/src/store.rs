@@ -2472,6 +2472,9 @@ pub struct Prefs {
     /// Start a SyncYomi sync when returning to the Nano-Tail window.
     #[serde(default)]
     pub sync_on_focus: bool,
+    /// Show a desktop notification when library update checks find new chapters.
+    #[serde(default)]
+    pub update_notifications: bool,
 }
 
 impl Default for Prefs {
@@ -2637,6 +2640,7 @@ impl Default for Prefs {
             export_dir: Default::default(),
             background_skip_busy: true,
             sync_on_focus: false,
+            update_notifications: false,
         }
     }
 }
