@@ -2701,7 +2701,10 @@ fn main() {
     let host = Host::spawn(&host::host_bin(), &data_dir.join("host"), heap_mb)
         .unwrap_or_else(|e| panic!("start extension host {}: {e}", host::host_bin().display()));
 
-    gpui_platform::application().with_assets(Assets).run(move |cx: &mut App| {
+    gpui_platform::application()
+        .with_assets(Assets)
+        .with_quit_mode(gpui::QuitMode::Explicit)
+        .run(move |cx: &mut App| {
         load_fonts(cx);
         fonts::load(cx);
         downloads::init(cx);

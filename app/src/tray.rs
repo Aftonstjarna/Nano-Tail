@@ -140,7 +140,7 @@ pub fn start() -> Option<(TrayHandle, UnboundedReceiver<TrayAction>)> {
         })
         .unwrap_or_default();
     let tray = NanoTray { tx, icon };
-    match tray.spawn() {
+    match tray.disable_dbus_name(ashpd::is_sandboxed()).spawn() {
         Ok(handle) => Some((TrayHandle(handle), rx)),
         Err(err) => {
             crate::logs::push(
