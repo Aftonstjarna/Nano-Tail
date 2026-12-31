@@ -45,6 +45,9 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSEvent", "NSResponder", "NSView", "NSWindow", "NSGraphicsContext"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "objc2-app-kit", "block2", "WKWebView", "WKWebViewConfiguration", "WKPreferences", "WKUserScript", "WKUserContentController", "WKContentRuleList", "WKContentRuleListStore", "WKContentWorld", "WKFrameInfo", "WKHTTPCookieStore", "WKWebsiteDataStore"] }
 
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+tray-icon = { version = "0.29", default-features = false }
+
 # The GTK calls wry doesn't wrap. Same versions wry uses.
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
@@ -52,6 +55,7 @@ glib = "0.18"
 javascriptcore-rs = "1.1"
 webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "notification"] }
+ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
 
 [profile.release]
 lto = "thin"

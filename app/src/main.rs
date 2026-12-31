@@ -47,6 +47,7 @@ mod thumbs;
 mod titlebar;
 mod track;
 mod tracking;
+mod tray;
 mod update;
 mod webviews;
 
@@ -1069,6 +1070,15 @@ mod tests {
     }
 
     #[test]
+    fn should_keep_running_in_tray_requires_tray_pref_and_not_quitting() {
+        use super::should_keep_running_in_tray;
+        assert!(should_keep_running_in_tray(true, true, false));
+        assert!(!should_keep_running_in_tray(false, true, false));
+        assert!(!should_keep_running_in_tray(true, false, false));
+        assert!(!should_keep_running_in_tray(true, true, true));
+    }
+
+    #[test]
     fn density_spacing_values() {
         use super::*;
         use crate::store::Density;
@@ -1181,8 +1191,8 @@ gpui::actions!(
     ]
 );
 
-#[derive(Clone, Copy, PartialEq)]
-enum Tab {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tab {
     Library,
     Updates,
     Search,
@@ -1217,6 +1227,252 @@ fn should_sync_on_focus(
         store::SyncStatus::Syncing(_) => false,
         store::SyncStatus::Done(at) => now_ms.saturating_sub(*at) >= FOCUS_SYNC_COOLDOWN_MS,
         store::SyncStatus::Idle | store::SyncStatus::Failed(_) => true,
+    }
+}
+
+fn should_keep_running_in_tray(tray_active: bool, close_to_tray: bool, quitting: bool) -> bool {
+    tray_active && close_to_tray && !quitting
+}
+
+struct AppState {
+    host: Arc<Host>,
+    store: Entity<Store>,
+    cache: Entity<ImageCache>,
+    registry: Entity<Registry>,
+    menu: Entity<menu::SeriesMenu>,
+    banner: Entity<update::Banner>,
+    last_tab: Tab,
+    quitting: bool,
+    tray_active: bool,
+    _tray: Option<tray::TrayHandle>,
+    _subs: Vec<Subscription>,
+}
+
+impl gpui::Global for AppState {}
+
+fn startup_tab(prefs: &store::Prefs) -> Tab {
+    let tab = match prefs.start_on.as_str() {
+        _ if demo().is_some() => Tab::Browse,
+        "updates" => Tab::Updates,
+        "history" => Tab::History,
+        "sources" => Tab::Sources,
+        "bookmarks" => Tab::Bookmarks,
+        _ => Tab::Library,
+    };
+    // NANO_TAB=library|sources|browse|extensions|history|bookmarks|settings|search starts on that tab (for testing).
+    match std::env::var("NANO_TAB").as_deref() {
+        Ok("library") => Tab::Library,
+        Ok("sources") => Tab::Sources,
+        Ok("browse") => Tab::Browse,
+        Ok("extensions") => Tab::Extensions,
+        Ok("history") => Tab::History,
+        Ok("bookmarks") => Tab::Bookmarks,
+        Ok("settings") => Tab::Settings,
+        Ok("search") => Tab::Search,
+        _ => tab,
+    }
+}
+
+fn init_app_state(host: Arc<Host>, data_dir: PathBuf, first: Store, cx: &mut App) {
+    let cache = cx.new(|_| ImageCache::new(images::BUDGET_BYTES));
+    let store = cx.new(|_| first);
+    set_ui_scale(store.read(cx).zoom());
+    set_density(store.read(cx).prefs().density);
+    downloads::apply(
+        &store.read(cx).prefs().download_dir,
+        store.read(cx).prefs().download_format,
+    );
+    let (
+        speed,
+        slots,
+        hash,
+        dl_sources,
+        dl_pages,
+        solver_enabled,
+        solver_timeout,
+        verbose_logging,
+        untrusted_list,
+    ) = {
+        let p = store.read(cx).prefs();
+        (
+            p.download_speed_limit,
+            p.download_slots,
+            p.download_filename_hash,
+            p.download_sources,
+            p.download_pages,
+            p.solver_enabled,
+            p.solver_timeout_secs,
+            p.verbose_logging,
+            p.untrusted_extensions.clone(),
+        )
+    };
+    downloads::set_speed(speed);
+    downloads::set_hash(hash);
+    if dl_sources.is_some() || dl_pages.is_some() {
+        downloads::set_limits(dl_sources, dl_pages);
+        downloads::get(cx).update(cx, |d, _| d.load_saved());
+    } else {
+        downloads::get(cx).update(cx, |d, cx| {
+            d.load_saved();
+            d.set_slots(slots, cx);
+        });
+    }
+    page_cache::set_cap_mb(store.read(cx).page_cache_mb());
+    solver::set_url(store.read(cx).solver_url());
+    solver::set_enabled(solver_enabled);
+    solver::set_timeout_secs(solver_timeout);
+    logs::set_verbose(verbose_logging);
+    let net_prefs = store.read(cx).prefs().clone();
+    apply_host_network_config(host.clone(), net_prefs, cx);
+    set_sidebar_width(if store.read(cx).prefs().sidebar_collapsed {
+        sidebar_narrow()
+    } else {
+        sidebar_wide()
+    });
+    let untrusted: std::collections::HashSet<String> = untrusted_list.into_iter().collect();
+    let host_for_state = host.clone();
+    let registry = cx.new(|cx| Registry::new(host, data_dir.clone(), untrusted, cx));
+    let repos = store.read(cx).enabled_repos();
+    registry.update(cx, |r, cx| r.load_cached_index(repos, cx));
+    let loaded: Vec<Source> = {
+        let r = registry.read(cx);
+        r.sources.iter().filter_map(|s| r.source(&s.id)).collect()
+    };
+    downloads::get(cx).update(cx, |d, cx| d.restore_for_sources(&loaded, cx));
+    let menu = menu::init(store.clone(), cache.clone(), cx);
+    let banner = cx.new(|cx| update::Banner::new(store.clone(), cx));
+    let subs = vec![cx.observe(&registry, |registry, cx| {
+        let loaded: Vec<Source> = {
+            let r = registry.read(cx);
+            r.sources.iter().filter_map(|s| r.source(&s.id)).collect()
+        };
+        downloads::get(cx).update(cx, |d, cx| d.restore_for_sources(&loaded, cx));
+    })];
+    sync::run(store.clone(), cx);
+    cx.spawn({
+        let store = store.clone();
+        async move |cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(5))
+                .await;
+            cx.update(|cx| update::check(store, false, cx));
+        }
+    })
+    .detach();
+    let registry_bg = registry.clone();
+    let store_bg = store.clone();
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(std::time::Duration::from_secs(5))
+            .await;
+        cx.update(|cx| {
+            let (off, last, repos) = {
+                let s = store_bg.read(cx);
+                let p = s.prefs();
+                (
+                    p.ext_updates_off,
+                    p.last_ext_update_check,
+                    s.repos().to_vec(),
+                )
+            };
+            let day_ms: i64 = 24 * 60 * 60 * 1000;
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            if off || now_ms - last < day_ms || repos.is_empty() {
+                return;
+            }
+            registry_bg.update(cx, |r, cx| r.refresh_index_daily(store_bg.clone(), cx));
+        });
+    })
+    .detach();
+    let (tray_handle, tray_rx) = match tray::start() {
+        Some((h, rx)) => (Some(h), Some(rx)),
+        None => (None, None),
+    };
+    let tray_active = tray_handle.is_some();
+    if let Some(mut rx) = tray_rx {
+        cx.spawn(async move |cx| {
+            use futures::StreamExt;
+            while let Some(action) = rx.next().await {
+                cx.update(|cx| handle_tray_action(action, cx));
+            }
+        })
+        .detach();
+    }
+    let last_tab = startup_tab(store.read(cx).prefs());
+    cx.set_global(AppState {
+        host: host_for_state,
+        store,
+        cache,
+        registry,
+        menu,
+        banner,
+        last_tab,
+        quitting: false,
+        tray_active,
+        _tray: tray_handle,
+        _subs: subs,
+    });
+}
+
+fn open_main_window(initial_tab: Option<Tab>, cx: &mut App) {
+    let (window_rect, maximized) = {
+        let store = cx.global::<AppState>().store.read(cx);
+        let p = store.prefs();
+        (p.window_rect, p.window_maximized)
+    };
+    let centered = Bounds::centered(None, size(px(1280.), px(860.)), cx);
+    let bounds = saved_bounds(window_rect, cx).unwrap_or(centered);
+    let window_bounds = if maximized {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    };
+    let (titlebar, decorations) = titlebar::options();
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(window_bounds),
+            titlebar: Some(titlebar),
+            window_decorations: decorations,
+            app_id: Some(APP_ID.into()),
+            ..Default::default()
+        },
+        move |window, cx| cx.new(|cx| Root::new(initial_tab, window, cx)),
+    )
+    .expect("open window");
+    cx.activate(true);
+}
+
+fn handle_tray_action(action: tray::TrayAction, cx: &mut App) {
+    match action {
+        tray::TrayAction::Quit => {
+            if cx.has_global::<AppState>() {
+                cx.global_mut::<AppState>().quitting = true;
+            }
+            cx.quit();
+        }
+        tray::TrayAction::Open => {
+            if let Some(handle) = cx.windows().into_iter().find_map(|w| w.downcast::<Root>()) {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+                cx.activate(true);
+            } else {
+                open_main_window(None, cx);
+            }
+        }
+        tray::TrayAction::Tab(tab) => {
+            if let Some(handle) = cx.windows().into_iter().find_map(|w| w.downcast::<Root>()) {
+                let _ = handle.update(cx, |root, window, cx| {
+                    root.close_reader(window, cx);
+                    root.show(tab, window, cx);
+                    window.activate_window();
+                });
+                cx.activate(true);
+            } else {
+                open_main_window(Some(tab), cx);
+            }
+        }
     }
 }
 
@@ -1263,80 +1519,21 @@ struct Root {
 }
 
 impl Root {
-    fn new(
-        host: Arc<Host>,
-        data_dir: PathBuf,
-        store: Store,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let cache = cx.new(|_| ImageCache::new(images::BUDGET_BYTES));
-        let updates_count = library::unread_updates_count(&store);
-        let store = cx.new(|_| store);
-        set_ui_scale(store.read(cx).zoom());
-        set_density(store.read(cx).prefs().density);
-        theme::apply(&store.read(cx).prefs(), theme::system_dark(window));
-        downloads::apply(
-            &store.read(cx).prefs().download_dir,
-            store.read(cx).prefs().download_format,
-        );
-        let (
-            speed,
-            slots,
-            hash,
-            dl_sources,
-            dl_pages,
-            solver_enabled,
-            solver_timeout,
-            verbose_logging,
-            untrusted_list,
-        ) = {
-            let p = store.read(cx).prefs();
+    fn new(initial_tab: Option<Tab>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (host_for_root, store, cache, registry, menu, banner, last_tab) = {
+            let state = cx.global::<AppState>();
             (
-                p.download_speed_limit,
-                p.download_slots,
-                p.download_filename_hash,
-                p.download_sources,
-                p.download_pages,
-                p.solver_enabled,
-                p.solver_timeout_secs,
-                p.verbose_logging,
-                p.untrusted_extensions.clone(),
+                state.host.clone(),
+                state.store.clone(),
+                state.cache.clone(),
+                state.registry.clone(),
+                state.menu.clone(),
+                state.banner.clone(),
+                state.last_tab,
             )
         };
-        downloads::set_speed(speed);
-        downloads::set_hash(hash);
-        if dl_sources.is_some() || dl_pages.is_some() {
-            downloads::set_limits(dl_sources, dl_pages);
-            downloads::get(cx).update(cx, |d, _| d.load_saved());
-        } else {
-            downloads::get(cx).update(cx, |d, cx| {
-                d.load_saved();
-                d.set_slots(slots, cx);
-            });
-        }
-        page_cache::set_cap_mb(store.read(cx).page_cache_mb());
-        solver::set_url(store.read(cx).solver_url());
-        solver::set_enabled(solver_enabled);
-        solver::set_timeout_secs(solver_timeout);
-        logs::set_verbose(verbose_logging);
-        let net_prefs = store.read(cx).prefs().clone();
-        apply_host_network_config(host.clone(), net_prefs, cx);
-        set_sidebar_width(if store.read(cx).prefs().sidebar_collapsed {
-            sidebar_narrow()
-        } else {
-            sidebar_wide()
-        });
-        let untrusted: std::collections::HashSet<String> = untrusted_list.into_iter().collect();
-        let host_for_root = host.clone();
-        let registry = cx.new(|cx| Registry::new(host, data_dir.clone(), untrusted, cx));
-        let repos = store.read(cx).enabled_repos();
-        registry.update(cx, |r, cx| r.load_cached_index(repos, cx));
-        let loaded: Vec<Source> = {
-            let r = registry.read(cx);
-            r.sources.iter().filter_map(|s| r.source(&s.id)).collect()
-        };
-        downloads::get(cx).update(cx, |d, cx| d.restore_for_sources(&loaded, cx));
+        let updates_count = library::unread_updates_count(store.read(cx));
+        theme::apply(&store.read(cx).prefs(), theme::system_dark(window));
         let library = cx.new(|cx| Library::new(store.clone(), registry.clone(), cache.clone(), cx));
         cx.set_global(crate::library::Shared(library.clone()));
         let sources = cx.new(|cx| Sources::new(registry.clone(), store.clone(), cache.clone(), cx));
@@ -1344,7 +1541,6 @@ impl Root {
         let global = cx.new(|cx| {
             global::GlobalSearch::new(registry.clone(), store.clone(), cache.clone(), cx)
         });
-        let menu = menu::init(store.clone(), cache.clone(), cx);
         let subs = vec![
             cx.observe(&store, |this, store, cx| {
                 this.updates_count = library::unread_updates_count(store.read(cx));
@@ -1406,12 +1602,7 @@ impl Root {
             cx.subscribe_in(&menu, window, |this, _, ev: &Resume, window, cx| {
                 this.resume(ev, window, cx)
             }),
-            cx.observe(&registry, |this, registry, cx| {
-                let loaded: Vec<Source> = {
-                    let r = registry.read(cx);
-                    r.sources.iter().filter_map(|s| r.source(&s.id)).collect()
-                };
-                downloads::get(cx).update(cx, |d, cx| d.restore_for_sources(&loaded, cx));
+            cx.observe(&registry, |this, _, cx| {
                 this.sync_nsfw(cx);
                 cx.notify();
             }),
@@ -1479,68 +1670,9 @@ impl Root {
                 })
             },
         ];
-        sync::run(store.clone(), cx);
-        let tab = match store.read(cx).prefs().start_on.as_str() {
-            _ if demo().is_some() => Tab::Browse,
-            "updates" => Tab::Updates,
-            "history" => Tab::History,
-            "sources" => Tab::Sources,
-            "bookmarks" => Tab::Bookmarks,
-            _ => Tab::Library,
-        };
-        // NANO_TAB=library|sources|browse|extensions|history|bookmarks|settings|search starts on that tab (for testing).
-        let tab = match std::env::var("NANO_TAB").as_deref() {
-            Ok("library") => Tab::Library,
-            Ok("sources") => Tab::Sources,
-            Ok("browse") => Tab::Browse,
-            Ok("extensions") => Tab::Extensions,
-            Ok("history") => Tab::History,
-            Ok("bookmarks") => Tab::Bookmarks,
-            Ok("settings") => Tab::Settings,
-            Ok("search") => Tab::Search,
-            _ => tab,
-        };
+        let tab = initial_tab.unwrap_or(last_tab);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let banner = cx.new(|cx| update::Banner::new(store.clone(), cx));
-        cx.spawn({
-            let store = store.clone();
-            async move |_, cx| {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_secs(5))
-                    .await;
-                cx.update(|cx| update::check(store, false, cx));
-            }
-        })
-        .detach();
-        let registry_bg = registry.clone();
-        let store_bg = store.clone();
-        cx.spawn(async move |_, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_secs(5))
-                .await;
-            cx.update(|cx| {
-                let (off, last, repos) = {
-                    let s = store_bg.read(cx);
-                    let p = s.prefs();
-                    (
-                        p.ext_updates_off,
-                        p.last_ext_update_check,
-                        s.repos().to_vec(),
-                    )
-                };
-                let day_ms: i64 = 24 * 60 * 60 * 1000;
-                let now_ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis() as i64)
-                    .unwrap_or(0);
-                if off || now_ms - last < day_ms || repos.is_empty() {
-                    return;
-                }
-                registry_bg.update(cx, |r, cx| r.refresh_index_daily(store_bg.clone(), cx));
-            });
-        })
-        .detach();
         let mut root = Root {
             cache,
             store,
@@ -1636,6 +1768,9 @@ impl Root {
 
     fn show(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = tab;
+        if cx.has_global::<AppState>() {
+            cx.global_mut::<AppState>().last_tab = tab;
+        }
         self.menu.update(cx, |m, cx| m.close(cx));
         self.library.update(cx, |l, cx| {
             l.updates_page = tab == Tab::Updates;
@@ -1862,6 +1997,19 @@ impl Root {
         );
     }
 
+    fn close_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((reader, _)) = self.reader.take() else {
+            return;
+        };
+        reader.update(cx, |r, cx| {
+            r.release_all(Some(window), cx);
+            r.leave_fullscreen(window);
+        });
+        sync::run(self.store.clone(), cx);
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn open_reader(
         &mut self,
@@ -1879,20 +2027,9 @@ impl Root {
                 source, cache, store, manga, chapters, index, page, window, cx,
             )
         });
-        let sub = cx.subscribe_in(
-            &reader,
-            window,
-            |this, reader, _: &ReaderEvent, window, cx| {
-                reader.update(cx, |r, cx| {
-                    r.release_all(Some(window), cx);
-                    r.leave_fullscreen(window);
-                });
-                this.reader = None;
-                sync::run(this.store.clone(), cx);
-                this.focus.focus(window, cx);
-                cx.notify();
-            },
-        );
+        let sub = cx.subscribe_in(&reader, window, |this, _, _: &ReaderEvent, window, cx| {
+            this.close_reader(window, cx);
+        });
         self.reader = Some((reader, sub));
         cx.notify();
     }
@@ -2586,12 +2723,23 @@ fn main() {
             gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd-0" } else { "ctrl-0" }, ZoomReset, None),
             gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" }, Quit, None),
         ]);
-        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(|_: &Quit, cx| {
+            if cx.has_global::<AppState>() {
+                cx.global_mut::<AppState>().quitting = true;
+            }
+            cx.quit();
+        });
         cx.set_menus(vec![gpui::Menu { name: "Nano-Tail".into(), items: vec![gpui::MenuItem::action("Quit Nano-Tail", Quit)], disabled: false }]);
         cx.on_window_closed(|cx, _| {
             // The hidden WebView window shouldn't keep the app open.
             if cx.windows().iter().all(|w| webviews::is_webview_window(cx, w.window_id())) {
-                cx.quit();
+                let keep_in_tray = cx.try_global::<AppState>().is_some_and(|state| {
+                    let close_to_tray = state.store.read(cx).prefs().close_to_tray;
+                    should_keep_running_in_tray(state.tray_active, close_to_tray, state.quitting)
+                });
+                if !keep_in_tray {
+                    cx.quit();
+                }
             }
         })
         .detach();
@@ -2607,23 +2755,8 @@ fn main() {
             .detach();
         }
 
-        let centered = Bounds::centered(None, size(px(1280.), px(860.)), cx);
-        let bounds = saved_bounds(first.prefs().window_rect, cx).unwrap_or(centered);
-        let maximized = first.prefs().window_maximized;
-        let window_bounds = if maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) };
-        let (titlebar, decorations) = titlebar::options();
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(window_bounds),
-                titlebar: Some(titlebar),
-                window_decorations: decorations,
-                app_id: Some(APP_ID.into()),
-                ..Default::default()
-            },
-            |window, cx| cx.new(|cx| Root::new(host, data_dir, first, window, cx)),
-        )
-        .expect("open window");
-        cx.activate(true);
+        init_app_state(host, data_dir, first, cx);
+        open_main_window(None, cx);
     });
     torrserver::stop();
 }

@@ -636,6 +636,7 @@ fn settings(d: &Data) -> Settings {
             ("library_update_check", int(p.library_update_check)),
             ("background_skip_busy", flag(p.background_skip_busy)),
             ("sync_on_focus", flag(p.sync_on_focus)),
+            ("close_to_tray", flag(p.close_to_tray)),
             ("update_skip_unread", flag(p.update_skip_unread)),
             ("update_skip_unstarted", flag(p.update_skip_unstarted)),
             ("update_skip_completed", flag(p.update_skip_completed)),
@@ -1192,6 +1193,7 @@ fn apply_settings(
     p.library_update_check = num("library_update_check", p.library_update_check);
     p.background_skip_busy = on("background_skip_busy", true);
     p.sync_on_focus = on("sync_on_focus", p.sync_on_focus);
+    p.close_to_tray = on("close_to_tray", p.close_to_tray);
     p.update_skip_unread = on("update_skip_unread", p.update_skip_unread);
     p.update_skip_unstarted = on("update_skip_unstarted", p.update_skip_unstarted);
     p.update_skip_completed = on("update_skip_completed", p.update_skip_completed);
@@ -2493,6 +2495,7 @@ mod tests {
                 export_dir: "/exports".into(),
                 background_skip_busy: false,
                 sync_on_focus: true,
+                close_to_tray: true,
                 download_dir: "/dl".into(),
                 download_format: Format::Cbz,
                 download_sources: Some(3),
@@ -2758,6 +2761,7 @@ mod tests {
         expected.prefs.library_update_check = 0;
         expected.prefs.background_skip_busy = true;
         expected.prefs.sync_on_focus = false;
+        expected.prefs.close_to_tray = false;
         expected.prefs.library_update_include.clear();
         expected.prefs.library_update_exclude.clear();
         expected.prefs.update_skip_unread = false;

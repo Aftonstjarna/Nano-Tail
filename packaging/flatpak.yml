@@ -11,6 +11,7 @@ finish-args:
   - --device=dri
   - --socket=pulseaudio
   - --filesystem=home
+  - --talk-name=org.kde.StatusNotifierWatcher
 modules:
   - name: nano
     buildsystem: simple
