@@ -20,6 +20,7 @@ mod history;
 mod host;
 mod images;
 mod input;
+mod instance;
 mod library;
 mod local;
 mod logs;
@@ -2670,7 +2671,13 @@ fn main() {
     if Store::too_new(&data_dir.join("library.json")) {
         return ask_to_update();
     }
-    let _gui_lock = background::acquire_gui_lock(&data_dir);
+    let instance::Acquire::Primary(instance_server) = instance::acquire(&data_dir) else {
+        return;
+    };
+    let instance::InstanceServer {
+        rx: instance_rx,
+        guard: _instance_guard,
+    } = instance_server;
     #[cfg(target_os = "linux")]
     webkit_flags();
     logs::install_panic_hook(data_dir.clone());
@@ -2759,6 +2766,14 @@ fn main() {
         }
 
         init_app_state(host, data_dir, first, cx);
+        cx.spawn(async move |cx| {
+            use futures::StreamExt;
+            let mut rx = instance_rx;
+            while rx.next().await.is_some() {
+                cx.update(|cx| handle_tray_action(tray::TrayAction::Open, cx));
+            }
+        })
+        .detach();
         open_main_window(None, cx);
     });
     torrserver::stop();
