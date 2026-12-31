@@ -2092,6 +2092,32 @@ impl Render for Settings {
                     self.store.clone(),
                 )),
         );
+        let update_notifications = self.store.read(cx).prefs().update_notifications;
+        let upd_notify_chip =
+            |id: &'static str, label: &'static str, on: bool, store: Entity<Store>| {
+                small_button(id, label, update_notifications == on).on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| {
+                        s.edit_prefs(cx, |p| p.update_notifications = on)
+                    })
+                })
+            };
+        let updates_notify_row = row(
+            "Desktop notifications",
+            "Show a system notification when new chapters are found.".into(),
+            div()
+                .child(upd_notify_chip(
+                    "upd-notify-off",
+                    "Off",
+                    false,
+                    self.store.clone(),
+                ))
+                .child(upd_notify_chip(
+                    "upd-notify-on",
+                    "On",
+                    true,
+                    self.store.clone(),
+                )),
+        );
         let refresh_library_row = row(
             "Refresh library",
             "Check your library categories now for newly released chapters.".into(),
@@ -7319,6 +7345,10 @@ impl Render for Settings {
             (
                 "updates badge sidebar unread count",
                 updates_badge_row.into_any_element(),
+            ),
+            (
+                "desktop notifications system alerts new chapters updates",
+                updates_notify_row.into_any_element(),
             ),
             (
                 "refresh library now manual check",

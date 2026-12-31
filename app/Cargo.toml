@@ -30,6 +30,7 @@ sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 avif-decode = { version = "3.0.0", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+notify-rust = "4"
 
 # The WebView2 calls wry doesn't wrap. Same versions wry uses.
 [target.'cfg(windows)'.dependencies]
@@ -50,6 +51,7 @@ gtk = "0.18"
 glib = "0.18"
 javascriptcore-rs = "1.1"
 webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "notification"] }
 
 [profile.release]
 lto = "thin"

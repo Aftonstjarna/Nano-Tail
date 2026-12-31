@@ -639,6 +639,7 @@ fn settings(d: &Data) -> Settings {
             ("update_skip_unstarted", flag(p.update_skip_unstarted)),
             ("update_skip_completed", flag(p.update_skip_completed)),
             ("hide_updates_badge", flag(p.hide_updates_badge)),
+            ("update_notifications", flag(p.update_notifications)),
             ("start_on", text(&p.start_on)),
             ("hide_komga_source_name", flag(p.hide_komga_source_name)),
             (
@@ -1193,6 +1194,7 @@ fn apply_settings(
     p.update_skip_unstarted = on("update_skip_unstarted", p.update_skip_unstarted);
     p.update_skip_completed = on("update_skip_completed", p.update_skip_completed);
     p.hide_updates_badge = on("hide_updates_badge", p.hide_updates_badge);
+    p.update_notifications = on("update_notifications", p.update_notifications);
     p.library_display_mode = display_mode_from(&txt("library_display_mode", "comfortable_grid"));
     p.library_badges.unread = on("library_badges.unread", p.library_badges.unread);
     p.library_badges.downloaded = on("library_badges.downloaded", p.library_badges.downloaded);
@@ -2446,6 +2448,7 @@ mod tests {
                 update_skip_unstarted: true,
                 update_skip_completed: true,
                 hide_updates_badge: true,
+                update_notifications: true,
                 download_slots: 3,
                 download_speed_limit: 512,
                 download_ahead: 2,
@@ -2757,6 +2760,7 @@ mod tests {
         expected.prefs.update_skip_unstarted = false;
         expected.prefs.update_skip_completed = false;
         expected.prefs.hide_updates_badge = false;
+        expected.prefs.update_notifications = false;
         expected.prefs.download_slots = 0;
         expected.prefs.download_speed_limit = 0;
         expected.prefs.download_ahead = 0;

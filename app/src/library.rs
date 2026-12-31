@@ -294,6 +294,37 @@ pub(crate) fn should_update_series(
 
 /// Filters newly discovered chapters for auto-download according to category scope, unread-only,
 /// and the updated scanlator visibility, ordered oldest-first.
+/// Counts newly added unread chapters from visible scanlators; returns 0 on an initial fetch.
+pub(crate) fn count_new_unread_chapters(s: &Series, new_chapters: &[Value]) -> usize {
+    if s.chapters.is_empty() {
+        return 0;
+    }
+    let known: std::collections::HashSet<&str> = s
+        .chapters
+        .iter()
+        .filter_map(|c| c["url"].as_str())
+        .filter(|u| !u.is_empty())
+        .collect();
+    new_chapters
+        .iter()
+        .filter(|c| {
+            let Some(url) = c["url"].as_str().filter(|u| !u.is_empty()) else {
+                return false;
+            };
+            if known.contains(url) || s.marks.get(url) == Some(&true) {
+                return false;
+            }
+            if s.scanlators_chosen {
+                let group = c["scanlator"].as_str().unwrap_or_default();
+                if s.hidden_scanlators.iter().any(|h| h == group) {
+                    return false;
+                }
+            }
+            true
+        })
+        .count()
+}
+
 pub(crate) fn new_chapters_for_download(
     s: &Series,
     chapters: &[Value],
@@ -1304,6 +1335,8 @@ impl Library {
         }
         let total = targets.len();
         cx.spawn(async move |this, cx| {
+            let mut new_chapters_total = 0usize;
+            let mut updated_titles: Vec<String> = Vec::new();
             for (done, (source, manga, existing_chapters)) in targets.into_iter().enumerate() {
                 let url = manga["url"].as_str().unwrap_or_default();
                 let wanted = this.update(cx, |this, cx| {
@@ -1320,10 +1353,10 @@ impl Library {
                 let Ok(v) = result else { continue };
                 let chapters = v["chapters"].as_array().cloned().unwrap_or_default();
                 let _ = this.update(cx, |this, cx| {
-                    let (new, dl_title) = this.store.update(cx, |store, cx| {
+                    let (new, dl_title, added_unread, display_title) = this.store.update(cx, |store, cx| {
                         let url = manga["url"].as_str().unwrap_or_default();
                         if store.get(&source.id, url).is_none() {
-                            return (vec![], String::new());
+                            return (vec![], String::new(), 0, String::new());
                         }
                         store.follow_rename(&source.id, url, v["siteUrl"].as_str().or(manga["siteUrl"].as_str()), &chapters, cx);
                         let series_override = store.get(&source.id, url).and_then(|s| s.auto_download);
@@ -1333,15 +1366,23 @@ impl Library {
                         let exclude = store.prefs().auto_download_exclude.clone();
                         store.update(&source.id, &source.name, &manga, cx, |s| {
                             let dl_title = s.download_title().to_string();
+                            let display_title = s.title().to_string();
+                            let added_unread = count_new_unread_chapters(s, &chapters);
                             let out = if series_override == Some(false) {
                                 vec![]
                             } else {
                                 new_chapters_for_download(s, &chapters, auto, unread_only, &include, &exclude)
                             };
                             s.chapters = Arc::new(chapters);
-                            (out, dl_title)
+                            (out, dl_title, added_unread, display_title)
                         })
                     });
+                    if added_unread > 0 {
+                        new_chapters_total += added_unread;
+                        if !display_title.is_empty() && !updated_titles.contains(&display_title) {
+                            updated_titles.push(display_title);
+                        }
+                    }
                     if !new.is_empty() {
                         let jobs = new.into_iter().map(|chapter| crate::downloads::Job { source: source.clone(), title: dl_title.clone(), manga: manga.clone(), chapter }).collect();
                         crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(jobs, cx));
@@ -1350,6 +1391,9 @@ impl Library {
             }
             let _ = this.update(cx, |this, cx| {
                 this.checking = None;
+                if this.store.read(cx).prefs().update_notifications && new_chapters_total > 0 {
+                    crate::notify::send_updates(new_chapters_total, updated_titles);
+                }
                 cx.notify();
             });
         })
@@ -2287,6 +2331,7 @@ impl Library {
                 );
         } else {
             let checking = self.checking.is_some();
+            let notify_on = self.store.read(cx).prefs().update_notifications;
             bar = bar
                 .child(
                     crate::catalog::small_button(
@@ -2311,6 +2356,17 @@ impl Library {
                         this.relayout = true;
                         cx.notify();
                     })),
+                )
+                .child(
+                    crate::catalog::small_button("upd-notify", "Notifications", notify_on)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.store.update(cx, |s, cx| {
+                                s.edit_prefs(cx, |p| {
+                                    p.update_notifications = !p.update_notifications
+                                })
+                            });
+                            cx.notify();
+                        })),
                 )
                 .when(!self.drops.is_empty(), |d| {
                     d.child(div().ml_auto().child(
@@ -5380,6 +5436,34 @@ mod tests {
         assert!(super::matches_library_query(&s, "kui fantasy"));
         assert!(super::matches_library_query(&s, "mangadex dungeon"));
         assert!(!super::matches_library_query(&s, "dungeon horror"));
+    }
+
+    #[test]
+    fn count_new_unread_chapters_skips_initial_known_read_and_hidden() {
+        use std::sync::Arc;
+        let ch = |url: &str, group: &str| serde_json::json!({ "url": url, "scanlator": group });
+        let mut s = crate::store::Series::new(
+            "src".into(),
+            "Src".into(),
+            serde_json::json!({ "url": "/s" }),
+        );
+        // Initial fetch does not count as new drops.
+        assert_eq!(super::count_new_unread_chapters(&s, &[ch("/c1", "A")]), 0);
+
+        s.chapters = Arc::new(vec![ch("/c1", "A")]);
+        s.scanlators_chosen = true;
+        s.hidden_scanlators = vec!["Hidden".into()];
+        s.mark(&["/c2".into()], true);
+
+        let incoming = vec![
+            ch("/c1", "A"),      // already known
+            ch("/c2", "A"),      // already marked read
+            ch("/c3", "Hidden"), // hidden scanlator
+            ch("/c4", "A"),      // new unread
+            ch("/c5", "B"),      // new unread
+            ch("", "A"),         // empty url ignored
+        ];
+        assert_eq!(super::count_new_unread_chapters(&s, &incoming), 2);
     }
 
     #[test]

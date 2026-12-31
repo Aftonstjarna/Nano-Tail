@@ -26,6 +26,7 @@ mod logs;
 mod manga;
 mod menu;
 mod migrate;
+mod notify;
 mod page_cache;
 mod palette;
 mod portable;

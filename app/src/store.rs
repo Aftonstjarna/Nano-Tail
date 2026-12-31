@@ -2469,6 +2469,9 @@ pub struct Prefs {
     /// Skip background library update ticks when system CPU pressure is high (for example during a game).
     #[serde(default = "default_true")]
     pub background_skip_busy: bool,
+    /// Show a desktop notification when library update checks find new chapters.
+    #[serde(default)]
+    pub update_notifications: bool,
 }
 
 impl Default for Prefs {
@@ -2633,6 +2636,7 @@ impl Default for Prefs {
             long_tap_menu: true,
             export_dir: Default::default(),
             background_skip_busy: true,
+            update_notifications: false,
         }
     }
 }
