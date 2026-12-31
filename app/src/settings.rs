@@ -5847,6 +5847,49 @@ impl Render for Settings {
                     .child(name),
             )
         };
+        let sync_on_focus = self.store.read(cx).prefs().sync_on_focus;
+        let sync_focus_chip =
+            |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
+                small_button(id, label, sync_on_focus == value).on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.sync_on_focus = value))
+                })
+            };
+        let sync_focus_row = div()
+            .mt(u(4.))
+            .pt(u(12.))
+            .border_t_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(u(120.))
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .child(
+                        div()
+                            .text_size(u(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Sync when returning to window"),
+                    )
+                    .child(
+                        div()
+                            .text_size(u(13.))
+                            .text_color(rgb(crate::theme().on_surface_variant))
+                            .child("Start a sync when switching back to Nano-Tail from another window."),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap(u(6.))
+                    .child(sync_focus_chip("sync-on-focus-off", "Off", false, self.store.clone()))
+                    .child(sync_focus_chip("sync-on-focus-on", "On", true, self.store.clone())),
+            );
         let sync = div()
             .w_full()
             .py(u(14.))
@@ -5915,7 +5958,8 @@ impl Render for Settings {
                             .children(sync_parts.map(|(id, title, note, on, flip)| sync_toggle(id, title, note, on, !sync_opts.library_entries, true, flip, self.store.clone()))),
                     )
                     .child(sync_toggle("sync-opt-categories", "Categories", "Category list and series assignments", sync_opts.categories, false, false, |o| o.categories = !o.categories, self.store.clone())),
-            );
+            )
+            .child(sync_focus_row);
 
         let backup = div()
             .w_full()
@@ -6276,7 +6320,7 @@ impl Render for Settings {
         let show_sync = show(
             SettingsTab::Services,
             "Sync",
-            "sync syncyomi server host key device exclude exclusion include options library categories chapters tracking history",
+            "sync syncyomi server host key device exclude exclusion include options library categories chapters tracking history focus window return tab activate",
         );
         let show_backup = show(
             SettingsTab::Services,

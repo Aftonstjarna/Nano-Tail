@@ -1010,6 +1010,64 @@ mod tests {
     }
 
     #[test]
+    fn should_sync_on_focus_respects_flags_checks_and_cooldown() {
+        use super::{FOCUS_SYNC_COOLDOWN_MS, should_sync_on_focus};
+        use crate::store::SyncStatus;
+
+        let launched = 10_000;
+        let ready = launched + FOCUS_SYNC_COOLDOWN_MS;
+        let idle = SyncStatus::Idle;
+        let failed = SyncStatus::Failed("timeout".into());
+        let syncing = SyncStatus::Syncing("Syncing…");
+        let recent_done = SyncStatus::Done(ready - 1_000);
+        let old_done = SyncStatus::Done(ready - FOCUS_SYNC_COOLDOWN_MS);
+
+        assert!(!should_sync_on_focus(
+            false, false, true, false, &idle, launched, ready
+        ));
+        assert!(!should_sync_on_focus(
+            true, true, true, false, &idle, launched, ready
+        ));
+        assert!(!should_sync_on_focus(
+            true, true, false, false, &idle, launched, ready
+        ));
+        assert!(!should_sync_on_focus(
+            true, false, true, true, &idle, launched, ready
+        ));
+        assert!(!should_sync_on_focus(
+            true, false, true, false, &syncing, launched, ready
+        ));
+        assert!(!should_sync_on_focus(
+            true,
+            false,
+            true,
+            false,
+            &idle,
+            launched,
+            ready - 1
+        ));
+        assert!(!should_sync_on_focus(
+            true,
+            false,
+            true,
+            false,
+            &recent_done,
+            launched,
+            ready
+        ));
+
+        assert!(should_sync_on_focus(
+            true, false, true, false, &idle, launched, ready
+        ));
+        assert!(should_sync_on_focus(
+            true, false, true, false, &failed, launched, ready
+        ));
+        assert!(should_sync_on_focus(
+            true, false, true, false, &old_done, launched, ready
+        ));
+    }
+
+    #[test]
     fn density_spacing_values() {
         use super::*;
         use crate::store::Density;
@@ -1137,6 +1195,30 @@ enum Tab {
     Settings,
 }
 
+const FOCUS_SYNC_COOLDOWN_MS: i64 = 5_000;
+
+fn should_sync_on_focus(
+    enabled: bool,
+    was_active: bool,
+    now_active: bool,
+    check_open: bool,
+    status: &store::SyncStatus,
+    launched_at: i64,
+    now_ms: i64,
+) -> bool {
+    if !enabled || was_active || !now_active || check_open {
+        return false;
+    }
+    if now_ms.saturating_sub(launched_at) < FOCUS_SYNC_COOLDOWN_MS {
+        return false;
+    }
+    match status {
+        store::SyncStatus::Syncing(_) => false,
+        store::SyncStatus::Done(at) => now_ms.saturating_sub(*at) >= FOCUS_SYNC_COOLDOWN_MS,
+        store::SyncStatus::Idle | store::SyncStatus::Failed(_) => true,
+    }
+}
+
 struct Root {
     cache: Entity<ImageCache>,
     store: Entity<Store>,
@@ -1173,6 +1255,8 @@ struct Root {
     pin_menu: Option<(String, String, gpui::Point<gpui::Pixels>)>,
     side_scroll: gpui::ScrollHandle,
     pub(crate) updates_count: usize,
+    window_active: bool,
+    launched_at: i64,
     focus: gpui::FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -1284,6 +1368,31 @@ impl Root {
                 });
                 this.store
                     .update(cx, |store, cx| store.set_window_state(maximized, rect, cx));
+            }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                let was_active = this.window_active;
+                let now_active = window.is_window_active();
+                this.window_active = now_active;
+                let check_open = this.check.as_ref().is_some_and(|c| c.read(cx).is_open())
+                    || this
+                        .ext_check
+                        .as_ref()
+                        .is_some_and(|(_, c, _)| c.read(cx).is_open());
+                let trigger = {
+                    let s = this.store.read(cx);
+                    should_sync_on_focus(
+                        s.prefs().sync_on_focus,
+                        was_active,
+                        now_active,
+                        check_open,
+                        &s.sync_status,
+                        this.launched_at,
+                        store::now_ms(),
+                    )
+                };
+                if trigger {
+                    sync::run(this.store.clone(), cx);
+                }
             }),
             cx.subscribe_in(&menu, window, |this, _, ev: &OpenManga, window, cx| {
                 this.open_manga(ev, window, cx)
@@ -1462,6 +1571,8 @@ impl Root {
             pin_menu: None,
             side_scroll: Default::default(),
             updates_count,
+            window_active: window.is_window_active(),
+            launched_at: store::now_ms(),
             focus,
             _subs: subs,
         };

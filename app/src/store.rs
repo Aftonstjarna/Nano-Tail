@@ -2469,6 +2469,9 @@ pub struct Prefs {
     /// Skip background library update ticks when system CPU pressure is high (for example during a game).
     #[serde(default = "default_true")]
     pub background_skip_busy: bool,
+    /// Start a SyncYomi sync when returning to the Nano-Tail window.
+    #[serde(default)]
+    pub sync_on_focus: bool,
 }
 
 impl Default for Prefs {
@@ -2633,6 +2636,7 @@ impl Default for Prefs {
             long_tap_menu: true,
             export_dir: Default::default(),
             background_skip_busy: true,
+            sync_on_focus: false,
         }
     }
 }
