@@ -3628,6 +3628,49 @@ impl Render for Settings {
                     .child(cover_hero_btn("hero-off", "Off", true, self.store.clone()))
                     .child(cover_hero_btn("hero-on", "On", false, self.store.clone())),
             );
+        let close_to_tray = self.store.read(cx).prefs().close_to_tray;
+        let close_to_tray_btn =
+            |id: &'static str, label: &'static str, on: bool, store: Entity<Store>| {
+                small_button(id, label, close_to_tray == on).on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.close_to_tray = on))
+                })
+            };
+        let close_to_tray_row = div()
+            .w_full()
+            .py(u(14.))
+            .border_b_1()
+            .border_color(rgb(crate::theme().outline_variant))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(u(120.))
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .child(
+                        div()
+                            .text_size(u(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Close to tray"),
+                    )
+                    .child(
+                        div()
+                            .text_size(u(13.))
+                            .text_color(rgb(crate::theme().on_surface_variant))
+                            .child("Keep Nano-Tail running in the system tray when closing the window. Use the tray menu or Quit to exit."),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap(u(6.))
+                    .child(close_to_tray_btn("close-to-tray-off", "Off", false, self.store.clone()))
+                    .child(close_to_tray_btn("close-to-tray-on", "On", true, self.store.clone())),
+            );
         let appearance = div()
             .flex()
             .flex_col()
@@ -3638,7 +3681,8 @@ impl Render for Settings {
             .child(density_row)
             .child(ui_scale_row)
             .child(sidebar_icons_row)
-            .child(cover_hero_row);
+            .child(cover_hero_row)
+            .child(close_to_tray_row);
 
         let reading = div()
             .w_full()
@@ -6321,7 +6365,7 @@ impl Render for Settings {
         let show_appearance = show(
             SettingsTab::Appearance,
             "Appearance",
-            "theme mode light dark system pure black custom hex color wheel density touch 7 inch handheld classic scale zoom ui scale color scheme sidebar icons kanji tabs labels cover backdrop hero series header blur",
+            "theme mode light dark system pure black custom hex color wheel density touch 7 inch handheld classic scale zoom ui scale color scheme sidebar icons kanji tabs labels cover backdrop hero series header blur close to tray system tray minimize background keep running",
         );
         let show_fonts = show(
             SettingsTab::Appearance,

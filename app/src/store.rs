@@ -2475,6 +2475,9 @@ pub struct Prefs {
     /// Show a desktop notification when library update checks find new chapters.
     #[serde(default)]
     pub update_notifications: bool,
+    /// Keep Nano-Tail running in the system tray when closing the main window.
+    #[serde(default)]
+    pub close_to_tray: bool,
 }
 
 impl Default for Prefs {
@@ -2641,6 +2644,7 @@ impl Default for Prefs {
             background_skip_busy: true,
             sync_on_focus: false,
             update_notifications: false,
+            close_to_tray: false,
         }
     }
 }
